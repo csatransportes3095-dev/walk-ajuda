@@ -59,7 +59,7 @@ export async function getValidraPilotStatus() {
   const [rows] = await db.execute(sql`SELECT g.*,c.phone,p.name AS product_name,
     (g.expires_at > CURRENT_TIMESTAMP(3)) AS unexpired
     FROM validra_pilot_grants g JOIN customers c ON c.id=g.customer_id
-    JOIN products p ON p.id=g.product_id ORDER BY g.created_at DESC,g.id DESC LIMIT 1`);
+    JOIN products p ON p.id=g.product_id ORDER BY (g.slot=1) DESC,g.created_at DESC,g.id DESC LIMIT 1`);
   const g=(rows as unknown as Array<Grant & {unexpired:number}>)[0];
   if(!g) return null;
   return {id:g.id,phone:g.phone,productId:Number(g.product_id),productName:g.product_name,
@@ -93,6 +93,12 @@ export async function revokeValidraPilot(id:string) {
     WHERE id=${id} AND slot=1 AND claimed_external_id IS NULL`);
   return getValidraPilotStatus();
 }
+export async function hasOwnedValidraPilotAttempt(externalId:string,phone:string) {
+  const db=await ensureValidraPilotStorage();
+  const [rows]=await db.execute(sql`SELECT g.id FROM validra_pilot_grants g JOIN customers c ON c.id=g.customer_id
+    WHERE g.claimed_external_id=${externalId} AND c.phone=${phone} LIMIT 1`);
+  return (rows as unknown[]).length===1;
+}
 export async function validraPilotEligible(input:Parameters<typeof resolveValidraSingleCheckout>[0]) {
   if(!validraPilotEnabled()) return false;
   try {
@@ -102,7 +108,8 @@ export async function validraPilotEligible(input:Parameters<typeof resolveValidr
       WHERE g.slot=1 AND g.expires_at>CURRENT_TIMESTAMP(3) AND g.product_id=${input.productId??0}
       AND c.phone=${identity.phone} LIMIT 1`);
     if(!(rows as unknown[]).length)return false;
-    const p=await resolveValidraSingleCheckout(input,false);
+    const vip=await (await import("./routers/vipMemberships")).isVipMemberByPhone(identity.phone);
+    const p=await resolveValidraSingleCheckout(input,vip);
     const [eligible]=await db.execute(sql`SELECT id FROM validra_pilot_grants WHERE slot=1
       AND expires_at>CURRENT_TIMESTAMP(3) AND customer_id=${p.customerId} AND product_id=${input.productId!}
       AND max_cents>=${p.amountCents} LIMIT 1`);
@@ -139,6 +146,6 @@ export async function claimValidraPilotPost(input:{externalId:string;customerId:
   if(grant.post_started_at)return false;
   if(!validraPilotEnabled())throw new Error("validra_pilot_disabled");
   const [result]=await db.execute(sql`UPDATE validra_pilot_grants SET post_started_at=CURRENT_TIMESTAMP(3)
-    WHERE id=${grant.id} AND post_started_at IS NULL`);
+    WHERE id=${grant.id} AND post_started_at IS NULL AND expires_at>CURRENT_TIMESTAMP(3)`);
   return Number((result as unknown as {affectedRows:number}).affectedRows)===1;
 }
