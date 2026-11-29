@@ -5,6 +5,8 @@ import { validraPurchaseDigest } from "./validraCheckout";
 import { ValidraPayClient,validraChargeIsPaid,type ValidraCharge } from "./validraPay";
 import type { QuestionAudioDraft } from "../drizzle/schema";
 import { VALIDRA_CHECKOUT_READY } from "./checkoutPaymentProvider";
+import { claimValidraPilot, ensureValidraPilotStorage, validraPilotEnabled } from "./validraPilot";
+import { validraApiConfigured } from "./validraPay";
 export type ValidraPricing={customerId:number;phone:string;amountCents:number;service:string;nameOption:string;price:string};
 export type ValidraRecoverySnapshot={version:1;input:Record<string,unknown>;pricing:ValidraPricing;audioDrafts:QuestionAudioDraft[];promotionalOrderAtCheckout:boolean;couponAppliedAtCheckout:boolean};
 export type ValidraRecoveryContext={snapshot:ValidraRecoverySnapshot;charge:ValidraCharge};
@@ -37,7 +39,7 @@ function validatedSnapshot(row:Row):ValidraRecoverySnapshot {
 
 /** Called only after the existing order preflight, and before the provider
  * request. No credentials or file bytes are retained. */
-export async function reserveValidraRecovery(snapshot:ValidraRecoverySnapshot,allowNew:boolean){
+export async function reserveValidraRecovery(snapshot:ValidraRecoverySnapshot,allowNew:boolean,pilot=false){
   const externalId=String(snapshot.input.validraAttemptId||"");
   if(snapshot.input.cpToken||snapshot.input.accessCode||snapshot.input.paymentProof||
     snapshot.input.profilePhoto||snapshot.input.carDocument||snapshot.input.alvara||snapshot.input.condutaxi||
@@ -49,7 +51,9 @@ export async function reserveValidraRecovery(snapshot:ValidraRecoverySnapshot,al
   const digest=validraPurchaseDigest(JSON.parse(json));
   const db=await ensureValidraRecoveryStorage();
   const [rows]=await db.execute(sql`SELECT external_id FROM validra_checkout_attempts WHERE external_id=${externalId} AND customer_id=${snapshot.pricing.customerId}`);
-  if(!allowNew&&!(rows as unknown[]).length)throw new Error("validra_new_attempts_disabled");
+  if(pilot){
+    await claimValidraPilot({externalId,customerId:snapshot.pricing.customerId,productId:Number(snapshot.input.productId),amountCents:snapshot.pricing.amountCents,purchaseDigest:digest});
+  }else if(!allowNew&&!(rows as unknown[]).length)throw new Error("validra_new_attempts_disabled");
   await reserveValidraAttempt({externalId,customerId:snapshot.pricing.customerId,amountCents:snapshot.pricing.amountCents,purchaseDigest:digest});
   await db.execute(sql`INSERT INTO validra_payment_recovery(external_id,snapshot_json,next_check_at)
     VALUES(${externalId},${json},CURRENT_TIMESTAMP(3)+INTERVAL 15 SECOND)
@@ -86,12 +90,14 @@ export async function processNextValidraRecovery(resume:Resume,client=new Validr
   await db.execute(sql`UPDATE validra_payment_recovery r JOIN validra_checkout_attempts a ON a.external_id=r.external_id
     SET r.state='review',r.result_code='post_order_incomplete',r.lease_token=NULL,r.lease_until=NULL
     WHERE r.state='pending' AND a.state='consumed' AND a.updated_at<CURRENT_TIMESTAMP-INTERVAL 5 MINUTE`);
+  if(!VALIDRA_CHECKOUT_READY)await ensureValidraPilotStorage();
+  const pilotScope=VALIDRA_CHECKOUT_READY?sql``:sql`AND EXISTS (SELECT 1 FROM validra_pilot_grants g WHERE g.claimed_external_id=a.external_id AND g.customer_id=a.customer_id AND g.claimed_digest=a.purchase_digest AND g.claimed_amount_cents=a.amount_cents AND g.post_started_at IS NOT NULL)`;
   const job=await db.transaction(async tx=>{
     const [rows]=await tx.execute(sql`SELECT a.external_id,a.customer_id,a.amount_cents,a.purchase_digest,a.registration_id,a.state AS attempt_state,
       r.state,r.snapshot_json,r.lease_token FROM validra_payment_recovery r JOIN validra_checkout_attempts a ON a.external_id=r.external_id
       WHERE r.state='pending' AND a.state='pending' AND r.next_check_at<=CURRENT_TIMESTAMP(3)
         AND (r.lease_until IS NULL OR r.lease_until<CURRENT_TIMESTAMP(3))
-      ORDER BY r.next_check_at LIMIT 1 FOR UPDATE SKIP LOCKED`);
+      ${pilotScope} ORDER BY r.next_check_at LIMIT 1 FOR UPDATE SKIP LOCKED`);
     const row=(rows as unknown as Row[])[0];if(!row)return null;
     const token=randomUUID();
     await tx.execute(sql`UPDATE validra_payment_recovery SET lease_token=${token},lease_until=CURRENT_TIMESTAMP(3)+INTERVAL 180 SECOND
@@ -119,7 +125,8 @@ export async function processNextValidraRecovery(resume:Resume,client=new Validr
   return true;
 }
 export function startValidraRecoveryWorker(resume:Resume){
-  if(!VALIDRA_CHECKOUT_READY)return;
+  // Continue GET-only recovery even after the ADM disables new pilot charges.
+  if(!VALIDRA_CHECKOUT_READY&&!validraPilotEnabled()&&!validraApiConfigured())return;
   let running=false;
   const tick=async()=>{
     if(running)return;running=true;

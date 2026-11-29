@@ -1544,15 +1544,23 @@ export const appRouter = router({
         let claimedBotRequestKey: string | undefined;
         try {
           const { CHECKOUT_PROVIDER_KEY, parseCheckoutProvider, VALIDRA_CHECKOUT_READY } = await import("./checkoutPaymentProvider");
-          const paymentProvider = parseCheckoutProvider(await getSystemConfig(CHECKOUT_PROVIDER_KEY));
+          const paymentProvider = VALIDRA_CHECKOUT_READY ? parseCheckoutProvider(await getSystemConfig(CHECKOUT_PROVIDER_KEY)) : "manual";
           const usingValidra = paymentProvider === "validrapay" || Boolean(input.validraAttemptId);
-          if (usingValidra && (!VALIDRA_CHECKOUT_READY || !input.validraAttemptId)) {
+          const pilot = !VALIDRA_CHECKOUT_READY && Boolean(input.validraAttemptId);
+          if (usingValidra && !input.validraAttemptId) {
             return { success: false, message: "Checkout ValidraPay ainda não disponível. Nenhuma cobrança foi criada." };
           }
           let recoverySnapshot:ValidraRecoverySnapshot|undefined=ctx.validraRecovery?.snapshot;
           if(usingValidra&&input.validraAttemptId&&!recoverySnapshot){
             const identity=await (await import("./customerSession")).requireCustomerSession(input.cpToken,input.phone);
+            if(pilot){
+              const {validraPilotEnabled,hasOwnedValidraPilotAttempt}=await import("./validraPilot");
+              if(!validraPilotEnabled()&&!(await hasOwnedValidraPilotAttempt(input.validraAttemptId,identity.phone)))
+                return {success:false,message:"Piloto ValidraPay não habilitado. Nenhuma cobrança foi criada."};
+            }
             const prior=await loadOwnedValidraRecovery(input.validraAttemptId,identity.phone);
+            if(pilot&&prior&&!(await (await import("./validraPilot")).hasOwnedValidraPilotAttempt(input.validraAttemptId,identity.phone)))
+              return {success:false,message:"Tentativa não autorizada no piloto."};
             if(prior?.kind==="consumed"){
               if(!prior.complete)return {success:false,pendingReview:true,message:"Pagamento recebido. Consulte seu pedido; não pague novamente."};
               return {success:true,persisted:true,registrationId:prior.registrationId,message:"Pedido já registrado."};
@@ -1964,7 +1972,7 @@ export const appRouter = router({
                   const {cpToken:_token,accessCode:_code,...purchase}=input;
                   recoverySnapshot={version:1,input:purchase,pricing:validraContext,audioDrafts:audioDraftsForOrder,promotionalOrderAtCheckout,couponAppliedAtCheckout};
                 }
-                const purchaseDigest=await reserveValidraRecovery(recoverySnapshot,paymentProvider==="validrapay"&&!ctx.validraRecovery);
+                const purchaseDigest=await reserveValidraRecovery(recoverySnapshot,VALIDRA_CHECKOUT_READY&&paymentProvider==="validrapay"&&!ctx.validraRecovery,pilot);
                 const paymentInput={
                   externalId:input.validraAttemptId,customerId:validraContext.customerId,purchaseDigest,amountCents:validraContext.amountCents,
                   order:{effectivePhone,clientName:input.clientName,serviceName:input.service,serviceOption:input.nameOption,productId:input.productId,answers:input.answers},
@@ -1972,7 +1980,7 @@ export const appRouter = router({
                 const outcome=ctx.validraRecovery?await (async()=>{
                   const paid=await (await import("./validraOrderPersistence")).persistPaidValidraOrder(paymentInput,undefined,ctx.validraRecovery!.charge);
                   return paid.duplicate?{kind:"duplicate" as const,registrationId:paid.registrationId}:{kind:"persisted" as const,order:paid};
-                })():await runValidraCheckout(paymentInput,paymentProvider==="validrapay");
+                })():await runValidraCheckout(paymentInput,VALIDRA_CHECKOUT_READY&&paymentProvider==="validrapay",undefined,pilot);
                 if(outcome.kind==="payment")return {success:false,message:"Aguardando confirmação do PIX.",validraPayment:outcome.payment};
                 if(outcome.kind==="duplicate")return {success:false,pendingReview:true,message:"Pagamento recebido. Consulte o pedido; não pague novamente."};
                 persistedOrder=outcome.order;
@@ -8951,7 +8959,28 @@ export const appRouter = router({
       const { CHECKOUT_PROVIDER_KEY, parseCheckoutProvider, VALIDRA_CHECKOUT_READY } = await import("./checkoutPaymentProvider");
       const { getDb } = await import("./db");
       if (!await getDb()) throw new TRPCError({ code: "SERVICE_UNAVAILABLE" });
-      return { provider: parseCheckoutProvider(await getSystemConfig(CHECKOUT_PROVIDER_KEY)), validraReady: VALIDRA_CHECKOUT_READY };
+      return { provider: VALIDRA_CHECKOUT_READY ? parseCheckoutProvider(await getSystemConfig(CHECKOUT_PROVIDER_KEY)) : "manual", validraReady: VALIDRA_CHECKOUT_READY, pilotEnabled: (await import("./validraPilot")).validraPilotEnabled() };
+    }),
+    validraPilotEligibility: publicProcedure.input(z.object({
+      cpToken:z.string().min(32).max(256),phone:z.string().min(8).max(32),
+      productId:z.number().int().positive(),optionId:z.number().int().positive(),
+      priceModelId:z.number().int().positive().optional(),warrantyTierId:z.number().int().positive().optional()
+    })).mutation(async({input})=>{const grantId=await (await import("./validraPilot")).validraPilotEligible(input);return {eligible:Boolean(grantId),grantId};}),
+    validraPilotStatus: adminProcedure.query(async()=>{
+      const pilot=await import("./validraPilot");
+      return {enabled:pilot.validraPilotEnabled(),grant:await pilot.getValidraPilotStatus(),products:await pilot.listValidraPilotProducts()};
+    }),
+    armValidraPilot: adminProcedure.input(z.object({
+      phone:z.string().min(8).max(32),productId:z.number().int().positive(),
+      maxCents:z.number().int().positive().max(2147483647),editPassword:z.string().min(1)
+    })).mutation(async({input})=>{
+      if(!isLoanEditPasswordValid(input.editPassword))throw new TRPCError({code:"FORBIDDEN",message:"Senha interna inválida ou não configurada."});
+      try{return await (await import("./validraPilot")).armValidraPilot(input);}
+      catch{throw new TRPCError({code:"PRECONDITION_FAILED",message:"Não foi possível liberar: confira a conexão, cliente, produto, limite e autorização anterior."});}
+    }),
+    revokeValidraPilot: adminProcedure.input(z.object({id:z.string().uuid(),editPassword:z.string().min(1)})).mutation(async({input})=>{
+      if(!isLoanEditPasswordValid(input.editPassword))throw new TRPCError({code:"FORBIDDEN",message:"Senha interna inválida ou não configurada."});
+      return (await import("./validraPilot")).revokeValidraPilot(input.id);
     }),
     validraReadiness: adminProcedure.query(async()=>{
       const {ValidraPayClient,validraApiConfigured}=await import("./validraPay");
