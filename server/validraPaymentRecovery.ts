@@ -52,6 +52,7 @@ export async function reserveValidraRecovery(snapshot:ValidraRecoverySnapshot,al
   const db=await ensureValidraRecoveryStorage();
   const [rows]=await db.execute(sql`SELECT external_id FROM validra_checkout_attempts WHERE external_id=${externalId} AND customer_id=${snapshot.pricing.customerId}`);
   if(pilot){
+    await (await import("./validraCommercial")).assertCommercialSelection(externalId,snapshot.input,snapshot.pricing.customerId,snapshot.pricing.amountCents);
     await claimValidraPilot({externalId,customerId:snapshot.pricing.customerId,productId:Number(snapshot.input.productId),amountCents:snapshot.pricing.amountCents,purchaseDigest:digest});
   }else if(!allowNew&&!(rows as unknown[]).length)throw new Error("validra_new_attempts_disabled");
   await reserveValidraAttempt({externalId,customerId:snapshot.pricing.customerId,amountCents:snapshot.pricing.amountCents,purchaseDigest:digest});
