@@ -29,3 +29,48 @@ describe("Daily credits and demo prize accounting",()=>{
     expect(loss).toMatchObject({reward:0,symbol:null,line:null,awards:[]});
   });
 });
+
+import { ODDS_SCALE,quoteRound,globalFund,settleGlobal } from "./jacareDaily";
+describe("Collective virtual budget and fixed multipliers",()=>{
+  it("quotes all five multipliers and disables unfunded prizes",()=>{
+    expect(quoteRound(0,40,50).winWeight).toBe(0);
+    expect(quoteRound(60000,40,50).table.map(t=>[t.payout,t.eligible])).toEqual([[50,true],[150,true],[500,true],[2000,false],[9500,false]]);
+    expect(quoteRound(1000000,40,50).table.map(t=>t.payout)).toEqual([50,150,500,2000,9500]);
+    expect(quoteRound(1000000,40,1).table.map(t=>t.payout)).toEqual([1,3,10,40,190]);
+    expect(quoteRound(1000000,100,50).winWeight).toBe(0);
+  });
+  it("uses the disclosed distribution, yields exact multipliers and draws only one winning line",()=>{
+    const totals={spent:20000,allocated:1200000,paid:0};
+    for(let p=0;p<=100;p++){
+      const q=quoteRound(globalFund(totals),p,50);
+      expect(q.table.reduce((s,t)=>s+t.activeWeight*t.multiplier,0)).toBe(600*(100-p));
+      expect(q.winWeight).toBeLessThan(ODDS_SCALE);
+    }
+    const q=quoteRound(globalFund(totals),40,50);
+    let threshold=0;
+    for(const entry of q.table){
+      for(let line=0;line<PAYLINES.length;line++){
+        const {result,next}=settleGlobal(totals,40,50,n=>n===ODDS_SCALE?threshold:n===PAYLINES.length?line:0);
+        expect(result).toMatchObject({cost:50,reward:entry.payout,symbol:entry.kind,line,mode:"global-multiplier-v1"});
+        const matching=PAYLINES.map((rows,i)=>rows.every((row,col)=>result.board[col][row]===result.board[0][rows[0]])?i:-1).filter(i=>i>=0);
+        expect(matching).toEqual([line]);
+        expect(globalFund(next)).toBe(1200000+3000-entry.payout*100);
+      }
+      threshold+=entry.activeWeight;
+    }
+    const loss=settleGlobal(totals,40,50,n=>n===ODDS_SCALE?ODDS_SCALE-1:0).result;
+    expect(loss.reward).toBe(0);
+    expect(PAYLINES.some(rows=>rows.every((row,col)=>loss.board[col][row]===loss.board[0][rows[0]]))).toBe(false);
+  });
+  it("never spends beyond the shared virtual allocation even with changing costs and percentages",()=>{
+    let totals={spent:0,allocated:0,paid:0};
+    for(let i=0;i<3000;i++){
+      const p=i%101,cost=i%50+1;
+      const {next,result}=settleGlobal(totals,p,cost,n=>(i*7919)%n);
+      expect(next.allocated-totals.allocated).toBe(cost*(100-p));
+      expect(next.paid-totals.paid).toBe(result.reward);
+      expect(globalFund(next)).toBeGreaterThanOrEqual(0);
+      totals=next;
+    }
+  });
+});
