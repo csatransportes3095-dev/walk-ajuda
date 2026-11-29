@@ -28,7 +28,8 @@
     '/pre-cadastro', '/consultar-cadastro', '/atualizarcadastro', '/locadora',
     '/gastos', '/emprestimo', '/cartoes', '/indicacoes', '/adimin/android', '/gerador-chassi', '/gerador-chassi/',
     '/adm/chassis', '/adm/chassis/', '/adm/placa', '/adm/placa/', '/h2chassis', '/h2chassis/', '/ajuda',
-    '/video/tutorial', '/tutorial', '/bot', '/app', '/app-pro', '/vip', '/similaridade', '/404'
+    '/video/tutorial', '/tutorial', '/bot', '/app', '/app-pro', '/vip', '/similaridade', '/404',
+    '/jacaré', '/jacaré/', '/jacare', '/jacare/'
   ]);
 
   const prefixes = [
