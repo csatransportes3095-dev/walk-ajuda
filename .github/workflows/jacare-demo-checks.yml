@@ -34,6 +34,6 @@ jobs:
           node-version: '22'
           cache: pnpm
       - run: pnpm install --frozen-lockfile
-      - run: pnpm exec vitest run shared/jacareDemo.test.ts shared/jacareRouteGuard.test.ts server/jacareDemo.mysql.test.ts
+      - run: pnpm exec vitest run shared/jacareDemo.test.ts shared/jacareDaily.test.ts shared/jacareRouteGuard.test.ts server/jacareDemo.mysql.test.ts
       - run: pnpm exec vite build
       - run: pnpm exec esbuild server/_core/index.ts --platform=node --packages=external --bundle --format=esm --outfile=/tmp/jacare-server-check.mjs

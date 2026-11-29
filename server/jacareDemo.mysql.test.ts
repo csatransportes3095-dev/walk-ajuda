@@ -30,61 +30,69 @@ describe.skipIf(!url)("Jacaré authenticated demo integration",()=>{
     vi.stubEnv("ADMIN_LOAN_EDIT_PASSWORD","jacare-test-only");
   });
   afterAll(async()=>{vi.unstubAllEnvs();if(pool)await pool.end();});
-  it("requires a verified customer, isolates accounts, saves balances, and keeps the exact virtual prize budget",async()=>{
+  it("validates access, migrates existing balances, grants missed days once and saves individual balances",async()=>{
     expect(await admin.adminConfig()).toEqual({housePercent:40,house:400,rewards:600});
     await expect(guest.adminConfig()).rejects.toMatchObject({code:"FORBIDDEN"});
     await expect(guest.update({housePercent:25,editPassword:"jacare-test-only"})).rejects.toMatchObject({code:"FORBIDDEN"});
     await expect(admin.update({housePercent:25,editPassword:"wrong"})).rejects.toMatchObject({code:"FORBIDDEN"});
-    await expect(guest.start({cpToken:invalid})).rejects.toMatchObject({code:"UNAUTHORIZED"});
     await expect(guest.status({cpToken:invalid})).rejects.toMatchObject({code:"UNAUTHORIZED"});
-    expect(await guest.status({cpToken:aToken})).toBeNull();
-    const old=await guest.start({cpToken:aToken});
-    expect(old).toMatchObject({usedUnits:0,balance:1000,remainingPlay:1000,lastBonus:false});
-    expect(Object.keys(old).sort()).toEqual(["cycleId","usedUnits","balance","remainingPlay","lastCost","lastReward","lastBonus","complete"].sort());
-    expect(await guest.start({cpToken:aToken})).toEqual(old);
-    await expect(guest.spin({cpToken:bToken,cycleId:old.cycleId,expectedUnits:0,cost:10})).rejects.toMatchObject({code:"CONFLICT"});
-    await expect(guest.spin({cpToken:invalid,cycleId:old.cycleId,expectedUnits:0,cost:10})).rejects.toMatchObject({code:"UNAUTHORIZED"});
-    const [x,y]=await Promise.all([guest.spin({cpToken:aToken,cycleId:old.cycleId,expectedUnits:0,cost:20}),guest.spin({cpToken:aToken,cycleId:old.cycleId,expectedUnits:0,cost:20})]);
-    expect(x).toEqual(y);
-    expect(x.usedUnits).toBe(2);
-    expect(x.balance).toBe(980+(x.lastReward??0));
-    expect(await guest.status({cpToken:aToken})).toEqual(x);
-    expect(await guest.start({cpToken:aToken,finishedCycleId:old.cycleId})).toEqual(x);
-    expect(await admin.update({housePercent:25,editPassword:"jacare-test-only"})).toEqual({housePercent:25,house:250,rewards:750});
-    const fresh=await guest.start({cpToken:bToken});
-    expect(fresh.cycleId).not.toBe(old.cycleId);
-    for(const [cpToken,initial,total] of [[aToken,x,600],[bToken,fresh,750]] as const){
-      let current=initial;
-      let bonusCount=Number(current.lastBonus);
-      while(!current.complete){
-        const cost=current.remainingPlay>=50?50:current.remainingPlay>=20?20:10;
-        const next=await guest.spin({cpToken,cycleId:current.cycleId,expectedUnits:current.usedUnits,cost});
-        expect(next.balance).toBe(current.balance-cost+(next.lastReward??0));
-        bonusCount+=Number(next.lastBonus);
-        current=next;
-      }
-      expect(current).toMatchObject({complete:true,remainingPlay:0,balance:total,usedUnits:100});
-      expect(bonusCount).toBe(1);
-      expect(await guest.status({cpToken})).toEqual(current);
-    }
-    const [restarted,retry]=await Promise.all([
-      guest.start({cpToken:aToken,finishedCycleId:old.cycleId}),
-      guest.start({cpToken:aToken,finishedCycleId:old.cycleId}),
+    await expect(guest.spin({cpToken:invalid,sequence:0,cost:1})).rejects.toMatchObject({code:"UNAUTHORIZED"});
+    // Existing customer's 600 carried + 1,000 initial - 20 spent + 25 won.
+    const oldPool=[25,...Array(99).fill(0)];
+    await pool.execute("INSERT INTO jacare_demo_players_v2(customer_id,cycle_id,pool_json,round_index,last_cost,last_reward) VALUES(202,?, ?,2,20,25)",["12345678-1234-4234-8234-123456789012",JSON.stringify(oldPool)]);
+    await pool.execute("INSERT INTO jacare_demo_carry_v1(customer_id,carried_credits) VALUES(202,600)");
+    const [a,b]=await Promise.all([guest.status({cpToken:aToken}),guest.status({cpToken:bToken})]);
+    expect(a).toMatchObject({balance:1000,sequence:0,last:null,granted:0});
+    expect(b).toMatchObject({balance:1605,sequence:0,last:null,granted:0});
+    expect(a.nextGrantAt-a.serverNow).toBe(86400000);
+    expect(b.nextGrantAt-b.serverNow).toBe(86400000);
+    await expect(guest.spin({cpToken:aToken,sequence:0,cost:0})).rejects.toMatchObject({code:"BAD_REQUEST"});
+    await expect(guest.spin({cpToken:aToken,sequence:0,cost:51})).rejects.toMatchObject({code:"BAD_REQUEST"});
+    await expect(guest.spin({cpToken:aToken,sequence:1,cost:1})).rejects.toMatchObject({code:"CONFLICT"});
+    const [x,retry]=await Promise.all([
+      guest.spin({cpToken:aToken,sequence:0,cost:1}),
+      guest.spin({cpToken:aToken,sequence:0,cost:1}),
     ]);
-    expect(restarted).toMatchObject({balance:1600,usedUnits:0,remainingPlay:1000,complete:false});
-    expect(retry).toEqual(restarted);
-    expect(restarted.cycleId).not.toBe(old.cycleId);
-    expect(await guest.start({cpToken:aToken,finishedCycleId:old.cycleId})).toEqual(restarted);
-    expect(await guest.status({cpToken:aToken})).toEqual(restarted);
-    expect(await guest.status({cpToken:bToken})).toMatchObject({balance:750,complete:true});
-    let next=restarted;
-    while(!next.complete){
-      const previous=next;
-      next=await guest.spin({cpToken:aToken,cycleId:next.cycleId,expectedUnits:next.usedUnits,cost:50});
-      expect(next.balance).toBe(previous.balance-50+(next.lastReward??0));
+    expect(x.sequence).toBe(1);
+    expect(x.balance).toBe(999+(x.last?.reward??0));
+    expect(retry.balance).toBe(x.balance);
+    expect(retry.sequence).toBe(x.sequence);
+    expect(retry.last).toEqual(x.last);
+    expect((await guest.status({cpToken:bToken})).balance).toBe(1605);
+    let current=x;
+    let spent=1;
+    let total=x.last?.reward??0;
+    while(spent<1000){
+      const cost=Math.min(50,1000-spent);
+      const next=await guest.spin({cpToken:aToken,sequence:current.sequence,cost});
+      expect(next.sequence).toBe(current.sequence+1);
+      expect(next.last?.cost).toBe(cost);
+      expect(next.balance).toBe(current.balance-cost+(next.last?.reward??0));
+      expect(next.last?.board).toHaveLength(4);
+      expect(next.last?.board.every(col=>col.length===3)).toBe(true);
+      total+=next.last?.reward??0;
+      spent+=cost;
+      current=next;
     }
-    expect(next.balance).toBe(1350);
-    const third=await guest.start({cpToken:aToken,finishedCycleId:next.cycleId});
-    expect(third).toMatchObject({balance:2350,remainingPlay:1000,usedUnits:0});
+    expect(total).toBe(600);
+    expect(current.balance).toBe(600);
+    // Miss two daily grants while offline; concurrent status calls must not duplicate them.
+    const overdue=Date.now()-86400000-60000;
+    await pool.execute("UPDATE jacare_demo_daily_v3 SET next_grant_at=? WHERE customer_id=101",[overdue]);
+    const [day1,day2]=await Promise.all([guest.status({cpToken:aToken}),guest.status({cpToken:aToken})]);
+    expect(day1.balance).toBe(2600);
+    expect(day2.balance).toBe(2600);
+    expect(day1.granted+day2.granted).toBe(2000);
+    expect(day1.nextGrantAt).toBe(overdue+2*86400000);
+    expect(day2.nextGrantAt).toBe(day1.nextGrantAt);
+    expect((await guest.status({cpToken:aToken})).granted).toBe(0);
+    expect((await guest.status({cpToken:bToken})).balance).toBe(1605);
+    expect(await admin.update({housePercent:25,editPassword:"jacare-test-only"})).toEqual({housePercent:25,house:250,rewards:750});
+    const next=await guest.spin({cpToken:aToken,sequence:current.sequence,cost:50});
+    expect(next.table.reduce((sum,t)=>sum+t.count*t.reward,0)).toBe(750);
+    expect(next.balance).toBe(2550+(next.last?.reward??0));
+    await pool.execute("UPDATE jacare_demo_daily_v3 SET balance=0 WHERE customer_id=101");
+    await expect(guest.spin({cpToken:aToken,sequence:next.sequence,cost:1})).rejects.toMatchObject({code:"BAD_REQUEST"});
+    expect((await guest.status({cpToken:aToken})).balance).toBe(0);
   },30000);
 });
