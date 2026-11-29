@@ -4,6 +4,8 @@ import { trpc } from "@/lib/trpc";
 import { PAYLINES,ODDS_SCALE,quoteRound,type Animal,type DemoResult } from "@shared/jacareDaily";
 import "./JacareDemo.css";
 import "./GameRoom.css";
+import "./JacareReelSprite.css";
+import {useJacareReelSprite} from "./useJacareReelSprite";
 import BlackjackDemo from "./BlackjackDemo";
 type View={balance:number;nextGrantAt:number;serverNow:number;sequence:number;granted:number;last:DemoResult|null;housePercent:number;fund:number};
 const chance=(weight:number)=>(weight*100/ODDS_SCALE).toLocaleString("pt-BR",{maximumFractionDigits:4})+"%";
@@ -38,16 +40,17 @@ function LineOverlay({line}:{line:number}){
     {PAYLINES[line].map((r,c)=><circle key={c} cx={50+c*100} cy={50+r*100} r="10" fill="#fff0b4" stroke="#965b15" strokeWidth="2"/>)}
   </svg>;
 }
-function Reels({result,pending,rolling,stopped}:{result:DemoResult|null|undefined;pending:DemoResult|null;rolling:boolean;stopped:number}){
+function Reels({result,pending,rolling,stopped,animate}:{result:DemoResult|null|undefined;pending:DemoResult|null;rolling:boolean;stopped:number;animate:boolean}){
+  const sprite=useJacareReelSprite();
   const final=pending??result;
   const board=final?.board??idleBoard;
   const line=!rolling&&result?.line!=null?result.line:null;
   return <div className="jd-reels" aria-label="Quatro colunas e três linhas">
     {[0,1,2,3].map(col=>{
-      const moving=rolling&&col>=stopped;
+      const moving=animate&&rolling&&col>=stopped;
       const strip:Animal[]=["croc","fish","duck","turtle","fish","duck"];
       return <div className={"jd-reel"+(moving?" jd-reel-moving":"")} key={col}>
-        {moving?<div className="jd-reel-strip jd-live-strip" aria-hidden="true">{[...strip,...strip].map((kind,i)=><Asset key={i} kind={kind}/>)}</div>:
+        {moving?(sprite?<img className="jd-sprite-belt" src={sprite} alt="" aria-hidden="true" draggable={false}/>:<div className="jd-reel-strip jd-live-strip" aria-hidden="true">{[...strip,...strip].map((kind,i)=><Asset key={i} kind={kind}/>)}</div>):
           <div className="jd-reel-rest">{board[col].map((kind,i)=><div className={"jd-cell"+(line!==null&&PAYLINES[line][col]===i?" jd-winning-cell":"")} key={i}><Asset kind={kind}/></div>)}</div>}
       </div>;
     })}
@@ -82,10 +85,13 @@ function playTone(ctx:AudioContext,animal:Animal){
   gain.gain.setValueAtTime(.001,t);gain.gain.exponentialRampToValueAtTime(.065,t+.06);gain.gain.exponentialRampToValueAtTime(.001,t+.43);
   osc.connect(filter);filter.connect(gain);gain.connect(ctx.destination);osc.start(t);osc.stop(t+.45);
 }
-function Game({cpToken,onBack}:{cpToken:string;onBack:()=>void}){
+function Game({cpToken,onBack,embedded=false}:{cpToken:string;onBack:()=>void;embedded?:boolean}){
   const [result,setResult]=useState<View|null>(null),[cost,setCost]=useState(1),[error,setError]=useState("");
   const [rolling,setRolling]=useState(false),[pending,setPending]=useState<DemoResult|null>(null),[stopped,setStopped]=useState(0);
   const [loading,setLoading]=useState(true),[guide,setGuide]=useState(false),[sound,setSound]=useState(false);
+  const [motion,setMotion]=useState(()=>!reducedMotion()),[systemReduce,setSystemReduce]=useState(reducedMotion);
+  const animate=motion&&!systemReduce;
+  useEffect(()=>{const media=window.matchMedia("(prefers-reduced-motion: reduce)");const sync=()=>setSystemReduce(media.matches);media.addEventListener("change",sync);return()=>media.removeEventListener("change",sync);},[]);
   const [tick,setTick]=useState(Date.now()),[offset,setOffset]=useState(0);
   const live=useRef(true),busy=useRef(false),audio=useRef<AudioContext|null>(null);
   const status=trpc.jacareDemo.status.useMutation(),spin=trpc.jacareDemo.spin.useMutation();
@@ -113,7 +119,7 @@ function Game({cpToken,onBack}:{cpToken:string;onBack:()=>void}){
   async function play(){
     if(busy.current||!result||cost>result.balance||error||cost<1||cost>50)return;
     busy.current=true;setError("");setPending(null);setStopped(0);setRolling(true);
-    const reduce=reducedMotion();
+    const reduce=!animate||reducedMotion();
     try{
       const [data]=await Promise.all([spin.mutateAsync({cpToken,sequence:result.sequence,cost,terms:quoteRound(result.fund,result.housePercent,cost).terms}),sleep(reduce?0:650)]);
       if(!live.current)return;
@@ -128,9 +134,10 @@ function Game({cpToken,onBack}:{cpToken:string;onBack:()=>void}){
   const last=result?.last,locked=loading||rolling||!!error||!result;
   const reward=last?.reward??0,net=reward-(last?.cost??0);
   const currentQuote=result?quoteRound(result.fund,result.housePercent,cost):null;
-  return <main className="jd-page jd-readable gr-page gr-slot"><div className="jd-shell">
+  const Root=embedded?"section":"main";
+  return <Root className={"jd-page jd-readable gr-page gr-slot jd-sprite-screen"+(embedded?" jd-embedded-game":"")} aria-label="Jacaré Dourado — demonstração"><div className="jd-shell">
     <header className="jd-top">
-      <button type="button" className="jd-back" disabled={rolling} onClick={onBack}><ArrowLeft size={18}/> Jogos</button>
+      <button type="button" className="jd-back" disabled={rolling} onClick={onBack}><ArrowLeft size={18}/> {embedded?"Fechar jogo":"Jogos"}</button>
       <h1>JACARÉ DOURADO</h1>
       <button className="jd-sound" type="button" aria-label={sound?"Desativar som":"Ativar som"} aria-pressed={sound} onClick={()=>void toggleSound()}>{sound?<Volume2 size={20}/>:<VolumeX size={20}/>}</button>
     </header>
@@ -140,13 +147,14 @@ function Game({cpToken,onBack}:{cpToken:string;onBack:()=>void}){
     </div>
     <section className="jd-machine gr-cabinet jd-cinema">
       <div className="jd-machine-top"><div className="jd-cabinet-brand"><span>H2</span><strong>JACARÉ</strong><small>4 COLUNAS · 5 LINHAS</small></div><button type="button" className="jd-rules-link" disabled={!result||rolling} onClick={()=>setGuide(true)}><List size={18}/> Tabela</button></div>
-      <div className="jd-cabinet-screen"><div className="jd-stage"><Reels result={last} pending={pending} rolling={rolling} stopped={stopped}/></div></div>
+      <div className="jd-cabinet-screen"><div className="jd-stage"><Reels result={last} pending={pending} rolling={rolling} stopped={stopped} animate={animate}/></div></div>
       <div className="jd-prize-card" role="status" aria-live="polite">
         <div className="jd-receipt-copy"><strong>{rolling?"Rodada em andamento":!last?"Resultado da rodada":last.symbol&&last.line!==null?(net===0?"Devolução integral":net>0?"Ganho líquido":"Prêmio parcial")+" · "+labels[last.symbol]:"Sem premiação"}</strong>
         {!rolling&&last&&<span>Usado: {count(last.cost)} · Líquido: {net>0?"+":""}{count(net)}</span>}</div>
         <div className="jd-receipt-total"><small>Prêmio fictício</small><b>{rolling||!last?"—":count(reward)}</b></div>
       </div>
       <div className="jd-console">
+        <div className="jd-display-options"><button type="button" aria-pressed={animate} disabled={rolling||systemReduce} onClick={()=>setMotion(v=>!v)}>Movimento: {animate?"ligado":"reduzido"}</button>{systemReduce&&<span>Preferência do dispositivo</span>}</div>
         <div className="jd-controls">
           <div className="jd-stake"><span>VALOR DA RODADA</span><div className="jd-stake-select"><button type="button" aria-label="Diminuir valor" disabled={locked||cost<=1} onClick={()=>setCost(n=>Math.max(1,n-1))}><Minus size={20}/></button><strong>{cost}</strong><button type="button" aria-label="Aumentar valor" disabled={locked||cost>=50} onClick={()=>setCost(n=>Math.min(50,n+1))}><Plus size={20}/></button></div></div>
           <button type="button" className="jd-spin" disabled={locked||cost>(result?.balance??0)} onClick={()=>void play()}><RotateCw size={22} className={rolling?"jd-rotate":""}/><span>{rolling?"GIRANDO":loading?"CARREGANDO":"GIRAR"}</span></button>
@@ -161,7 +169,7 @@ function Game({cpToken,onBack}:{cpToken:string;onBack:()=>void}){
     {guide&&result&&<LineGuide result={result} cost={cost} onClose={()=>setGuide(false)}/>}
     <details className="jd-details"><summary><Info size={18}/> Como funciona</summary><p>O saldo é individual, acumulativo e sem valor monetário. A conta recebe 1.000 créditos gratuitos a cada 24 horas desde o primeiro acesso à nova versão; recargas vencidas são somadas quando você retorna. Cada rodada utiliza de 1 a 50 créditos. As premiações retornam ao saldo fictício. O prêmio é o multiplicador da figura vezes o custo da rodada, sujeito ao fundo coletivo. As chances e a disponibilidade estão na tabela. Não há dinheiro real, depósitos, saques, compra de créditos ou conversão em dinheiro.</p></details>
     <footer className="jd-footer"><span>DEMO · 18+</span><span>Créditos sem valor monetário</span></footer>
-  </div></main>;
+  </div></Root>;
 }
 
 function Hub({cpToken}:{cpToken:string}){
@@ -175,16 +183,15 @@ function Hub({cpToken}:{cpToken:string}){
     statusAsync({cpToken}).then(v=>{if(live)setBalance(v.balance);}).catch(()=>{if(live)setError("Não foi possível consultar o saldo. Confira seu login.");});
     return()=>{live=false;};
   },[game,cpToken,statusAsync]);
-  if(game==="jacare")return <Game cpToken={cpToken} onBack={()=>setGame("hub")}/>;
   if(game==="blackjack")return <BlackjackDemo cpToken={cpToken} onBack={()=>setGame("hub")}/>;
-  return <main className="bj-hub gr-page gr-lobby"><div className="bj-hub-shell">
+  return <main className={"bj-hub gr-page gr-lobby"+(game==="jacare"?" jd-card-hub":"")}><div className="bj-hub-shell">
     <header className="bj-hub-head"><a href="/"><ArrowLeft size={18}/> Voltar</a><h1>H2 GAMES</h1><small>DEMO · 18+</small></header>
-    <div className="bj-wallet"><Wallet size={26}/><div><small>CARTEIRA COMPARTILHADA</small><strong>{balance===null?"—":count(balance)} <small>créditos fictícios</small></strong></div></div>
+    {game==="hub"&&<div className="bj-wallet"><Wallet size={26}/><div><small>CARTEIRA COMPARTILHADA</small><strong>{balance===null?"—":count(balance)} <small>créditos fictícios</small></strong></div></div>}
     {error&&<p role="alert">{error} <a href="/login">Entrar</a></p>}
-    <div className="bj-game-grid">
+    {game==="jacare"?<div className="jd-open-card"><Game cpToken={cpToken} onBack={()=>setGame("hub")} embedded/></div>:<div className="bj-game-grid">
       <button type="button" className="bj-game-card" onClick={()=>setGame("jacare")}><div className="bj-game-art"><Asset kind="croc"/></div><h2>JACARÉ DOURADO</h2><p>Quatro colunas, cinco linhas.</p><strong>ABRIR JOGO</strong></button>
       <button type="button" className="bj-game-card" onClick={()=>setGame("blackjack")}><div className="bj-game-art"><span className="bj-card"><b>A</b><strong>♠</strong><small>A</small></span><span className="bj-card bj-red"><b>K</b><strong>♥</strong><small>K</small></span></div><h2>BLACKJACK 21</h2><p>Dealer e clientes reais.</p><strong>ABRIR JOGO</strong></button>
-    </div><p className="bj-hub-note">1.000 créditos gratuitos a cada 24h · sem valor monetário</p>
+    </div>}{game==="hub"&&<p className="bj-hub-note">1.000 créditos gratuitos a cada 24h · sem valor monetário</p>}
   </div></main>;
 }
 export default function JacareDemo(){
