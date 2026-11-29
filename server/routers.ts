@@ -1544,7 +1544,7 @@ export const appRouter = router({
         let claimedBotRequestKey: string | undefined;
         try {
           const { CHECKOUT_PROVIDER_KEY, parseCheckoutProvider, VALIDRA_CHECKOUT_READY } = await import("./checkoutPaymentProvider");
-          const paymentProvider = parseCheckoutProvider(await getSystemConfig(CHECKOUT_PROVIDER_KEY));
+          const paymentProvider = VALIDRA_CHECKOUT_READY ? parseCheckoutProvider(await getSystemConfig(CHECKOUT_PROVIDER_KEY)) : "manual";
           const usingValidra = paymentProvider === "validrapay" || Boolean(input.validraAttemptId);
           const pilot = !VALIDRA_CHECKOUT_READY && Boolean(input.validraAttemptId);
           if (usingValidra && !input.validraAttemptId) {
@@ -8959,13 +8959,13 @@ export const appRouter = router({
       const { CHECKOUT_PROVIDER_KEY, parseCheckoutProvider, VALIDRA_CHECKOUT_READY } = await import("./checkoutPaymentProvider");
       const { getDb } = await import("./db");
       if (!await getDb()) throw new TRPCError({ code: "SERVICE_UNAVAILABLE" });
-      return { provider: parseCheckoutProvider(await getSystemConfig(CHECKOUT_PROVIDER_KEY)), validraReady: VALIDRA_CHECKOUT_READY, pilotEnabled: (await import("./validraPilot")).validraPilotEnabled() };
+      return { provider: VALIDRA_CHECKOUT_READY ? parseCheckoutProvider(await getSystemConfig(CHECKOUT_PROVIDER_KEY)) : "manual", validraReady: VALIDRA_CHECKOUT_READY, pilotEnabled: (await import("./validraPilot")).validraPilotEnabled() };
     }),
     validraPilotEligibility: publicProcedure.input(z.object({
       cpToken:z.string().min(32).max(256),phone:z.string().min(8).max(32),
       productId:z.number().int().positive(),optionId:z.number().int().positive(),
       priceModelId:z.number().int().positive().optional(),warrantyTierId:z.number().int().positive().optional()
-    })).mutation(async({input})=>({eligible:await (await import("./validraPilot")).validraPilotEligible(input)})),
+    })).mutation(async({input})=>{const grantId=await (await import("./validraPilot")).validraPilotEligible(input);return {eligible:Boolean(grantId),grantId};}),
     validraPilotStatus: adminProcedure.query(async()=>{
       const pilot=await import("./validraPilot");
       return {enabled:pilot.validraPilotEnabled(),grant:await pilot.getValidraPilotStatus(),products:await pilot.listValidraPilotProducts()};
