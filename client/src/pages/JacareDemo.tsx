@@ -63,13 +63,13 @@ function LineGuide({result,cost,onClose}:{result:View;cost:number;onClose:()=>vo
   const dialog=useRef<HTMLDialogElement>(null);
   useEffect(()=>{const node=dialog.current;if(node&&!node.open)node.showModal();return()=>{if(node?.open)node.close();};},[]);
   return <dialog ref={dialog} className="jd-guide" onCancel={e=>{e.preventDefault();onClose();}}>
-    <div className="jd-guide-head"><h2>Tabela e linhas</h2><button type="button" aria-label="Fechar tabela" onClick={onClose}><X size={22}/></button></div>
+    <div className="jd-guide-head"><h2>Tabela, chances e linhas</h2><button type="button" aria-label="Fechar tabela" onClick={onClose}><X size={22}/></button></div>
     <p>Uma combinação de quatro figuras iguais em uma das cinco linhas representa o único prêmio da rodada. Todas as linhas têm o mesmo multiplicador para a mesma figura.</p>
     <div className="jd-line-options">{lineNames.map((name,i)=><button type="button" key={name} aria-pressed={line===i} onClick={()=>setLine(i)}>{i+1} · {name}</button>)}</div>
     <div className="jd-reels jd-guide-grid">{[0,1,2,3].map(c=><div key={c}>{[0,1,2].map(r=><div key={r} className={"jd-guide-cell"+(PAYLINES[line][c]===r?" jd-guide-on":"")}>{PAYLINES[line][c]===r?"✓":"·"}</div>)}</div>)}<LineOverlay line={line}/></div>
     <h3>Rodada de {cost} créditos — multiplicadores</h3>
     <table><thead><tr><th>Símbolo</th><th>Multiplicador</th><th>Prêmio</th><th>Chance</th></tr></thead><tbody>{quote.table.map(t=><tr key={t.kind}><td>{labels[t.kind]}</td><td>{t.multiplier}×</td><td>{count(t.payout)}</td><td>{chance(t.activeWeight)}</td></tr>)}</tbody></table>
-    <p>Chance sem prêmio: {chance(ODDS_SCALE-quote.winWeight)}. Reserva virtual: {result.housePercent}%. O fundo compartilhado recebe {100-result.housePercent}% de cada rodada. Prêmios maiores que o fundo disponível têm chance zero. O fundo e as chances podem mudar com outras rodadas ou alterações do ADM. Se as chances mudarem antes da confirmação, a rodada não será debitada. Os resultados não usam histórico individual de perdas ou ganhos.</p>
+    <p>Chance de receber algum prêmio: {chance(quote.winWeight)}. Chance de ganho líquido: {chance(quote.table.filter(t=>t.multiplier>1).reduce((sum,t)=>sum+t.activeWeight,0))}. Chance sem prêmio: {chance(ODDS_SCALE-quote.winWeight)}. Reserva virtual: {result.housePercent}%. O fundo compartilhado recebe {100-result.housePercent}% de cada rodada. Prêmios maiores que o fundo disponível têm chance zero. O fundo e as chances podem mudar com outras rodadas ou alterações do ADM. Se as chances mudarem antes da confirmação, a rodada não será debitada. Os resultados não usam histórico individual de perdas ou ganhos.</p>
     <p>O percentual destinado ao fundo é um limite acumulado, não uma promessa de distribuir todo o valor a cada 1.000 créditos. Valores exclusivamente fictícios.</p>
     <button type="button" className="jd-guide-close" onClick={onClose}>Fechar</button>
   </dialog>;
@@ -146,7 +146,7 @@ function Game({cpToken,onBack,embedded=false}:{cpToken:string;onBack:()=>void;em
       <div className="jd-daily"><Clock size={18}/><div><b>+1.000 / 24h</b><span>{result?clock(remaining):"Consultando"}</span></div></div>
     </div>
     <section className="jd-machine gr-cabinet jd-cinema">
-      <div className="jd-machine-top"><div className="jd-cabinet-brand"><span>H2</span><strong>JACARÉ</strong><small>4 COLUNAS · 5 LINHAS</small></div><button type="button" className="jd-rules-link" disabled={!result||rolling} onClick={()=>setGuide(true)}><List size={18}/> Tabela</button></div>
+      <div className="jd-machine-top"><div className="jd-cabinet-brand"><span>H2</span><strong>JACARÉ</strong><small>4 COLUNAS · 5 LINHAS</small></div><button type="button" className="jd-rules-link" disabled={!result||rolling} onClick={()=>setGuide(true)}><List size={18}/> Tabela e chances</button></div>
       <div className="jd-cabinet-screen"><div className="jd-stage"><Reels result={last} pending={pending} rolling={rolling} stopped={stopped} animate={animate}/></div></div>
       <div className="jd-prize-card" role="status" aria-live="polite">
         <div className="jd-receipt-copy"><strong>{rolling?"Rodada em andamento":!last?"Resultado da rodada":last.symbol&&last.line!==null?(net===0?"Devolução integral":net>0?"Ganho líquido":"Prêmio parcial")+" · "+labels[last.symbol]:"Sem premiação"}</strong>
@@ -160,7 +160,7 @@ function Game({cpToken,onBack,embedded=false}:{cpToken:string;onBack:()=>void;em
           <button type="button" className="jd-spin" disabled={locked||cost>(result?.balance??0)} onClick={()=>void play()}><RotateCw size={22} className={rolling?"jd-rotate":""}/><span>{rolling?"GIRANDO":loading?"CARREGANDO":"GIRAR"}</span></button>
         </div>
         <div className="jd-quick">{[1,5,10,20,50].map(n=><button type="button" key={n} disabled={locked} aria-pressed={n===cost} onClick={()=>setCost(n)}>{n}</button>)}</div>
-        {currentQuote&&<div className="jd-odds-row"><div>Receber prêmio: <b>{chance(currentQuote.winWeight)}</b><div>Ganho líquido: <b>{chance(currentQuote.table.filter(t=>t.multiplier>1).reduce((sum,t)=>sum+t.activeWeight,0))}</b></div></div><button type="button" disabled={locked} onClick={()=>void reload()}>Atualizar</button></div>}
+        {currentQuote&&<div className="jd-odds-row"><button type="button" disabled={locked} onClick={()=>setGuide(true)}>Consultar chances e prêmios</button><button type="button" disabled={locked} onClick={()=>void reload()}>Atualizar</button></div>}
         {currentQuote?.winWeight===0&&<p className="jd-notice" role="status">Chance de prêmio: zero nas condições atuais. O giro consumirá créditos fictícios sem possibilidade de prêmio. Confira a tabela antes de continuar.</p>}
         {result&&cost>result.balance&&<p className="jd-notice">Saldo insuficiente para {cost} créditos. Recarga gratuita a cada 24h.</p>}
         {error&&<div role="alert" className="jd-error"><p>{error}</p><button type="button" onClick={()=>void reload()}>Consultar sessão</button><a href="/login">Login principal</a></div>}
