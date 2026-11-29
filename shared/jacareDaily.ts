@@ -68,7 +68,7 @@ export function makeResult(tickets:Ticket[],random:(upper:number)=>number):DemoR
   const filler=ANIMALS.filter(kind=>kind!=="bonus"&&kind!==symbol);
   // Different species between adjacent columns; no accidental matching line.
   const shift=random(filler.length);
-  const board=Array.from({length:4},(_,col)=>Array.from({length:3},(_,row)=>filler[(col+row*0+shift)%filler.length]));
+  const board=Array.from({length:4},(_,col)=>Array.from({length:3},(_,row)=>filler[(col+row+shift)%filler.length]));
   if(symbol&&line!==null)PAYLINES[line].forEach((row,col)=>{board[col][row]=symbol;});
   return {cost:tickets.length,reward,symbol,line,board,awards};
 }

@@ -59,3 +59,38 @@
 @media(min-width:680px){.jd-page{padding:20px 24px 32px}.jd-shell{max-width:530px}.jd-hero{min-height:180px}.jd-reels{--cell-h:112px}.jd-hero-copy{margin-left:46%}}
 @media(max-width:365px){.jd-page{padding:8px 9px 15px}.jd-hero{min-height:132px}.jd-machine{padding:9px}.jd-console{padding:6px}.jd-top{gap:5px}.jd-account{font-size:9px}.jd-stake-select button{width:29px;height:29px}.jd-spin{gap:5px}}
 @media(prefers-reduced-motion:reduce){.jd-page *{animation:none!important;transition:none!important}.jd-reel-moving .jd-reel-strip{transform:none}.jd-reward-fx{display:none}}
+
+/* Four-reel daily-credit demonstration. No image or animation outside this page. */
+.jd-reels{grid-template-columns:repeat(4,minmax(0,1fr));--cell-h:clamp(56px,19vw,102px)}
+.jd-animal-fish{filter:hue-rotate(165deg) saturate(1.05)}
+.jd-animal-duck{filter:hue-rotate(20deg) saturate(1.25)}
+.jd-animal-croc{box-shadow:inset 0 0 0 2px #79b46e}
+.jd-animal-turtle{background:radial-gradient(ellipse at center,#76508d,#251c48 66%,#130d24);box-shadow:inset 0 0 0 2px #a28bc8}
+.jd-turtle{width:100%;height:100%;display:block;object-fit:contain;padding:2px 1px 9px;filter:drop-shadow(0 2px 4px #0008)}
+.jd-animal-bonus{box-shadow:inset 0 0 0 2px #f2ba49}
+.jd-animal-name{font-size:clamp(7px,1.9vw,9px);letter-spacing:0}
+.jd-bonus-label{font-size:8px;left:2px;right:2px;top:3px}
+.jd-reel-moving:nth-child(4) .jd-reel-strip{animation-duration:.79s}
+.jd-line-svg{position:absolute;inset:0;width:100%;height:100%;z-index:5;pointer-events:none;opacity:.82}
+.jd-winning-cell{outline:2px solid #ffe4a5;outline-offset:-2px;z-index:2}
+.jd-sound{color:#d7c392;border:1px solid #d7c39255;border-radius:7px;padding:5px;background:#101c14;display:flex;align-items:center;justify-content:center;cursor:pointer}
+.jd-prize-card{display:flex;flex-direction:column;align-items:center;gap:4px;margin:10px 0;padding:11px 8px;background:linear-gradient(150deg,#1d2f21,#101a13);border:1px solid #d0b36f64;border-radius:10px;text-align:center;font-size:12px;color:#dfd4b7;min-height:96px}
+.jd-prize-title{display:flex;align-items:center;gap:6px;font-size:10px;letter-spacing:.08em;font-weight:800;color:#e7c376}
+.jd-prize-card>strong{font-size:28px;font-weight:900;line-height:1.1;font-variant-numeric:tabular-nums;color:#f7e5ad}.jd-prize-card>strong small{font-size:12px}
+.jd-net-positive{font-size:11px;color:#b5edb7}.jd-awards{display:flex;flex-wrap:wrap;justify-content:center;gap:5px;font-size:10px}.jd-awards>span{padding:3px 6px;background:#1f382a;border-radius:5px}
+.jd-prize-positive{animation:jd-confirm .55s ease-out}@keyframes jd-confirm{from{opacity:.55;transform:translateY(4px)}to{opacity:1;transform:translateY(0)}}
+.jd-daily{display:flex;align-items:center;gap:9px;color:#b9dbba;background:#10251a;border:1px solid #8fba8e40;border-radius:8px;margin:0 0 10px;padding:9px}
+.jd-daily b,.jd-daily span{display:block;font-size:11px;line-height:1.4}.jd-daily span{color:#a9b8a8;font-variant-numeric:tabular-nums}
+.jd-quick{display:grid;grid-template-columns:repeat(5,1fr);gap:5px;margin-top:9px}
+.jd-quick button,.jd-line-options button{padding:8px 2px;border:1px solid #bd995e55;background:#12281b;border-radius:7px;color:#e8d6a5;cursor:pointer;font-weight:750;font-size:12px}
+.jd-quick button[aria-pressed=true],.jd-line-options button[aria-pressed=true]{border-color:#f2d18a;background:#50421e;color:#fff0c4}
+.jd-quick button:disabled,.jd-table-button:disabled{opacity:.5;cursor:default}
+.jd-table-button{margin-top:10px;width:100%;padding:11px 6px;display:flex;justify-content:center;align-items:center;gap:7px;border:1px solid #c9ad6e6b;border-radius:8px;background:#16271b;color:#f0d597;font-size:12px;font-weight:750;cursor:pointer}
+.jd-guide{width:min(94vw,480px);max-height:88dvh;margin:auto;overflow:auto;padding:16px;background:#102018;color:#f3e4c6;border:1px solid #cdb16c;border-radius:16px;box-shadow:0 16px 64px #000a;font-family:system-ui,sans-serif}
+.jd-guide::backdrop{background:#000b}.jd-guide-head{display:flex;align-items:center;justify-content:space-between;gap:10px}.jd-guide-head h2{font-size:20px;font-weight:800;margin:0}.jd-guide-head button{color:#f1d99c;padding:5px;background:transparent;cursor:pointer}
+.jd-guide p{font-size:12px;line-height:1.55;color:#d4cebb;margin:10px 0}.jd-guide h3{font-size:14px;font-weight:800;margin:14px 0 6px}
+.jd-line-options{display:grid;grid-template-columns:repeat(2,1fr);gap:5px;margin:10px 0}
+.jd-guide-grid{--cell-h:36px;background:#1a2c1d;gap:4px}.jd-guide-cell{height:var(--cell-h);display:grid;place-items:center;font-size:16px;background:#1e3528;border:1px solid #3a5a44;color:#97b7a0}.jd-guide-on{background:#5b4923;color:#ffe6a4}
+.jd-guide table{width:100%;font-size:11px;border-collapse:collapse;text-align:left}.jd-guide td,.jd-guide th{padding:7px 4px;border-bottom:1px solid #b6c2a22c}.jd-guide th{color:#dfc98d}
+.jd-guide-close{width:100%;padding:10px;background:#e4bf70;border-radius:8px;color:#211607;font-weight:800;cursor:pointer}
+@media(min-width:680px){.jd-reels{--cell-h:100px}.jd-guide-grid{--cell-h:36px}}
