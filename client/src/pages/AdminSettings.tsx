@@ -5,6 +5,7 @@ import { useLocation, useSearch } from "wouter";
 import { toast } from "sonner";
 import { Save, Globe, CreditCard, Layout, MessageSquare, Star, Clock, LogIn, Upload, Trash2, Eye, EyeOff, Camera, ShieldCheck, Share2, ImageIcon, Plus, CheckCircle2, Circle, Pencil, X, Check, Smartphone, Info, RotateCcw, Wrench, DatabaseBackup } from "lucide-react";
 import AdminHeader from "@/components/AdminHeader";
+import JacareDemoSettings from "@/components/JacareDemoSettings";
 import AdminActionPasswordDialog from "@/components/AdminActionPasswordDialog";
 import { ImageCropModal } from "@/components/ImageCropModal";
 import { HomeButtonsManager } from "@/components/HomeButtonsManager";
@@ -132,11 +133,12 @@ export default function AdminSettings() {
   };
 
   const [form, setForm] = useState<Record<string, string>>({});
-  const [activeTab, setActiveTab] = useState<"page" | "login" | "pix" | "contact" | "features" | "advanced" | "photo" | "security" | "og" | "trackingForm" | "whatsappOrder" | "whatsappLogin" | "apk" | "maintenance">(
-    () => new URLSearchParams(search).get("tab") === "login" ? "login" : "page"
+  const [activeTab, setActiveTab] = useState<"page" | "login" | "pix" | "contact" | "features" | "advanced" | "photo" | "security" | "og" | "trackingForm" | "whatsappOrder" | "whatsappLogin" | "apk" | "maintenance" | "jacare">(
+    () => new URLSearchParams(search).get("tab") === "jacare" ? "jacare" : new URLSearchParams(search).get("tab") === "login" ? "login" : "page"
   );
   useEffect(() => {
     if (new URLSearchParams(search).get("tab") === "login") setActiveTab("login");
+    if (new URLSearchParams(search).get("tab") === "jacare") setActiveTab("jacare");
   }, [search]);
   useEffect(() => {
     if (!isLoading && activeTab === "login" && window.location.hash === "#tempo-login") {
@@ -444,6 +446,7 @@ export default function AdminSettings() {
     { id: "page" as const, label: "Página Inicial", icon: Layout },
     { id: "login" as const, label: "Tela de Login", icon: LogIn },
     { id: "pix" as const, label: "PIX", icon: CreditCard },
+    { id: "jacare" as const, label: "Jacaré Dourado", icon: Star },
     { id: "contact" as const, label: "Contato", icon: MessageSquare },
     { id: "features" as const, label: "Destaques", icon: Star },
     { id: "advanced" as const, label: "Avançado", icon: Clock },
@@ -461,7 +464,7 @@ export default function AdminSettings() {
   return (
     <div className="min-h-screen bg-[#0a0a1a] text-white">
       <AdminHeader title="Configurações do Site" icon={<Globe className="w-5 h-5" />} rightContent={
-        <Button onClick={saveAll} disabled={updateMut.isPending} className="bg-green-600 hover:bg-green-700 text-white text-xs px-3 py-1.5 h-auto">
+        <Button onClick={saveAll} disabled={updateMut.isPending || activeTab === "jacare"} className="bg-green-600 hover:bg-green-700 text-white text-xs px-3 py-1.5 h-auto">
           <Save className="w-3.5 h-3.5 mr-1" /> {updateMut.isPending ? "Salvando..." : "Salvar Tudo"}
         </Button>
       } />
@@ -1285,6 +1288,7 @@ export default function AdminSettings() {
         )}
 
         {/* PIX TAB */}
+        {activeTab === "jacare" && <JacareDemoSettings />}
         {activeTab === "pix" && (
           <div className="space-y-4">
             <div className="bg-[#111128] border border-purple-500/40 rounded-xl p-4 space-y-3">
@@ -1863,7 +1867,7 @@ export default function AdminSettings() {
           </div>
         )}
         {/* Save button at bottom */}
-        {activeTab !== 'photo' && activeTab !== 'security' && activeTab !== 'og' && activeTab !== 'trackingForm' && activeTab !== 'whatsappOrder' && activeTab !== 'whatsappLogin' && activeTab !== 'apk' && (
+        {activeTab !== 'photo' && activeTab !== 'security' && activeTab !== 'og' && activeTab !== 'trackingForm' && activeTab !== 'whatsappOrder' && activeTab !== 'whatsappLogin' && activeTab !== 'apk' && activeTab !== 'jacare' && (
         <div className="mt-8 flex justify-end">
           <Button onClick={saveAll} disabled={updateMut.isPending} className="bg-green-600 hover:bg-green-700 text-white px-8">
             <Save className="w-4 h-4 mr-2" /> {updateMut.isPending ? "Salvando..." : "Salvar Todas as Configurações"}
