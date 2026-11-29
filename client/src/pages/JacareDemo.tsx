@@ -1,87 +1,159 @@
-import { useRef,useState } from "react";
+import { useCallback,useEffect,useRef,useState } from "react";
+import { ArrowLeft, Coins, Gift, Info, Wallet, RotateCw, Minus, Plus, ShieldCheck } from "lucide-react";
 import { trpc } from "@/lib/trpc";
 import "./JacareDemo.css";
-const STORAGE="jacare_demo_session_v1";
-const names=["Jade","Coroa","Rubi","Moeda","Jacaré"];
+
+type Cost=10|20|50;
+type View={cycleId:string;usedUnits:number;balance:number;remainingPlay:number;lastCost:number|null;lastReward:number|null;lastBonus:boolean;complete:boolean};
+type Animal="croc"|"fish"|"duck"|"bonus";
+const COSTS=[10,20,50] as const;
+const label:Record<Animal,string>={croc:"Jacaré",fish:"Peixe",duck:"Pato",bonus:"Bônus do Jacaré"};
 const count=(n:number)=>n.toLocaleString("pt-BR");
-function initialToken(){
-  try{const value=sessionStorage.getItem(STORAGE);return value&&/^[a-f0-9]{64}$/.test(value)?value:null;}catch{return null;}
+const sleep=(ms:number)=>new Promise<void>(resolve=>window.setTimeout(resolve,ms));
+function readToken(){try{return localStorage.getItem("cp_token")||"";}catch{return "";}}
+function reducedMotion(){return window.matchMedia("(prefers-reduced-motion: reduce)").matches;}
+function Asset({kind}:{kind:Animal}){
+  return <div className={"jd-animal jd-animal-"+kind} role="img" aria-label={label[kind]}>
+    {kind==="bonus"&&<span className="jd-bonus-label"><Gift size={13}/> BÔNUS</span>}
+    <span className="jd-animal-name">{kind==="bonus"?"JACARÉ":label[kind]}</span>
+  </div>;
 }
-function SymbolArt({kind}:{kind:number}){
-  return <svg viewBox="0 0 100 100" className="jd-symbol" role="img" aria-label={names[kind]}>
-    <g stroke="#e2bb6c" strokeWidth="2" strokeLinejoin="round">
-    {kind===0&&<><path fill="#145a42" d="M28 15H72L92 46 50 90 8 46Z"/><path fill="#44bb83" d="M28 15L37 46H8ZM72 15L63 46H92Z"/><path fill="#9be5b1" d="M28 15H72L63 46H37Z"/><path fill="#206e52" d="M37 46H63L50 90Z"/><path fill="#2e9d71" d="M8 46H37L50 90ZM92 46H63L50 90Z"/></>}
-    {kind===1&&<><path fill="#8d5b18" d="M14 30L32 50 50 15 68 50 86 30 76 79H24Z"/><path fill="#e7b856" d="M14 30L32 50 50 15 68 50 86 30 75 65H25Z"/><path fill="#f8e0a4" d="M14 30L32 50 50 15 38 61 25 65Z"/><path fill="#efc974" d="M24 70H76V83H24Z"/><path fill="#13593b" d="M50 43L60 57 50 68 40 57Z"/></>}
-    {kind===2&&<><path fill="#8a1b30" d="M28 15H72L90 34 78 70 50 88 22 70 10 34Z"/><path fill="#e14b60" d="M28 15H72L64 35H36Z"/><path fill="#fa9d9d" d="M10 34L28 15 36 35 25 58Z"/><path fill="#a72540" d="M90 34L72 15 64 35 75 58Z"/><path fill="#c92f4e" d="M36 35H64L75 58 50 88 25 58Z"/></>}
-    {kind===3&&<><circle fill="#8f621e" cx="50" cy="50" r="40"/><circle fill="#e2b85b" cx="50" cy="48" r="35"/><circle fill="#b9802d" cx="50" cy="48" r="27"/><path fill="#f7dfa0" d="M50 25L60 38 73 48 60 58 50 71 40 58 27 48 40 38Z"/><path fill="#77521b" d="M44 42H56V54H44Z"/></>}
-    {kind===4&&<><path fill="#163f2c" d="M10 67L21 36 45 15 72 20 92 44 75 61 41 75 27 87Z"/><path fill="#b38a35" d="M21 36L35 22 45 15 72 20 62 30 50 28 43 39 32 42Z"/><path fill="#3e8e56" d="M20 60L33 42 50 28 62 30 86 45 72 53 43 58Z"/><path fill="#78be73" d="M24 63L47 52 87 45 81 58 42 70Z"/><path fill="#19281b" d="M38 62L80 52 72 64 43 74Z"/><path fill="#f9e4ab" d="M50 60L55 67 60 57 65 63 70 55 75 59 79 53Z"/><path fill="#f9db80" d="M50 38L64 34 61 44 51 44Z"/><path stroke="#111e14" strokeWidth="3" d="M57 37V43"/><circle fill="#102317" cx="77" cy="44" r="2"/></>}
-    </g>
-  </svg>;
+function board(view:View|null|undefined):Animal[][]{
+  const n=view?.usedUnits??0;
+  const kinds:Animal[]=["fish","duck","croc"];
+  const reward=view?.lastReward??0;
+  const winner:Animal=view?.lastBonus?"bonus":reward>0&&view?.lastCost&&reward>=view.lastCost?"fish":"duck";
+  return [0,1,2].map(i=>[
+    kinds[(i+n+1)%3],
+    reward>0?winner:kinds[(i+n)%3],
+    kinds[(i+n+2)%3]
+  ]);
 }
-function tiles(round:number,last:number|null){
-  const middle=last!==null&&last>0?[last>=100?4:last>=25?1:0,last>=100?4:last>=25?1:0,last>=100?4:last>=25?1:0]:[round%5,(round+2)%5,(round+4)%5];
-  return [...[0,1,2].map(i=>(round+i*2+1)%5),...middle,...[0,1,2].map(i=>(round+i*3+3)%5)];
+function Reels({result,pending,rolling,stopped}:{result:View|null|undefined;pending:View|null;rolling:boolean;stopped:number}){
+  const final=board(pending??result);
+  return <div className={"jd-reels"+(!rolling&&result?.lastReward?" jd-reels-win":"")} aria-label="Rolos de símbolos">
+    {[0,1,2].map(col=>{
+      const moving=rolling&&col>=stopped;
+      const reel:Animal[]=["croc","fish","duck","fish","croc","duck"];
+      return <div className={"jd-reel"+(moving?" jd-reel-moving":"")} key={col}>
+        {moving?<div className="jd-reel-strip" aria-hidden="true">{[...reel,...reel].map((kind,i)=><Asset key={i} kind={kind}/>)}</div>
+          :<div className="jd-reel-rest">{final[col].map((kind,i)=><div className={"jd-cell"+(i===1?" jd-payline":"")} key={i}><Asset kind={kind}/></div>)}</div>}
+      </div>;
+    })}
+    <div className="jd-payline-marker" aria-hidden="true"/>
+  </div>;
 }
-export default function JacareDemo(){
-  const [token,setToken]=useState<string|null>(initialToken);
+function Game({cpToken}:{cpToken:string}){
+  const [result,setResult]=useState<View|null|undefined>(undefined);
+  const [cost,setCost]=useState<Cost>(10);
   const [error,setError]=useState("");
-  const busyRef=useRef(false);
-  const utils=trpc.useUtils();
-  const status=trpc.jacareDemo.status.useQuery({token:token??""},{enabled:!!token,retry:false,staleTime:Infinity,refetchOnWindowFocus:false,refetchOnReconnect:false});
+  const [rolling,setRolling]=useState(false);
+  const [pending,setPending]=useState<View|null>(null);
+  const [stopped,setStopped]=useState(0);
+  const [flash,setFlash]=useState(0);
+  const [loading,setLoading]=useState(true);
+  const live=useRef(true),busy=useRef(false);
+  const status=trpc.jacareDemo.status.useMutation();
   const start=trpc.jacareDemo.start.useMutation();
   const spin=trpc.jacareDemo.spin.useMutation();
-  const result=status.data;
-  const busy=start.isPending||spin.isPending||status.isFetching;
-  const finish=(next:string|null)=>{
-    setToken(next);setError("");
-    try{if(next)sessionStorage.setItem(STORAGE,next);else sessionStorage.removeItem(STORAGE);}catch{}
-  };
+  const statusAsync=status.mutateAsync;
+  const reload=useCallback(async()=>{
+    if(busy.current)return;
+    busy.current=true;setLoading(true);setError("");setFlash(0);
+    try{const data=await statusAsync({cpToken});if(live.current)setResult(data);}
+    catch{if(live.current)setError("Não foi possível consultar sua sessão. Confirme o login e tente novamente.");}
+    finally{busy.current=false;if(live.current)setLoading(false);}
+  },[cpToken,statusAsync]);
+  useEffect(()=>{live.current=true;void reload();return()=>{live.current=false;};},[reload]);
+  useEffect(()=>{
+    if(result&&!result.complete&&cost>result.remainingPlay)setCost(10);
+  },[result,cost]);
   async function begin(){
-    if(busyRef.current||token)return;busyRef.current=true;setError("");
-    try{const {token:next,...data}=await start.mutateAsync();utils.jacareDemo.status.setData({token:next},data);finish(next);}
-    catch{setError("Não foi possível iniciar a sessão. Tente novamente.");}finally{busyRef.current=false;}
+    if(busy.current)return;
+    busy.current=true;setLoading(true);setError("");setFlash(0);
+    try{
+      const data=await start.mutateAsync({cpToken,finishedCycleId:result?.complete?result.cycleId:undefined});
+      if(live.current){setResult(data);setCost(10);}
+    }catch{if(live.current)setError("Não foi possível iniciar o ciclo. Consulte a sessão antes de tentar de novo.");}
+    finally{busy.current=false;if(live.current)setLoading(false);}
   }
   async function play(){
-    if(!token||!result||result.complete||busyRef.current||busy)return;
-    busyRef.current=true;setError("");
-    try{const data=await spin.mutateAsync({token,expectedRound:result.round});utils.jacareDemo.status.setData({token},data);}
-    catch{setError("Não foi possível confirmar a rodada. Atualize a sessão antes de tentar novamente.");await status.refetch();}
-    finally{busyRef.current=false;}
+    if(busy.current||!result||result.complete||cost>result.remainingPlay||cost>result.balance||error)return;
+    busy.current=true;setError("");setFlash(0);setPending(null);setStopped(0);setRolling(true);
+    const reduce=reducedMotion();
+    try{
+      const [data]=await Promise.all([spin.mutateAsync({cpToken,cycleId:result.cycleId,expectedUnits:result.usedUnits,cost}),sleep(reduce?0:1250)]);
+      if(!live.current)return;
+      setPending(data);
+      for(let n=1;n<=3;n++){
+        if(!live.current)return;
+        setStopped(n);
+        await sleep(reduce?0:320);
+      }
+      if(!live.current)return;
+      setResult(data);setFlash(data.lastReward?Date.now():0);
+    }catch{
+      if(live.current)setError("Rodada não confirmada na tela. Consulte o saldo salvo antes de girar novamente.");
+    }finally{
+      busy.current=false;
+      if(live.current){setRolling(false);setPending(null);setStopped(0);}
+    }
   }
-  const board=tiles(result?.round??0,result?.last??null);
-  const win=!!result?.last;
+  const locked=loading||rolling||!!error;
+  const amount=result?.balance??1000;
+  const available=result?.remainingPlay??1000;
+  const reward=result?.lastReward??0;
+  const costIndex=COSTS.indexOf(cost);
+  const bonus=!!result?.lastBonus&&reward>0;
+  const validCost=cost<=available&&cost<=amount;
+  const message=rolling?"Rolos em movimento…":result?.complete?"Ciclo concluído":result?.lastReward==null?"Escolha o valor da rodada":reward===0?"Rodada sem premiação":bonus?"Bônus do Jacaré":"Premiação fictícia";
   return <main className="jd-page">
-    <header className="jd-top"><a href="/" className="jd-back" aria-label="Voltar ao site">← <span>Voltar</span></a><span className="jd-demo">DEMONSTRAÇÃO · 18+</span><span className="jd-edition">EDIÇÃO I</span></header>
-    <div className="jd-layout">
-      <aside className="jd-brand">
-        <div className="jd-emblem"><SymbolArt kind={4}/></div>
-        <div className="jd-kicker">A coleção esmeralda</div>
-        <h1>JACARÉ <span>DOURADO</span></h1>
-        <p>Um salão de tesouros virtuais, inspirado no ouro e na jade.</p>
-        <div className="jd-rule"><span/> JOGO RECREATIVO <span/></div>
-        <p className="jd-small">Créditos gratuitos, sem valor monetário. Sem depósitos, saques ou prêmios reais.</p>
-      </aside>
-      <section className="jd-machine" aria-label="Jogo Jacaré Dourado">
-        <div className="jd-machine-head"><span>TESOUROS DA JADE</span><span className="jd-round">RODADA {result?.round??0} / 100</span></div>
-        <div className="jd-stats">
-          <div><span>CRÉDITOS DISPONÍVEIS</span><strong>{count(result?.remaining??1000)}</strong></div>
-          <div><span>PONTOS COLETADOS</span><strong>{count(result?.score??0)}</strong></div>
-        </div>
-        <div className={"jd-board"+(spin.isPending?" jd-spinning":"")+(win&&!spin.isPending?" jd-win":"")}>
-          {board.map((kind,i)=><div className={"jd-tile"+(i>=3&&i<6?" jd-center":"")} key={i}><SymbolArt kind={kind}/></div>)}
-        </div>
-        <div className="jd-result" role="status" aria-live="polite">{spin.isPending?"Sorteando…":result?.complete?"Ciclo concluído":result?.last!=null?(result.last>0?"+"+count(result.last)+" pontos fictícios":"Rodada sem pontos"):token?"Preparando sessão":"Uma sessão gratuita de 100 rodadas"}</div>
-        <div className="jd-progress" aria-label="Progresso do ciclo"><div style={{width:(result?.round??0)+"%"}}/></div>
-        <div className="jd-actions">
-          <div className="jd-cost"><span>CUSTO POR RODADA</span><strong>10 créditos</strong></div>
-          {!token?<button className="jd-play" disabled={busy} onClick={()=>void begin()}>{start.isPending?"INICIANDO…":"INICIAR DEMO"}</button>:<button className="jd-play" disabled={busy||!result||result.complete||!!error} onClick={()=>void play()}>{spin.isPending?"GIRANDO…":result?.complete?"CONCLUÍDO":"GIRAR"}</button>}
-        </div>
-        {error&&<div className="jd-error" role="alert">{error}{token&&<button onClick={async()=>{const next=await status.refetch();if(next.isSuccess)setError("");}}>Atualizar sessão</button>}</div>}
-        {status.isError&&<div className="jd-error" role="alert">Sessão indisponível. <button disabled={busy} onClick={()=>void status.refetch()}>Consultar novamente</button></div>}
-        {token&&(result?.complete||status.isError)&&<button className="jd-end" disabled={busy} onClick={()=>finish(null)}>Encerrar sessão</button>}
-        <details className="jd-details"><summary>Como funciona</summary><p>As rodadas consomem créditos gratuitos. Os resultados são retirados de um conjunto finito de premiações virtuais embaralhado no início da sessão; não são sorteios independentes. Os símbolos representam o resultado. Os pontos coletados não compram novas rodadas e não podem ser resgatados. Cada sessão expira em 24 horas.</p></details>
+    <div className="jd-shell">
+      <header className="jd-top">
+        <a href="/" className="jd-back"><ArrowLeft size={18}/> <span>Voltar</span></a>
+        <span className="jd-demo">DEMONSTRAÇÃO · 18+</span>
+        <span className="jd-account"><ShieldCheck size={16}/> Conectado</span>
+      </header>
+      <section className="jd-hero" aria-label="Jacaré Dourado">
+        <div className="jd-hero-art"><div className="jd-hero-image"/></div>
+        <div className="jd-hero-copy"><div className="jd-hero-kicker">TESOUROS DO JACARÉ</div><h1>JACARÉ <strong>DOURADO</strong></h1><span className="jd-hero-sub">A coleção dos animais dourados</span></div>
       </section>
+      <section className="jd-machine" aria-label="Demonstração do jogo">
+        <div className="jd-machine-top"><span><Gift size={16}/> BÔNUS DO JACARÉ</span><span className="jd-mini">CICLO DEMO</span></div>
+        <div className="jd-stage">
+          <Reels result={result} pending={pending} rolling={rolling} stopped={stopped}/>
+          {flash>0&&!rolling&&reward>0&&<div key={flash} className={"jd-reward-fx"+(bonus?" jd-reward-bonus":"")} aria-hidden="true"><span><Coins size={23}/></span><span>+{count(reward)}</span></div>}
+        </div>
+        <div className={"jd-result"+(!rolling&&reward>0?" jd-result-win":"")} role="status" aria-live="polite">
+          <span>{message}</span>
+          {!rolling&&result?.lastReward!=null&&<strong>{reward>0?"+":""}{count(reward)} <small>créditos</small></strong>}
+          {!rolling&&result?.lastCost!=null&&<small className="jd-net">Resultado líquido: {reward-result.lastCost>0?"+":""}{count(reward-result.lastCost)}</small>}
+        </div>
+        <div className="jd-console">
+          <div className="jd-wallet"><div className="jd-icon"><Wallet size={24}/></div><div><span>SALDO FICTÍCIO</span><strong>{count(amount)}</strong></div><div className="jd-wallet-end"><Coins size={20}/></div></div>
+          <div className="jd-controls">
+            <div className="jd-stake"><span>VALOR DA RODADA</span><div className="jd-stake-select"><button type="button" aria-label="Diminuir valor" disabled={locked||costIndex===0} onClick={()=>setCost(COSTS[Math.max(0,costIndex-1)])}><Minus size={20}/></button><strong>{count(cost)}</strong><button type="button" aria-label="Aumentar valor" disabled={locked||costIndex===COSTS.length-1||COSTS[costIndex+1]>available} onClick={()=>setCost(COSTS[Math.min(COSTS.length-1,costIndex+1)])}><Plus size={20}/></button></div></div>
+            <button type="button" className="jd-spin" disabled={locked||result===undefined||!!result&&!result.complete&&!validCost} onClick={()=>void(!result||result.complete?begin():play())}><RotateCw size={25} className={rolling?"jd-rotate":""}/><span>{rolling?"GIRANDO":loading?"CARREGANDO":!result?"INICIAR":result.complete?"NOVO CICLO":"GIRAR"}</span></button>
+          </div>
+          <div className="jd-limit"><span>Créditos de rodada restantes: {count(available)}</span><span>{result?.complete?"Finalizado":count(Math.round(100-available/10))+"%"}</span></div>
+          <div className="jd-progress"><div style={{width:(100-available/10)+"%"}}/></div>
+          {result?.complete&&<p className="jd-notice">O ciclo terminou. O saldo final é fictício e não será transferido para o próximo ciclo. Você pode encerrar por aqui.</p>}
+          {error&&<div role="alert" className="jd-error"><p>{error}</p><button type="button" onClick={()=>void reload()}>Consultar sessão</button><a href="/login">Login principal</a></div>}
+        </div>
+      </section>
+      <details className="jd-details"><summary><Info size={16}/> Como funciona a demonstração</summary><p>Cada ciclo começa com 1.000 créditos gratuitos. As rodadas usam 10, 20 ou 50 créditos. Os prêmios, inclusive o bônus, são creditados no saldo fictício. O conjunto finito de prêmios é embaralhado no início do ciclo; os resultados não são sorteios independentes. O bônus faz parte do conjunto, não é uma premiação extra. Apenas os 1.000 créditos iniciais podem financiar rodadas neste ciclo. O saldo final não é transferido ao próximo ciclo. Não há depósitos, saques, compras de créditos ou conversão em dinheiro.</p></details>
+      <footer className="jd-footer"><span>JACARÉ DOURADO</span><span>Créditos sem valor monetário</span></footer>
     </div>
-    <footer className="jd-footer"><span>JACARÉ DOURADO</span><span>Experiência fictícia • Jogue por diversão.</span></footer>
   </main>;
+}
+export default function JacareDemo(){
+  const [cpToken,setCpToken]=useState(readToken);
+  useEffect(()=>{
+    const sync=()=>setCpToken(old=>{const next=readToken();return old===next?old:next;});
+    const timer=window.setInterval(sync,500);
+    window.addEventListener("storage",sync);window.addEventListener("focus",sync);
+    return()=>{clearInterval(timer);window.removeEventListener("storage",sync);window.removeEventListener("focus",sync);};
+  },[]);
+  if(!cpToken)return <main className="jd-page"><div className="jd-login"><ShieldCheck size={42}/><h1>Entre no site principal</h1><p>Use seu cadastro H2 para acessar a demonstração.</p><a href="/login">Entrar</a></div></main>;
+  return <Game key={cpToken} cpToken={cpToken}/>;
 }
