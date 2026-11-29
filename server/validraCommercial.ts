@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { sql } from "drizzle-orm";
 import { getSystemConfig } from "./db";
-import { CHECKOUT_PROVIDER_KEY,parseCheckoutProvider } from "./checkoutPaymentProvider";
+import { parseCheckoutProvider } from "./checkoutPaymentProvider";
 import { requireCustomerSession } from "./customerSession";
 import { resolveValidraSingleCheckout } from "./validraCheckoutPricing";
 import { ensureValidraPilotStorage,validraPilotEligible } from "./validraPilot";
@@ -10,10 +10,12 @@ import { validraPurchaseDigest } from "./validraCheckout";
 
 // The ADM switch remains the source of truth; deployment alone does not activate.
 export const VALIDRA_COMMERCIAL_READY=true;
+export const COMMERCIAL_PROVIDER_KEY="checkout_payment_provider_commercial_v1";
 export async function commercialActive(){
-  return VALIDRA_COMMERCIAL_READY&&parseCheckoutProvider(await getSystemConfig(CHECKOUT_PROVIDER_KEY))==="validrapay";
+  return VALIDRA_COMMERCIAL_READY&&parseCheckoutProvider(await getSystemConfig(COMMERCIAL_PROVIDER_KEY))==="validrapay";
 }
 type Selection=Parameters<typeof resolveValidraSingleCheckout>[0];
+export function commercialSelectionDigest(input:Selection){return validraPurchaseDigest({productId:input.productId,optionId:input.optionId,priceModelId:input.priceModelId??null,warrantyTierId:input.warrantyTierId??null});}
 export async function ensureCommercialStorage(){
   const db=await ensureValidraPilotStorage();
   await db.execute(sql`CREATE TABLE IF NOT EXISTS validra_commercial_grants(
@@ -30,12 +32,20 @@ export async function commercialGrantExists(id:string){
   const [rows]=await db.execute(sql`SELECT grant_id FROM validra_commercial_grants WHERE grant_id=${id}`);
   return (rows as unknown[]).length>0;
 }
+export async function assertCommercialSelection(id:string,input:Selection,customerId:number,amountCents:number){
+  const db=await ensureCommercialStorage();
+  const [rows]=await db.execute(sql`SELECT c.customer_id,c.selection_digest,g.max_cents,g.claimed_external_id FROM validra_commercial_grants c JOIN validra_pilot_grants g ON g.id=c.grant_id WHERE c.grant_id=${id}`);
+  const row=(rows as unknown as Array<{customer_id:number;selection_digest:string;max_cents:number|string;claimed_external_id:string|null}>)[0];
+  if(!row)return false;
+  if(Number(row.customer_id)!==customerId||row.selection_digest!==commercialSelectionDigest(input)||Number(row.max_cents)!==amountCents)throw new Error("validra_commercial_selection_changed");
+  return true;
+}
 export async function selectValidraCheckout(input:Selection){
   const identity=await requireCustomerSession(input.cpToken,input.phone);
   const enabled=await commercialActive();
   const db=await ensureCommercialStorage();
   await ensureValidraRecoveryStorage();
-  const key=validraPurchaseDigest({productId:input.productId,optionId:input.optionId,priceModelId:input.priceModelId??null,warrantyTierId:input.warrantyTierId??null});
+  const key=commercialSelectionDigest(input);
   const vip=await (await import("./routers/vipMemberships")).isVipMemberByPhone(identity.phone);
   let price:Awaited<ReturnType<typeof resolveValidraSingleCheckout>>|null=null;
   if(enabled){
@@ -50,17 +60,17 @@ export async function selectValidraCheckout(input:Selection){
     const [customers]=await tx.execute(sql`SELECT id FROM customers WHERE phone=${identity.phone} AND blocked=0 AND deletedAt IS NULL LIMIT 1 FOR UPDATE`);
     const customer=(customers as unknown as Array<{id:number}>)[0];
     if(!customer)throw new Error("validra_customer_not_eligible");
-    const [rows]=await tx.execute(sql`SELECT c.grant_id,c.selection_digest,g.claimed_external_id,g.post_started_at,g.revoked_at,
+    const [rows]=await tx.execute(sql`SELECT c.grant_id,c.selection_digest,g.claimed_external_id,g.post_started_at,g.revoked_at,g.max_cents,
       (g.expires_at>CURRENT_TIMESTAMP(3)) AS unexpired,a.state AS attempt_state,r.state AS recovery_state,r.result_code
       FROM validra_commercial_grants c JOIN validra_pilot_grants g ON g.id=c.grant_id
       LEFT JOIN validra_checkout_attempts a ON a.external_id=g.id
       LEFT JOIN validra_payment_recovery r ON r.external_id=g.id
       WHERE c.active_customer_id=${customer.id} FOR UPDATE`);
-    const row=(rows as unknown as Array<{grant_id:string;selection_digest:string;claimed_external_id:string|null;post_started_at:Date|null;revoked_at:Date|null;unexpired:number;attempt_state:string|null;recovery_state:string|null;result_code:string|null}>)[0];
+    const row=(rows as unknown as Array<{grant_id:string;selection_digest:string;claimed_external_id:string|null;post_started_at:Date|null;revoked_at:Date|null;max_cents:number|string;unexpired:number;attempt_state:string|null;recovery_state:string|null;result_code:string|null}>)[0];
     if(row){
       const done=row.attempt_state==="consumed"&&row.recovery_state==="complete";
       const terminal=row.recovery_state==="review"&&["provider_expired","provider_cancelled"].includes(row.result_code??"");
-      const unused=!row.post_started_at&&(!Number(row.unexpired)||Boolean(row.revoked_at)||!enabled||(!row.claimed_external_id&&row.selection_digest!==key));
+      const unused=!row.post_started_at&&(!Number(row.unexpired)||Boolean(row.revoked_at)||!enabled||(!row.claimed_external_id&&(row.selection_digest!==key||!price||Number(row.max_cents)!==price.amountCents)));
       if(done||terminal||unused){
         if(unused)await tx.execute(sql`UPDATE validra_pilot_grants SET revoked_at=CURRENT_TIMESTAMP(3) WHERE id=${row.grant_id} AND post_started_at IS NULL`);
         await tx.execute(sql`UPDATE validra_commercial_grants SET active_customer_id=NULL WHERE grant_id=${row.grant_id}`);
@@ -71,6 +81,7 @@ export async function selectValidraCheckout(input:Selection){
       }
     }
     if(!enabled||!price)return null;
+    if(Number(customer.id)!==price.customerId)throw new Error("validra_customer_not_eligible");
     const id=randomUUID();
     await tx.execute(sql`INSERT INTO validra_pilot_grants(id,slot,customer_id,product_id,max_cents,expires_at)
       VALUES(${id},NULL,${price.customerId},${input.productId!},${price.amountCents},CURRENT_TIMESTAMP(3)+INTERVAL 30 MINUTE)`);
