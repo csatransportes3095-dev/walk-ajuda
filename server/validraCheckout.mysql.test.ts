@@ -112,12 +112,15 @@ describe.skipIf(!dbUrl)("ValidraPay real MySQL integration (simulated provider)"
     await ensureValidraPilotStorage();
   }, 30000);
   beforeEach(async () => {
+    // restoreAllMocks can reset module-level vi.fn implementations in this Vitest version.
+    // Rebind the disposable connection for every test; never use DATABASE_URL.
+    vi.mocked(getDb).mockResolvedValue(drizzle(pool));
     vi.stubEnv("VALIDRA_PILOT_ENABLED","true");
     for (const table of ["validra_pilot_grants","customerPasswordSessions","productOptions","products","validra_payment_recovery","financialSales","validra_checkout_attempts", "orderStatusHistory", "accessCodePhones", "accessCodes", "orderCounter", "customers", "orderStatusTypes"]) await pool.query("DELETE FROM " + table);
     await pool.execute("INSERT INTO customers (id, phone) VALUES (21, ?)", [phone]);
     await pool.execute("INSERT INTO orderStatusTypes (`key`) VALUES ('pedido_recebido')");
   });
-  afterEach(()=>{vi.unstubAllEnvs();vi.restoreAllMocks();});
+  afterEach(()=>{vi.unstubAllEnvs();});
   afterAll(async () => { if (pool) await pool.end(); });
   async function seedGrant(id:string,maxCents=4990){
     await pool.execute("INSERT INTO validra_pilot_grants(id,slot,customer_id,product_id,max_cents,expires_at) VALUES(?,1,21,1,?,CURRENT_TIMESTAMP(3)+INTERVAL 30 MINUTE)",[id,maxCents]);
@@ -283,6 +286,7 @@ describe.skipIf(!dbUrl)("ValidraPay real MySQL integration (simulated provider)"
     await expect(armValidraPilot({phone,productId:1,maxCents:4990})).rejects.toThrow();
     expect(await revokeValidraPilot(grant!.id)).toMatchObject({state:"revoked"});
     await expect(claimValidraPilot({externalId:grant!.id,customerId:21,productId:1,amountCents:4990,purchaseDigest:"a".repeat(64)})).rejects.toThrow("validra_pilot_not_authorized");
+    ready.mockRestore();
   });
   it("rejects a different client, product, excessive amount, grant ID and expired release",async()=>{
     const f=makeFixture();
@@ -309,6 +313,7 @@ describe.skipIf(!dbUrl)("ValidraPay real MySQL integration (simulated provider)"
     await releaseTestPoll(f.input.externalId);
     expect(await runValidraCheckout(f.input,false,f.client,true)).toMatchObject({kind:"payment"});
     expect(create).toHaveBeenCalledTimes(1);
+    create.mockRestore();
     expect(f.transport.mock.calls.every(([,init])=>init?.method!=="POST")).toBe(true);
     expect(await count("financialSales")).toBe(0);
   });
