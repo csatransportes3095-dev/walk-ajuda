@@ -52,7 +52,7 @@ export async function selectValidraCheckout(input:Selection){
     try{price=await resolveValidraSingleCheckout(input,vip);}
     catch(e){
       // Known unsupported selections remain manual; infrastructure errors do not.
-      if(!["validra_checkout_type_not_ready","validra_selection_required","validra_selection_unavailable","validra_customer_not_eligible"].includes(String((e as Error)?.message)))throw e;
+      if(!["validra_checkout_type_not_ready","validra_selection_required","validra_selection_unavailable","validra_customer_not_eligible","validra_invalid_amount"].includes(String((e as Error)?.message)))throw e;
     }
   }
   const result=await db.transaction(async tx=>{
@@ -81,6 +81,12 @@ export async function selectValidraCheckout(input:Selection){
       }
     }
     if(!enabled||!price)return null;
+    // An unresolved controlled pilot for this customer must not overlap a commercial charge.
+    const [pilotRows]=await tx.execute(sql`SELECT g.id FROM validra_pilot_grants g LEFT JOIN validra_commercial_grants c ON c.grant_id=g.id
+      LEFT JOIN validra_checkout_attempts a ON a.external_id=g.id LEFT JOIN validra_payment_recovery r ON r.external_id=g.id
+      WHERE g.customer_id=${customer.id} AND c.grant_id IS NULL AND g.revoked_at IS NULL
+      AND ((g.slot=1 AND g.expires_at>CURRENT_TIMESTAMP(3)) OR (g.post_started_at IS NOT NULL AND NOT (COALESCE(a.state,'')='consumed' AND COALESCE(r.state,'')='complete') AND NOT (COALESCE(r.state,'')='review' AND COALESCE(r.result_code,'') IN ('provider_expired','provider_cancelled')))) LIMIT 1 FOR UPDATE`);
+    if((pilotRows as unknown[]).length)return {eligible:false,grantId:null,blocked:true};
     if(Number(customer.id)!==price.customerId)throw new Error("validra_customer_not_eligible");
     const id=randomUUID();
     await tx.execute(sql`INSERT INTO validra_pilot_grants(id,slot,customer_id,product_id,max_cents,expires_at)
@@ -90,6 +96,6 @@ export async function selectValidraCheckout(input:Selection){
     return {eligible:true,grantId:id,blocked:false};
   },{isolationLevel:"read committed"});
   if(result)return result;
-  const grantId=await validraPilotEligible(input);
+  const grantId=enabled?null:await validraPilotEligible(input);
   return {eligible:Boolean(grantId),grantId,blocked:false};
 }
