@@ -1574,7 +1574,7 @@ export default function Home() {
   // Check eligibility once on entering payment. The token is sent only in a
   // POST body; neither a phone nor a token from an anonymous lookup grants access.
   const {mutateAsync:checkPilotEligibility}=trpc.pix.validraPilotEligibility.useMutation();
-  const [pilotDecision,setPilotDecision]=useState<{key:string;eligible:boolean}|null>(null);
+  const [pilotDecision,setPilotDecision]=useState<{key:string;eligible:boolean;grantId:string|null}|null>(null);
   const canCheckPilot=Boolean(checkoutProvider.data?.pilotEnabled && customerSessionToken.length>=32 &&
     clientPhone.trim() && selectedProduct?.id && selectedOption?.id && cart.length===0 &&
     !couponDiscount && !activeResellerSlug && !thirdPartyName.trim() && !thirdPartyPhone.trim() &&
@@ -1589,8 +1589,8 @@ export default function Home() {
     void checkPilotEligibility({cpToken:customerSessionToken,phone:clientPhone.trim(),
       productId:selectedProduct!.id,optionId:selectedOption!.id,
       priceModelId:selectedPriceModel?.id||undefined,warrantyTierId:selectedTier?.id||undefined})
-      .then(result=>{if(active)setPilotDecision({key:pilotKey,eligible:result.eligible});})
-      .catch(()=>{if(active)setPilotDecision({key:pilotKey,eligible:false});});
+      .then(result=>{if(active)setPilotDecision({key:pilotKey,eligible:result.eligible,grantId:result.grantId});})
+      .catch(()=>{if(active)setPilotDecision({key:pilotKey,eligible:false,grantId:null});});
     return()=>{active=false;};
   },[pilotKey,checkPilotEligibility]);
   const pilotChecking=Boolean(pilotKey&&pilotDecision?.key!==pilotKey);
@@ -1799,7 +1799,8 @@ export default function Home() {
       if (!usingValidraCheckout && !paymentProofUploadedUrl) throw new Error('PROOF_NOT_UPLOADED');
       let validraAttemptId: string | undefined;
       if (usingValidraCheckout) {
-        validraAttemptId = savedValidraAttempt || crypto.randomUUID();
+        validraAttemptId = savedValidraAttempt || (pilotEligible ? pilotDecision?.grantId || undefined : crypto.randomUUID());
+        if(!validraAttemptId)throw new Error("Autorização do piloto indisponível. Não foi criada cobrança.");
         localStorage.setItem(validraStorageKey, validraAttemptId);
       }
 
