@@ -38,6 +38,8 @@ describe.skipIf(!url)("Jacaré authenticated demo integration",()=>{
   afterAll(async()=>{vi.unstubAllEnvs();if(pool)await pool.end();});
   it("preserves wallets and daily grants; settles a single shared prize budget atomically",async()=>{
     expect(await admin.adminConfig()).toMatchObject({housePercent:40,house:400,rewards:600,totals:{spent:0,allocated:0,paid:0},fund:0});
+    await expect(guest.roundAudit({})).rejects.toMatchObject({code:"FORBIDDEN"});
+    expect(await admin.roundAudit({})).toMatchObject({recorded:{rounds:0},auditSince:null,reconciled:false});
     await expect(guest.adminConfig()).rejects.toMatchObject({code:"FORBIDDEN"});
     await expect(guest.update({housePercent:25,editPassword:"jacare-test-only"})).rejects.toMatchObject({code:"FORBIDDEN"});
     await expect(admin.update({housePercent:25,editPassword:"wrong"})).rejects.toMatchObject({code:"FORBIDDEN"});
@@ -89,6 +91,16 @@ describe.skipIf(!url)("Jacaré authenticated demo integration",()=>{
     expect(global.totals).toEqual({spent:1000,allocated:60000,paid:totalPaid});
     expect(global.fund).toBe(60000-totalPaid*100);
     expect(totalPaid).toBeLessThanOrEqual(600);
+    const audit=await admin.roundAudit({});
+    expect(audit).toMatchObject({totals:global.totals,recorded:{rounds:20,spent:1000,allocated:60000,paid:totalPaid,errors:0},opening:{spent:0,allocated:0,paid:0},difference:{spent:0,allocated:0,paid:0},reconciled:true});
+    expect(audit.rows).toHaveLength(20);
+    expect(audit.rows.every(r=>r.consistent&&r.balanceBefore-r.cost+r.reward===r.balanceAfter&&Math.abs(r.fundBefore+r.contribution-r.reward-r.fundAfter)<.00001)).toBe(true);
+    expect(audit.rows.at(-1)).toMatchObject({customerId:101,sequence:8,cost:50,reward:0,fundBefore:0,fundAfter:30});
+    expect(audit.recorded.losses+audit.recorded.returned+audit.recorded.wins).toBe(20);
+    const filtered=await admin.roundAudit({customerId:202});
+    expect(filtered.selected.rounds).toBe(10);
+    expect(filtered.rows.every(r=>r.customerId===202)).toBe(true);
+    expect((await admin.roundAudit({beforeSpent:150})).rows.map(r=>r.spentAfter)).toEqual([100,50]);
     const beforeGrant=await guest.status({cpToken:aToken});
     const overdue=Date.now()-86400000-60000;
     await pool.execute("UPDATE jacare_demo_daily_v3 SET next_grant_at=? WHERE customer_id=101",[overdue]);
@@ -109,6 +121,9 @@ describe.skipIf(!url)("Jacaré authenticated demo integration",()=>{
     await expect(guest.spin(input(aToken,next,1))).rejects.toMatchObject({code:"BAD_REQUEST"});
     expect((await guest.status({cpToken:aToken})).balance).toBe(0);
     expect((await admin.adminConfig()).totals).toEqual(after.totals);
+    const afterAudit=await admin.roundAudit({});
+    expect(afterAudit).toMatchObject({reconciled:true,recorded:{rounds:21,spent:1050,allocated:63750,paid:after.totals.paid},difference:{spent:0,allocated:0,paid:0}});
+    expect(afterAudit.rows[0]).toMatchObject({housePercent:25,reserve:12.5,contribution:37.5});
   },30000);
   it("shares balances across games, restricts tables to customers, refunds cancelled seats and settles exactly once",async()=>{
     await pool.execute("UPDATE jacare_demo_daily_v3 SET balance=1000,next_grant_at=? WHERE customer_id IN (101,202)",[Date.now()+3600000]);

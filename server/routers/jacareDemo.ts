@@ -12,7 +12,7 @@ import { isLoanEditPasswordValid } from "../loanEditAuthorization";
 import { requireCustomerSession } from "../customerSession";
 import { isCustomerOtpModeEnabled,getVerifiedCustomerOtpSession } from "../customerOtpAccess";
 import { parseHousePercent,demoBudget,DEMO_ROUNDS,DEMO_CREDITS,DEMO_COST } from "../../shared/jacareDemo";
-import { DAILY_CREDITS,DAY_MS,MAX_BALANCE,createTickets,dailyGrant,globalFund,quoteRound,settleGlobal,type DemoResult,type GlobalTotals } from "../../shared/jacareDaily";
+import { DAILY_CREDITS,DAY_MS,MAX_BALANCE,ODDS_SCALE,createTickets,dailyGrant,globalFund,quoteRound,settleGlobal,type DemoResult,type GlobalTotals } from "../../shared/jacareDaily";
 
 let schemaReady:Promise<void>|undefined;
 async function storage(){
@@ -50,6 +50,20 @@ async function storage(){
         paid_credits BIGINT UNSIGNED NOT NULL DEFAULT 0
       ) ENGINE=InnoDB`);
       await db.execute(sql`INSERT IGNORE INTO jacare_demo_global_v1(id) VALUES(1)`);
+      // Append-only receipts, committed atomically with the wallet and collective fund.
+      await db.execute(sql`CREATE TABLE IF NOT EXISTS jacare_demo_round_audit_v1(
+        spent_after BIGINT UNSIGNED NOT NULL PRIMARY KEY,
+        customer_id INT NOT NULL,sequence_no BIGINT UNSIGNED NOT NULL,
+        cost INT UNSIGNED NOT NULL,house_percent TINYINT UNSIGNED NOT NULL,
+        allocated_before BIGINT UNSIGNED NOT NULL,paid_before BIGINT UNSIGNED NOT NULL,
+        contribution INT UNSIGNED NOT NULL,reward INT UNSIGNED NOT NULL,
+        fund_after BIGINT UNSIGNED NOT NULL,balance_before BIGINT UNSIGNED NOT NULL,
+        balance_after BIGINT UNSIGNED NOT NULL,half_credit TINYINT UNSIGNED NOT NULL,
+        symbol VARCHAR(16) NULL,line_no TINYINT UNSIGNED NULL,draw_index INT UNSIGNED NOT NULL,
+        quote_json TEXT NOT NULL,created_at_ms BIGINT UNSIGNED NOT NULL,
+        UNIQUE KEY audit_customer_sequence(customer_id,sequence_no),
+        INDEX audit_customer_spent(customer_id,spent_after)
+      ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`);
       // Keep the original whole-credit wallet and store its optional half credit separately.
       await db.execute(sql`CREATE TABLE IF NOT EXISTS jacare_demo_half_v1(
         customer_id INT NOT NULL PRIMARY KEY,half_credit TINYINT UNSIGNED NOT NULL
@@ -180,16 +194,86 @@ async function applyDaily(id:number,cost?:number,expectedSequence?:number,terms?
       throw new TRPCError({code:"CONFLICT",message:"Consulte seu saldo antes de girar."});
     }
     if(refill.balance<cost)throw new TRPCError({code:"BAD_REQUEST",message:"Créditos fictícios insuficientes."});
-    if(terms!==quoteRound(globalFund(totals),housePercent,cost).terms)throw new TRPCError({code:"CONFLICT",message:"O fundo coletivo ou a configuração mudou. Atualize a consulta para confirmar as novas chances."});
-    const {result,next}=settleGlobal(totals,housePercent,cost,draw);
+    const quote=quoteRound(globalFund(totals),housePercent,cost);
+    if(terms!==quote.terms)throw new TRPCError({code:"CONFLICT",message:"O fundo coletivo ou a configuração mudou. Atualize a consulta para confirmar as novas chances."});
+    const {result,next,draw:drawIndex}=settleGlobal(totals,housePercent,cost,draw);
     const balance=refill.balance-cost+result.reward;
     const nextSequence=sequence+1;
     if(!Number.isSafeInteger(balance)||balance<0||balance>MAX_BALANCE||!Number.isSafeInteger(nextSequence))throw Error("demo_balance_limit");
     const resultJson=JSON.stringify(result);
+    const quoteJson=JSON.stringify({...quote,scale:ODDS_SCALE});
+    await tx.execute(sql`INSERT INTO jacare_demo_round_audit_v1(
+      spent_after,customer_id,sequence_no,cost,house_percent,allocated_before,paid_before,contribution,
+      reward,fund_after,balance_before,balance_after,half_credit,symbol,line_no,draw_index,quote_json,created_at_ms
+    ) VALUES(${next.spent},${id},${nextSequence},${cost},${housePercent},${totals.allocated},${totals.paid},
+      ${next.allocated-totals.allocated},${result.reward},${globalFund(next)},${refill.balance},${balance},
+      ${half},${result.symbol},${result.line},${drawIndex},${quoteJson},${Date.now()})`);
     await tx.execute(sql`UPDATE jacare_demo_global_v1 SET spent_credits=${next.spent},allocated_hundredths=${next.allocated},paid_credits=${next.paid} WHERE id=1`);
     await tx.execute(sql`UPDATE jacare_demo_daily_v3 SET balance=${balance},sequence_no=${nextSequence},last_result_json=${resultJson} WHERE customer_id=${id}`);
     return view({...row,balance,sequence_no:nextSequence,last_result_json:resultJson},now,housePercent,next,refill.granted,half);
   },{isolationLevel:"read committed"});
+}
+
+// Read-only audit: no history or individual statistics influence the draw.
+type AuditNum=number|string;
+type AuditRow={
+  spent_after:AuditNum;customer_id:AuditNum;sequence_no:AuditNum;cost:AuditNum;house_percent:AuditNum;
+  allocated_before:AuditNum;paid_before:AuditNum;contribution:AuditNum;reward:AuditNum;fund_after:AuditNum;
+  balance_before:AuditNum;balance_after:AuditNum;half_credit:AuditNum;symbol:DemoResult["symbol"];
+  line_no:AuditNum|null;draw_index:AuditNum;quote_json:string;created_at_ms:AuditNum;
+};
+function auditView(r:AuditRow){
+  const cost=Number(r.cost),reward=Number(r.reward),percent=Number(r.house_percent),contribution=Number(r.contribution);
+  const before=Number(r.allocated_before)-Number(r.paid_before)*100,after=Number(r.fund_after),half=Number(r.half_credit);
+  const quote=JSON.parse(r.quote_json) as ReturnType<typeof quoteRound>&{scale:number};
+  const drawIndex=Number(r.draw_index);
+  let remaining=drawIndex,selected:DemoResult["symbol"]=null,expected=0;
+  for(const tier of quote.table){if(remaining<tier.activeWeight){selected=tier.kind;expected=tier.payout;break;}remaining-=tier.activeWeight;}
+  const consistent=Number.isInteger(drawIndex)&&drawIndex>=0&&drawIndex<quote.scale&&quote.scale===ODDS_SCALE
+    &&selected===r.symbol&&expected===reward&&contribution===cost*(100-percent)
+    &&before+contribution-reward*100===after&&after>=0
+    &&Number(r.balance_before)-cost+reward===Number(r.balance_after);
+  return {spentAfter:Number(r.spent_after),customerId:Number(r.customer_id),sequence:Number(r.sequence_no),
+    cost,reward,net:reward-cost,housePercent:percent,reserve:(cost*100-contribution)/100,contribution:contribution/100,
+    fundBefore:before/100,fundAfter:after/100,balanceBefore:Number(r.balance_before)+half/2,balanceAfter:Number(r.balance_after)+half/2,
+    symbol:r.symbol,line:r.line_no===null?null:Number(r.line_no),drawIndex,quote,consistent,createdAt:Number(r.created_at_ms)};
+}
+const auditInput=z.object({customerId:z.number().int().positive().max(2147483647).optional(),beforeSpent:z.number().int().positive().max(Number.MAX_SAFE_INTEGER).optional()});
+async function auditRounds(input:z.infer<typeof auditInput>){
+  const db=await storage();
+  return db.transaction(async tx=>{
+    const [globalRows]=await tx.execute(sql`SELECT spent_credits,allocated_hundredths,paid_credits FROM jacare_demo_global_v1 WHERE id=1`);
+    const totals=totalsFrom((globalRows as unknown as GlobalRow[])[0]);
+    async function summary(customerId?:number){
+      const filter=customerId===undefined?sql`1=1`:sql`customer_id=${customerId}`;
+      const [rows]=await tx.execute(sql`SELECT COUNT(*) AS rounds,COALESCE(SUM(cost),0) AS spent,
+        COALESCE(SUM(contribution),0) AS allocated,COALESCE(SUM(reward),0) AS paid,
+        COALESCE(SUM(CASE WHEN reward=0 THEN 1 ELSE 0 END),0) AS losses,
+        COALESCE(SUM(CASE WHEN reward=cost THEN 1 ELSE 0 END),0) AS returned,
+        COALESCE(SUM(CASE WHEN reward>cost THEN 1 ELSE 0 END),0) AS wins,
+        COALESCE(SUM(CASE WHEN CAST(fund_after AS DECIMAL(25,0))+reward*100+CAST(paid_before AS DECIMAL(25,0))*100<>CAST(allocated_before AS DECIMAL(25,0))+contribution
+          OR CAST(balance_after AS DECIMAL(25,0))+cost<>CAST(balance_before AS DECIMAL(25,0))+reward
+          OR contribution<>cost*(100-house_percent) THEN 1 ELSE 0 END),0) AS errors
+        FROM jacare_demo_round_audit_v1 WHERE ${filter}`);
+      const r=(rows as unknown as Record<string,AuditNum>[])[0];
+      return {rounds:Number(r.rounds),spent:Number(r.spent),allocated:Number(r.allocated),paid:Number(r.paid),
+        losses:Number(r.losses),returned:Number(r.returned),wins:Number(r.wins),errors:Number(r.errors)};
+    }
+    const recorded=await summary();
+    const selected=input.customerId===undefined?recorded:await summary(input.customerId);
+    const [firstRows]=await tx.execute(sql`SELECT spent_after,cost,allocated_before,paid_before,created_at_ms FROM jacare_demo_round_audit_v1 ORDER BY spent_after LIMIT 1`);
+    const first=(firstRows as unknown as AuditRow[])[0];
+    const opening:GlobalTotals=first?{spent:Number(first.spent_after)-Number(first.cost),allocated:Number(first.allocated_before),paid:Number(first.paid_before)}:totals;
+    const difference={spent:totals.spent-opening.spent-recorded.spent,allocated:totals.allocated-opening.allocated-recorded.allocated,paid:totals.paid-opening.paid-recorded.paid};
+    const reconciled=!!first&&Object.values(difference).every(v=>v===0)&&recorded.errors===0;
+    const conditions=[sql`1=1`];
+    if(input.customerId!==undefined)conditions.push(sql`customer_id=${input.customerId}`);
+    if(input.beforeSpent!==undefined)conditions.push(sql`spent_after<${input.beforeSpent}`);
+    const [pageRows]=await tx.execute(sql`SELECT * FROM jacare_demo_round_audit_v1 WHERE ${sql.join(conditions,sql` AND `)} ORDER BY spent_after DESC LIMIT 26`);
+    const page=pageRows as unknown as AuditRow[],rows=page.slice(0,25).map(auditView);
+    return {totals,reserve:(totals.spent*100-totals.allocated)/100,fund:globalFund(totals)/100,opening,recorded,selected,difference,
+      reconciled,auditSince:first?Number(first.created_at_ms):null,rows,nextBeforeSpent:page.length>25?rows[24].spentAfter:null};
+  },{isolationLevel:"repeatable read"});
 }
 
 // Blackjack never touches the Jacaré prize fund. It uses the same wallet, with an independent ledger.
@@ -374,6 +458,7 @@ async function grantCredits(input:GrantInput,operator:string){
 }
 export const jacareDemoRouter=router({
   adminConfig:adminProcedure.query(getConfig),
+  roundAudit:adminProcedure.input(auditInput).query(({input})=>auditRounds(input)),
   grantCustomers:adminProcedure.input(z.object({query:z.string().trim().min(1).max(128).refine(v=>/^\d+$/.test(v)||v.length>=3,"Informe nome, telefone, CPF ou número do cadastro.")})).query(({input})=>findGrantCustomers(input.query)),
   grantHistory:adminProcedure.input(z.object({customerId:z.number().int().positive().max(2147483647)})).query(({input})=>adminGrantHistory(input.customerId)),
   grantExtra:adminProcedure.input(grantInput).mutation(({input,ctx})=>{

@@ -111,5 +111,6 @@ export function settleGlobal(totals:GlobalTotals,percent:number,cost:number,rand
   const result={...old,cost,mode:"global-multiplier-v1" as const};
   const next={spent:totals.spent+cost,allocated:totals.allocated+cost*(100-percent),paid:totals.paid+result.reward};
   globalFund(next);
-  return {result,next};
+  // Completed draw index for server-side auditing, never a prediction of future rounds.
+  return {result,next,draw};
 }

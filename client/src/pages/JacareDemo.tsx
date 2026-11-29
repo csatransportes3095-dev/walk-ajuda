@@ -127,6 +127,7 @@ function Game({cpToken,onBack}:{cpToken:string;onBack:()=>void}){
   }
   const last=result?.last,locked=loading||rolling||!!error||!result;
   const reward=last?.reward??0,net=reward-(last?.cost??0);
+  const currentQuote=result?quoteRound(result.fund,result.housePercent,cost):null;
   return <main className="jd-page jd-readable gr-page gr-slot"><div className="jd-shell">
     <header className="jd-top">
       <button type="button" className="jd-back" disabled={rolling} onClick={onBack}><ArrowLeft size={18}/> Jogos</button>
@@ -141,7 +142,7 @@ function Game({cpToken,onBack}:{cpToken:string;onBack:()=>void}){
       <div className="jd-machine-top"><div className="jd-cabinet-brand"><span>H2</span><strong>JACARÉ</strong><small>4 COLUNAS · 5 LINHAS</small></div><button type="button" className="jd-rules-link" disabled={!result||rolling} onClick={()=>setGuide(true)}><List size={18}/> Tabela</button></div>
       <div className="jd-cabinet-screen"><div className="jd-stage"><Reels result={last} pending={pending} rolling={rolling} stopped={stopped}/></div></div>
       <div className="jd-prize-card" role="status" aria-live="polite">
-        <div className="jd-receipt-copy"><strong>{rolling?"Rodada em andamento":!last?"Resultado da rodada":last.symbol&&last.line!==null?labels[last.symbol]+" · "+lineNames[last.line]:"Sem premiação"}</strong>
+        <div className="jd-receipt-copy"><strong>{rolling?"Rodada em andamento":!last?"Resultado da rodada":last.symbol&&last.line!==null?(net===0?"Devolução integral":net>0?"Ganho líquido":"Prêmio parcial")+" · "+labels[last.symbol]:"Sem premiação"}</strong>
         {!rolling&&last&&<span>Usado: {count(last.cost)} · Líquido: {net>0?"+":""}{count(net)}</span>}</div>
         <div className="jd-receipt-total"><small>Prêmio fictício</small><b>{rolling||!last?"—":count(reward)}</b></div>
       </div>
@@ -151,7 +152,8 @@ function Game({cpToken,onBack}:{cpToken:string;onBack:()=>void}){
           <button type="button" className="jd-spin" disabled={locked||cost>(result?.balance??0)} onClick={()=>void play()}><RotateCw size={22} className={rolling?"jd-rotate":""}/><span>{rolling?"GIRANDO":loading?"CARREGANDO":"GIRAR"}</span></button>
         </div>
         <div className="jd-quick">{[1,5,10,20,50].map(n=><button type="button" key={n} disabled={locked} aria-pressed={n===cost} onClick={()=>setCost(n)}>{n}</button>)}</div>
-        {result&&<div className="jd-odds-row"><span>Chance de prêmio: <b>{chance(quoteRound(result.fund,result.housePercent,cost).winWeight)}</b></span><button type="button" disabled={locked} onClick={()=>void reload()}>Atualizar</button></div>}
+        {currentQuote&&<div className="jd-odds-row"><div>Receber prêmio: <b>{chance(currentQuote.winWeight)}</b><div>Ganho líquido: <b>{chance(currentQuote.table.filter(t=>t.multiplier>1).reduce((sum,t)=>sum+t.activeWeight,0))}</b></div></div><button type="button" disabled={locked} onClick={()=>void reload()}>Atualizar</button></div>}
+        {currentQuote?.winWeight===0&&<p className="jd-notice" role="status">Chance de prêmio: zero nas condições atuais. O giro consumirá créditos fictícios sem possibilidade de prêmio. Confira a tabela antes de continuar.</p>}
         {result&&cost>result.balance&&<p className="jd-notice">Saldo insuficiente para {cost} créditos. Recarga gratuita a cada 24h.</p>}
         {error&&<div role="alert" className="jd-error"><p>{error}</p><button type="button" onClick={()=>void reload()}>Consultar sessão</button><a href="/login">Login principal</a></div>}
       </div>
