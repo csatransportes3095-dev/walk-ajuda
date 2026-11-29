@@ -1,5 +1,7 @@
 import { afterAll,beforeAll,describe,it,expect,vi } from "vitest";
 import { randomUUID } from "node:crypto";
+import jwt from "jsonwebtoken";
+const grantTestSecret="disposable-ci-jwt-secret-not-for-production";
 import { payoutHalf,type Room } from "../shared/blackjackDemo";
 import { createPool,type Pool } from "mysql2/promise";
 import { drizzle } from "drizzle-orm/mysql2";
@@ -24,13 +26,14 @@ import { jacareDemoRouter } from "./routers/jacareDemo";
 const url=process.env.JACARE_TEST_DATABASE_URL;
 describe.skipIf(!url)("Jacaré authenticated demo integration",()=>{
   let pool:Pool;
-  const admin=jacareDemoRouter.createCaller({admin:true} as never);
+  const admin=jacareDemoRouter.createCaller({admin:true,req:{headers:{cookie:"admin_token="+jwt.sign({sub:"qa-admin",role:"admin"},grantTestSecret)}}} as never);
   const guest=jacareDemoRouter.createCaller({admin:false} as never);
   beforeAll(()=>{
     if(process.env.DATABASE_URL||!url||new URL(url).hostname!=="127.0.0.1"||new URL(url).pathname!=="/jacare_ci")throw Error("Only disposable local database permitted");
     pool=createPool(url);
     vi.mocked(getDb).mockResolvedValue(drizzle(pool) as never);
     vi.stubEnv("ADMIN_LOAN_EDIT_PASSWORD","jacare-test-only");
+    vi.stubEnv("JWT_SECRET",grantTestSecret);
   });
   afterAll(async()=>{vi.unstubAllEnvs();if(pool)await pool.end();});
   it("preserves wallets and daily grants; settles a single shared prize budget atomically",async()=>{
@@ -163,6 +166,36 @@ describe.skipIf(!url)("Jacaré authenticated demo integration",()=>{
     expect(spin.balance).toBe(1003.5+(spin.last?.reward??0));
     expect((await guest.blackjackStatus({cpToken:aToken})).balance).toBe(spin.balance);
     expect(await admin.blackjackAdmin()).toMatchObject({hands:4,spent:106,paid:paid+107.5,net:106-paid-107.5});
+  },30000);
+
+  it("adds extra fictional credits only with a verified admin, records an audit receipt and preserves both games",async()=>{
+    // Only this disposable CI database contains these mock customer records.
+    await pool.execute("CREATE TABLE IF NOT EXISTS customers(id INT PRIMARY KEY,customerNumber INT,name VARCHAR(128),deletedAt DATETIME NULL,blocked INT NOT NULL DEFAULT 0)");
+    await pool.execute("INSERT INTO customers(id,customerNumber,name,blocked) VALUES(101,10001,'Cliente Teste A',0),(202,10002,'Cliente Teste B',0),(303,10003,'Cliente Bloqueado',1)");
+    expect(await admin.grantCustomers({query:"10001"})).toEqual([{id:101,customerNumber:10001,name:"Cliente Teste A"}]);
+    expect(await admin.grantCustomers({query:"Bloqueado"})).toEqual([]);
+    await expect(guest.grantCustomers({query:"10001"})).rejects.toMatchObject({code:"FORBIDDEN"});
+    await expect(guest.grantHistory({customerId:101})).rejects.toMatchObject({code:"FORBIDDEN"});
+    const before=await guest.status({cpToken:aToken});
+    const beforeB=await guest.status({cpToken:bToken});
+    const jacare=await admin.adminConfig(),blackjack=await admin.blackjackAdmin();
+    const input={customerId:101,credits:250,reason:"Teste funcional da carteira",requestId:randomUUID(),editPassword:"jacare-test-only"};
+    await expect(guest.grantExtra(input)).rejects.toMatchObject({code:"FORBIDDEN"});
+    await expect(admin.grantExtra({...input,editPassword:"wrong"})).rejects.toMatchObject({code:"FORBIDDEN"});
+    await expect(admin.grantExtra({...input,customerId:303})).rejects.toMatchObject({code:"NOT_FOUND"});
+    await expect(admin.grantExtra({...input,credits:1001})).rejects.toMatchObject({code:"BAD_REQUEST"});
+    const [one,two]=await Promise.all([admin.grantExtra(input),admin.grantExtra(input)]);
+    expect([one.duplicate,two.duplicate].sort()).toEqual([false,true]);
+    expect(one).toMatchObject({credits:250,balanceBefore:before.balance,balanceAfter:before.balance+250,operator:"qa-admin"});
+    expect(two.balanceAfter).toBe(one.balanceAfter);
+    expect(await admin.grantHistory({customerId:101})).toMatchObject([{credits:250,operator:"qa-admin",reason:input.reason}]);
+    expect(await guest.status({cpToken:aToken})).toMatchObject({balance:before.balance+250,sequence:before.sequence,nextGrantAt:before.nextGrantAt});
+    expect((await guest.blackjackStatus({cpToken:aToken})).balance).toBe(before.balance+250);
+    expect((await guest.status({cpToken:bToken})).balance).toBe(beforeB.balance);
+    await expect(admin.grantExtra({...input,credits:251})).rejects.toMatchObject({code:"CONFLICT"});
+    await expect(admin.grantExtra({...input,credits:751,requestId:randomUUID()})).rejects.toMatchObject({code:"BAD_REQUEST"});
+    expect(await admin.adminConfig()).toEqual(jacare);
+    expect(await admin.blackjackAdmin()).toEqual(blackjack);
   },30000);
 
 });

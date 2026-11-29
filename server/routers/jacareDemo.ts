@@ -1,4 +1,7 @@
 import { randomInt,randomUUID } from "node:crypto";
+import { parse as parseCookieHeader } from "cookie";
+import jwt from "jsonwebtoken";
+import { getAdminJwtSecret } from "../adminJwt";
 import { begin as beginBlackjack,play as playBlackjack,expireTurn,newSeat,publicRoom,shuffledDeck,type Room,type Mode } from "../../shared/blackjackDemo";
 import { sql } from "drizzle-orm";
 import { z } from "zod";
@@ -51,6 +54,15 @@ async function storage(){
       await db.execute(sql`CREATE TABLE IF NOT EXISTS jacare_demo_half_v1(
         customer_id INT NOT NULL PRIMARY KEY,half_credit TINYINT UNSIGNED NOT NULL
       ) ENGINE=InnoDB`);
+      // Administrative test grants are not purchases, prizes, or part of either game's income.
+      await db.execute(sql`CREATE TABLE IF NOT EXISTS jacare_demo_admin_grants_v1(
+        request_id CHAR(36) CHARACTER SET ascii COLLATE ascii_bin PRIMARY KEY,
+        customer_id INT NOT NULL,credits INT UNSIGNED NOT NULL,
+        reason VARCHAR(240) NOT NULL,operator_id VARCHAR(128) NOT NULL,
+        balance_before_whole BIGINT UNSIGNED NOT NULL,balance_after_whole BIGINT UNSIGNED NOT NULL,
+        half_credit TINYINT UNSIGNED NOT NULL,created_at_ms BIGINT UNSIGNED NOT NULL,
+        INDEX demo_grants_customer_time(customer_id,created_at_ms)
+      ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`);
       await db.execute(sql`CREATE TABLE IF NOT EXISTS jacare_blackjack_rooms_v1(
         id CHAR(36) CHARACTER SET ascii COLLATE ascii_bin PRIMARY KEY,
         mode VARCHAR(16) NOT NULL,phase VARCHAR(16) NOT NULL,state_json MEDIUMTEXT NOT NULL,
@@ -288,8 +300,77 @@ async function blackjackStats(){
   const hands=Number(r.hands),spent=Number(r.spent),paid=Number(r.paid_half)/2;
   return {hands,spent,paid,net:spent-paid,margin:spent?(spent-paid)*100/spent:0};
 }
+
+// Explicit, audited support/QA grants only. Never select or reward a player by gambling outcomes.
+const ADMIN_GRANT_MAX=1000;
+const grantInput=z.object({
+  customerId:z.number().int().positive().max(2147483647),
+  credits:z.number().int().min(1).max(ADMIN_GRANT_MAX),
+  reason:z.string().trim().min(3).max(240),
+  requestId:z.string().uuid(),
+  editPassword:z.string().min(1).max(256)
+});
+type GrantInput=z.infer<typeof grantInput>;
+type GrantRow={request_id:string;customer_id:number|string;credits:number|string;reason:string;operator_id:string;balance_before_whole:number|string;balance_after_whole:number|string;half_credit:number|string;created_at_ms:number|string};
+function grantView(row:GrantRow){
+  return {requestId:row.request_id,customerId:Number(row.customer_id),credits:Number(row.credits),reason:row.reason,operator:row.operator_id,balanceBefore:Number(row.balance_before_whole)+Number(row.half_credit)/2,balanceAfter:Number(row.balance_after_whole)+Number(row.half_credit)/2,createdAt:Number(row.created_at_ms)};
+}
+function operatorFromCookie(header:string|undefined){
+  try{
+    const token=parseCookieHeader(header??"").admin_token,secret=getAdminJwtSecret();
+    if(!token||!secret)throw Error("missing_admin_session");
+    const payload=jwt.verify(token,secret);
+    if(typeof payload==="string"||payload.role!=="admin"||typeof payload.sub!=="string"||!payload.sub.trim()||payload.sub.length>128)throw Error("invalid_operator");
+    return payload.sub;
+  }catch{throw new TRPCError({code:"FORBIDDEN",message:"Sessão administrativa inválida. Entre novamente."});}
+}
+async function findGrantCustomers(query:string){
+  const db=await storage();
+  const byNumber=/^\d+$/.test(query);
+  const numeric=Number(query);
+  if(byNumber&&(!Number.isSafeInteger(numeric)||numeric<=0||numeric>2147483647))return [];
+  // Literal substring, rather than treating user input as LIKE wildcards.
+  const filter=byNumber?sql`(customerNumber=${numeric} OR id=${numeric})`:sql`LOCATE(${query},name)>0`;
+  const [rows]=await db.execute(sql`SELECT id,customerNumber,name FROM customers WHERE deletedAt IS NULL AND COALESCE(blocked,0)=0 AND ${filter} ORDER BY name,id LIMIT 20`);
+  return (rows as unknown as {id:number;customerNumber:number|null;name:string}[]).map(c=>({id:Number(c.id),customerNumber:c.customerNumber===null?null:Number(c.customerNumber),name:c.name}));
+}
+async function adminGrantHistory(id:number){
+  const db=await storage();
+  const [rows]=await db.execute(sql`SELECT request_id,customer_id,credits,reason,operator_id,balance_before_whole,balance_after_whole,half_credit,created_at_ms FROM jacare_demo_admin_grants_v1 WHERE customer_id=${id} ORDER BY created_at_ms DESC,request_id DESC LIMIT 50`);
+  return (rows as unknown as GrantRow[]).map(grantView);
+}
+async function grantCredits(input:GrantInput,operator:string){
+  const db=await storage();
+  return db.transaction(async tx=>{
+    const id=input.customerId;
+    // Serialize all grants for this recipient; the existing wallet row lock also serializes both games.
+    const [customers]=await tx.execute(sql`SELECT id FROM customers WHERE id=${id} AND deletedAt IS NULL AND COALESCE(blocked,0)=0 FOR UPDATE`);
+    if(!(customers as unknown[]).length)throw new TRPCError({code:"NOT_FOUND",message:"Cliente ativo não localizado."});
+    const [existingRows]=await tx.execute(sql`SELECT request_id,customer_id,credits,reason,operator_id,balance_before_whole,balance_after_whole,half_credit,created_at_ms FROM jacare_demo_admin_grants_v1 WHERE request_id=${input.requestId}`);
+    const existing=(existingRows as unknown as GrantRow[])[0];
+    if(existing){
+      if(Number(existing.customer_id)!==id||Number(existing.credits)!==input.credits||existing.reason!==input.reason||existing.operator_id!==operator)throw new TRPCError({code:"CONFLICT",message:"Esta solicitação já pertence a outra operação."});
+      return {...grantView(existing),duplicate:true};
+    }
+    const w=await wallet(tx,id);
+    const [recent]=await tx.execute(sql`SELECT COALESCE(SUM(credits),0) AS amount FROM jacare_demo_admin_grants_v1 WHERE customer_id=${id} AND created_at_ms>${w.now-DAY_MS}`);
+    const amount=Number((recent as unknown as {amount:number|string}[])[0]?.amount??0);
+    if(amount+input.credits>ADMIN_GRANT_MAX)throw new TRPCError({code:"BAD_REQUEST",message:"Limite de 1.000 créditos extras por cliente em 24h. A recarga diária normal permanece separada."});
+    const before=Number(w.row.balance),after=before+input.credits;
+    if(!Number.isSafeInteger(after)||after>MAX_BALANCE)throw new TRPCError({code:"BAD_REQUEST",message:"Limite da carteira fictícia atingido."});
+    await tx.execute(sql`INSERT INTO jacare_demo_admin_grants_v1(request_id,customer_id,credits,reason,operator_id,balance_before_whole,balance_after_whole,half_credit,created_at_ms) VALUES(${input.requestId},${id},${input.credits},${input.reason},${operator},${before},${after},${w.half},${w.now})`);
+    await tx.execute(sql`UPDATE jacare_demo_daily_v3 SET balance=${after} WHERE customer_id=${id}`);
+    return {...grantView({request_id:input.requestId,customer_id:id,credits:input.credits,reason:input.reason,operator_id:operator,balance_before_whole:before,balance_after_whole:after,half_credit:w.half,created_at_ms:w.now}),duplicate:false};
+  },{isolationLevel:"read committed"});
+}
 export const jacareDemoRouter=router({
   adminConfig:adminProcedure.query(getConfig),
+  grantCustomers:adminProcedure.input(z.object({query:z.string().trim().min(1).max(128).refine(v=>/^\d+$/.test(v)||v.length>=3,"Informe o número do cadastro ou ao menos três letras.")})).query(({input})=>findGrantCustomers(input.query)),
+  grantHistory:adminProcedure.input(z.object({customerId:z.number().int().positive().max(2147483647)})).query(({input})=>adminGrantHistory(input.customerId)),
+  grantExtra:adminProcedure.input(grantInput).mutation(({input,ctx})=>{
+    if(!isLoanEditPasswordValid(input.editPassword))throw new TRPCError({code:"FORBIDDEN",message:"Senha interna inválida."});
+    return grantCredits(input,operatorFromCookie(ctx.req?.headers?.cookie));
+  }),
   blackjackAdmin:adminProcedure.query(blackjackStats),
   blackjackStatus:publicProcedure.input(sessionInput).mutation(async({input})=>blackjack(await customerId(input.cpToken),{kind:"status"})),
   blackjackJoin:publicProcedure.input(sessionInput.extend({requestId:z.string().uuid(),mode:z.enum(["solo","multiplayer"]),cost:z.number().int().min(1).max(50)})).mutation(async({input})=>blackjack(await customerId(input.cpToken),{kind:"join",requestId:input.requestId,mode:input.mode,cost:input.cost})),

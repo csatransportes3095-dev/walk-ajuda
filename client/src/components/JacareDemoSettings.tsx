@@ -2,6 +2,7 @@ import { useState } from "react";
 import { trpc } from "@/lib/trpc";
 import { toast } from "sonner";
 import AdminActionPasswordDialog from "@/components/AdminActionPasswordDialog";
+import JacareDemoExtraCredits from "@/components/JacareDemoExtraCredits";
 export default function JacareDemoSettings(){
   const query=trpc.jacareDemo.adminConfig.useQuery(undefined,{retry:false});
   const blackjack=trpc.jacareDemo.blackjackAdmin.useQuery(undefined,{retry:false});
@@ -40,6 +41,7 @@ export default function JacareDemoSettings(){
       </div>}
       <button type="button" onClick={()=>void blackjack.refetch()} className="underline">Atualizar Blackjack</button>
     </div>
+    <JacareDemoExtraCredits/>
     <a href="/jacar%C3%A9" target="_blank" rel="noreferrer" className="block text-sm underline text-emerald-300">Abrir demonstração</a>
     <AdminActionPasswordDialog title="Autorizar configuração do Jacaré" open={open} description="Confirme a senha interna para alterar a distribuição fictícia." onCancel={()=>setOpen(false)} isPending={save.isPending} onConfirm={password=>{if(valid)save.mutate({housePercent:Number(value),editPassword:password})}}/>
   </section>;
