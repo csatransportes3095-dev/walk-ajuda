@@ -1,10 +1,10 @@
 import { useCallback,useEffect,useRef,useState } from "react";
 import { ArrowLeft, Coins, Gift, Info, Wallet, RotateCw, Minus, Plus, ShieldCheck, Clock, List, X, Volume2, VolumeX } from "lucide-react";
 import { trpc } from "@/lib/trpc";
-import { ANIMALS,PAYLINES,type Animal,type DemoResult } from "@shared/jacareDaily";
+import { PAYLINES,ODDS_SCALE,quoteRound,type Animal,type DemoResult } from "@shared/jacareDaily";
 import "./JacareDemo.css";
-type PrizeEntry={kind:Animal;count:number;base:number;reward:number};
-type View={balance:number;nextGrantAt:number;serverNow:number;sequence:number;granted:number;last:DemoResult|null;table:PrizeEntry[]};
+type View={balance:number;nextGrantAt:number;serverNow:number;sequence:number;granted:number;last:DemoResult|null;housePercent:number;fund:number};
+const chance=(weight:number)=>(weight*100/ODDS_SCALE).toLocaleString("pt-BR",{maximumFractionDigits:4})+"%";
 const labels:Record<Animal,string>={croc:"Jacaré",fish:"Peixe",duck:"Pato",turtle:"Tartaruga",bonus:"Bônus"};
 const lineNames=["Superior","Central","Inferior","Em V","Em V invertido"];
 const count=(n:number)=>n.toLocaleString("pt-BR");
@@ -52,18 +52,20 @@ function Reels({result,pending,rolling,stopped}:{result:DemoResult|null|undefine
     {line!==null&&<LineOverlay line={line}/>}
   </div>;
 }
-function LineGuide({table,onClose}:{table:PrizeEntry[];onClose:()=>void}){
+function LineGuide({result,cost,onClose}:{result:View;cost:number;onClose:()=>void}){
+  const quote=quoteRound(result.fund,result.housePercent,cost);
   const [line,setLine]=useState(1);
   const dialog=useRef<HTMLDialogElement>(null);
   useEffect(()=>{const node=dialog.current;if(node&&!node.open)node.showModal();return()=>{if(node?.open)node.close();};},[]);
   return <dialog ref={dialog} className="jd-guide" onCancel={e=>{e.preventDefault();onClose();}}>
     <div className="jd-guide-head"><h2>Tabela e linhas</h2><button type="button" aria-label="Fechar tabela" onClick={onClose}><X size={22}/></button></div>
-    <p>Exemplos ilustrativos. A linha mostra o prêmio de maior categoria da rodada, não um segundo sorteio. As demais categorias sorteadas são somadas ao valor pago.</p>
+    <p>Uma combinação de quatro figuras iguais em uma das cinco linhas representa o único prêmio da rodada. Todas as linhas têm o mesmo multiplicador para a mesma figura.</p>
     <div className="jd-line-options">{lineNames.map((name,i)=><button type="button" key={name} aria-pressed={line===i} onClick={()=>setLine(i)}>{i+1} · {name}</button>)}</div>
     <div className="jd-reels jd-guide-grid">{[0,1,2,3].map(c=><div key={c}>{[0,1,2].map(r=><div key={r} className={"jd-guide-cell"+(PAYLINES[line][c]===r?" jd-guide-on":"")}>{PAYLINES[line][c]===r?"✓":"·"}</div>)}</div>)}<LineOverlay line={line}/></div>
-    <h3>Premiações por crédito da rodada</h3>
-    <table><thead><tr><th>Símbolo</th><th>Itens por 1.000</th><th>Créditos por item</th></tr></thead><tbody>{table.map(t=><tr key={t.kind}><td>{labels[t.kind]}</td><td>{t.count}</td><td>{count(t.reward)}</td></tr>)}</tbody></table>
-    <p>O conjunto contém 1.000 itens, embaralhados no servidor, inclusive itens sem prêmio. Uma rodada de 1 a 50 créditos utiliza a mesma quantidade de itens, somando os prêmios encontrados. Os resultados não são independentes. Ao terminar um conjunto, começa outro com a configuração atual do ADM. A tabela mostra o conjunto atual; uma rodada que cruza conjuntos pode usar valores diferentes.</p>
+    <h3>Rodada de {cost} créditos — multiplicadores</h3>
+    <table><thead><tr><th>Símbolo</th><th>Multiplicador</th><th>Prêmio</th><th>Chance</th></tr></thead><tbody>{quote.table.map(t=><tr key={t.kind}><td>{labels[t.kind]}</td><td>{t.multiplier}×</td><td>{count(t.payout)}</td><td>{chance(t.activeWeight)}</td></tr>)}</tbody></table>
+    <p>Chance sem prêmio: {chance(ODDS_SCALE-quote.winWeight)}. Reserva virtual: {result.housePercent}%. O fundo compartilhado recebe {100-result.housePercent}% de cada rodada. Prêmios maiores que o fundo disponível têm chance zero. O fundo e as chances podem mudar com outras rodadas ou alterações do ADM. Se as chances mudarem antes da confirmação, a rodada não será debitada. Os resultados não usam histórico individual de perdas ou ganhos.</p>
+    <p>O percentual destinado ao fundo é um limite acumulado, não uma promessa de distribuir todo o valor a cada 1.000 créditos. Valores exclusivamente fictícios.</p>
     <button type="button" className="jd-guide-close" onClick={onClose}>Fechar</button>
   </dialog>;
 }
@@ -111,14 +113,14 @@ function Game({cpToken}:{cpToken:string}){
     busy.current=true;setError("");setReceipt(0);setPending(null);setStopped(0);setRolling(true);
     const reduce=reducedMotion();
     try{
-      const [data]=await Promise.all([spin.mutateAsync({cpToken,sequence:result.sequence,cost}),sleep(reduce?0:1200)]);
+      const [data]=await Promise.all([spin.mutateAsync({cpToken,sequence:result.sequence,cost,terms:quoteRound(result.fund,result.housePercent,cost).terms}),sleep(reduce?0:1200)]);
       if(!live.current)return;
       setPending(data.last);
       for(let n=1;n<=4;n++){if(!live.current)return;setStopped(n);await sleep(reduce?0:240);}
       if(!live.current)return;
       syncView(data);setReceipt(Date.now());
       if(sound&&audio.current&&data.last?.symbol&&data.last.reward>data.last.cost)playTone(audio.current,data.last.symbol);
-    }catch{if(live.current)setError("Não foi possível confirmar a rodada. Consulte o saldo antes de tentar novamente.");}
+    }catch(e){if(live.current)setError(e instanceof Error?e.message:"Não foi possível confirmar a rodada. Consulte o saldo antes de tentar novamente.");}
     finally{busy.current=false;if(live.current){setRolling(false);setPending(null);setStopped(0);}}
   }
   const last=result?.last,locked=loading||rolling||!!error||!result;
@@ -134,7 +136,7 @@ function Game({cpToken}:{cpToken:string}){
         <strong>{rolling||!last?"—":count(reward)} <small>créditos</small></strong>
         {!rolling&&last&&<><span>{last.symbol&&last.line!==null?labels[last.symbol]+" · Linha "+(last.line+1)+" ("+lineNames[last.line]+")":"Sem premiação"}</span>
           <span className={net>0?"jd-net-positive":"jd-net"}>Custo: {count(last.cost)} · Resultado líquido: {net>0?"+":""}{count(net)}</span>
-          {last.awards.length>1&&<div className="jd-awards">{last.awards.map(a=><span key={a.kind}>{labels[a.kind]} ×{a.count}: {count(a.reward)}</span>)}</div>}</>}
+          {last.symbol&&<span>{count(last.cost)} × {last.reward/last.cost} = {count(last.reward)} créditos</span>}</>}
       </div>
       <div className="jd-console">
         <div className="jd-wallet"><div className="jd-icon"><Wallet size={23}/></div><div><span>SALDO FICTÍCIO ACUMULADO</span><strong>{result?count(result.balance):"—"}</strong></div><Coins size={20} className="jd-wallet-end"/></div>
@@ -144,13 +146,14 @@ function Game({cpToken}:{cpToken:string}){
           <button type="button" className="jd-spin" disabled={locked||cost>(result?.balance??0)} onClick={()=>void play()}><RotateCw size={24} className={rolling?"jd-rotate":""}/><span>{rolling?"GIRANDO":loading?"CARREGANDO":"GIRAR"}</span></button>
         </div>
         <div className="jd-quick">{[1,5,10,20,50].map(n=><button type="button" key={n} disabled={locked} aria-pressed={n===cost} onClick={()=>setCost(n)}>{n}</button>)}</div>
+        {result&&<p className="jd-notice">Chance de prêmio na última consulta: {chance(quoteRound(result.fund,result.housePercent,cost).winWeight)}. Consulte a tabela para detalhes. <button type="button" disabled={locked} onClick={()=>void reload()}>Atualizar</button></p>}
         <button className="jd-table-button" type="button" disabled={!result||rolling} onClick={()=>setGuide(true)}><List size={17}/> Tabela e simulação das linhas</button>
         {result&&cost>result.balance&&<p className="jd-notice">Saldo insuficiente para esse valor. Você pode selecionar um valor menor ou aguardar a recarga gratuita.</p>}
         {error&&<div role="alert" className="jd-error"><p>{error}</p><button type="button" onClick={()=>void reload()}>Consultar sessão</button><a href="/login">Login principal</a></div>}
       </div>
     </section>
-    {guide&&result&&<LineGuide table={result.table} onClose={()=>setGuide(false)}/>}
-    <details className="jd-details"><summary><Info size={16}/> Como funciona</summary><p>O saldo é individual, acumulativo e sem valor monetário. A conta recebe 1.000 créditos gratuitos a cada 24 horas desde o primeiro acesso à nova versão; recargas vencidas são somadas quando você retorna. Cada rodada utiliza de 1 a 50 créditos. As premiações retornam ao saldo fictício. O conjunto finito de itens e as regras são explicados na tabela. Não há dinheiro real, depósitos, saques, compra de créditos ou conversão em dinheiro.</p></details>
+    {guide&&result&&<LineGuide result={result} cost={cost} onClose={()=>setGuide(false)}/>}
+    <details className="jd-details"><summary><Info size={16}/> Como funciona</summary><p>O saldo é individual, acumulativo e sem valor monetário. A conta recebe 1.000 créditos gratuitos a cada 24 horas desde o primeiro acesso à nova versão; recargas vencidas são somadas quando você retorna. Cada rodada utiliza de 1 a 50 créditos. As premiações retornam ao saldo fictício. O prêmio é o multiplicador da figura vezes o custo da rodada, sujeito ao fundo coletivo. As chances e a disponibilidade estão na tabela. Não há dinheiro real, depósitos, saques, compra de créditos ou conversão em dinheiro.</p></details>
     <footer className="jd-footer"><span>JACARÉ DOURADO</span><span>Créditos sem valor monetário</span></footer>
   </div></main>;
 }

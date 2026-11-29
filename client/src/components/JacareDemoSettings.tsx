@@ -14,15 +14,16 @@ export default function JacareDemoSettings(){
   return <section className="rounded-2xl border border-emerald-700/50 bg-[#0b1f1b] p-5 space-y-4 text-white">
     <div className="text-xs font-bold uppercase tracking-widest text-emerald-300">Exclusivo ADM • demonstração</div>
     <h2 className="text-2xl font-bold">Jacaré Dourado</h2>
-    <p className="text-sm text-white/70">Distribuição por conjunto concluído de 1.000 créditos utilizados, incluindo o bônus especial. Alterações valem para novos conjuntos. Cada conta recebe 1.000 créditos fictícios a cada 24 horas, mantendo o saldo acumulado. Sem depósitos, saques ou conversão em reais.</p>
+    <p className="text-sm text-white/70">Fundo compartilhado entre todas as contas: o percentual de cada rodada alimenta o orçamento global. Prêmios seguem multiplicadores fixos, com chances divulgadas e limite de saldo disponível. Alterações valem para rodadas futuras, sem reclassificar o saldo já acumulado. Cada conta recebe 1.000 créditos fictícios a cada 24 horas, mantendo o saldo acumulado. Sem depósitos, saques ou conversão em reais.</p>
     {query.isError&&<p role="alert" className="text-red-300">Não foi possível consultar a configuração. <button type="button" className="underline" onClick={()=>void query.refetch()}>Tentar novamente</button></p>}
     <label className="block text-sm">Reserva da casa virtual (%)
       <input type="number" min={0} max={100} step={1} value={value} onChange={e=>setDraft(e.target.value)} disabled={!query.data||save.isPending||open} className="mt-2 block w-full max-w-xs rounded-lg bg-black/40 border border-white/20 p-3"/>
     </label>
     {valid&&<div className="grid grid-cols-2 gap-3">
       <div className="rounded-xl bg-black/30 p-4"><p className="text-xs text-white/60">Reserva virtual</p><p className="text-2xl font-bold">{house.toLocaleString("pt-BR")}</p></div>
-      <div className="rounded-xl bg-black/30 p-4"><p className="text-xs text-white/60">Premiações fictícias</p><p className="text-2xl font-bold text-emerald-300">{(1000-house).toLocaleString("pt-BR")}</p></div>
+      <div className="rounded-xl bg-black/30 p-4"><p className="text-xs text-white/60">Para o fundo por 1.000</p><p className="text-2xl font-bold text-emerald-300">{(1000-house).toLocaleString("pt-BR")}</p></div>
     </div>}
+    {query.data&&<div className="grid grid-cols-2 gap-3 text-sm"><div>Total utilizado<br/><strong>{query.data.totals.spent.toLocaleString("pt-BR")}</strong></div><div>Total premiado<br/><strong>{query.data.totals.paid.toLocaleString("pt-BR")}</strong></div><div>Fundo disponível<br/><strong>{(query.data.fund/100).toLocaleString("pt-BR")}</strong></div><div>Reserva acumulada<br/><strong>{((query.data.totals.spent*100-query.data.totals.allocated)/100).toLocaleString("pt-BR")}</strong></div><button type="button" onClick={()=>void query.refetch()}>Atualizar totais</button></div>}
     <button type="button" className="rounded-lg bg-emerald-600 px-5 py-3 font-bold disabled:opacity-50" disabled={!query.data||!valid||Number(value)===query.data.housePercent||save.isPending} onClick={()=>setOpen(true)}>Salvar percentual</button>
     <a href="/jacar%C3%A9" target="_blank" rel="noreferrer" className="block text-sm underline text-emerald-300">Abrir demonstração</a>
     <AdminActionPasswordDialog title="Autorizar configuração do Jacaré" open={open} description="Confirme a senha interna para alterar a distribuição fictícia." onCancel={()=>setOpen(false)} isPending={save.isPending} onConfirm={password=>{if(valid)save.mutate({housePercent:Number(value),editPassword:password})}}/>

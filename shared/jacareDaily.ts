@@ -72,3 +72,44 @@ export function makeResult(tickets:Ticket[],random:(upper:number)=>number):DemoR
   if(symbol&&line!==null)PAYLINES[line].forEach((row,col)=>{board[col][row]=symbol;});
   return {cost:tickets.length,reward,symbol,line,board,awards};
 }
+
+// Fixed multipliers for the recreational, globally funded demonstration.
+// A hundredth of a virtual credit is the accounting unit; wallet payouts are integers.
+export const ODDS_SCALE=60000;
+export type GlobalTotals={spent:number;allocated:number;paid:number};
+export function globalFund(totals:GlobalTotals){
+  const {spent,allocated,paid}=totals;
+  if(![spent,allocated,paid].every(n=>Number.isSafeInteger(n)&&n>=0)||!Number.isSafeInteger(spent*100)||!Number.isSafeInteger(paid*100)||allocated>spent*100||paid*100>allocated)throw Error("invalid_global_totals");
+  return allocated-paid*100;
+}
+export function multiplierTable(percent:number){
+  rewardBudget(percent);
+  return PRIZE_TABLE.map(t=>({kind:t.kind,multiplier:t.base,weight:t.count*(100-percent)}));
+}
+export function quoteRound(fund:number,percent:number,cost:number){
+  if(!Number.isSafeInteger(fund)||fund<0||!Number.isInteger(cost)||cost<MIN_COST||cost>MAX_COST)throw Error("invalid_global_quote");
+  const available=fund+cost*(100-percent);
+  if(!Number.isSafeInteger(available))throw Error("invalid_global_quote");
+  const table=multiplierTable(percent).map(t=>({...t,payout:t.multiplier*cost,eligible:available>=t.multiplier*cost*100,activeWeight:available>=t.multiplier*cost*100?t.weight:0}));
+  const winWeight=table.reduce((sum,t)=>sum+t.activeWeight,0);
+  // Confirm the exact distribution shown to the player; don't settle a changed quote.
+  const terms=percent+":"+cost+":"+table.map(t=>t.activeWeight).join(",");
+  return {table,winWeight,terms,available};
+}
+export function settleGlobal(totals:GlobalTotals,percent:number,cost:number,random:(upper:number)=>number){
+  const quote=quoteRound(globalFund(totals),percent,cost);
+  const draw=random(ODDS_SCALE);
+  if(!Number.isInteger(draw)||draw<0||draw>=ODDS_SCALE)throw Error("invalid_random");
+  let remaining=draw;
+  let winner:typeof quote.table[number]|undefined;
+  for(const entry of quote.table){
+    if(remaining<entry.activeWeight){winner=entry;break;}
+    remaining-=entry.activeWeight;
+  }
+  // Ineligible prize categories have zero probability. Their weights are not reassigned.
+  const old=makeResult([{kind:winner?.kind??"fish",reward:winner?.payout??0}],random);
+  const result={...old,cost,mode:"global-multiplier-v1" as const};
+  const next={spent:totals.spent+cost,allocated:totals.allocated+cost*(100-percent),paid:totals.paid+result.reward};
+  globalFund(next);
+  return {result,next};
+}
