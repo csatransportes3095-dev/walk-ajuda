@@ -326,12 +326,23 @@ function operatorFromCookie(header:string|undefined){
 }
 async function findGrantCustomers(query:string){
   const db=await storage();
-  const byNumber=/^\d+$/.test(query);
-  const numeric=Number(query);
-  if(byNumber&&(!Number.isSafeInteger(numeric)||numeric<=0||numeric>2147483647))return [];
-  // Literal substring, rather than treating user input as LIKE wildcards.
-  const filter=byNumber?sql`(customerNumber=${numeric} OR id=${numeric})`:sql`LOCATE(${query},name)>0`;
-  const [rows]=await db.execute(sql`SELECT id,customerNumber,name FROM customers WHERE deletedAt IS NULL AND COALESCE(blocked,0)=0 AND ${filter} ORDER BY name,id LIMIT 20`);
+  const raw=query.trim(),digits=raw.replace(/\D/g,"");
+  const numericInput=/^[0-9+().\s-]+$/.test(raw)&&digits.length>0;
+  const conditions:ReturnType<typeof sql>[]=[];
+  if(numericInput){
+    if(/^\d+$/.test(raw)){
+      const n=Number(digits);
+      if(Number.isSafeInteger(n)&&n>0&&n<=2147483647)conditions.push(sql`(customerNumber=${n} OR id=${n})`);
+    }
+    const local=(digits.length===12||digits.length===13)&&digits.startsWith("55")?digits.slice(2):digits;
+    if(local.length===10||local.length===11)conditions.push(sql`REGEXP_REPLACE(COALESCE(phone,''),'[^0-9]','') IN (${local},${"55"+local})`);
+    if(digits.length===11)conditions.push(sql`REGEXP_REPLACE(COALESCE(cpf,''),'[^0-9]','')=${digits}`);
+  }else{
+    conditions.push(sql`LOCATE(${raw},name)>0`);
+  }
+  if(!conditions.length)return [];
+  const filter=sql.join(conditions,sql` OR `);
+  const [rows]=await db.execute(sql`SELECT id,customerNumber,name FROM customers WHERE deletedAt IS NULL AND COALESCE(blocked,0)=0 AND (${filter}) ORDER BY name,id LIMIT 20`);
   return (rows as unknown as {id:number;customerNumber:number|null;name:string}[]).map(c=>({id:Number(c.id),customerNumber:c.customerNumber===null?null:Number(c.customerNumber),name:c.name}));
 }
 async function adminGrantHistory(id:number){
@@ -365,7 +376,7 @@ async function grantCredits(input:GrantInput,operator:string){
 }
 export const jacareDemoRouter=router({
   adminConfig:adminProcedure.query(getConfig),
-  grantCustomers:adminProcedure.input(z.object({query:z.string().trim().min(1).max(128).refine(v=>/^\d+$/.test(v)||v.length>=3,"Informe o número do cadastro ou ao menos três letras.")})).query(({input})=>findGrantCustomers(input.query)),
+  grantCustomers:adminProcedure.input(z.object({query:z.string().trim().min(1).max(128).refine(v=>/^\d+$/.test(v)||v.length>=3,"Informe nome, telefone, CPF ou número do cadastro.")})).query(({input})=>findGrantCustomers(input.query)),
   grantHistory:adminProcedure.input(z.object({customerId:z.number().int().positive().max(2147483647)})).query(({input})=>adminGrantHistory(input.customerId)),
   grantExtra:adminProcedure.input(grantInput).mutation(({input,ctx})=>{
     if(!isLoanEditPasswordValid(input.editPassword))throw new TRPCError({code:"FORBIDDEN",message:"Senha interna inválida."});

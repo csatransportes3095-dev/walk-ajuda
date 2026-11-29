@@ -170,10 +170,21 @@ describe.skipIf(!url)("Jacaré authenticated demo integration",()=>{
 
   it("adds extra fictional credits only with a verified admin, records an audit receipt and preserves both games",async()=>{
     // Only this disposable CI database contains these mock customer records.
-    await pool.execute("CREATE TABLE IF NOT EXISTS customers(id INT PRIMARY KEY,customerNumber INT,name VARCHAR(128),deletedAt DATETIME NULL,blocked INT NOT NULL DEFAULT 0)");
-    await pool.execute("INSERT INTO customers(id,customerNumber,name,blocked) VALUES(101,10001,'Cliente Teste A',0),(202,10002,'Cliente Teste B',0),(303,10003,'Cliente Bloqueado',1)");
+    await pool.execute("CREATE TABLE IF NOT EXISTS customers(id INT PRIMARY KEY,customerNumber INT,name VARCHAR(128),phone VARCHAR(32),cpf VARCHAR(14),deletedAt DATETIME NULL,blocked INT NOT NULL DEFAULT 0)");
+    await pool.execute("INSERT INTO customers(id,customerNumber,name,phone,cpf,blocked,deletedAt) VALUES(101,10001,'Cliente Teste A','(11) 90000-0001','000.000.000-01',0,NULL),(202,10002,'Cliente Teste B','5511900000002','00000000002',0,NULL),(303,10003,'Cliente Bloqueado','11900000003','00000000003',1,NULL),(404,10004,'Cliente Excluido','11900000004','00000000004',0,CURRENT_TIMESTAMP)");
     expect(await admin.grantCustomers({query:"10001"})).toEqual([{id:101,customerNumber:10001,name:"Cliente Teste A"}]);
     expect(await admin.grantCustomers({query:"Bloqueado"})).toEqual([]);
+    const expectedA=[{id:101,customerNumber:10001,name:"Cliente Teste A"}];
+    const expectedB=[{id:202,customerNumber:10002,name:"Cliente Teste B"}];
+    for(const query of ["11900000001","+55 (11) 90000-0001","5511900000001","000.000.000-01","00000000001","101","Cliente Teste A"]){
+      expect(await admin.grantCustomers({query})).toEqual(expectedA);
+    }
+    for(const query of ["11900000002","+55 11 90000-0002","00000000002"]){
+      expect(await admin.grantCustomers({query})).toEqual(expectedB);
+    }
+    for(const query of ["11900000003","11900000004","00000000003","00000000004","119000000","99999999999999"]){
+      expect(await admin.grantCustomers({query})).toEqual([]);
+    }
     await expect(guest.grantCustomers({query:"10001"})).rejects.toMatchObject({code:"FORBIDDEN"});
     await expect(guest.grantHistory({customerId:101})).rejects.toMatchObject({code:"FORBIDDEN"});
     const before=await guest.status({cpToken:aToken});

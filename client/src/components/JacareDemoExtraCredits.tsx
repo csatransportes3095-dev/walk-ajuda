@@ -33,13 +33,13 @@ export default function JacareDemoExtraCredits(){
   return <section className="rounded-xl border border-emerald-700/50 p-4 space-y-4">
     <h2 className="text-xl font-bold">Recarga extra · créditos fictícios</h2>
     <p className="text-sm text-white/70">Apenas testes e correção administrativa. Máximo de 1.000 créditos extras por cliente em 24h, além da recarga gratuita normal. Não há pagamento, depósito, saque nem conversão em dinheiro.</p>
-    <form className="flex flex-wrap gap-2" onSubmit={e=>{e.preventDefault();if(validSearch&&!locked){setSubmitted(search.trim());setCustomer(null);setReceipt(null);request.current=null;}}}>
-      <label className="w-full text-sm">Localizar cliente por nome ou número de cadastro<input value={search} maxLength={128} onChange={e=>setSearch(e.target.value)} disabled={locked} className={field+" mt-1"}/></label>
+    <form className="flex flex-wrap gap-2" onSubmit={e=>{e.preventDefault();if(validSearch&&!locked){if(submitted===search.trim())void matches.refetch();else setSubmitted(search.trim());setCustomer(null);setReceipt(null);request.current=null;}}}>
+      <label className="w-full text-sm">Localizar cliente por nome, WhatsApp, telefone, CPF ou cadastro<input placeholder="Nome, telefone, CPF ou número do cadastro" autoComplete="off" value={search} maxLength={128} onChange={e=>setSearch(e.target.value)} disabled={locked} className={field+" mt-1"}/></label>
       <button type="submit" disabled={!validSearch||locked} className="rounded-lg bg-emerald-700 px-4 py-2 font-bold disabled:opacity-50">Buscar cliente</button>
     </form>
     {submitted&&matches.isFetching&&<p className="text-sm">Consultando...</p>}
     {matches.isError&&<p role="alert" className="text-red-300">{matches.error.message}</p>}
-    {submitted&&matches.data?.length===0&&<p className="text-sm">Nenhum cliente ativo encontrado.</p>}
+    {submitted&&matches.data?.length===0&&<p className="text-sm">Nenhum cliente ativo encontrado. Confira os dados informados.</p>}
     {!!matches.data?.length&&<div className="max-h-48 overflow-auto space-y-2">{matches.data.map(c=><button type="button" key={c.id} disabled={locked} aria-pressed={customer?.id===c.id} onClick={()=>select(c)} className={"block w-full rounded-lg border p-3 text-left "+(customer?.id===c.id?"border-emerald-300 bg-emerald-900":"border-white/15 bg-black/20")}><strong>{c.name}</strong><span className="block text-sm">Cadastro {c.customerNumber??"—"} · ID {c.id}</span></button>)}</div>}
     {customer&&<>
       <div className="rounded-lg bg-black/25 p-3"><p className="text-xs text-white/60">Cliente selecionado</p><strong>{customer.name} · ID {customer.id}</strong></div>
