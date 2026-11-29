@@ -63,6 +63,10 @@ async function storage(){
       ) ENGINE=InnoDB`);
       await db.execute(sql`CREATE TABLE IF NOT EXISTS jacare_blackjack_match_v1(id TINYINT UNSIGNED PRIMARY KEY) ENGINE=InnoDB`);
       await db.execute(sql`INSERT IGNORE INTO jacare_blackjack_match_v1(id) VALUES(1)`);
+      await db.execute(sql`CREATE TABLE IF NOT EXISTS jacare_blackjack_requests_v1(
+        customer_id INT NOT NULL,request_id CHAR(36) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+        PRIMARY KEY(customer_id,request_id)
+      ) ENGINE=InnoDB`);
       await db.execute(sql`CREATE TABLE IF NOT EXISTS jacare_blackjack_ledger_v1(
         room_id CHAR(36) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,customer_id INT NOT NULL,
         cost INT UNSIGNED NOT NULL,payout_half INT UNSIGNED NOT NULL,outcome VARCHAR(16) NOT NULL,
@@ -202,12 +206,12 @@ async function adjustWallet(tx:Tx,id:number,deltaHalf:number){
 }
 async function saveBlackjack(tx:Tx,room:Room,before:Room["phase"]){
   if(room.phase==="finished"&&before!=="finished"){
-    const humans=room.seats.filter(s=>s.customerId!==null).sort((a,b)=>a.customerId!-b.customerId!);
+    const humans=[...room.seats].sort((a,b)=>a.customerId-b.customerId);
     for(const s of humans){
       if(s.outcome===null)throw Error("unsettled_demo_hand");
       // Unique ledger entry and wallet update in the same transaction, under the room lock.
-      await tx.execute(sql`INSERT INTO jacare_blackjack_ledger_v1(room_id,customer_id,cost,payout_half,outcome) VALUES(${room.id},${s.customerId!},${s.cost},${s.payoutHalf},${s.outcome})`);
-      await adjustWallet(tx,s.customerId!,s.payoutHalf);
+      await tx.execute(sql`INSERT INTO jacare_blackjack_ledger_v1(room_id,customer_id,cost,payout_half,outcome) VALUES(${room.id},${s.customerId},${s.cost},${s.payoutHalf},${s.outcome})`);
+      await adjustWallet(tx,s.customerId,s.payoutHalf);
     }
   }
   const json=JSON.stringify(room);
@@ -225,15 +229,18 @@ type BlackjackCommand={kind:"join";requestId:string;mode:Mode;cost:number}|{kind
 async function blackjack(id:number,command:BlackjackCommand){
   const db=await storage();
   return db.transaction(async tx=>{
+    // One lock order for every Blackjack operation, including concurrent room joins and settlement.
+    await tx.execute(sql`SELECT id FROM jacare_blackjack_match_v1 WHERE id=1 FOR UPDATE`);
     const member=await lockMember(tx,id);
     let room=await refreshRoom(tx,await lockRoom(tx,member.room_id));
     if(command.kind==="status")return blackjackView(tx,id,room);
     if(command.kind==="join"){
-      if(member.request_id===command.requestId||room&&(room.phase==="waiting"||room.phase==="playing"))return blackjackView(tx,id,room);
+      const [seen]=await tx.execute(sql`SELECT request_id FROM jacare_blackjack_requests_v1 WHERE customer_id=${id} AND request_id=${command.requestId}`);
+      if((seen as unknown[]).length||member.request_id===command.requestId||room&&(room.phase==="waiting"||room.phase==="playing"))return blackjackView(tx,id,room);
+      await tx.execute(sql`INSERT INTO jacare_blackjack_requests_v1(customer_id,request_id) VALUES(${id},${command.requestId})`);
       const mode=command.mode;
       if(mode==="multiplayer"){
-        await tx.execute(sql`SELECT id FROM jacare_blackjack_match_v1 WHERE id=1 FOR UPDATE`);
-        const [open]=await tx.execute(sql`SELECT state_json FROM jacare_blackjack_rooms_v1 WHERE mode='multiplayer' AND phase='waiting' ORDER BY created_at,id LIMIT 1 FOR UPDATE`);
+        const [open]=await tx.execute(sql`SELECT state_json FROM jacare_blackjack_rooms_v1 WHERE mode='multiplayer' AND phase='waiting' AND JSON_LENGTH(state_json, '$.seats')<5 ORDER BY created_at,id LIMIT 1 FOR UPDATE`);
         const first=(open as unknown as {state_json:string}[])[0];
         room=first?JSON.parse(first.state_json) as Room:null;
         if(room&&room.seats.length>=5)room=null;
@@ -244,7 +251,6 @@ async function blackjack(id:number,command:BlackjackCommand){
       }
       await adjustWallet(tx,id,-command.cost*2);
       room.seats.push(newSeat(id,command.cost));
-      if(mode==="bots")room.seats.push(newSeat(null,0),newSeat(null,0));
       room.revision++;
       await tx.execute(sql`UPDATE jacare_blackjack_members_v1 SET room_id=${room.id},request_id=${command.requestId} WHERE customer_id=${id}`);
       if(mode!=="multiplayer")beginBlackjack(room,shuffledDeck(draw),Date.now());
@@ -258,7 +264,7 @@ async function blackjack(id:number,command:BlackjackCommand){
       const seat=room.seats.find(s=>s.customerId===id);
       if(!seat)throw Error("not_your_room");
       await adjustWallet(tx,id,seat.cost*2);
-      room.seats=room.seats.filter(s=>s.customerId!==id);room.revision++;
+      room.seats=room.seats.filter(s=>s.customerId==id);room.revision++;
       if(!room.seats.length)room.phase="cancelled";
       await tx.execute(sql`UPDATE jacare_blackjack_members_v1 SET room_id=NULL WHERE customer_id=${id}`);
       await saveBlackjack(tx,room,before);
@@ -286,7 +292,7 @@ export const jacareDemoRouter=router({
   adminConfig:adminProcedure.query(getConfig),
   blackjackAdmin:adminProcedure.query(blackjackStats),
   blackjackStatus:publicProcedure.input(sessionInput).mutation(async({input})=>blackjack(await customerId(input.cpToken),{kind:"status"})),
-  blackjackJoin:publicProcedure.input(sessionInput.extend({requestId:z.string().uuid(),mode:z.enum(["solo","bots","multiplayer"]),cost:z.number().int().min(1).max(50)})).mutation(async({input})=>blackjack(await customerId(input.cpToken),{kind:"join",requestId:input.requestId,mode:input.mode,cost:input.cost})),
+  blackjackJoin:publicProcedure.input(sessionInput.extend({requestId:z.string().uuid(),mode:z.enum(["solo","multiplayer"]),cost:z.number().int().min(1).max(50)})).mutation(async({input})=>blackjack(await customerId(input.cpToken),{kind:"join",requestId:input.requestId,mode:input.mode,cost:input.cost})),
   blackjackAction:publicProcedure.input(sessionInput.extend({roomId:z.string().uuid(),revision:z.number().int().nonnegative(),action:z.enum(["start","hit","stand","leave"])})).mutation(async({input})=>blackjack(await customerId(input.cpToken),{kind:"action",roomId:input.roomId,revision:input.revision,action:input.action})),
   update:adminProcedure.input(z.object({housePercent:z.number().int().min(0).max(100),editPassword:z.string().min(1).max(256)})).mutation(async({input})=>{
     if(!isLoanEditPasswordValid(input.editPassword))throw new TRPCError({code:"FORBIDDEN",message:"Senha interna inválida."});

@@ -1,13 +1,13 @@
-// Only free, nonredeemable demonstration credits. Dealer and bots follow fixed rules.
+// Only free, nonredeemable demonstration credits. The dealer follows fixed rules; all seats are real customers.
 export const SUITS=["spades","hearts","clubs","diamonds"] as const;
 export const RANKS=["A","2","3","4","5","6","7","8","9","10","J","Q","K"] as const;
 export type Card={suit:typeof SUITS[number];rank:typeof RANKS[number]};
-export type Mode="solo"|"bots"|"multiplayer";
+export type Mode="solo"|"multiplayer";
 export type Outcome="blackjack"|"win"|"push"|"loss";
-export type Seat={customerId:number|null;cost:number;cards:Card[];done:boolean;outcome:Outcome|null;payoutHalf:number};
+export type Seat={customerId:number;cost:number;cards:Card[];done:boolean;outcome:Outcome|null;payoutHalf:number};
 export type Room={id:string;mode:Mode;phase:"waiting"|"playing"|"finished"|"cancelled";revision:number;seats:Seat[];deck:Card[];dealer:Card[];turn:number|null;deadline:number|null};
 export const TURN_MS=90000;
-export const newSeat=(customerId:number|null,cost:number):Seat=>({customerId,cost,cards:[],done:false,outcome:null,payoutHalf:0});
+export const newSeat=(customerId:number,cost:number):Seat=>({customerId,cost,cards:[],done:false,outcome:null,payoutHalf:0});
 export function handValue(cards:Card[]){
   let total=0,aces=0;
   for(const c of cards){
@@ -59,10 +59,6 @@ function advance(room:Room,now:number){
     const s=room.seats[i];
     if(s.done)continue;
     if(handValue(s.cards)>=21){s.done=true;continue;}
-    if(s.customerId===null){
-      while(handValue(s.cards)<17)take(room,s.cards);
-      s.done=true;continue;
-    }
     room.turn=i;room.deadline=now+TURN_MS;return;
   }
   finish(room);
@@ -85,7 +81,6 @@ export function play(room:Room,customerId:number,action:"hit"|"stand",now:number
 export function expireTurn(room:Room,now:number){
   if(room.phase!=="playing"||room.deadline===null||now<room.deadline||room.turn===null)return false;
   const seat=room.seats[room.turn];
-  if(seat.customerId===null)throw Error("invalid_demo_turn");
   play(room,seat.customerId,"stand",now);
   return true;
 }
@@ -94,6 +89,6 @@ export function publicRoom(room:Room,id:number){
   if(self<0)throw Error("not_your_room");
   return {id:room.id,mode:room.mode,phase:room.phase,revision:room.revision,turn:room.turn,deadline:room.deadline,self,
     dealer:room.dealer.map((c,i)=>room.phase!=="finished"&&i>0?null:c),
-    seats:room.seats.map((s,i)=>({label:s.customerId===null?"Bot "+(i+1):s.customerId===id?"Você":"Jogador "+(i+1),bot:s.customerId===null,cost:s.cost,cards:s.cards,done:s.done,outcome:room.phase==="finished"?s.outcome:null,payoutHalf:room.phase==="finished"?s.payoutHalf:0}))};
+    seats:room.seats.map((s,i)=>({label:s.customerId===id?"Você":"Jogador "+(i+1),cost:s.cost,cards:s.cards,done:s.done,outcome:room.phase==="finished"?s.outcome:null,payoutHalf:room.phase==="finished"?s.payoutHalf:0}))};
 }
 export type PublicRoom=ReturnType<typeof publicRoom>;
