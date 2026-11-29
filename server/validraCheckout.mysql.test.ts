@@ -1,4 +1,4 @@
-import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { createPool, type Pool, type RowDataPacket } from "mysql2/promise";
 import { drizzle } from "drizzle-orm/mysql2";
 import { createHmac, randomUUID } from "node:crypto";
@@ -16,10 +16,7 @@ vi.mock("./db",async importOriginal=>({
   assignOrderStatusFlow:vi.fn(async()=>{}),getCustomerByPhone:vi.fn(async()=>null),
   addOrderFile:vi.fn(async()=>{}),updateCustomer:vi.fn(async()=>{}),
 }));
-vi.mock("./checkoutPaymentProvider",async importOriginal=>({
-  ...(await importOriginal<typeof import("./checkoutPaymentProvider")>()),
-  VALIDRA_CHECKOUT_READY:true, // test-only; real source remains locked
-}));
+// Exercise the actual global gate (false), not a mocked enabled checkout.
 vi.mock("./routers/optionPriceModels",async importOriginal=>({
   ...(await importOriginal<typeof import("./routers/optionPriceModels")>()),
   getActiveOptionPriceModelsForPromotion:vi.fn(async()=>[]),
@@ -36,7 +33,9 @@ vi.mock("./autoSchedule",async importOriginal=>({
 import { getDb,getSystemConfig,listProductOptions,addOrderFile,getCustomerByPhone,assignOrderStatusFlow } from "./db";
 import { sendMailDirect } from "./_core/sendMailDirect";
 import { ensureAutomaticScheduleForOrder } from "./autoSchedule";
+import { ensureCommercialStorage,selectValidraCheckout,COMMERCIAL_PROVIDER_KEY } from "./validraCommercial";
 import { ensureValidraAttemptStorage } from "./validraAttemptStorage";
+import { armValidraPilot,claimValidraPilot,claimValidraPilotPost,ensureValidraPilotStorage,revokeValidraPilot,validraPilotEligible } from "./validraPilot";
 import { persistPaidValidraOrder } from "./validraOrderPersistence";
 import { runValidraCheckout, validraPurchaseDigest } from "./validraCheckout";
 import { ValidraPayClient, type ValidraCharge } from "./validraPay";
@@ -68,8 +67,7 @@ const fixtureSchema = [
   "CREATE TABLE IF NOT EXISTS orderStatusFlowItems (id INT AUTO_INCREMENT PRIMARY KEY, flowId INT NOT NULL, statusKey VARCHAR(64) NOT NULL, sortOrder INT NOT NULL DEFAULT 0) ENGINE=InnoDB"
 ];
 
-function makeFixture(serviceName = "Produto de teste") {
-  const externalId = randomUUID();
+function makeFixture(serviceName = "Produto de teste",externalId=randomUUID()) {
   const order = { effectivePhone: phone, productId: 1, clientName: "Cliente teste", serviceName, serviceOption: "Opcao teste", answers: "[]" };
   const input = { externalId, customerId: 21, purchaseDigest: validraPurchaseDigest(order), amountCents: 4990, order };
   let charge: ValidraCharge = {
@@ -82,7 +80,7 @@ function makeFixture(serviceName = "Produto de teste") {
       expect(url).toBe("https://app.validrapay.com/v1/charges");
       expect(init.headers).toMatchObject({ "Idempotency-Key": "chg-" + externalId });
       expect(JSON.parse(String(init.body))).toMatchObject({ external_id: externalId, amount: "49.90" });
-    } else expect(url).toBe("https://app.validrapay.com/v1/charges/" + charge.id);
+    } else expect(["https://app.validrapay.com/v1/charges/" + charge.id,"https://app.validrapay.com/v1/charges/by-external-id/"+externalId]).toContain(url);
     return new Response(JSON.stringify(charge), { status: init?.method === "POST" ? 201 : 200 });
   });
   return {
@@ -112,13 +110,53 @@ describe.skipIf(!dbUrl)("ValidraPay real MySQL integration (simulated provider)"
     for (const ddl of fixtureSchema) await pool.query(ddl);
     await ensureValidraAttemptStorage();
     await ensureValidraRecoveryStorage();
+    await ensureValidraPilotStorage();
+    await ensureCommercialStorage();
   }, 30000);
   beforeEach(async () => {
-    for (const table of ["customerPasswordSessions","productOptions","products","validra_payment_recovery","financialSales","validra_checkout_attempts", "orderStatusHistory", "accessCodePhones", "accessCodes", "orderCounter", "customers", "orderStatusTypes"]) await pool.query("DELETE FROM " + table);
+    // restoreAllMocks can reset module-level vi.fn implementations in this Vitest version.
+    // Rebind the disposable connection for every test; never use DATABASE_URL.
+    vi.mocked(getDb).mockResolvedValue(drizzle(pool));
+    vi.stubEnv("VALIDRA_PILOT_ENABLED","true");
+    vi.mocked(getSystemConfig).mockResolvedValue(null);
+    for (const table of ["validra_commercial_grants","validra_pilot_grants","customerPasswordSessions","productOptions","products","validra_payment_recovery","financialSales","validra_checkout_attempts", "orderStatusHistory", "accessCodePhones", "accessCodes", "orderCounter", "customers", "orderStatusTypes"]) await pool.query("DELETE FROM " + table);
     await pool.execute("INSERT INTO customers (id, phone) VALUES (21, ?)", [phone]);
     await pool.execute("INSERT INTO orderStatusTypes (`key`) VALUES ('pedido_recebido')");
   });
+  afterEach(()=>{vi.unstubAllEnvs();});
   afterAll(async () => { if (pool) await pool.end(); });
+  async function seedGrant(id:string,maxCents=4990){
+    await pool.execute("INSERT INTO validra_pilot_grants(id,slot,customer_id,product_id,max_cents,expires_at) VALUES(?,1,21,1,?,CURRENT_TIMESTAMP(3)+INTERVAL 30 MINUTE)",[id,maxCents]);
+  }
+
+  it("commercial checkout issues one grant across concurrent sessions and blocks new POST after disable",async()=>{
+    const token="local-ci-session-"+randomUUID();
+    await pool.execute("INSERT INTO products(id,name,isActive) VALUES(1,?,1)",["Produto de teste"]);
+    await pool.execute("INSERT INTO productOptions(id,productId,label,price,isActive,originalPrice,autoScheduleEnabled) VALUES(11,1,?,?,1,'',0)",["Opcao teste","R$ 49,90"]);
+    await pool.execute("INSERT INTO customerPasswordSessions(id,phone,token,expiresAt) VALUES(1,?,?,CURRENT_TIMESTAMP+INTERVAL 1 HOUR)",[phone,token]);
+    vi.mocked(getSystemConfig).mockImplementation(async k=>k===COMMERCIAL_PROVIDER_KEY?"validrapay":null);
+    vi.stubEnv("VALIDRA_PILOT_ENABLED","false");
+    const selection={cpToken:token,phone,productId:1,optionId:11};
+    const [a,b]=await Promise.all([selectValidraCheckout(selection),selectValidraCheckout(selection)]);
+    expect(a).toMatchObject({eligible:true,blocked:false});
+    expect(a.grantId).toBe(b.grantId);
+    expect(a.grantId).not.toBeNull();
+    const f=makeFixture("Produto de teste",a.grantId!);
+    const snapshot:ValidraRecoverySnapshot={version:1,input:{validraAttemptId:f.input.externalId,phone,productId:1,optionId:11},pricing:{customerId:21,phone,amountCents:4990,service:"Produto de teste",nameOption:"Opcao teste",price:"R$ 49,90"},audioDrafts:[],promotionalOrderAtCheckout:false,couponAppliedAtCheckout:false};
+    const digest=await reserveValidraRecovery(snapshot,false,true);
+    vi.mocked(getSystemConfig).mockResolvedValue(null);
+    await expect(runValidraCheckout({...f.input,purchaseDigest:digest},false,f.client,true)).rejects.toThrow("validra_pilot_disabled");
+    expect(f.transport).not.toHaveBeenCalled();
+    vi.mocked(getSystemConfig).mockImplementation(async k=>k===COMMERCIAL_PROVIDER_KEY?"validrapay":null);
+    await releaseTestPoll(f.input.externalId);
+    expect(await runValidraCheckout({...f.input,purchaseDigest:digest},false,f.client,true)).toMatchObject({kind:"payment"});
+    vi.mocked(getSystemConfig).mockResolvedValue(null);
+    f.paid();
+    await releaseTestPoll(f.input.externalId);
+    expect(await runValidraCheckout({...f.input,purchaseDigest:digest},false,f.client,true)).toMatchObject({kind:"persisted"});
+    expect(f.transport.mock.calls.filter(([,init])=>init?.method==="POST")).toHaveLength(1);
+    expect(await count("financialSales")).toBe(1);
+  });
 
   it("creates an unpaid Pix, confirms paid, and returns one order after repeated requests", async () => {
     const f = makeFixture();
@@ -145,11 +183,12 @@ describe.skipIf(!dbUrl)("ValidraPay real MySQL integration (simulated provider)"
 
   it("recovers a paid attempt with no browser, using the frozen order and GET only",async()=>{
     const f=makeFixture();
-    const snapshot:ValidraRecoverySnapshot={version:1,input:{validraAttemptId:f.input.externalId,phone,clientName:"Cliente teste",service:"Produto de teste",nameOption:"Opcao teste"},pricing:{customerId:21,phone,amountCents:4990,service:"Produto de teste",nameOption:"Opcao teste",price:"R$ 49,90"},audioDrafts:[],promotionalOrderAtCheckout:false,couponAppliedAtCheckout:false};
+    const snapshot:ValidraRecoverySnapshot={version:1,input:{validraAttemptId:f.input.externalId,productId:1,phone,clientName:"Cliente teste",service:"Produto de teste",nameOption:"Opcao teste"},pricing:{customerId:21,phone,amountCents:4990,service:"Produto de teste",nameOption:"Opcao teste",price:"R$ 49,90"},audioDrafts:[],promotionalOrderAtCheckout:false,couponAppliedAtCheckout:false};
     await expect(reserveValidraRecovery({...snapshot,input:{...snapshot.input,cpToken:"secret"}},true)).rejects.toThrow("validra_recovery_unsupported_payload");
-    const purchaseDigest=await reserveValidraRecovery(snapshot,true);
+    await seedGrant(f.input.externalId);
+    const purchaseDigest=await reserveValidraRecovery(snapshot,false,true);
     const input={...f.input,purchaseDigest};
-    await runValidraCheckout(input,true,f.client);
+    await runValidraCheckout(input,false,f.client,true);
     expect(await loadOwnedValidraRecovery(f.input.externalId,"11999990001")).toBeNull();
     expect(await loadOwnedValidraRecovery(f.input.externalId,phone)).toMatchObject({kind:"pending",snapshot});
     const due=async()=>pool.execute("UPDATE validra_payment_recovery SET next_check_at=CURRENT_TIMESTAMP(3)-INTERVAL 1 SECOND");
@@ -179,7 +218,8 @@ describe.skipIf(!dbUrl)("ValidraPay real MySQL integration (simulated provider)"
     await pool.execute("INSERT INTO products(id,name,isActive) VALUES(1,?,1)",["Produto de teste"]);
     await pool.execute("INSERT INTO productOptions(id,productId,label,price,isActive,originalPrice,autoScheduleEnabled) VALUES(11,1,?,?,1,'',0)",["Opcao teste","R$ 49,90"]);
     await pool.execute("INSERT INTO customerPasswordSessions(id,phone,token,expiresAt) VALUES(1,?,?,CURRENT_TIMESTAMP+INTERVAL 1 HOUR)",[phone,token]);
-    vi.mocked(getSystemConfig).mockResolvedValue("validrapay");
+    await seedGrant(f.input.externalId);
+    vi.mocked(getSystemConfig).mockImplementation(async k=>k===COMMERCIAL_PROVIDER_KEY?null:"validrapay"); // stale global setting must not unlock checkout
     vi.mocked(listProductOptions).mockResolvedValue([{id:11,productId:1,label:"Opcao teste",price:"R$ 49,90",isActive:1,originalPrice:""}] as any);
     vi.mocked(getCustomerByPhone).mockResolvedValue(null);
     vi.mocked(addOrderFile).mockClear();
@@ -213,6 +253,13 @@ describe.skipIf(!dbUrl)("ValidraPay real MySQL integration (simulated provider)"
         expect(response.status,JSON.stringify(result)).toBe(200);
         return result.result.data.json;
       };
+      const anonymous=appRouter.createCaller({req:{headers:{},socket:{}} as any,res:{} as any,user:null});
+      expect(await anonymous.pix.checkoutProvider()).toMatchObject({provider:"manual",validraReady:true,pilotEnabled:true});
+      await expect(anonymous.pix.armValidraPilot({phone,productId:1,maxCents:4990,editPassword:"invalid"})).rejects.toThrow();
+      expect(await anonymous.pix.validraPilotEligibility({cpToken:token,phone,productId:1,optionId:11})).toEqual({eligible:true,grantId:f.input.externalId});
+      expect(await anonymous.pix.validraPilotEligibility({cpToken:"invalid-session-"+randomUUID(),phone,productId:1,optionId:11})).toEqual({eligible:false,grantId:null});
+      expect((await submit({...payload,validraAttemptId:randomUUID()})).success).toBe(false);
+      expect(f.transport).not.toHaveBeenCalled();
       const pending=await submit(payload);
       expect(pending).toMatchObject({success:false,validraPayment:{amount:"49.90",pixCopyPaste:"fake-ci-pix"}});
       expect(await count("financialSales")).toBe(0);
@@ -221,6 +268,10 @@ describe.skipIf(!dbUrl)("ValidraPay real MySQL integration (simulated provider)"
       expect(sendMailDirect).not.toHaveBeenCalled();
       // Neither a different logged-in identity nor browser price is trusted.
       expect((await submit({...payload,cpToken:"invalid-session-"+randomUUID()})).success).toBe(false);
+      expect(await anonymous.pix.validraPilotEligibility({cpToken:token,phone,productId:1,optionId:11})).toEqual({eligible:false,grantId:null});
+      expect((await submit({...payload,validraAttemptId:randomUUID()})).success).toBe(false);
+      expect(f.transport.mock.calls.filter(([,init])=>init?.method==="POST")).toHaveLength(1);
+      vi.stubEnv("VALIDRA_PILOT_ENABLED","false"); // disabling new charges must not strand a paid order
       f.paid();
       await pool.execute("UPDATE validra_payment_recovery SET next_check_at=CURRENT_TIMESTAMP(3)-INTERVAL 1 SECOND");
       const resume=vi.fn(async recovery=>{
@@ -253,6 +304,60 @@ describe.skipIf(!dbUrl)("ValidraPay real MySQL integration (simulated provider)"
     }
   },90000);
 
+  it("arms and revokes only an active product and customer, with provider GET readiness",async()=>{
+    await pool.execute("INSERT INTO products(id,name,isActive) VALUES(1,'Produto teste',1)");
+    const ready=vi.spyOn(ValidraPayClient.prototype,"checkReadiness").mockResolvedValue({ready:true,chargesEnabled:true,webhookConfigured:true,validScopes:true});
+    vi.stubEnv("VALIDRA_API_KEY",key);
+    vi.stubEnv("VALIDRA_PILOT_ENABLED","false");
+    await expect(armValidraPilot({phone,productId:1,maxCents:4990})).rejects.toThrow("validra_pilot_disabled");
+    vi.stubEnv("VALIDRA_PILOT_ENABLED","true");
+    await expect(armValidraPilot({phone,productId:99,maxCents:4990})).rejects.toThrow("validra_selection_unavailable");
+    const grant=await armValidraPilot({phone,productId:1,maxCents:4990});
+    expect(grant).toMatchObject({state:"armed",phone,productId:1,maxCents:4990});
+    expect(ready).toHaveBeenCalledTimes(1);
+    await expect(armValidraPilot({phone,productId:1,maxCents:4990})).rejects.toThrow();
+    expect(await revokeValidraPilot(grant!.id)).toMatchObject({state:"revoked"});
+    await expect(claimValidraPilot({externalId:grant!.id,customerId:21,productId:1,amountCents:4990,purchaseDigest:"a".repeat(64)})).rejects.toThrow("validra_pilot_not_authorized");
+    ready.mockRestore();
+  });
+  it("rejects a different client, product, excessive amount, grant ID and expired release",async()=>{
+    const f=makeFixture();
+    await seedGrant(f.input.externalId);
+    const p={...f.input,productId:1};
+    for(const change of [{customerId:22},{productId:2},{amountCents:4991},{externalId:randomUUID()}]){
+      await expect(claimValidraPilot({...p,...change})).rejects.toThrow("validra_pilot_not_authorized");
+    }
+    await pool.execute("UPDATE validra_pilot_grants SET expires_at=CURRENT_TIMESTAMP(3)-INTERVAL 1 SECOND");
+    await expect(claimValidraPilot(p)).rejects.toThrow("validra_pilot_not_authorized");
+    expect(f.transport).not.toHaveBeenCalled();
+  });
+  it("atomically permits one POST and does not repeat it after a lost response",async()=>{
+    const f=makeFixture();
+    await seedGrant(f.input.externalId);
+    const p={...f.input,productId:1};
+    await Promise.all([claimValidraPilot(p),claimValidraPilot(p)]);
+    await expect(claimValidraPilot({...p,purchaseDigest:"b".repeat(64)})).rejects.toThrow("validra_pilot_attempt_conflict");
+    await ensureValidraAttemptStorage();
+    const {reserveValidraAttempt}=await import("./validraAttemptStorage");
+    await reserveValidraAttempt(f.input);
+    const create=vi.spyOn(f.client,"createCharge").mockRejectedValueOnce(new Error("lost response"));
+    await expect(runValidraCheckout(f.input,false,f.client,true)).rejects.toThrow("lost response");
+    await releaseTestPoll(f.input.externalId);
+    expect(await runValidraCheckout(f.input,false,f.client,true)).toMatchObject({kind:"payment"});
+    expect(create).toHaveBeenCalledTimes(1);
+    create.mockRestore();
+    expect(f.transport.mock.calls.every(([,init])=>init?.method!=="POST")).toBe(true);
+    expect(await count("financialSales")).toBe(0);
+  });
+  it("allows exactly one concurrent right to POST",async()=>{
+    const f=makeFixture();
+    await seedGrant(f.input.externalId);
+    await claimValidraPilot({...f.input,productId:1});
+    const results=await Promise.all([claimValidraPilotPost(f.input),claimValidraPilotPost(f.input)]);
+    expect(results.filter(Boolean)).toHaveLength(1);
+    vi.stubEnv("VALIDRA_PILOT_ENABLED","false");
+    expect(await claimValidraPilotPost(f.input)).toBe(false);
+  });
   it("serializes two simultaneous confirmations of the same charge", async () => {
     const f = makeFixture();
     await runValidraCheckout(f.input, true, f.client);

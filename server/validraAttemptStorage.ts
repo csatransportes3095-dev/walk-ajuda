@@ -35,7 +35,7 @@ export async function reserveValidraAttempt(input: { externalId: string; custome
 }
 
 /** Durable rate limit per attempt, including concurrent browser requests. */
-export async function getOrCreateValidraCharge(input: { externalId: string; customerId: number; purchaseDigest: string; amountCents: number }, client = new ValidraPayClient(), allowNew = true) {
+export async function getOrCreateValidraCharge(input: { externalId: string; customerId: number; purchaseDigest: string; amountCents: number }, client = new ValidraPayClient(), allowNew = true, pilot = false) {
   const db = await ensureValidraAttemptStorage();
   const [existing] = await db.execute(sql`SELECT external_id FROM validra_checkout_attempts WHERE external_id = ${input.externalId} AND customer_id = ${input.customerId}`);
   if (!(existing as unknown[]).length && !allowNew) throw new Error("validra_new_attempts_disabled");
@@ -50,7 +50,9 @@ export async function getOrCreateValidraCharge(input: { externalId: string; cust
   // Reuse the exact external_id and idempotency key after a transport failure.
   const charge = row.charge_id
     ? await client.getCharge({ ...attempt, chargeId: row.charge_id })
-    : await client.createCharge(attempt);
+    : pilot && !(await (await import("./validraPilot")).claimValidraPilotPost(input))
+      ? await client.getChargeByExternalId(attempt)
+      : await client.createCharge(attempt);
   await bindValidraCharge(input.externalId, input.customerId, charge);
   return { kind: "charge" as const, charge };
 }

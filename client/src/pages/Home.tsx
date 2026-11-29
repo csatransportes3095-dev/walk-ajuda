@@ -1571,11 +1571,36 @@ export default function Home() {
 
   const validraStorageKey = "h2_validra_attempt:" + [clientPhone.replace(/\D/g, ""), selectedProduct?.id || 0, selectedOption?.id || 0, selectedPriceModel?.id || 0, selectedTier?.id || 0].join(":");
   const savedValidraAttempt = (() => { try { return localStorage.getItem(validraStorageKey); } catch { return null; } })();
-  const usingValidraCheckout = Boolean(savedValidraAttempt || (checkoutProvider.data?.provider === "validrapay" && checkoutProvider.data.validraReady));
+  // Check eligibility once on entering payment. The token is sent only in a
+  // POST body; neither a phone nor a token from an anonymous lookup grants access.
+  const {mutateAsync:checkPilotEligibility}=trpc.pix.validraCheckoutSelection.useMutation();
+  const [pilotDecision,setPilotDecision]=useState<{key:string;eligible:boolean;grantId:string|null;blocked:boolean}|null>(null);
+  const canCheckPilot=Boolean(customerSessionToken.length>=32 &&
+    clientPhone.trim() && selectedProduct?.id && selectedOption?.id && cart.length===0 &&
+    !couponDiscount && !activeResellerSlug && !resellerInfo?.isReseller && !thirdPartyName.trim() && !thirdPartyPhone.trim() &&
+    !getResellerDiscountAmount() && vipInstallmentSelection.mode!=="vip_installment" &&
+    !restoredFileUrls.paymentProof && paymentProofUploadState!=="uploading" && paymentProofUploadState!=="preparing");
+  const pilotKey=canCheckPilot&&step==="cadastro"&&cadastroSubStep==="pagamento"&&!savedValidraAttempt
+    ? validraStorageKey+":"+customerSessionToken+":"+(checkoutProvider.data?.provider??"loading")+":"+Boolean(checkoutProvider.data?.pilotEnabled) : "";
+  useEffect(()=>{
+    if(!pilotKey){setPilotDecision(null);return;}
+    let active=true;
+    setPilotDecision(null);
+    void checkPilotEligibility({cpToken:customerSessionToken,phone:clientPhone.trim(),
+      productId:selectedProduct!.id,optionId:selectedOption!.id,
+      priceModelId:selectedPriceModel?.id||undefined,warrantyTierId:selectedTier?.id||undefined})
+      .then(result=>{if(active)setPilotDecision({key:pilotKey,eligible:result.eligible,grantId:result.grantId,blocked:result.blocked});})
+      .catch(()=>{if(active)setPilotDecision({key:pilotKey,eligible:false,grantId:null,blocked:true});});
+    return()=>{active=false;};
+  },[pilotKey,checkPilotEligibility]);
+  const pilotChecking=Boolean(pilotKey&&pilotDecision?.key!==pilotKey);
+  const pilotEligible=Boolean(pilotKey&&pilotDecision?.key===pilotKey&&pilotDecision.eligible);
+  const checkoutBlocked=Boolean(pilotKey&&pilotDecision?.key===pilotKey&&pilotDecision.blocked);
+  const usingValidraCheckout = Boolean(savedValidraAttempt || pilotEligible);
   const currentValidraPayment = validraPayment?.externalId === savedValidraAttempt ? validraPayment : null;
 
   const handleFinalSubmit = async () => {
-    if (submitLockRef.current || isSubmitting) return;
+    if (submitLockRef.current || isSubmitting || pilotChecking || checkoutBlocked) return;
     setSubmitFailure('');
     const reportSubmitFailure = (message: string, options?: { duration?: number }) => {
       setSubmitFailure(message);
@@ -1775,7 +1800,8 @@ export default function Home() {
       if (!usingValidraCheckout && !paymentProofUploadedUrl) throw new Error('PROOF_NOT_UPLOADED');
       let validraAttemptId: string | undefined;
       if (usingValidraCheckout) {
-        validraAttemptId = savedValidraAttempt || crypto.randomUUID();
+        validraAttemptId = savedValidraAttempt || pilotDecision?.grantId || undefined;
+        if(!validraAttemptId)throw new Error("Autorização do piloto indisponível. Não foi criada cobrança.");
         localStorage.setItem(validraStorageKey, validraAttemptId);
       }
 
@@ -2183,11 +2209,11 @@ export default function Home() {
   // Same existing checkout, with automatic consultation while the payment
   // screen is open. Stop on errors and preserve the explicit consult button.
   useEffect(()=>{
-    if(!usingValidraCheckout||!checkoutProvider.data?.validraReady||!currentValidraPayment||
+    if(!usingValidraCheckout||!currentValidraPayment||
       step!=="cadastro"||cadastroSubStep!=="pagamento"||isSubmitting||submitFailure)return;
     const timer=window.setTimeout(()=>void handleFinalSubmit(),7000);
     return ()=>window.clearTimeout(timer);
-  },[usingValidraCheckout,checkoutProvider.data?.validraReady,currentValidraPayment,step,cadastroSubStep,isSubmitting,submitFailure]);
+  },[usingValidraCheckout,currentValidraPayment,step,cadastroSubStep,isSubmitting,submitFailure]);
 
   const needsFileUpload = (product: Product | null, option?: ProductOption | null): boolean => {
     // Se tem opção selecionada, verificar documentos dinâmicos primeiro
@@ -4552,7 +4578,7 @@ export default function Home() {
               )}
               {/* PAGAMENTO PIX - só aparece no substep pagamento */}
               {cadastroSubStep === 'pagamento' && (<>
-              {usingValidraCheckout ? (
+              {checkoutBlocked ? <div className="neon-blue-border p-4 text-center text-amber-300">Não foi possível liberar esta compra. Se existir um PIX pendente, consulte o pedido anterior antes de pagar novamente. Volte ao resumo para tentar outra consulta ou fale com o suporte.</div> : pilotChecking ? <div className="neon-blue-border p-4 text-center text-white/70">Verificando forma de pagamento...</div> : usingValidraCheckout ? (
                 <div className="neon-blue-border p-4 space-y-3">
                   <p className="text-blue-300 font-black text-center">PIX VALIDRAPAY</p>
                   {currentValidraPayment ? <>
@@ -4685,7 +4711,7 @@ export default function Home() {
                 </div>
               )}
               {/* Botão FINALIZAR — pulsa neon verde somente quando comprovante carregado */}
-              <button type="button" data-tour="finalizar" onClick={handleFinalSubmit} disabled={(!usingValidraCheckout && !restoredFileUrls.paymentProof) || isSubmitting}
+              <button type="button" data-tour="finalizar" onClick={handleFinalSubmit} disabled={checkoutBlocked || pilotChecking || (!usingValidraCheckout && !restoredFileUrls.paymentProof) || isSubmitting}
                 className={`w-full px-4 py-4 font-black rounded-xl transition-all duration-300 text-lg flex items-center justify-center gap-3 tracking-wider ${
                   isSubmitting ? 'bg-gray-700 text-gray-400 cursor-not-allowed' :
                   (usingValidraCheckout || restoredFileUrls.paymentProof) ? 'neon-finalizar-pulse text-white cursor-pointer' :
@@ -4693,7 +4719,7 @@ export default function Home() {
                 }`}>
                 {isSubmitting ? (
                   <><Loader2 className="w-5 h-5 animate-spin" /> {submitProgress || 'ENVIANDO...'}</>
-                ) : usingValidraCheckout ? (currentValidraPayment || savedValidraAttempt ? "CONSULTAR PAGAMENTO E FINALIZAR" : "GERAR PIX") : restoredFileUrls.paymentProof ? (
+                ) : checkoutBlocked ? "CONSULTE O PAGAMENTO" : pilotChecking ? "VERIFICANDO PAGAMENTO..." : usingValidraCheckout ? (currentValidraPayment || savedValidraAttempt ? "CONSULTAR PAGAMENTO E FINALIZAR" : "GERAR PIX") : restoredFileUrls.paymentProof ? (
                   <><div className="w-10 h-10 rounded-full bg-white/20 flex items-center justify-center flex-shrink-0"><svg width="22" height="22" viewBox="0 0 24 24" fill="white"><path d="M6 2l.01 6L10 12l-3.99 4.01L6 22h12v-6l-4-4 4-3.99V2H6zm10 14.5V20H8v-3.5l4-4 4 4z"/></svg></div><div className="text-left"><p className="text-white font-black text-base">CLIQUE AQUI PARA FINALIZAR</p><p className="text-green-200 text-xs font-normal">Seu pedido será liberado após a confirmação do pagamento.</p></div><svg width="20" height="20" viewBox="0 0 24 24" fill="white"><polyline points="9 18 15 12 9 6"/></svg></>
                 ) : paymentProofUploadState === 'preparing' || paymentProofUploadState === 'uploading' ? 'AGUARDE O ENVIO DO COMPROVANTE' : 'ENVIE O COMPROVANTE PARA FINALIZAR'}
               </button>

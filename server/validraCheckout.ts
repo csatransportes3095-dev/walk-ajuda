@@ -16,8 +16,8 @@ export function validraPurchaseDigest(purchase: unknown): string {
 }
 
 /** Invoked by submitFiles only AFTER identity, official pricing and normal checkout validation. */
-export async function runValidraCheckout(input: TrustedPaidOrderInput, allowNew: boolean, client = new ValidraPayClient()) {
-  const result = await getOrCreateValidraCharge(input, client, allowNew);
+export async function runValidraCheckout(input: TrustedPaidOrderInput, allowNew: boolean, client = new ValidraPayClient(), pilot = false) {
+  const result = await getOrCreateValidraCharge(input, client, allowNew, pilot);
   if (result.kind === "duplicate") return { kind: "duplicate" as const, registrationId: result.registrationId };
   const charge = result.charge;
   if (validraChargeIsPaid(charge, input)) {
