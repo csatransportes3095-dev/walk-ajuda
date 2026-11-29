@@ -72,12 +72,16 @@ export default function BlackjackTable({room,multiplayer,motion}:{room:PublicRoo
   const outcomes={win:"Vitória",blackjack:"Blackjack",push:"Empate",loss:"Derrota"} as const;
   return <section className={"bt-stage"+(anim?" bt-stage-dealing":"")+(motion?.reveal?" bt-stage-reveal":"")} aria-label="Mesa de Blackjack com dealer virtual">
     <div className="bt-room-set" aria-hidden="true"><div className="bt-room-arch"/><div className="bt-room-light bt-room-light-left"/><div className="bt-room-light bt-room-light-right"/><div className="bt-room-floor"/></div>
+    <div className="bt-camera-stage">
+      <div className="bt-camera-sign"><strong>BLACKJACK 21</strong><small>MESA VIRTUAL · DEMONSTRAÇÃO</small></div>
+      <div className="bt-dealer-side">
+        <DealerPortrait dealing={!!anim} version={motion?motion.roomId+":"+motion.revision:"idle"}/>
+        <div className="bt-dealer-name">DEALER VIRTUAL</div>
+      </div>
+      <div className="bt-camera-trim" aria-hidden="true"/>
+    </div>
     <div className="bt-table-rail"><div className="bt-felt">
       <div className="bt-dealer-zone">
-        <div className="bt-dealer-side">
-          <DealerPortrait dealing={!!anim} version={motion?motion.roomId+":"+motion.revision:"idle"}/>
-          <div className="bt-dealer-name">DEALER VIRTUAL</div>
-        </div>
         <div className="bt-dealer-hand">
           <div className="bt-hand-head"><span>CASA</span><b>{dealerPoints}</b></div>
           <Hand cards={dealer} roomId={roundId} kind="dealer" motion={motion}/>

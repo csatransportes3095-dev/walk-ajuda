@@ -194,7 +194,7 @@ describe.skipIf(!url)("Jacaré authenticated demo integration",()=>{
     await expect(guest.grantExtra(input)).rejects.toMatchObject({code:"FORBIDDEN"});
     await expect(admin.grantExtra({...input,editPassword:"wrong"})).rejects.toMatchObject({code:"FORBIDDEN"});
     await expect(admin.grantExtra({...input,customerId:303})).rejects.toMatchObject({code:"NOT_FOUND"});
-    await expect(admin.grantExtra({...input,credits:1001})).rejects.toMatchObject({code:"BAD_REQUEST"});
+    await expect(admin.grantExtra({...input,credits:4294967296})).rejects.toMatchObject({code:"BAD_REQUEST"});
     const [one,two]=await Promise.all([admin.grantExtra(input),admin.grantExtra(input)]);
     expect([one.duplicate,two.duplicate].sort()).toEqual([false,true]);
     expect(one).toMatchObject({credits:250,balanceBefore:before.balance,balanceAfter:before.balance+250,operator:"qa-admin"});
@@ -204,7 +204,14 @@ describe.skipIf(!url)("Jacaré authenticated demo integration",()=>{
     expect((await guest.blackjackStatus({cpToken:aToken})).balance).toBe(before.balance+250);
     expect((await guest.status({cpToken:bToken})).balance).toBe(beforeB.balance);
     await expect(admin.grantExtra({...input,credits:251})).rejects.toMatchObject({code:"CONFLICT"});
-    await expect(admin.grantExtra({...input,credits:751,requestId:randomUUID()})).rejects.toMatchObject({code:"BAD_REQUEST"});
+    const extra=await admin.grantExtra({...input,credits:5000,requestId:randomUUID()});
+    const more=await admin.grantExtra({...input,credits:997,requestId:randomUUID()});
+    expect(extra.balanceAfter).toBe(before.balance+5250);
+    expect(more.balanceAfter).toBe(before.balance+6247);
+    expect((await guest.status({cpToken:aToken})).balance).toBe(before.balance+6247);
+    expect((await guest.blackjackStatus({cpToken:aToken})).balance).toBe(before.balance+6247);
+    expect((await guest.status({cpToken:bToken})).balance).toBe(beforeB.balance);
+    expect(await admin.grantHistory({customerId:101})).toHaveLength(3);
     expect(await admin.adminConfig()).toEqual(jacare);
     expect(await admin.blackjackAdmin()).toEqual(blackjack);
   },30000);

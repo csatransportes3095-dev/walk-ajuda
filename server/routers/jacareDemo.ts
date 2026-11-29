@@ -302,7 +302,8 @@ async function blackjackStats(){
 }
 
 // Explicit, audited support/QA grants only. Never select or reward a player by gambling outcomes.
-const ADMIN_GRANT_MAX=1000;
+// Technical storage bound of the existing INT UNSIGNED audit column, not a daily allowance.
+const ADMIN_GRANT_MAX=4294967295;
 const grantInput=z.object({
   customerId:z.number().int().positive().max(2147483647),
   credits:z.number().int().min(1).max(ADMIN_GRANT_MAX),
@@ -364,9 +365,6 @@ async function grantCredits(input:GrantInput,operator:string){
       return {...grantView(existing),duplicate:true};
     }
     const w=await wallet(tx,id);
-    const [recent]=await tx.execute(sql`SELECT COALESCE(SUM(credits),0) AS amount FROM jacare_demo_admin_grants_v1 WHERE customer_id=${id} AND created_at_ms>${w.now-DAY_MS}`);
-    const amount=Number((recent as unknown as {amount:number|string}[])[0]?.amount??0);
-    if(amount+input.credits>ADMIN_GRANT_MAX)throw new TRPCError({code:"BAD_REQUEST",message:"Limite de 1.000 créditos extras por cliente em 24h. A recarga diária normal permanece separada."});
     const before=Number(w.row.balance),after=before+input.credits;
     if(!Number.isSafeInteger(after)||after>MAX_BALANCE)throw new TRPCError({code:"BAD_REQUEST",message:"Limite da carteira fictícia atingido."});
     await tx.execute(sql`INSERT INTO jacare_demo_admin_grants_v1(request_id,customer_id,credits,reason,operator_id,balance_before_whole,balance_after_whole,half_credit,created_at_ms) VALUES(${input.requestId},${id},${input.credits},${input.reason},${operator},${before},${after},${w.half},${w.now})`);

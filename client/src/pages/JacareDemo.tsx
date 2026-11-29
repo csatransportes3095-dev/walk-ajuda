@@ -45,9 +45,9 @@ function Reels({result,pending,rolling,stopped}:{result:DemoResult|null|undefine
   return <div className="jd-reels" aria-label="Quatro colunas e três linhas">
     {[0,1,2,3].map(col=>{
       const moving=rolling&&col>=stopped;
-      const strip:Animal[]=["croc","fish","duck"];
+      const strip:Animal[]=["croc","fish","duck","turtle","fish","duck"];
       return <div className={"jd-reel"+(moving?" jd-reel-moving":"")} key={col}>
-        {moving?<div className="jd-reel-strip" aria-hidden="true">{[...strip,...strip].map((kind,i)=><Asset key={i} kind={kind}/>)}</div>:
+        {moving?<div className="jd-reel-strip jd-live-strip" aria-hidden="true">{[...strip,...strip].map((kind,i)=><Asset key={i} kind={kind}/>)}</div>:
           <div className="jd-reel-rest">{board[col].map((kind,i)=><div className={"jd-cell"+(line!==null&&PAYLINES[line][col]===i?" jd-winning-cell":"")} key={i}><Asset kind={kind}/></div>)}</div>}
       </div>;
     })}
@@ -115,10 +115,12 @@ function Game({cpToken,onBack}:{cpToken:string;onBack:()=>void}){
     busy.current=true;setError("");setPending(null);setStopped(0);setRolling(true);
     const reduce=reducedMotion();
     try{
-      const data=await spin.mutateAsync({cpToken,sequence:result.sequence,cost,terms:quoteRound(result.fund,result.housePercent,cost).terms});
+      const [data]=await Promise.all([spin.mutateAsync({cpToken,sequence:result.sequence,cost,terms:quoteRound(result.fund,result.housePercent,cost).terms}),sleep(reduce?0:650)]);
       if(!live.current)return;
-      syncView(data);setPending(data.last);
-      if(!reduce){for(let n=1;n<=4;n++){if(!live.current)return;setStopped(n);if(n<4)await sleep(70);}}
+      setPending(data.last);
+      if(!reduce){for(let n=1;n<=4;n++){if(!live.current)return;setStopped(n);if(n<4)await sleep(90);}}
+      if(!live.current)return;
+      syncView(data);
       if(sound&&audio.current&&data.last?.symbol&&data.last.reward>data.last.cost)playTone(audio.current,data.last.symbol);
     }catch(e){if(live.current)setError(e instanceof Error?e.message:"Não foi possível confirmar a rodada. Consulte o saldo antes de tentar novamente.");}
     finally{busy.current=false;if(live.current){setRolling(false);setPending(null);setStopped(0);}}
@@ -135,9 +137,9 @@ function Game({cpToken,onBack}:{cpToken:string;onBack:()=>void}){
       <div className="jd-wallet"><Wallet size={24}/><div><span>SALDO FICTÍCIO</span><strong>{result?count(result.balance):"—"}</strong></div></div>
       <div className="jd-daily"><Clock size={18}/><div><b>+1.000 / 24h</b><span>{result?clock(remaining):"Consultando"}</span></div></div>
     </div>
-    <section className="jd-machine gr-cabinet">
-      <div className="jd-machine-top"><span>4 COLUNAS · 5 LINHAS</span><button type="button" className="jd-rules-link" disabled={!result||rolling} onClick={()=>setGuide(true)}><List size={18}/> Tabela</button></div>
-      <div className="jd-stage"><Reels result={last} pending={pending} rolling={rolling} stopped={stopped}/></div>
+    <section className="jd-machine gr-cabinet jd-cinema">
+      <div className="jd-machine-top"><div className="jd-cabinet-brand"><span>H2</span><strong>JACARÉ</strong><small>4 COLUNAS · 5 LINHAS</small></div><button type="button" className="jd-rules-link" disabled={!result||rolling} onClick={()=>setGuide(true)}><List size={18}/> Tabela</button></div>
+      <div className="jd-cabinet-screen"><div className="jd-stage"><Reels result={last} pending={pending} rolling={rolling} stopped={stopped}/></div></div>
       <div className="jd-prize-card" role="status" aria-live="polite">
         <div className="jd-receipt-copy"><strong>{rolling?"Rodada em andamento":!last?"Resultado da rodada":last.symbol&&last.line!==null?labels[last.symbol]+" · "+lineNames[last.line]:"Sem premiação"}</strong>
         {!rolling&&last&&<span>Usado: {count(last.cost)} · Líquido: {net>0?"+":""}{count(net)}</span>}</div>

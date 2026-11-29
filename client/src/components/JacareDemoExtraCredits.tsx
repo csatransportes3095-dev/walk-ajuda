@@ -4,6 +4,7 @@ import { toast } from "sonner";
 import AdminActionPasswordDialog from "@/components/AdminActionPasswordDialog";
 type Customer={id:number;customerNumber:number|null;name:string};
 type Draft={customerId:number;credits:number;reason:string;requestId:string};
+const ADMIN_GRANT_MAX=4294967295;
 const fmt=(n:number)=>n.toLocaleString("pt-BR",{maximumFractionDigits:1});
 const field="block w-full rounded-lg bg-black/40 border border-white/20 p-3 text-white";
 export default function JacareDemoExtraCredits(){
@@ -20,11 +21,12 @@ export default function JacareDemoExtraCredits(){
   },onError:e=>{toast.error(e.message);void history.refetch();}});
   const validSearch=/^\d+$/.test(search.trim())||search.trim().length>=3;
   const amount=Number(credits);
-  const valid=!!customer&&/^\d+$/.test(credits)&&Number.isInteger(amount)&&amount>=1&&amount<=1000&&reason.trim().length>=3&&reason.trim().length<=240;
+  const valid=!!customer&&/^\d+$/.test(credits)&&Number.isSafeInteger(amount)&&amount>=1&&amount<=ADMIN_GRANT_MAX&&reason.trim().length>=3&&reason.trim().length<=240;
   const locked=!!confirm||grant.isPending;
   function select(c:Customer){setCustomer(c);setCredits("");setReason("");setReceipt(null);request.current=null;}
   function review(){
     if(!customer||!valid||locked)return;
+    setReceipt(null);grant.reset();
     const draft={customerId:customer.id,credits:amount,reason:reason.trim()};
     const old=request.current;
     const next=old&&old.customerId===draft.customerId&&old.credits===draft.credits&&old.reason===draft.reason?old:{...draft,requestId:crypto.randomUUID()};
@@ -32,7 +34,7 @@ export default function JacareDemoExtraCredits(){
   }
   return <section className="rounded-xl border border-emerald-700/50 p-4 space-y-4">
     <h2 className="text-xl font-bold">Recarga extra · créditos fictícios</h2>
-    <p className="text-sm text-white/70">Apenas testes e correção administrativa. Máximo de 1.000 créditos extras por cliente em 24h, além da recarga gratuita normal. Não há pagamento, depósito, saque nem conversão em dinheiro.</p>
+    <p className="text-sm text-white/70">Apenas testes e correção administrativa. Sem limite diário de recargas pelo ADM. A recarga gratuita de 1.000 créditos a cada 24h continua separada. Limite técnico por operação: 4.294.967.295 créditos. Não há pagamento, depósito, saque nem conversão em dinheiro.</p>
     <form className="flex flex-wrap gap-2" onSubmit={e=>{e.preventDefault();if(validSearch&&!locked){if(submitted===search.trim())void matches.refetch();else setSubmitted(search.trim());setCustomer(null);setReceipt(null);request.current=null;}}}>
       <label className="w-full text-sm">Localizar cliente por nome, WhatsApp, telefone, CPF ou cadastro<input placeholder="Nome, telefone, CPF ou número do cadastro" autoComplete="off" value={search} maxLength={128} onChange={e=>setSearch(e.target.value)} disabled={locked} className={field+" mt-1"}/></label>
       <button type="submit" disabled={!validSearch||locked} className="rounded-lg bg-emerald-700 px-4 py-2 font-bold disabled:opacity-50">Buscar cliente</button>
@@ -43,7 +45,7 @@ export default function JacareDemoExtraCredits(){
     {!!matches.data?.length&&<div className="max-h-48 overflow-auto space-y-2">{matches.data.map(c=><button type="button" key={c.id} disabled={locked} aria-pressed={customer?.id===c.id} onClick={()=>select(c)} className={"block w-full rounded-lg border p-3 text-left "+(customer?.id===c.id?"border-emerald-300 bg-emerald-900":"border-white/15 bg-black/20")}><strong>{c.name}</strong><span className="block text-sm">Cadastro {c.customerNumber??"—"} · ID {c.id}</span></button>)}</div>}
     {customer&&<>
       <div className="rounded-lg bg-black/25 p-3"><p className="text-xs text-white/60">Cliente selecionado</p><strong>{customer.name} · ID {customer.id}</strong></div>
-      <label className="block text-sm">Créditos extras<input type="number" min={1} max={1000} step={1} inputMode="numeric" value={credits} onChange={e=>setCredits(e.target.value)} disabled={locked} className={field+" mt-1"} placeholder="1 a 1000"/></label>
+      <label className="block text-sm">Créditos extras<input type="number" min={1} max={ADMIN_GRANT_MAX} step={1} inputMode="numeric" value={credits} onChange={e=>setCredits(e.target.value)} disabled={locked} className={field+" mt-1"} placeholder="Quantidade de créditos"/></label>
       <label className="block text-sm">Motivo da operação<textarea value={reason} onChange={e=>setReason(e.target.value)} maxLength={240} rows={2} disabled={locked} className={field+" mt-1"} placeholder="Ex.: teste de interface"/></label>
       <button type="button" disabled={!valid||locked} onClick={review} className="rounded-lg bg-emerald-600 px-5 py-3 font-bold disabled:opacity-50">Conferir e autorizar recarga</button>
       {grant.isError&&<p role="alert" className="text-red-300 text-sm">Confira o histórico. Se repetir a mesma solicitação, o código da operação será reutilizado.</p>}
