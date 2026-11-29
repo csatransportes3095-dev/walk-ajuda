@@ -67,9 +67,24 @@ describe.skipIf(!url)("Jacaré authenticated demo integration",()=>{
       expect(bonusCount).toBe(1);
       expect(await guest.status({cpToken})).toEqual(current);
     }
-    const restarted=await guest.start({cpToken:aToken,finishedCycleId:old.cycleId});
-    expect(restarted).toMatchObject({balance:1000,usedUnits:0,complete:false});
+    const [restarted,retry]=await Promise.all([
+      guest.start({cpToken:aToken,finishedCycleId:old.cycleId}),
+      guest.start({cpToken:aToken,finishedCycleId:old.cycleId}),
+    ]);
+    expect(restarted).toMatchObject({balance:1600,usedUnits:0,remainingPlay:1000,complete:false});
+    expect(retry).toEqual(restarted);
     expect(restarted.cycleId).not.toBe(old.cycleId);
     expect(await guest.start({cpToken:aToken,finishedCycleId:old.cycleId})).toEqual(restarted);
+    expect(await guest.status({cpToken:aToken})).toEqual(restarted);
+    expect(await guest.status({cpToken:bToken})).toMatchObject({balance:750,complete:true});
+    let next=restarted;
+    while(!next.complete){
+      const previous=next;
+      next=await guest.spin({cpToken:aToken,cycleId:next.cycleId,expectedUnits:next.usedUnits,cost:50});
+      expect(next.balance).toBe(previous.balance-50+(next.lastReward??0));
+    }
+    expect(next.balance).toBe(1350);
+    const third=await guest.start({cpToken:aToken,finishedCycleId:next.cycleId});
+    expect(third).toMatchObject({balance:2350,remainingPlay:1000,usedUnits:0});
   },30000);
 });

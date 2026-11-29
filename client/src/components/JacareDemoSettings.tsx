@@ -14,7 +14,7 @@ export default function JacareDemoSettings(){
   return <section className="rounded-2xl border border-emerald-700/50 bg-[#0b1f1b] p-5 space-y-4 text-white">
     <div className="text-xs font-bold uppercase tracking-widest text-emerald-300">Exclusivo ADM • demonstração</div>
     <h2 className="text-2xl font-bold">Jacaré Dourado</h2>
-    <p className="text-sm text-white/70">Distribuição por ciclo concluído de 1.000 créditos gratuitos, incluindo o bônus especial. Alterações valem somente para novos ciclos. Cada conta usa seu cadastro principal. Sem depósitos, saques ou conversão em reais.</p>
+    <p className="text-sm text-white/70">Distribuição por ciclo concluído de 1.000 créditos gratuitos, incluindo o bônus especial. Alterações valem somente para novos ciclos. Cada conta usa seu cadastro principal e mantém os créditos fictícios acumulados entre ciclos. Sem depósitos, saques ou conversão em reais.</p>
     {query.isError&&<p role="alert" className="text-red-300">Não foi possível consultar a configuração. <button type="button" className="underline" onClick={()=>void query.refetch()}>Tentar novamente</button></p>}
     <label className="block text-sm">Reserva da casa virtual (%)
       <input type="number" min={0} max={100} step={1} value={value} onChange={e=>setDraft(e.target.value)} disabled={!query.data||save.isPending||open} className="mt-2 block w-full max-w-xs rounded-lg bg-black/40 border border-white/20 p-3"/>

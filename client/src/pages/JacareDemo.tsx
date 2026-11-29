@@ -137,11 +137,11 @@ function Game({cpToken}:{cpToken:string}){
           </div>
           <div className="jd-limit"><span>Créditos de rodada restantes: {count(available)}</span><span>{result?.complete?"Finalizado":count(Math.round(100-available/10))+"%"}</span></div>
           <div className="jd-progress"><div style={{width:(100-available/10)+"%"}}/></div>
-          {result?.complete&&<p className="jd-notice">O ciclo terminou. O saldo final é fictício e não será transferido para o próximo ciclo. Você pode encerrar por aqui.</p>}
+          {result?.complete&&<p className="jd-notice">Ciclo concluído. Seu saldo fictício fica guardado. Se iniciar um novo ciclo, receberá mais 1.000 créditos gratuitos, sem perder o acumulado.</p>}
           {error&&<div role="alert" className="jd-error"><p>{error}</p><button type="button" onClick={()=>void reload()}>Consultar sessão</button><a href="/login">Login principal</a></div>}
         </div>
       </section>
-      <details className="jd-details"><summary><Info size={16}/> Como funciona a demonstração</summary><p>Cada ciclo começa com 1.000 créditos gratuitos. As rodadas usam 10, 20 ou 50 créditos. Os prêmios, inclusive o bônus, são creditados no saldo fictício. O conjunto finito de prêmios é embaralhado no início do ciclo; os resultados não são sorteios independentes. O bônus faz parte do conjunto, não é uma premiação extra. Apenas os 1.000 créditos iniciais podem financiar rodadas neste ciclo. O saldo final não é transferido ao próximo ciclo. Não há depósitos, saques, compras de créditos ou conversão em dinheiro.</p></details>
+      <details className="jd-details"><summary><Info size={16}/> Como funciona a demonstração</summary><p>Cada novo ciclo acrescenta 1.000 créditos gratuitos ao saldo acumulado. As rodadas usam 10, 20 ou 50 créditos. Os prêmios, inclusive o bônus, são creditados no saldo fictício. O conjunto finito de prêmios é embaralhado no início do ciclo; os resultados não são sorteios independentes. O bônus faz parte do conjunto, não é uma premiação extra. O limite de rodadas por ciclo continua sendo 1.000 créditos. O saldo final é preservado e acumulado de um ciclo para o outro, sempre sem valor monetário. Não há depósitos, saques, compras de créditos ou conversão em dinheiro.</p></details>
       <footer className="jd-footer"><span>JACARÉ DOURADO</span><span>Créditos sem valor monetário</span></footer>
     </div>
   </main>;

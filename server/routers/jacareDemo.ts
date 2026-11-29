@@ -25,6 +25,9 @@ async function storage(){
         last_cost INT UNSIGNED NULL,last_reward INT UNSIGNED NULL,
         updated_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3) ON UPDATE CURRENT_TIMESTAMP(3)
       ) ENGINE=InnoDB`);
+      await db.execute(sql`CREATE TABLE IF NOT EXISTS jacare_demo_carry_v1(
+        customer_id INT NOT NULL PRIMARY KEY,carried_credits BIGINT UNSIGNED NOT NULL DEFAULT 0
+      ) ENGINE=InnoDB`);
     })().catch(error=>{schemaReady=undefined;throw error;});
   }
   await schemaReady;
@@ -53,7 +56,7 @@ async function customerId(cpToken:string){
   if(found.length!==1||!Number.isSafeInteger(Number(found[0].id))||Number(found[0].id)<=0)throw new TRPCError({code:"FORBIDDEN",message:"Cadastro não autorizado."});
   return Number(found[0].id);
 }
-type CycleRow={cycle_id:string;pool_json:string;round_index:number;last_cost:number|null;last_reward:number|null};
+type CycleRow={cycle_id:string;pool_json:string;round_index:number;last_cost:number|null;last_reward:number|null;carried_credits?:number|string};
 function decode(row:CycleRow){
   const pool=JSON.parse(row.pool_json) as number[];
   const usedUnits=Number(row.round_index);
@@ -66,7 +69,10 @@ function view(row:CycleRow){
   const won=pool.slice(0,usedUnits).reduce((a,b)=>a+b,0);
   const lastUnits=Number(row.last_cost??0)/DEMO_COST;
   const lastBonus=lastUnits>0&&Number.isInteger(lastUnits)&&lastUnits<=usedUnits&&demoRoundResult(pool,usedUnits-lastUnits,usedUnits).bonus;
-  return {cycleId:row.cycle_id,usedUnits,balance:DEMO_CREDITS-used+won,remainingPlay:DEMO_CREDITS-used,lastCost:row.last_cost,lastReward:row.last_reward,lastBonus,complete:usedUnits===DEMO_ROUNDS};
+  const carried=Number(row.carried_credits??0);
+  const balance=carried+DEMO_CREDITS-used+won;
+  if(!Number.isSafeInteger(carried)||carried<0||!Number.isSafeInteger(balance))throw new TRPCError({code:"INTERNAL_SERVER_ERROR"});
+  return {cycleId:row.cycle_id,usedUnits,balance,remainingPlay:DEMO_CREDITS-used,lastCost:row.last_cost,lastReward:row.last_reward,lastBonus,complete:usedUnits===DEMO_ROUNDS};
 }
 const columns=sql`cycle_id,pool_json,round_index,last_cost,last_reward`;
 function newCycle(percent:number):CycleRow{
@@ -87,7 +93,7 @@ export const jacareDemoRouter=router({
   status:publicProcedure.input(sessionInput).mutation(async({input})=>{
     const id=await customerId(input.cpToken);
     const db=await storage();
-    const [rows]=await db.execute(sql`SELECT ${columns} FROM jacare_demo_players_v2 WHERE customer_id=${id}`);
+    const [rows]=await db.execute(sql`SELECT ${columns},COALESCE(c.carried_credits,0) AS carried_credits FROM jacare_demo_players_v2 p LEFT JOIN jacare_demo_carry_v1 c ON c.customer_id=p.customer_id WHERE p.customer_id=${id}`);
     const row=(rows as unknown as CycleRow[])[0];
     return row?view(row):null;
   }),
@@ -101,10 +107,15 @@ export const jacareDemoRouter=router({
       const [rows]=await tx.execute(sql`SELECT ${columns} FROM jacare_demo_players_v2 WHERE customer_id=${id} FOR UPDATE`);
       const row=(rows as unknown as CycleRow[])[0];
       if(!row)throw new TRPCError({code:"INTERNAL_SERVER_ERROR"});
+      const [carryRows]=await tx.execute(sql`SELECT carried_credits FROM jacare_demo_carry_v1 WHERE customer_id=${id} FOR UPDATE`);
+      row.carried_credits=(carryRows as unknown as {carried_credits:number|string}[])[0]?.carried_credits??0;
       // No reroll or reset of an unfinished cycle. Repeated start requests resume it.
       if(row.cycle_id===input.finishedCycleId&&Number(row.round_index)===DEMO_ROUNDS){
+        const carried=view(row).balance;
+        if(!Number.isSafeInteger(carried+DEMO_CREDITS))throw new TRPCError({code:"BAD_REQUEST",message:"Limite de créditos fictícios atingido."});
+        await tx.execute(sql`INSERT INTO jacare_demo_carry_v1(customer_id,carried_credits) VALUES(${id},${carried}) ON DUPLICATE KEY UPDATE carried_credits=${carried}`);
         await tx.execute(sql`UPDATE jacare_demo_players_v2 SET cycle_id=${fresh.cycle_id},pool_json=${fresh.pool_json},round_index=0,last_cost=NULL,last_reward=NULL WHERE customer_id=${id}`);
-        return view(fresh);
+        return view({...fresh,carried_credits:carried});
       }
       return view(row);
     });
@@ -116,6 +127,8 @@ export const jacareDemoRouter=router({
       const [rows]=await tx.execute(sql`SELECT ${columns} FROM jacare_demo_players_v2 WHERE customer_id=${id} FOR UPDATE`);
       const row=(rows as unknown as CycleRow[])[0];
       if(!row||row.cycle_id!==input.cycleId)throw new TRPCError({code:"CONFLICT",message:"Atualize a sessão."});
+      const [carryRows]=await tx.execute(sql`SELECT carried_credits FROM jacare_demo_carry_v1 WHERE customer_id=${id} FOR UPDATE`);
+      row.carried_credits=(carryRows as unknown as {carried_credits:number|string}[])[0]?.carried_credits??0;
       const {pool,usedUnits}=decode(row);
       if(input.expectedUnits<usedUnits)return view(row);
       if(input.expectedUnits!==usedUnits)throw new TRPCError({code:"CONFLICT",message:"Atualize a sessão."});
