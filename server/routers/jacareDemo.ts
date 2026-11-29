@@ -1,4 +1,4 @@
-import { randomUUID, randomInt } from "node:crypto";
+import { randomInt } from "node:crypto";
 import { sql } from "drizzle-orm";
 import { z } from "zod";
 import { TRPCError } from "@trpc/server";
@@ -7,7 +7,8 @@ import { getDb } from "../db";
 import { isLoanEditPasswordValid } from "../loanEditAuthorization";
 import { requireCustomerSession } from "../customerSession";
 import { isCustomerOtpModeEnabled,getVerifiedCustomerOtpSession } from "../customerOtpAccess";
-import { parseHousePercent,demoBudget,demoPrizePool,shuffleDemoPool,DEMO_ROUNDS,DEMO_CREDITS,DEMO_COST,demoRoundResult } from "../../shared/jacareDemo";
+import { parseHousePercent,demoBudget,DEMO_ROUNDS,DEMO_CREDITS,DEMO_COST } from "../../shared/jacareDemo";
+import { DAILY_CREDITS,DAY_MS,MAX_BALANCE,TRANCHE_SIZE,createTickets,validateTickets,dailyGrant,makeResult,paytable,type DemoResult,type Ticket } from "../../shared/jacareDaily";
 
 let schemaReady:Promise<void>|undefined;
 async function storage(){
@@ -27,6 +28,16 @@ async function storage(){
       ) ENGINE=InnoDB`);
       await db.execute(sql`CREATE TABLE IF NOT EXISTS jacare_demo_carry_v1(
         customer_id INT NOT NULL PRIMARY KEY,carried_credits BIGINT UNSIGNED NOT NULL DEFAULT 0
+      ) ENGINE=InnoDB`);
+      await db.execute(sql`CREATE TABLE IF NOT EXISTS jacare_demo_daily_v3(
+        customer_id INT NOT NULL PRIMARY KEY,
+        balance BIGINT UNSIGNED NOT NULL,
+        next_grant_at BIGINT UNSIGNED NOT NULL,
+        sequence_no BIGINT UNSIGNED NOT NULL DEFAULT 0,
+        pool_json MEDIUMTEXT NOT NULL,pool_index INT UNSIGNED NOT NULL DEFAULT 0,
+        pool_percent TINYINT UNSIGNED NOT NULL,
+        last_result_json TEXT NULL,
+        updated_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3) ON UPDATE CURRENT_TIMESTAMP(3)
       ) ENGINE=InnoDB`);
     })().catch(error=>{schemaReady=undefined;throw error;});
   }
@@ -56,27 +67,67 @@ async function customerId(cpToken:string){
   if(found.length!==1||!Number.isSafeInteger(Number(found[0].id))||Number(found[0].id)<=0)throw new TRPCError({code:"FORBIDDEN",message:"Cadastro não autorizado."});
   return Number(found[0].id);
 }
-type CycleRow={cycle_id:string;pool_json:string;round_index:number;last_cost:number|null;last_reward:number|null;carried_credits?:number|string};
-function decode(row:CycleRow){
+type Row={balance:number|string;next_grant_at:number|string;sequence_no:number|string;pool_json:string;pool_index:number;pool_percent:number;last_result_json:string|null};
+type LegacyRow={pool_json:string;round_index:number;carried_credits:number|string};
+function oldBalance(row:LegacyRow|undefined){
+  if(!row)return DAILY_CREDITS;
   const pool=JSON.parse(row.pool_json) as number[];
-  const usedUnits=Number(row.round_index);
-  if(!Array.isArray(pool)||pool.length!==DEMO_ROUNDS||!pool.every(n=>Number.isSafeInteger(n)&&n>=0)||!Number.isInteger(usedUnits)||usedUnits<0||usedUnits>DEMO_ROUNDS)throw new TRPCError({code:"INTERNAL_SERVER_ERROR"});
-  return {pool,usedUnits};
+  const index=Number(row.round_index);
+  const carry=Number(row.carried_credits);
+  if(!Array.isArray(pool)||pool.length!==DEMO_ROUNDS||!pool.every(n=>Number.isSafeInteger(n)&&n>=0)||!Number.isInteger(index)||index<0||index>DEMO_ROUNDS||!Number.isSafeInteger(carry)||carry<0)throw Error("invalid_legacy_demo");
+  const balance=carry+DEMO_CREDITS-index*DEMO_COST+pool.slice(0,index).reduce((a,b)=>a+b,0);
+  if(!Number.isSafeInteger(balance)||balance<0||balance>MAX_BALANCE)throw Error("invalid_legacy_balance");
+  return balance;
 }
-function view(row:CycleRow){
-  const {pool,usedUnits}=decode(row);
-  const used=usedUnits*DEMO_COST;
-  const won=pool.slice(0,usedUnits).reduce((a,b)=>a+b,0);
-  const lastUnits=Number(row.last_cost??0)/DEMO_COST;
-  const lastBonus=lastUnits>0&&Number.isInteger(lastUnits)&&lastUnits<=usedUnits&&demoRoundResult(pool,usedUnits-lastUnits,usedUnits).bonus;
-  const carried=Number(row.carried_credits??0);
-  const balance=carried+DEMO_CREDITS-used+won;
-  if(!Number.isSafeInteger(carried)||carried<0||!Number.isSafeInteger(balance))throw new TRPCError({code:"INTERNAL_SERVER_ERROR"});
-  return {cycleId:row.cycle_id,usedUnits,balance,remainingPlay:DEMO_CREDITS-used,lastCost:row.last_cost,lastReward:row.last_reward,lastBonus,complete:usedUnits===DEMO_ROUNDS};
+function view(row:Row,now:number,granted=0){
+  return {balance:Number(row.balance),nextGrantAt:Number(row.next_grant_at),serverNow:now,sequence:Number(row.sequence_no),granted,last:row.last_result_json?JSON.parse(row.last_result_json) as DemoResult:null,table:paytable(Number(row.pool_percent))};
 }
-const columns=sql`cycle_id,pool_json,round_index,last_cost,last_reward`;
-function newCycle(percent:number):CycleRow{
-  return {cycle_id:randomUUID(),pool_json:JSON.stringify(shuffleDemoPool(demoPrizePool(percent),randomInt)),round_index:0,last_cost:null,last_reward:null};
+const fields=sql`balance,next_grant_at,sequence_no,pool_json,pool_index,pool_percent,last_result_json`;
+const draw=randomInt;
+async function applyDaily(id:number,cost?:number,expectedSequence?:number){
+  const db=await storage();
+  const {housePercent}=await getConfig();
+  return db.transaction(async tx=>{
+    let [rows]=await tx.execute(sql`SELECT ${fields} FROM jacare_demo_daily_v3 WHERE customer_id=${id} FOR UPDATE`);
+    let row=(rows as unknown as Row[])[0];
+    const now=Date.now();
+    if(!row){
+      const [old]=await tx.execute(sql`SELECT p.pool_json,p.round_index,COALESCE(c.carried_credits,0) AS carried_credits FROM jacare_demo_players_v2 p LEFT JOIN jacare_demo_carry_v1 c ON c.customer_id=p.customer_id WHERE p.customer_id=${id}`);
+      const balance=oldBalance((old as unknown as LegacyRow[])[0]);
+      const pool=JSON.stringify(createTickets(housePercent,draw));
+      await tx.execute(sql`INSERT INTO jacare_demo_daily_v3(customer_id,balance,next_grant_at,pool_json,pool_percent) VALUES(${id},${balance},${now+DAY_MS},${pool},${housePercent}) ON DUPLICATE KEY UPDATE customer_id=customer_id`);
+      [rows]=await tx.execute(sql`SELECT ${fields} FROM jacare_demo_daily_v3 WHERE customer_id=${id} FOR UPDATE`);
+      row=(rows as unknown as Row[])[0];
+      if(!row)throw Error("demo_init_failed");
+    }
+    const refill=dailyGrant(Number(row.balance),Number(row.next_grant_at),now);
+    row={...row,balance:refill.balance,next_grant_at:refill.nextGrantAt};
+    if(refill.granted)await tx.execute(sql`UPDATE jacare_demo_daily_v3 SET balance=${refill.balance},next_grant_at=${refill.nextGrantAt} WHERE customer_id=${id}`);
+    if(cost===undefined)return view(row,now,refill.granted);
+    const sequence=Number(row.sequence_no);
+    if(expectedSequence!==sequence){
+      if(typeof expectedSequence==="number"&&expectedSequence<sequence)return view(row,now,refill.granted);
+      throw new TRPCError({code:"CONFLICT",message:"Consulte seu saldo antes de girar."});
+    }
+    if(refill.balance<cost)throw new TRPCError({code:"BAD_REQUEST",message:"Créditos fictícios insuficientes. Aguarde a próxima recarga gratuita."});
+    let pool=validateTickets(JSON.parse(row.pool_json));
+    let index=Number(row.pool_index),percent=Number(row.pool_percent);
+    if(!Number.isInteger(index)||index<0||index>TRANCHE_SIZE)throw Error("invalid_pool_index");
+    const selected:Ticket[]=pool.slice(index,index+cost);
+    index+=selected.length;
+    if(selected.length<cost){
+      percent=housePercent;pool=createTickets(percent,draw);
+      index=cost-selected.length;
+      selected.push(...pool.slice(0,index));
+    }
+    const result=makeResult(selected,draw);
+    const balance=refill.balance-cost+result.reward;
+    const nextSequence=sequence+1;
+    if(!Number.isSafeInteger(balance)||balance<0||balance>MAX_BALANCE||!Number.isSafeInteger(nextSequence))throw Error("demo_balance_limit");
+    const poolJson=JSON.stringify(pool),resultJson=JSON.stringify(result);
+    await tx.execute(sql`UPDATE jacare_demo_daily_v3 SET balance=${balance},sequence_no=${nextSequence},pool_json=${poolJson},pool_index=${index},pool_percent=${percent},last_result_json=${resultJson} WHERE customer_id=${id}`);
+    return view({...row,balance,sequence_no:nextSequence,pool_json:poolJson,pool_index:index,pool_percent:percent,last_result_json:resultJson},now,refill.granted);
+  },{isolationLevel:"read committed"});
 }
 export const jacareDemoRouter=router({
   adminConfig:adminProcedure.query(getConfig),
@@ -88,55 +139,6 @@ export const jacareDemoRouter=router({
     if(saved.housePercent!==input.housePercent)throw new TRPCError({code:"CONFLICT",message:"Alteração não confirmada."});
     return saved;
   }),
-  // All credits are free, not withdrawable, and separate from customer purchases and money.
-  // POST for authenticated reads so the site session token is never included in a URL.
-  status:publicProcedure.input(sessionInput).mutation(async({input})=>{
-    const id=await customerId(input.cpToken);
-    const db=await storage();
-    const [rows]=await db.execute(sql`SELECT ${columns},COALESCE(c.carried_credits,0) AS carried_credits FROM jacare_demo_players_v2 p LEFT JOIN jacare_demo_carry_v1 c ON c.customer_id=p.customer_id WHERE p.customer_id=${id}`);
-    const row=(rows as unknown as CycleRow[])[0];
-    return row?view(row):null;
-  }),
-  start:publicProcedure.input(sessionInput.extend({finishedCycleId:z.string().uuid().optional()})).mutation(async({input})=>{
-    const id=await customerId(input.cpToken);
-    const config=await getConfig();
-    const db=await storage();
-    const fresh=newCycle(config.housePercent);
-    return db.transaction(async tx=>{
-      await tx.execute(sql`INSERT INTO jacare_demo_players_v2(customer_id,cycle_id,pool_json) VALUES(${id},${fresh.cycle_id},${fresh.pool_json}) ON DUPLICATE KEY UPDATE customer_id=customer_id`);
-      const [rows]=await tx.execute(sql`SELECT ${columns} FROM jacare_demo_players_v2 WHERE customer_id=${id} FOR UPDATE`);
-      const row=(rows as unknown as CycleRow[])[0];
-      if(!row)throw new TRPCError({code:"INTERNAL_SERVER_ERROR"});
-      const [carryRows]=await tx.execute(sql`SELECT carried_credits FROM jacare_demo_carry_v1 WHERE customer_id=${id} FOR UPDATE`);
-      row.carried_credits=(carryRows as unknown as {carried_credits:number|string}[])[0]?.carried_credits??0;
-      // No reroll or reset of an unfinished cycle. Repeated start requests resume it.
-      if(row.cycle_id===input.finishedCycleId&&Number(row.round_index)===DEMO_ROUNDS){
-        const carried=view(row).balance;
-        if(!Number.isSafeInteger(carried+DEMO_CREDITS))throw new TRPCError({code:"BAD_REQUEST",message:"Limite de créditos fictícios atingido."});
-        await tx.execute(sql`INSERT INTO jacare_demo_carry_v1(customer_id,carried_credits) VALUES(${id},${carried}) ON DUPLICATE KEY UPDATE carried_credits=${carried}`);
-        await tx.execute(sql`UPDATE jacare_demo_players_v2 SET cycle_id=${fresh.cycle_id},pool_json=${fresh.pool_json},round_index=0,last_cost=NULL,last_reward=NULL WHERE customer_id=${id}`);
-        return view({...fresh,carried_credits:carried});
-      }
-      return view(row);
-    });
-  }),
-  spin:publicProcedure.input(sessionInput.extend({cycleId:z.string().uuid(),expectedUnits:z.number().int().min(0).max(DEMO_ROUNDS-1),cost:z.union([z.literal(10),z.literal(20),z.literal(50)])})).mutation(async({input})=>{
-    const id=await customerId(input.cpToken);
-    const db=await storage();
-    return db.transaction(async tx=>{
-      const [rows]=await tx.execute(sql`SELECT ${columns} FROM jacare_demo_players_v2 WHERE customer_id=${id} FOR UPDATE`);
-      const row=(rows as unknown as CycleRow[])[0];
-      if(!row||row.cycle_id!==input.cycleId)throw new TRPCError({code:"CONFLICT",message:"Atualize a sessão."});
-      const [carryRows]=await tx.execute(sql`SELECT carried_credits FROM jacare_demo_carry_v1 WHERE customer_id=${id} FOR UPDATE`);
-      row.carried_credits=(carryRows as unknown as {carried_credits:number|string}[])[0]?.carried_credits??0;
-      const {pool,usedUnits}=decode(row);
-      if(input.expectedUnits<usedUnits)return view(row);
-      if(input.expectedUnits!==usedUnits)throw new TRPCError({code:"CONFLICT",message:"Atualize a sessão."});
-      const next=usedUnits+input.cost/DEMO_COST;
-      if(next>DEMO_ROUNDS||input.cost>view(row).balance)throw new TRPCError({code:"BAD_REQUEST",message:"Escolha um valor menor para concluir o ciclo."});
-      const {reward}=demoRoundResult(pool,usedUnits,next);
-      await tx.execute(sql`UPDATE jacare_demo_players_v2 SET round_index=${next},last_cost=${input.cost},last_reward=${reward} WHERE customer_id=${id}`);
-      return view({...row,round_index:next,last_cost:input.cost,last_reward:reward});
-    });
-  }),
+  status:publicProcedure.input(sessionInput).mutation(async({input})=>applyDaily(await customerId(input.cpToken))),
+  spin:publicProcedure.input(sessionInput.extend({sequence:z.number().int().min(0).max(Number.MAX_SAFE_INTEGER-1),cost:z.number().int().min(1).max(50)})).mutation(async({input})=>applyDaily(await customerId(input.cpToken),input.cost,input.sequence)),
 });
