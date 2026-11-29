@@ -1,23 +1,18 @@
 import { useCallback,useEffect,useRef,useState } from "react";
 import { ArrowLeft, Wallet, ShieldCheck, Info } from "lucide-react";
 import { trpc } from "@/lib/trpc";
-import { handValue,type Card,type Mode,type PublicRoom } from "@shared/blackjackDemo";
+import { type Mode,type PublicRoom } from "@shared/blackjackDemo";
+import BlackjackTable,{tableMotion,type TableMotion} from "./BlackjackTable";
 import "./BlackjackDemo.css";
 type View={balance:number;nextGrantAt:number;serverNow:number;room:PublicRoom|null};
 const fmt=(n:number)=>n.toLocaleString("pt-BR",{maximumFractionDigits:1});
-const suits={spades:"♠",hearts:"♥",clubs:"♣",diamonds:"♦"} as const;
 const outcomes={win:"Vitória",blackjack:"Blackjack natural",push:"Empate",loss:"Derrota"} as const;
-function CardFace({card}:{card:Card|null}){
-  if(!card)return <span className="bj-card bj-back-card" role="img" aria-label="Carta oculta">◆</span>;
-  return <span className={"bj-card"+(card.suit==="hearts"||card.suit==="diamonds"?" bj-red":"")} role="img" aria-label={card.rank+" "+suits[card.suit]}><b>{card.rank}</b><strong>{suits[card.suit]}</strong><small>{card.rank}</small></span>;
-}
-function Cards({cards}:{cards:(Card|null)[]}){
-  return <div className="bj-cards">{cards.map((card,i)=><CardFace card={card} key={i}/>)}</div>;
-}
 export default function BlackjackDemo({cpToken,onBack}:{cpToken:string;onBack:()=>void}){
   const [data,setData]=useState<View|null>(null),[mode,setMode]=useState<Mode>("solo"),[cost,setCost]=useState(10);
   const [busy,setBusy]=useState(false),[error,setError]=useState("");
   const rulesDialog=useRef<HTMLDialogElement>(null);
+  const previousRoom=useRef<PublicRoom|null|undefined>(undefined);
+  const [motion,setMotion]=useState<TableMotion|null>(null);
   const running=useRef(false),live=useRef(false),pendingJoin=useRef<{requestId:string;mode:Mode;cost:number}|null>(null);
   const status=trpc.jacareDemo.blackjackStatus.useMutation(),join=trpc.jacareDemo.blackjackJoin.useMutation(),action=trpc.jacareDemo.blackjackAction.useMutation();
   const statusAsync=status.mutateAsync,joinAsync=join.mutateAsync,actionAsync=action.mutateAsync;
@@ -25,7 +20,15 @@ export default function BlackjackDemo({cpToken,onBack}:{cpToken:string;onBack:()
     if(running.current)return;
     running.current=true;
     if(interactive)setBusy(true);
-    try{const next=await fn();if(live.current){if(next.room?.phase==="waiting"||next.room?.phase==="playing")pendingJoin.current=null;setData(next);setError("");}return next;}
+    try{const next=await fn();if(live.current){
+      if(next.room?.phase==="waiting"||next.room?.phase==="playing")pendingJoin.current=null;
+      const previous=previousRoom.current;
+      // Do not replay animations when polling an unchanged revision or restoring an old receipt.
+      const cue=previous===null&&interactive&&next.room?{roomId:next.room.id,revision:next.room.revision,dealing:next.room.phase!=="waiting",reveal:next.room.phase==="finished"}:tableMotion(previous,next.room);
+      if(cue&&(cue.dealing||cue.reveal))setMotion(cue);
+      if(!next.room||previous?.id!==next.room.id&&!cue)setMotion(null);
+      previousRoom.current=next.room;setData(next);setError("");
+    }return next;}
     catch(e){if(live.current)setError(e instanceof Error?e.message:"Não foi possível confirmar a rodada.");}
     finally{running.current=false;if(live.current&&interactive)setBusy(false);}
   },[]);
@@ -60,8 +63,7 @@ export default function BlackjackDemo({cpToken,onBack}:{cpToken:string;onBack:()
   const multiplayer=room?.mode==="multiplayer"&&(active||finished)||!active&&mode==="multiplayer";
   const net=self?self.payoutHalf/2-self.cost:0;
   const validCost=Number.isInteger(cost)&&cost>=1&&cost<=50&&cost<=(data?.balance??0);
-  const dealerCards=room?.dealer.filter((c):c is Card=>c!==null)??[];
-  return <main className="bj-page bj-compact bj-readable"><div className="bj-shell">
+  return <main className="bj-page bj-compact bj-readable bj-table-screen"><div className="bj-shell">
     <header className="bj-head">
       <button type="button" onClick={onBack} disabled={busy} aria-label="Voltar aos jogos"><ArrowLeft size={18}/> Jogos</button>
       <h1>BLACKJACK <em>21</em></h1>
@@ -71,20 +73,11 @@ export default function BlackjackDemo({cpToken,onBack}:{cpToken:string;onBack:()
       <Wallet size={22}/><div><small>SALDO FICTÍCIO</small><strong>{data?fmt(data.balance):"—"} <small>créditos</small></strong></div>
       <div className="bj-cost"><small>{active?"RODADA":"MODO"}</small><b>{active&&self?fmt(self.cost):displayMode==="solo"?"Solo":"Multiplayer"}</b></div>
     </section>
-    <section className={"bj-table"+(multiplayer?" bj-table-multi":"")} aria-label="Mesa de Blackjack">
-      <div className="bj-dealer"><div className="bj-hand-label"><h2>DEALER · CASA</h2><span>{room?.phase==="finished"?handValue(dealerCards)+" pts":playing&&dealerCards.length?handValue(dealerCards)+" + ?":"—"}</span></div><Cards cards={room?.dealer.length?room.dealer:[null,null]}/></div>
-      
-      <div className="bj-self"><div className="bj-hand-label"><b>SUAS CARTAS</b><span>{self?.cards.length?handValue(self.cards)+" pts":"—"}</span></div><Cards cards={self?.cards.length?self.cards:[null,null]}/></div>
-      {multiplayer&&<div className="bj-other-seats">{Array.from({length:4},(_,i)=>{
-        const others=room?.mode==="multiplayer"?room.seats.filter((_,n)=>n!==room.self):[],s=others[i];
-        return <div className={"bj-seat"+(s?" bj-seat-occupied":"")} key={i}><span>{s?.label??"Livre"}</span>{s?<><div className="bj-mini-hand" aria-label={s.cards.map(c=>c.rank+" "+suits[c.suit]).join(", ")}>{s.cards.map((c,j)=><span key={j} className={c.suit==="hearts"||c.suit==="diamonds"?"bj-mini-red":""}>{c.rank}{suits[c.suit]}</span>)}</div><small>{s.cards.length?handValue(s.cards)+" pts":"Aguardando"}</small>{s.outcome&&<small>{outcomes[s.outcome]}</small>}</>:<span className="bj-empty-seat">+</span>}</div>;
-      })}</div>}
-
-    </section>
+    <BlackjackTable room={room} multiplayer={multiplayer} motion={motion}/>
     <div className="bj-round-status" role="status" aria-live="polite">
       {finished&&self?.outcome?<><div><strong>{outcomes[self.outcome]}</strong><span>Usado: {fmt(self.cost)} · Devolvido: {fmt(self.payoutHalf/2)}</span></div><b className="bj-net-value">{net>0?"+":""}{fmt(net)} <small>créd.</small></b></>:
       waiting?<><div><strong>Aguardando jogadores reais</strong><span>Mínimo de 2 para iniciar</span></div><b>{room.seats.length}/5</b></>:
-      playing?<><div><strong>{yours?"Sua vez":(room.turn!==null?room.seats[room.turn].label:"Dealer")+" está jogando"}</strong><span>Após 90 s sem ação, a mão para automaticamente.</span></div></>:
+      playing?<><div><strong>{yours?"Sua vez":(room.turn!==null?room.seats[room.turn].label:"Dealer")+" está jogando"}</strong><span>Após 90 s sem ação, a mão para.</span></div></>:
       <div><strong>Escolha o valor da rodada</strong><span>Créditos fictícios, sem valor monetário.</span></div>}
     </div>
     {error&&<div className="bj-error" role="alert"><span>{error}</span><button disabled={busy} onClick={()=>void reload()}>Consultar novamente</button>{pendingJoin.current&&!active&&<button disabled={busy} onClick={()=>{pendingJoin.current=null;void reload();}}>Voltar à seleção</button>}</div>}

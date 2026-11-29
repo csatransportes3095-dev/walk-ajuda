@@ -98,3 +98,22 @@
 .bj-balance-note{margin:0;color:#ffe1ad;font-size:14px;line-height:1.3}
 @media(max-width:350px){.bj-readable .bj-head{gap:2px}.bj-readable .bj-head h1{font-size:17px}.bj-readable .bj-head button{font-size:12px}.bj-readable .bj-table{padding:12px 6px;gap:7px}.bj-readable .bj-card{width:clamp(44px,14.5vw,60px)}.bj-readable .bj-hand-label h2,.bj-readable .bj-hand-label b{font-size:13px}.bj-readable .bj-other-seats{grid-template-columns:repeat(2,minmax(0,1fr))}}
 @media(min-width:580px){.bj-readable .bj-table{padding:20px 14px;gap:20px}.bj-readable .bj-card{width:76px}.bj-readable .bj-hand-label{flex-direction:row}.bj-readable .bj-hand-label h2,.bj-readable .bj-hand-label b{font-size:16px}}
+
+/* Shared controls fit beneath the table without covering cards or results. */
+.bj-table-screen{padding:8px 10px 10px;background:radial-gradient(ellipse at 50% 0,#203c30,#0a1812 52%,#07130e)}
+.bj-table-screen .bj-shell{gap:8px;max-width:640px}
+.bj-table-screen .bj-head{min-height:40px}
+.bj-table-screen .bj-wallet{min-height:49px;padding:6px 10px}
+.bj-table-screen .bj-wallet strong{font-size:25px;line-height:1}
+.bj-table-screen .bj-wallet small{font-size:11px}
+.bj-table-screen .bj-wallet>div{gap:2px}
+.bj-table-screen .bj-round-status{min-height:48px;padding:7px 10px}
+.bj-table-screen .bj-round-status strong{font-size:17px}
+.bj-table-screen .bj-round-status span{font-size:13px}
+.bj-table-screen .bj-controls-dock{padding:8px;gap:6px}
+.bj-table-screen .bj-mode-tabs button{min-height:40px;padding:5px;font-size:14px}
+.bj-table-screen .bj-stake input{height:38px;font-size:18px}
+.bj-table-screen .bj-quick button{min-height:42px;padding:4px;font-size:16px}
+.bj-table-screen .bj-footer{font-size:11px;padding:0;min-height:14px}
+.bj-table-screen .bj-balance-note{font-size:13px}
+@media(max-width:360px){.bj-table-screen{padding-inline:8px}.bj-table-screen .bj-head h1{font-size:17px}.bj-table-screen .bj-head button{font-size:12px}}
