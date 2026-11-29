@@ -1289,6 +1289,7 @@ export default function AdminSettings() {
           <div className="space-y-4">
             <div className="bg-[#111128] border border-purple-500/40 rounded-xl p-4 space-y-3">
               <h2 className="text-lg font-bold text-white">Forma de pagamento</h2>
+              <p className="text-xs text-white/70">ValidraPay automático para compras individuais compatíveis. Carrinho, cupons, revendedores e parcelamentos continuam no PIX manual.</p>
               {providerQuery.isError ? <p className="text-red-300 text-sm">Não foi possível consultar a configuração.</p> : !providerQuery.data ? <p className="text-white/60 text-sm">Carregando...</p> : (
                 <div className="grid gap-2">
                   <div className="col-span-full space-y-1">
@@ -1302,7 +1303,7 @@ export default function AdminSettings() {
                     <button key={provider} type="button" disabled={providerMutation.isPending || providerQuery.data?.provider === provider || (provider === "validrapay" && !providerQuery.data?.validraReady)}
                       onClick={() => { setNextProvider(provider); setProviderPasswordOpen(true); }}
                       className="flex justify-between items-center rounded-lg border border-purple-500/30 p-3 text-white disabled:opacity-70">
-                      <span>{provider === "manual" ? "PIX atual" : "ValidraPay"}</span>
+                      <span>{provider === "manual" ? "PIX manual" : "ValidraPay — compras individuais"}</span>
                       <span className="text-xs">{providerQuery.data?.provider === provider ? "ATIVO" : provider === "validrapay" && !providerQuery.data?.validraReady ? "EM INTEGRAÇÃO" : "INATIVO"}</span>
                     </button>
                   ))}
@@ -1312,9 +1313,9 @@ export default function AdminSettings() {
             </div>
             <div className="bg-[#111128] border border-purple-500/40 rounded-xl p-4 space-y-3">
               <h2 className="text-lg font-bold text-white">ValidraPay — piloto controlado</h2>
-              <p className="text-xs text-white/70">Uma tentativa para um cliente e produto. O PIX geral permanece manual. Autorizar não gera cobrança.</p>
+              <p className="text-xs text-white/70">Uma tentativa para um cliente e produto quando o modo comercial está desligado. Autorizar não gera cobrança.</p>
               {pilotStatus.isError&&<p className="text-red-300 text-sm">Não foi possível consultar o piloto.</p>}
-              {pilotStatus.data&&!pilotStatus.data.enabled&&<p className="text-amber-300 text-sm">Piloto bloqueado no ambiente. Nenhuma nova cobrança permitida.</p>}
+              {pilotStatus.data&&!pilotStatus.data.enabled&&<p className="text-amber-300 text-sm">Piloto individual bloqueado no ambiente.</p>}
               {pilotStatus.data?.grant&&<div className="rounded-lg border border-white/10 p-3 text-sm space-y-1">
                 <p>Última autorização: {pilotStatus.data.grant.state==="armed"?"LIBERADA":pilotStatus.data.grant.state==="consumed"?"UTILIZADA":pilotStatus.data.grant.state==="revoked"?"CANCELADA":"EXPIRADA"}</p>
                 <p>{pilotStatus.data.grant.phone} • {pilotStatus.data.grant.productName} • R$ {(pilotStatus.data.grant.maxCents/100).toFixed(2).replace(".",",")}</p>
@@ -1332,7 +1333,7 @@ export default function AdminSettings() {
               <label className="block text-xs text-white/70">Limite máximo (R$)
                 <input value={pilotLimit} onChange={e=>setPilotLimit(e.target.value)} className="block w-full rounded border border-white/10 bg-[#1a1a35] p-2 text-white" inputMode="decimal"/>
               </label>
-              <button type="button" className="w-full rounded-lg bg-purple-600 p-3 font-bold text-white disabled:opacity-50" disabled={!pilotStatus.data?.enabled||pilotStatus.data.grant?.state==="armed"||!pilotProduct||pilotPhone.replace(/\D/g,"").length<10||pilotCents<=0||pilotCents>2147483647||armPilot.isPending} onClick={()=>setPilotAction("arm")}>LIBERAR UMA TENTATIVA (30 MIN)</button>
+              <button type="button" className="w-full rounded-lg bg-purple-600 p-3 font-bold text-white disabled:opacity-50" disabled={providerQuery.data?.provider==="validrapay"||!pilotStatus.data?.enabled||pilotStatus.data.grant?.state==="armed"||!pilotProduct||pilotPhone.replace(/\D/g,"").length<10||pilotCents<=0||pilotCents>2147483647||armPilot.isPending} onClick={()=>setPilotAction("arm")}>LIBERAR UMA TENTATIVA (30 MIN)</button>
               {pilotStatus.data?.grant?.state==="armed"&&<button type="button" className="w-full rounded-lg border border-red-400/40 p-2 text-red-300" onClick={()=>setPilotAction("revoke")}>CANCELAR AUTORIZAÇÃO</button>}
               <AdminActionPasswordDialog open={pilotAction!==null} description="Confirme a senha interna para alterar o piloto." onCancel={()=>setPilotAction(null)} isPending={armPilot.isPending||revokePilot.isPending} onConfirm={password=>{if(pilotAction==="arm")armPilot.mutate({phone:pilotPhone,productId:Number(pilotProduct),maxCents:pilotCents,editPassword:password});else if(pilotAction==="revoke"&&pilotStatus.data?.grant)revokePilot.mutate({id:pilotStatus.data.grant.id,editPassword:password});}}/>
             </div>
