@@ -1,6 +1,7 @@
 import { reserveValidraRecovery,loadOwnedValidraRecovery,completeValidraRecovery,type ValidraRecoverySnapshot,type ValidraPricing } from "./validraPaymentRecovery";
 import { getStatusVisibilityRule, listStatusVisibilityRules, saveStatusVisibilityRule, getOrderStatusVisibilityForClient } from "./orderStatusVisibility";
 import { siteSecurityRouter } from "./siteSecurityRouter";
+import { jacareDemoRouter } from "./routers/jacareDemo";
 import { vinRegistryRouter } from "./routers/vinRegistry";
 import { vehicleUsageRouter } from "./routers/vehicleUsage";
 import { cpfVaultRouter } from "./routers/cpfVault";
@@ -460,6 +461,7 @@ async function withResolvedRaffleWinnerPhoto<T extends any>(raffle: T): Promise<
 
 export const appRouter = router({
   siteSecurity: siteSecurityRouter,
+  jacareDemo: jacareDemoRouter,
   colombiaBotDiagnostics: colombiaBotDiagnosticsRouter,
   vinRegistry: vinRegistryRouter,
   vehicleUsage: vehicleUsageRouter,
