@@ -67,7 +67,7 @@ export async function getValidraPilotStatus() {
     state:g.claimed_external_id?"consumed":g.revoked_at?"revoked":g.slot===1&&Number(g.unexpired)===1?"armed":"expired"};
 }
 export async function armValidraPilot(input:{phone:string;productId:number;maxCents:number}) {
-  if(!validraPilotEnabled()) throw new Error("validra_pilot_disabled");
+  if(!validraPilotEnabled()||await (await import("./validraCommercial")).commercialActive()) throw new Error("validra_pilot_disabled");
   validraAmount(input.maxCents);
   if(input.maxCents>2147483647) throw new Error("validra_invalid_pilot_limit");
   const phone=normalizeSessionPhone(input.phone);
@@ -128,7 +128,7 @@ export async function claimValidraPilot(p:Purchase) {
   }
   const commercial=await import("./validraCommercial");
   const isCommercial=await commercial.commercialGrantExists(p.externalId);
-  if(isCommercial?!(await commercial.commercialActive()):!validraPilotEnabled())throw new Error("validra_pilot_disabled");
+  if(isCommercial?!(await commercial.commercialActive()):!validraPilotEnabled()||await commercial.commercialActive())throw new Error("validra_pilot_disabled");
   await db.execute(sql`UPDATE validra_pilot_grants SET slot=NULL,claimed_external_id=${p.externalId},
     claimed_digest=${p.purchaseDigest},claimed_amount_cents=${p.amountCents}
     WHERE id=${p.externalId} AND (slot=1 OR EXISTS(SELECT 1 FROM validra_commercial_grants c WHERE c.grant_id=validra_pilot_grants.id AND c.active_customer_id=${p.customerId})) AND expires_at>CURRENT_TIMESTAMP(3) AND revoked_at IS NULL AND claimed_external_id IS NULL
@@ -148,7 +148,7 @@ export async function claimValidraPilotPost(input:{externalId:string;customerId:
   if(grant.post_started_at)return false;
   const commercial=await import("./validraCommercial");
   const isCommercial=await commercial.commercialGrantExists(input.externalId);
-  if(isCommercial?!(await commercial.commercialActive()):!validraPilotEnabled())throw new Error("validra_pilot_disabled");
+  if(isCommercial?!(await commercial.commercialActive()):!validraPilotEnabled()||await commercial.commercialActive())throw new Error("validra_pilot_disabled");
   const [result]=await db.execute(sql`UPDATE validra_pilot_grants SET post_started_at=CURRENT_TIMESTAMP(3)
     WHERE id=${grant.id} AND post_started_at IS NULL AND revoked_at IS NULL AND expires_at>CURRENT_TIMESTAMP(3)`);
   if(Number((result as unknown as {affectedRows:number}).affectedRows)===1)return true;
