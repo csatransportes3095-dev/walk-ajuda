@@ -1555,7 +1555,7 @@ export const appRouter = router({
             const identity=await (await import("./customerSession")).requireCustomerSession(input.cpToken,input.phone);
             if(pilot){
               const {validraPilotEnabled,hasOwnedValidraPilotAttempt}=await import("./validraPilot");
-              if(!validraPilotEnabled()&&!(await hasOwnedValidraPilotAttempt(input.validraAttemptId,identity.phone)))
+              if(!validraPilotEnabled()&&!(await (await import("./validraCommercial")).commercialActive())&&!(await hasOwnedValidraPilotAttempt(input.validraAttemptId,identity.phone)))
                 return {success:false,message:"Piloto ValidraPay não habilitado. Nenhuma cobrança foi criada."};
             }
             const prior=await loadOwnedValidraRecovery(input.validraAttemptId,identity.phone);
@@ -8959,8 +8959,14 @@ export const appRouter = router({
       const { CHECKOUT_PROVIDER_KEY, parseCheckoutProvider, VALIDRA_CHECKOUT_READY } = await import("./checkoutPaymentProvider");
       const { getDb } = await import("./db");
       if (!await getDb()) throw new TRPCError({ code: "SERVICE_UNAVAILABLE" });
-      return { provider: VALIDRA_CHECKOUT_READY ? parseCheckoutProvider(await getSystemConfig(CHECKOUT_PROVIDER_KEY)) : "manual", validraReady: VALIDRA_CHECKOUT_READY, pilotEnabled: (await import("./validraPilot")).validraPilotEnabled() };
+      const commercial=await import("./validraCommercial");
+      return { provider: (await commercial.commercialActive()) ? "validrapay" as const : "manual" as const, validraReady: commercial.VALIDRA_COMMERCIAL_READY, pilotEnabled: (await import("./validraPilot")).validraPilotEnabled() };
     }),
+    validraCheckoutSelection: publicProcedure.input(z.object({
+      cpToken:z.string().min(32).max(256),phone:z.string().min(8).max(32),
+      productId:z.number().int().positive(),optionId:z.number().int().positive(),
+      priceModelId:z.number().int().positive().optional(),warrantyTierId:z.number().int().positive().optional()
+    })).mutation(async({input})=>await (await import("./validraCommercial")).selectValidraCheckout(input)),
     validraPilotEligibility: publicProcedure.input(z.object({
       cpToken:z.string().min(32).max(256),phone:z.string().min(8).max(32),
       productId:z.number().int().positive(),optionId:z.number().int().positive(),
@@ -8992,8 +8998,8 @@ export const appRouter = router({
       .input(z.object({ provider: z.enum(["manual", "validrapay"]), editPassword: z.string().min(1) }))
       .mutation(async ({ input }) => {
         if (!isLoanEditPasswordValid(input.editPassword)) throw new TRPCError({ code: "FORBIDDEN", message: "Senha interna inválida ou não configurada." });
-        const { CHECKOUT_PROVIDER_KEY, VALIDRA_CHECKOUT_READY } = await import("./checkoutPaymentProvider");
-        if (input.provider === "validrapay" && !VALIDRA_CHECKOUT_READY) throw new TRPCError({ code: "PRECONDITION_FAILED", message: "ValidraPay ainda não liberada para checkout." });
+        const { COMMERCIAL_PROVIDER_KEY, VALIDRA_COMMERCIAL_READY } = await import("./validraCommercial");
+        if (input.provider === "validrapay" && !VALIDRA_COMMERCIAL_READY) throw new TRPCError({ code: "PRECONDITION_FAILED", message: "ValidraPay ainda não liberada para checkout." });
         if(input.provider==="validrapay"){
           try{
             const {ValidraPayClient}=await import("./validraPay");
@@ -9002,8 +9008,8 @@ export const appRouter = router({
         }
         const { getDb } = await import("./db");
         if (!await getDb()) throw new TRPCError({ code: "SERVICE_UNAVAILABLE" });
-        await setSystemConfig(CHECKOUT_PROVIDER_KEY, input.provider);
-        if (await getSystemConfig(CHECKOUT_PROVIDER_KEY) !== input.provider) throw new TRPCError({ code: "CONFLICT", message: "Não foi possível confirmar a alteração." });
+        await setSystemConfig(COMMERCIAL_PROVIDER_KEY, input.provider);
+        if (await getSystemConfig(COMMERCIAL_PROVIDER_KEY) !== input.provider) throw new TRPCError({ code: "CONFLICT", message: "Não foi possível confirmar a alteração." });
         return { provider: input.provider };
       }),
 
