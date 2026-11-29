@@ -94,3 +94,52 @@
 .jd-guide table{width:100%;font-size:11px;border-collapse:collapse;text-align:left}.jd-guide td,.jd-guide th{padding:7px 4px;border-bottom:1px solid #b6c2a22c}.jd-guide th{color:#dfc98d}
 .jd-guide-close{width:100%;padding:10px;background:#e4bf70;border-radius:8px;color:#211607;font-weight:800;cursor:pointer}
 @media(min-width:680px){.jd-reels{--cell-h:100px}.jd-guide-grid{--cell-h:36px}}
+
+/* Readable demo layout: remove decorative height, keep the original four reels and odds. */
+.jd-readable{padding:10px 10px 12px;overflow:visible}
+.jd-readable .jd-shell{max-width:600px;display:grid;gap:9px}
+.jd-readable .jd-top{padding:0;min-height:44px;gap:6px}
+.jd-readable .jd-top h1{font-family:Georgia,serif;font-size:clamp(17px,4.8vw,27px);font-weight:800;color:#ffe4a0;line-height:1.1;text-align:center;margin:0}
+.jd-readable .jd-back{font-size:14px;min-height:44px;padding:4px 1px}
+.jd-readable .jd-sound{min-height:44px;min-width:44px}
+.jd-wallet-row{display:grid;grid-template-columns:minmax(0,1.15fr) minmax(0,1fr);gap:8px}
+.jd-readable .jd-wallet,.jd-readable .jd-daily{margin:0;padding:8px 9px;gap:7px;min-height:60px;border-radius:12px}
+.jd-readable .jd-wallet>svg,.jd-readable .jd-daily>svg{flex-shrink:0;color:#e7c376}
+.jd-readable .jd-wallet span{font-size:12px;line-height:1.2;letter-spacing:0}
+.jd-readable .jd-wallet strong{font-size:26px;line-height:1.15;overflow-wrap:anywhere}
+.jd-readable .jd-daily b,.jd-readable .jd-daily span{font-size:13px;line-height:1.3}
+.jd-readable .jd-machine{padding:9px;border-radius:15px;box-shadow:inset 0 0 0 2px #9d813a}
+.jd-readable .jd-machine-top{font-size:13px;letter-spacing:0;padding:0 0 6px}
+.jd-rules-link{display:flex;align-items:center;justify-content:center;gap:5px;min-height:40px;padding:4px 8px;border:1px solid #c9ad6e6b;border-radius:8px;color:#f4d997;background:#16271b;font-size:14px;cursor:pointer}
+.jd-rules-link:disabled{opacity:.5}
+.jd-readable .jd-reels{--cell-h:clamp(59px,19.3vw,102px);gap:3px}
+.jd-readable .jd-animal-name{font-size:clamp(9px,2.8vw,13px);font-weight:800;letter-spacing:0;bottom:2px}
+.jd-readable .jd-bonus-label{font-size:10px}
+.jd-readable .jd-prize-card{display:flex;flex-direction:row;justify-content:space-between;align-items:center;gap:8px;text-align:left;margin:8px 0;padding:8px 10px;min-height:60px}
+.jd-receipt-copy{display:grid;gap:4px;min-width:0}
+.jd-receipt-copy strong{font-size:16px;line-height:1.15;color:#ffe5a1}
+.jd-receipt-copy span{font-size:13px;line-height:1.3}
+.jd-receipt-total{display:grid;text-align:right;gap:2px}
+.jd-receipt-total small{font-size:12px;color:#d7cbab}
+.jd-receipt-total b{font-size:26px;line-height:1;color:#ffe5a1;font-variant-numeric:tabular-nums}
+.jd-readable .jd-console{padding:8px}
+.jd-readable .jd-stake{padding:6px;display:grid;gap:2px}
+.jd-readable .jd-stake>span{font-size:12px;letter-spacing:0}
+.jd-readable .jd-stake-select{margin:0}
+.jd-readable .jd-stake-select button{width:44px;height:44px}
+.jd-readable .jd-stake-select strong{font-size:26px}
+.jd-readable .jd-spin{font-size:18px;min-height:66px;letter-spacing:0}
+.jd-readable .jd-quick{margin-top:8px}
+.jd-readable .jd-quick button{font-size:16px;min-height:44px}
+.jd-odds-row{display:flex;align-items:center;justify-content:space-between;gap:6px;margin-top:6px;font-size:13px;color:#e6d6b0;line-height:1.3}
+.jd-odds-row button{min-height:40px;flex-shrink:0;padding:3px 7px;color:#ffe4a5;text-decoration:underline;background:none}
+.jd-odds-row button:disabled{opacity:.5}
+.jd-readable .jd-details{margin:0;font-size:14px;line-height:1.45}
+.jd-readable .jd-details summary{padding:6px 0;min-height:36px}
+.jd-readable .jd-notice,.jd-readable .jd-error{font-size:14px}
+.jd-readable .jd-footer{font-size:12px;padding-top:5px}
+.jd-readable .jd-guide p,.jd-readable .jd-guide table{font-size:14px}
+.jd-readable .jd-guide td,.jd-readable .jd-guide th{padding:7px 2px}
+.jd-readable .jd-guide-grid{--cell-h:36px}
+@media(max-width:350px){.jd-readable .jd-top h1{font-size:16px}.jd-readable .jd-stake-select button{width:35px;height:44px}.jd-readable .jd-daily b,.jd-readable .jd-daily span{font-size:12px}.jd-readable .jd-wallet span{font-size:11px}.jd-readable .jd-machine{padding:7px}}
+@media(min-width:580px){.jd-readable .jd-reels{--cell-h:100px}.jd-readable .jd-guide-grid{--cell-h:36px}}

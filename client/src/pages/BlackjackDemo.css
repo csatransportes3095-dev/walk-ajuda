@@ -55,3 +55,46 @@
 .bj-rules-dialog .bj-primary{width:100%}
 @media(min-width:580px) and (min-height:750px){.bj-compact .bj-shell{gap:12px}.bj-compact .bj-card{width:50px;height:69px}.bj-compact .bj-table{padding:16px;gap:10px}}
 @media(max-height:650px){.bj-compact{padding-top:4px}.bj-compact .bj-shell{gap:5px;min-height:calc(100dvh - 4px)}.bj-compact .bj-head{min-height:34px}.bj-compact .bj-head button{min-height:34px}.bj-compact .bj-wallet{min-height:44px;padding:5px 10px}.bj-compact .bj-table{padding:7px 9px;gap:4px}.bj-compact .bj-card{width:36px;height:49px}.bj-compact .bj-card strong{font-size:20px}.bj-compact .bj-brand{padding:2px 0}.bj-compact .bj-round-status{min-height:40px;padding:5px 8px}.bj-controls-dock{gap:4px;padding-top:5px}}
+
+/* Readable mobile layout. Both hands share the table width; normal document flow prevents hidden receipts. */
+.bj-readable{padding:10px 10px 12px;min-height:100dvh}
+.bj-readable *{box-sizing:border-box}
+.bj-readable .bj-shell{max-width:680px;min-height:0;gap:10px}
+.bj-readable .bj-head{min-height:44px;flex-wrap:nowrap}
+.bj-readable .bj-head h1{font-size:clamp(18px,5vw,28px)}
+.bj-readable .bj-head button{font-size:14px;min-height:44px;gap:4px;padding:5px 3px}
+.bj-readable .bj-wallet{min-height:58px;padding:9px 12px;gap:9px}
+.bj-readable .bj-wallet small{font-size:12px;letter-spacing:0}
+.bj-readable .bj-wallet strong{font-size:26px}
+.bj-readable .bj-cost b{font-size:16px}
+.bj-readable .bj-table{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);align-items:start;gap:12px;min-height:0;padding:14px 9px;border:4px solid #a68a54;border-radius:24px;box-shadow:inset 0 0 0 1px #e4c78c,inset 0 0 24px #103e2d}
+.bj-readable .bj-dealer,.bj-readable .bj-self{display:flex;flex-direction:column;align-items:center;min-width:0;gap:9px;padding:0}
+.bj-readable .bj-hand-label{flex-direction:column;gap:4px;font-size:14px;letter-spacing:0}
+.bj-readable .bj-hand-label h2,.bj-readable .bj-hand-label b{font-size:14px;line-height:1.2;color:#fff5dc;white-space:normal}
+.bj-readable .bj-hand-label span{font-size:16px;padding:2px 9px;color:#fff5dc}
+.bj-readable .bj-cards{width:100%;gap:5px;align-items:flex-start}
+.bj-readable .bj-card{width:clamp(49px,15vw,76px);height:auto;aspect-ratio:0.70;border:1px solid #c8ad75;border-radius:6px;background:#fffdf7;color:#141a16}
+.bj-readable .bj-card.bj-red{color:#b42134}
+.bj-readable .bj-card b{font-size:clamp(17px,5.5vw,25px);top:3px;left:4px}
+.bj-readable .bj-card strong{font-size:clamp(29px,8vw,42px)}
+.bj-readable .bj-card small{font-size:15px;bottom:3px;right:4px}
+.bj-readable .bj-back-card{background:repeating-linear-gradient(45deg,#183b2b 0 5px,#254c36 5px 8px);border:2px solid #c7ac73;color:#dac38a}
+.bj-readable .bj-other-seats{grid-column:1/-1;grid-template-columns:repeat(4,minmax(0,1fr));border-top:1px solid #d8c27c60;padding-top:8px;gap:5px}
+.bj-readable .bj-seat,.bj-readable .bj-seat small{font-size:12px}
+.bj-readable .bj-mini-hand span{font-size:13px;line-height:1.2}
+.bj-readable .bj-round-status{padding:10px 12px;min-height:58px}
+.bj-readable .bj-round-status strong{font-size:18px}
+.bj-readable .bj-round-status span{font-size:13px}
+.bj-readable .bj-round-status>b{font-size:24px}
+.bj-readable .bj-round-status small{font-size:12px}
+.bj-readable .bj-controls-dock{position:static;z-index:auto;margin-top:0;border:1px solid #395c46;border-radius:14px;padding:10px;gap:8px;box-shadow:none}
+.bj-readable .bj-mode-tabs button{min-height:44px;font-size:15px}
+.bj-readable .bj-stake{font-size:15px}
+.bj-readable .bj-stake input{height:44px;width:80px;font-size:19px}
+.bj-readable .bj-quick button{min-height:44px;font-size:17px}
+.bj-readable .bj-primary,.bj-readable .bj-actions button{min-height:48px;font-size:16px}
+.bj-readable .bj-footer{font-size:12px;line-height:1.4;padding:2px 0}
+.bj-readable .bj-error,.bj-readable .bj-error button{font-size:14px}
+.bj-balance-note{margin:0;color:#ffe1ad;font-size:14px;line-height:1.3}
+@media(max-width:350px){.bj-readable .bj-head{gap:2px}.bj-readable .bj-head h1{font-size:17px}.bj-readable .bj-head button{font-size:12px}.bj-readable .bj-table{padding:12px 6px;gap:7px}.bj-readable .bj-card{width:clamp(44px,14.5vw,60px)}.bj-readable .bj-hand-label h2,.bj-readable .bj-hand-label b{font-size:13px}.bj-readable .bj-other-seats{grid-template-columns:repeat(2,minmax(0,1fr))}}
+@media(min-width:580px){.bj-readable .bj-table{padding:20px 14px;gap:20px}.bj-readable .bj-card{width:76px}.bj-readable .bj-hand-label{flex-direction:row}.bj-readable .bj-hand-label h2,.bj-readable .bj-hand-label b{font-size:16px}}

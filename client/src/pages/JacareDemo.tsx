@@ -126,38 +126,41 @@ function Game({cpToken,onBack}:{cpToken:string;onBack:()=>void}){
   }
   const last=result?.last,locked=loading||rolling||!!error||!result;
   const reward=last?.reward??0,net=reward-(last?.cost??0);
-  return <main className="jd-page"><div className="jd-shell">
-    <header className="jd-top"><button type="button" className="jd-back" disabled={rolling} onClick={onBack}><ArrowLeft size={18}/> Jogos</button><span className="jd-demo">DEMONSTRAÇÃO · 18+</span><span className="jd-account"><ShieldCheck size={16}/> Conectado</span></header>
-    <section className="jd-hero" aria-label="Jacaré Dourado"><div className="jd-hero-art"><div className="jd-hero-image"/></div><div className="jd-hero-copy"><div className="jd-hero-kicker">TESOUROS DO JACARÉ</div><h1>JACARÉ <strong>DOURADO</strong></h1><span className="jd-hero-sub">Coleção dos animais dourados</span></div></section>
+  return <main className="jd-page jd-readable"><div className="jd-shell">
+    <header className="jd-top">
+      <button type="button" className="jd-back" disabled={rolling} onClick={onBack}><ArrowLeft size={18}/> Jogos</button>
+      <h1>JACARÉ DOURADO</h1>
+      <button className="jd-sound" type="button" aria-label={sound?"Desativar som":"Ativar som"} aria-pressed={sound} onClick={()=>void toggleSound()}>{sound?<Volume2 size={20}/>:<VolumeX size={20}/>}</button>
+    </header>
+    <div className="jd-wallet-row">
+      <div className="jd-wallet"><Wallet size={24}/><div><span>SALDO FICTÍCIO</span><strong>{result?count(result.balance):"—"}</strong></div></div>
+      <div className="jd-daily"><Clock size={18}/><div><b>+1.000 / 24h</b><span>{result?clock(remaining):"Consultando"}</span></div></div>
+    </div>
     <section className="jd-machine">
-      <div className="jd-machine-top"><span><Gift size={16}/> 4 COLUNAS · 5 LINHAS</span><button className="jd-sound" type="button" aria-label={sound?"Desativar som":"Ativar som"} aria-pressed={sound} onClick={()=>void toggleSound()}>{sound?<Volume2 size={18}/>:<VolumeX size={18}/>}</button></div>
+      <div className="jd-machine-top"><span>4 COLUNAS · 5 LINHAS</span><button type="button" className="jd-rules-link" disabled={!result||rolling} onClick={()=>setGuide(true)}><List size={18}/> Tabela</button></div>
       <div className="jd-stage"><Reels result={last} pending={pending} rolling={rolling} stopped={stopped}/></div>
-      <div key={receipt} className={"jd-prize-card"+(!rolling&&last&&net>0&&receipt?" jd-prize-positive":"")} role="status" aria-live="polite">
-        <div className="jd-prize-title"><Coins size={18}/> {rolling?"RODADA EM ANDAMENTO":"PRÊMIO FICTÍCIO DA RODADA"}</div>
-        <strong>{rolling||!last?"—":count(reward)} <small>créditos</small></strong>
-        {!rolling&&last&&<><span>{last.symbol&&last.line!==null?labels[last.symbol]+" · Linha "+(last.line+1)+" ("+lineNames[last.line]+")":"Sem premiação"}</span>
-          <span className={net>0?"jd-net-positive":"jd-net"}>Custo: {count(last.cost)} · Resultado líquido: {net>0?"+":""}{count(net)}</span>
-          {last.symbol&&<span>{count(last.cost)} × {last.reward/last.cost} = {count(last.reward)} créditos</span>}</>}
+      <div className="jd-prize-card" role="status" aria-live="polite">
+        <div className="jd-receipt-copy"><strong>{rolling?"Rodada em andamento":!last?"Resultado da rodada":last.symbol&&last.line!==null?labels[last.symbol]+" · "+lineNames[last.line]:"Sem premiação"}</strong>
+        {!rolling&&last&&<span>Usado: {count(last.cost)} · Líquido: {net>0?"+":""}{count(net)}</span>}</div>
+        <div className="jd-receipt-total"><small>Prêmio fictício</small><b>{rolling||!last?"—":count(reward)}</b></div>
       </div>
       <div className="jd-console">
-        <div className="jd-wallet"><div className="jd-icon"><Wallet size={23}/></div><div><span>SALDO FICTÍCIO ACUMULADO</span><strong>{result?count(result.balance):"—"}</strong></div><Coins size={20} className="jd-wallet-end"/></div>
-        <div className="jd-daily"><Clock size={17}/><div><b>+1.000 créditos a cada 24h</b><span>{result?"Próxima recarga: "+clock(remaining):"Consultando recarga"}</span></div></div>
         <div className="jd-controls">
           <div className="jd-stake"><span>VALOR DA RODADA</span><div className="jd-stake-select"><button type="button" aria-label="Diminuir valor" disabled={locked||cost<=1} onClick={()=>setCost(n=>Math.max(1,n-1))}><Minus size={20}/></button><strong>{cost}</strong><button type="button" aria-label="Aumentar valor" disabled={locked||cost>=50} onClick={()=>setCost(n=>Math.min(50,n+1))}><Plus size={20}/></button></div></div>
-          <button type="button" className="jd-spin" disabled={locked||cost>(result?.balance??0)} onClick={()=>void play()}><RotateCw size={24} className={rolling?"jd-rotate":""}/><span>{rolling?"GIRANDO":loading?"CARREGANDO":"GIRAR"}</span></button>
+          <button type="button" className="jd-spin" disabled={locked||cost>(result?.balance??0)} onClick={()=>void play()}><RotateCw size={22} className={rolling?"jd-rotate":""}/><span>{rolling?"GIRANDO":loading?"CARREGANDO":"GIRAR"}</span></button>
         </div>
         <div className="jd-quick">{[1,5,10,20,50].map(n=><button type="button" key={n} disabled={locked} aria-pressed={n===cost} onClick={()=>setCost(n)}>{n}</button>)}</div>
-        {result&&<p className="jd-notice">Chance de prêmio na última consulta: {chance(quoteRound(result.fund,result.housePercent,cost).winWeight)}. Consulte a tabela para detalhes. <button type="button" disabled={locked} onClick={()=>void reload()}>Atualizar</button></p>}
-        <button className="jd-table-button" type="button" disabled={!result||rolling} onClick={()=>setGuide(true)}><List size={17}/> Tabela e simulação das linhas</button>
-        {result&&cost>result.balance&&<p className="jd-notice">Saldo insuficiente para esse valor. Você pode selecionar um valor menor ou aguardar a recarga gratuita.</p>}
+        {result&&<div className="jd-odds-row"><span>Chance de prêmio: <b>{chance(quoteRound(result.fund,result.housePercent,cost).winWeight)}</b></span><button type="button" disabled={locked} onClick={()=>void reload()}>Atualizar</button></div>}
+        {result&&cost>result.balance&&<p className="jd-notice">Saldo insuficiente para {cost} créditos. Recarga gratuita a cada 24h.</p>}
         {error&&<div role="alert" className="jd-error"><p>{error}</p><button type="button" onClick={()=>void reload()}>Consultar sessão</button><a href="/login">Login principal</a></div>}
       </div>
     </section>
     {guide&&result&&<LineGuide result={result} cost={cost} onClose={()=>setGuide(false)}/>}
-    <details className="jd-details"><summary><Info size={16}/> Como funciona</summary><p>O saldo é individual, acumulativo e sem valor monetário. A conta recebe 1.000 créditos gratuitos a cada 24 horas desde o primeiro acesso à nova versão; recargas vencidas são somadas quando você retorna. Cada rodada utiliza de 1 a 50 créditos. As premiações retornam ao saldo fictício. O prêmio é o multiplicador da figura vezes o custo da rodada, sujeito ao fundo coletivo. As chances e a disponibilidade estão na tabela. Não há dinheiro real, depósitos, saques, compra de créditos ou conversão em dinheiro.</p></details>
-    <footer className="jd-footer"><span>JACARÉ DOURADO</span><span>Créditos sem valor monetário</span></footer>
+    <details className="jd-details"><summary><Info size={18}/> Como funciona</summary><p>O saldo é individual, acumulativo e sem valor monetário. A conta recebe 1.000 créditos gratuitos a cada 24 horas desde o primeiro acesso à nova versão; recargas vencidas são somadas quando você retorna. Cada rodada utiliza de 1 a 50 créditos. As premiações retornam ao saldo fictício. O prêmio é o multiplicador da figura vezes o custo da rodada, sujeito ao fundo coletivo. As chances e a disponibilidade estão na tabela. Não há dinheiro real, depósitos, saques, compra de créditos ou conversão em dinheiro.</p></details>
+    <footer className="jd-footer"><span>DEMO · 18+</span><span>Créditos sem valor monetário</span></footer>
   </div></main>;
 }
+
 function Hub({cpToken}:{cpToken:string}){
   const [game,setGame]=useState<"hub"|"jacare"|"blackjack">("hub"),[balance,setBalance]=useState<number|null>(null),[error,setError]=useState("");
   const status=trpc.jacareDemo.status.useMutation();
