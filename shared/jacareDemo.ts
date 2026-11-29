@@ -36,3 +36,13 @@ export function shuffleDemoPool(pool:number[],randomIndex:(upper:number)=>number
 export function demoStats(pool:number[],round:number){
   return {round,remaining:DEMO_CREDITS-round*DEMO_COST,score:pool.slice(0,round).reduce((a,b)=>a+b,0),last:round?pool[round-1]:null,complete:round===DEMO_ROUNDS};
 }
+
+/** The highest positive unit in the already-shuffled pool is the bonus.
+ * Its reward is part of the existing budget, never an additional credit.
+ */
+export function demoRoundResult(pool:number[],from:number,to:number){
+  if(!Number.isInteger(from)||!Number.isInteger(to)||from<0||to<=from||to>pool.length)throw new Error("invalid_demo_round");
+  const selected=pool.slice(from,to);
+  const max=Math.max(0,...pool);
+  return {reward:selected.reduce((sum,n)=>sum+n,0),bonus:max>0&&selected.includes(max)};
+}

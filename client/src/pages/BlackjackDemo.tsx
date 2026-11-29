@@ -1,0 +1,98 @@
+import { useCallback,useEffect,useRef,useState } from "react";
+import { ArrowLeft, Wallet, ShieldCheck, Info } from "lucide-react";
+import { trpc } from "@/lib/trpc";
+import { type Mode,type PublicRoom } from "@shared/blackjackDemo";
+import BlackjackTable,{tableMotion,type TableMotion} from "./BlackjackTable";
+import "./BlackjackDemo.css";
+type View={balance:number;nextGrantAt:number;serverNow:number;room:PublicRoom|null};
+const fmt=(n:number)=>n.toLocaleString("pt-BR",{maximumFractionDigits:1});
+const outcomes={win:"Vitória",blackjack:"Blackjack natural",push:"Empate",loss:"Derrota"} as const;
+export default function BlackjackDemo({cpToken,onBack}:{cpToken:string;onBack:()=>void}){
+  const [data,setData]=useState<View|null>(null),[mode,setMode]=useState<Mode>("solo"),[cost,setCost]=useState(10);
+  const [busy,setBusy]=useState(false),[error,setError]=useState("");
+  const rulesDialog=useRef<HTMLDialogElement>(null);
+  const previousRoom=useRef<PublicRoom|null|undefined>(undefined);
+  const [motion,setMotion]=useState<TableMotion|null>(null);
+  const running=useRef(false),live=useRef(false),pendingJoin=useRef<{requestId:string;mode:Mode;cost:number}|null>(null);
+  const status=trpc.jacareDemo.blackjackStatus.useMutation(),join=trpc.jacareDemo.blackjackJoin.useMutation(),action=trpc.jacareDemo.blackjackAction.useMutation();
+  const statusAsync=status.mutateAsync,joinAsync=join.mutateAsync,actionAsync=action.mutateAsync;
+  const run=useCallback(async(fn:()=>Promise<View>,interactive=false)=>{
+    if(running.current)return;
+    running.current=true;
+    if(interactive)setBusy(true);
+    try{const next=await fn();if(live.current){
+      if(next.room?.phase==="waiting"||next.room?.phase==="playing")pendingJoin.current=null;
+      const previous=previousRoom.current;
+      // Do not replay animations when polling an unchanged revision or restoring an old receipt.
+      const cue=previous===null&&interactive&&next.room?{roomId:next.room.id,revision:next.room.revision,dealing:next.room.phase!=="waiting",reveal:next.room.phase==="finished"}:tableMotion(previous,next.room);
+      if(cue&&(cue.dealing||cue.reveal))setMotion(cue);
+      if(!next.room||previous?.id!==next.room.id&&!cue)setMotion(null);
+      previousRoom.current=next.room;setData(next);setError("");
+    }return next;}
+    catch(e){if(live.current)setError(e instanceof Error?e.message:"Não foi possível confirmar a rodada.");}
+    finally{running.current=false;if(live.current&&interactive)setBusy(false);}
+  },[]);
+  const reload=useCallback(()=>run(()=>statusAsync({cpToken})),[run,statusAsync,cpToken]);
+  const room=data?.room,self=room?.seats[room.self],active=room?.phase==="waiting"||room?.phase==="playing";
+  useEffect(()=>{
+    live.current=true;void reload();
+    const focus=()=>void reload();
+    window.addEventListener("focus",focus);
+    return()=>{live.current=false;window.removeEventListener("focus",focus);};
+  },[reload]);
+  useEffect(()=>{
+    if(!active)return;
+    const poll=window.setInterval(()=>void reload(),2200);
+    return()=>{clearInterval(poll);};
+  },[active,reload]);
+  async function enter(){
+    if(!data||active||busy||running.current||cost>data.balance&&!pendingJoin.current)return;
+    const req=pendingJoin.current??{requestId:crypto.randomUUID(),mode,cost};
+    pendingJoin.current=req;
+    const next=await run(()=>joinAsync({cpToken,...req}),true);
+    if(next){pendingJoin.current=null;}
+  }
+  async function command(value:"start"|"hit"|"stand"|"leave"){
+    if(!room)return;
+    await run(()=>actionAsync({cpToken,roomId:room.id,revision:room.revision,action:value}),true);
+  }
+  const yours=room?.phase==="playing"&&room.turn===room.self;
+  const playing=room?.phase==="playing",waiting=room?.phase==="waiting";
+  const finished=room?.phase==="finished"&&!!self?.outcome;
+  const displayMode=active?room.mode:mode;
+  const multiplayer=room?.mode==="multiplayer"&&(active||finished)||!active&&mode==="multiplayer";
+  const net=self?self.payoutHalf/2-self.cost:0;
+  const validCost=Number.isInteger(cost)&&cost>=1&&cost<=50&&cost<=(data?.balance??0);
+  return <main className="bj-page bj-compact bj-readable bj-table-screen"><div className="bj-shell">
+    <header className="bj-head">
+      <button type="button" onClick={onBack} disabled={busy} aria-label="Voltar aos jogos"><ArrowLeft size={18}/> Jogos</button>
+      <h1>BLACKJACK <em>21</em></h1>
+      <button type="button" className="bj-rules-trigger" onClick={()=>rulesDialog.current?.showModal()} aria-label="Regras e pagamentos"><Info size={18}/> Regras</button>
+    </header>
+    <section className="bj-wallet">
+      <Wallet size={22}/><div><small>SALDO FICTÍCIO</small><strong>{data?fmt(data.balance):"—"} <small>créditos</small></strong></div>
+      <div className="bj-cost"><small>{active?"RODADA":"MODO"}</small><b>{active&&self?fmt(self.cost):displayMode==="solo"?"Solo":"Multiplayer"}</b></div>
+    </section>
+    <BlackjackTable room={room} multiplayer={multiplayer} motion={motion}/>
+    <div className="bj-round-status" role="status" aria-live="polite">
+      {finished&&self?.outcome?<><div><strong>{outcomes[self.outcome]}</strong><span>Usado: {fmt(self.cost)} · Devolvido: {fmt(self.payoutHalf/2)}</span></div><b className="bj-net-value">{net>0?"+":""}{fmt(net)} <small>créd.</small></b></>:
+      waiting?<><div><strong>Aguardando jogadores reais</strong><span>Mínimo de 2 para iniciar</span></div><b>{room.seats.length}/5</b></>:
+      playing?<><div><strong>{yours?"Sua vez":(room.turn!==null?room.seats[room.turn].label:"Dealer")+" está jogando"}</strong><span>Após 90 s sem ação, a mão para.</span></div></>:
+      <div><strong>Escolha o valor da rodada</strong><span>Créditos fictícios, sem valor monetário.</span></div>}
+    </div>
+    {error&&<div className="bj-error" role="alert"><span>{error}</span><button disabled={busy} onClick={()=>void reload()}>Consultar novamente</button>{pendingJoin.current&&!active&&<button disabled={busy} onClick={()=>{pendingJoin.current=null;void reload();}}>Voltar à seleção</button>}</div>}
+    <div className="bj-controls-dock">
+      {waiting&&<div className="bj-actions"><button disabled={busy||room.seats.length<2} onClick={()=>void command("start")}>Iniciar rodada</button><button disabled={busy} onClick={()=>void command("leave")}>Sair e devolver</button></div>}
+      {playing&&<div className="bj-actions"><button disabled={!yours||busy} onClick={()=>void command("hit")}>Pedir carta</button><button disabled={!yours||busy} onClick={()=>void command("stand")}>Parar</button></div>}
+      {!active&&<>
+        <div className="bj-mode-tabs" aria-label="Escolher mesa"><button type="button" aria-pressed={mode==="solo"} disabled={busy||!!pendingJoin.current} onClick={()=>setMode("solo")}>Solo · Dealer</button><button type="button" aria-pressed={mode==="multiplayer"} disabled={busy||!!pendingJoin.current} onClick={()=>setMode("multiplayer")}>Multiplayer</button></div>
+        <label className="bj-stake">Valor da rodada <input type="number" inputMode="numeric" min={1} max={50} step={1} value={cost} disabled={busy||!!pendingJoin.current} onChange={e=>setCost(Number(e.target.value))}/></label>
+        <div className="bj-quick" aria-label="Valores em créditos fictícios">{[1,5,10,20,50].map(n=><button key={n} disabled={busy||!!pendingJoin.current} aria-pressed={n===cost} onClick={()=>setCost(n)}>{n}</button>)}</div>
+        {data&&cost>data.balance&&!pendingJoin.current&&<p className="bj-balance-note" role="status">Saldo insuficiente para {fmt(cost)} créditos.</p>}
+        <button className="bj-primary" disabled={busy||!data||(!pendingJoin.current&&!validCost)} onClick={()=>void enter()}>{pendingJoin.current?"Confirmar solicitação anterior":mode==="solo"?"Distribuir cartas":"Entrar na mesa"}{!pendingJoin.current&&validCost?" · "+fmt(cost)+" créditos":""}</button>
+      </>}
+      <footer className="bj-footer"><ShieldCheck size={13}/> Demo gratuita · 18+ · sem valor monetário</footer>
+    </div>
+    <dialog className="bj-rules-dialog" ref={rulesDialog}><div className="bj-dialog-head"><h2>Regras e pagamentos</h2><button type="button" onClick={()=>rulesDialog.current?.close()} aria-label="Fechar regras">×</button></div><p>Objetivo: aproximar-se de 21 sem ultrapassar e superar o dealer. Ás vale 1 ou 11; figuras valem 10. Um baralho de 52 cartas é embaralhado no servidor a cada rodada. O dealer compra até atingir 17 e para também em 17 suave. Não há divisão de mão, dobra ou seguro. Empate devolve 1×, vitória comum devolve 2× e Blackjack natural devolve 2,5× o valor utilizado; derrota não devolve créditos. Cada cliente usa de 1 a 50 créditos fictícios. Em mesas multiplayer, cada mão disputa contra o mesmo dealer. Após 90 segundos sem ação, o sistema para a mão quando a mesa é consultada. Uma mesa em espera pode ser cancelada pelo cliente com devolução integral. Sem bots, depósitos, saques, compras ou conversão em dinheiro.</p><button className="bj-primary" type="button" onClick={()=>rulesDialog.current?.close()}>Fechar</button></dialog>
+  </div></main>;
+}
