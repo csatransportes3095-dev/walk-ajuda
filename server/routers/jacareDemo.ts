@@ -264,7 +264,7 @@ async function blackjack(id:number,command:BlackjackCommand){
       const seat=room.seats.find(s=>s.customerId===id);
       if(!seat)throw Error("not_your_room");
       await adjustWallet(tx,id,seat.cost*2);
-      room.seats=room.seats.filter(s=>s.customerId==id);room.revision++;
+      room.seats=room.seats.filter(s=>s.customerId!==id);room.revision++;
       if(!room.seats.length)room.phase="cancelled";
       await tx.execute(sql`UPDATE jacare_blackjack_members_v1 SET room_id=NULL WHERE customer_id=${id}`);
       await saveBlackjack(tx,room,before);
