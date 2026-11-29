@@ -6,19 +6,7 @@ const suits={spades:"♠",hearts:"♥",clubs:"♣",diamonds:"♦"} as const;
 type Suit=Card["suit"];
 const red=(suit:Suit)=>suit==="hearts"||suit==="diamonds";
 const cardKey=(card:Card|null)=>card?card.rank+"-"+card.suit:"hidden";
-export type TableMotion={roomId:string;revision:number;dealing:boolean;reveal:boolean};
-export function tableMotion(previous:PublicRoom|null|undefined,next:PublicRoom|null):TableMotion|null{
-  if(!next||!previous)return null;
-  if(next.phase!=="playing"&&next.phase!=="finished")return null;
-  const newHand=previous.id!==next.id||previous.phase==="waiting";
-  const oldSelf=previous.seats[previous.self]?.cards??[];
-  const newSelf=next.seats[next.self]?.cards??[];
-  const dealing=newHand||newSelf.length>oldSelf.length||next.dealer.length>previous.dealer.length||
-    next.seats.some((seat,i)=>seat.cards.length>(previous.seats[i]?.cards.length??0));
-  const reveal=next.phase==="finished"&&(previous.phase!=="finished"||newHand);
-  if(!dealing&&!reveal)return null;
-  return {roomId:next.id,revision:next.revision,dealing,reveal};
-}
+import type {TableMotion} from "@shared/blackjackPresentation";
 
 function DealerPortrait({dealing,version}:{dealing:boolean;version:string}){
   return <svg className={"bt-dealer-portrait"+(dealing?" bt-dealer-portrait-active":"")} viewBox="0 0 180 122" role="img" aria-label="Ilustração do dealer virtual">
@@ -56,8 +44,8 @@ function DealerPortrait({dealing,version}:{dealing:boolean;version:string}){
   </svg>;
 }
 
-function PlayingCard({card,index,kind,animate,reveal}:{card:Card|null;index:number;kind:"dealer"|"player";animate:boolean;reveal:boolean}){
-  const style={"--bt-delay":Math.min(index*115,345)+"ms","--bt-index":index} as CSSProperties;
+function PlayingCard({card,kind,animate,reveal,delay}:{card:Card|null;kind:"dealer"|"player";animate:boolean;reveal:boolean;delay:number}){
+  const style={"--bt-delay":delay+"ms"} as CSSProperties;
   return <div style={style} className={"bt-card-slot"+(animate?(reveal?" bt-reveal":" bt-deal-"+kind):"")}>
     {!card?<div className="bt-card bt-card-back" role="img" aria-label="Carta oculta"><span>H2</span></div>:
     <div className={"bt-card"+(red(card.suit)?" bt-card-red":"")} role="img" aria-label={card.rank+" "+suits[card.suit]}>
@@ -68,9 +56,11 @@ function PlayingCard({card,index,kind,animate,reveal}:{card:Card|null;index:numb
   </div>;
 }
 function Hand({cards,roomId,kind,motion}:{cards:(Card|null)[];roomId:string;kind:"dealer"|"player";motion:TableMotion|null}){
-  const animate=motion?.roomId===roomId;
   return <div className={"bt-hand"+(cards.length>4?" bt-hand-many":"")}>
-    {cards.length?cards.map((card,i)=><PlayingCard key={roomId+":"+kind+":"+i+":"+cardKey(card)} card={card} index={i} kind={kind} animate={!!animate&&(!!motion?.dealing||!!motion?.reveal&&kind==="dealer"&&i===1)} reveal={kind==="dealer"&&i===1&&!!motion?.reveal}/>):<div className="bt-hand-empty" aria-label="Aguardando cartas"><span>♠</span><span>♣</span></div>}
+    {cards.length?cards.map((card,i)=>{
+      const cue=motion?.roomId===roomId?motion.cards.find(c=>c.kind===kind&&c.index===i):undefined;
+      return <PlayingCard key={roomId+":"+kind+":"+i+":"+cardKey(card)} card={card} kind={kind} animate={!!cue} reveal={!!cue?.flip} delay={cue?.delay??0}/>;
+    }):<div className="bt-hand-empty" aria-label="Aguardando cartas"><span>♠</span><span>♣</span></div>}
   </div>;
 }
 export default function BlackjackTable({room,multiplayer,motion}:{room:PublicRoom|null|undefined;multiplayer:boolean;motion:TableMotion|null}){
@@ -81,11 +71,12 @@ export default function BlackjackTable({room,multiplayer,motion}:{room:PublicRoo
   const anim=motion?.roomId===roundId&&motion.dealing;
   const outcomes={win:"Vitória",blackjack:"Blackjack",push:"Empate",loss:"Derrota"} as const;
   return <section className={"bt-stage"+(anim?" bt-stage-dealing":"")+(motion?.reveal?" bt-stage-reveal":"")} aria-label="Mesa de Blackjack com dealer virtual">
+    <div className="bt-room-set" aria-hidden="true"><div className="bt-room-arch"/><div className="bt-room-light bt-room-light-left"/><div className="bt-room-light bt-room-light-right"/><div className="bt-room-floor"/></div>
     <div className="bt-table-rail"><div className="bt-felt">
       <div className="bt-dealer-zone">
         <div className="bt-dealer-side">
           <DealerPortrait dealing={!!anim} version={motion?motion.roomId+":"+motion.revision:"idle"}/>
-          <div className="bt-dealer-name"><i/> DEALER VIRTUAL</div>
+          <div className="bt-dealer-name">DEALER VIRTUAL</div>
         </div>
         <div className="bt-dealer-hand">
           <div className="bt-hand-head"><span>CASA</span><b>{dealerPoints}</b></div>

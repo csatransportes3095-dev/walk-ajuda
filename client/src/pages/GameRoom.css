@@ -1,0 +1,50 @@
+/* Lightweight architectural room and cabinet: static surfaces, no WebGL, video or external assets. */
+.gr-page{background:radial-gradient(ellipse at 50% 0,#3d3828 0%,#15231f 25%,#09120f 58%,#080e0c 100%);position:relative;isolation:isolate}
+.gr-page:before{content:"";position:absolute;inset:0;pointer-events:none;z-index:-1;background:linear-gradient(90deg,#070c0b 0%,transparent 18%,transparent 82%,#070c0b 100%),repeating-linear-gradient(90deg,#bf9e6620 0 1px,#1c2822 1px 4px,transparent 4px 16.66%);opacity:.45}
+.gr-page .bj-shell,.gr-page .jd-shell,.gr-page .bj-hub-shell{position:relative;z-index:1}
+.gr-head-actions{display:flex;align-items:center;gap:3px}
+.gr-page .bj-head .gr-audio{width:40px;height:44px;justify-content:center}
+.gr-page .bj-head .gr-audio[aria-pressed=true]{color:#e9d5a4}
+.gr-page .bj-head h1{font-size:clamp(17px,4.8vw,25px)}
+.gr-page .bj-wallet,.gr-page .jd-wallet,.gr-page .jd-daily{background:linear-gradient(160deg,#23362c,#0d1a15 72%);border-color:#85734d;box-shadow:inset 0 1px #c8b27b28,0 3px 8px #0004}
+.gr-page .bj-controls-dock,.gr-page .jd-console{background:linear-gradient(145deg,#22332a,#111e17 48%,#0a130f);border:1px solid #81704a;box-shadow:inset 0 1px #d2b47b25,0 5px 10px #0004}
+.gr-page .bj-round-status,.gr-page .jd-prize-card{background:#0e1c16;border-color:#86734b}
+.gr-page .bj-primary,.gr-page .bj-actions button:first-child,.gr-page .jd-spin{background:linear-gradient(#e4d4ac,#c6a56b);border:1px solid #dbc795;color:#18231b;box-shadow:0 2px 0 #645032}
+.gr-page button:disabled{box-shadow:none;cursor:not-allowed}
+.gr-page button:focus-visible,.gr-page a:focus-visible{outline:2px solid #fff0c8;outline-offset:2px}
+.bt-stage{overflow:hidden;border-radius:24px;background:linear-gradient(#151b1a,#25251e);padding:5px 5px 8px;box-sizing:border-box;box-shadow:0 4px 12px #0005}
+.bt-room-set{position:absolute;inset:0 0 auto;height:145px;overflow:hidden;pointer-events:none;z-index:-1;background:linear-gradient(90deg,#161c19 0%,#514538 1%,#292a24 4%,#242b25 16%,#766347 17%,#252b25 18%,#151e1b 30%,#303a31 50%,#151e1b 70%,#252b25 82%,#766347 83%,#242b25 84%,#292a24 96%,#514538 99%,#161c19 100%)}
+.bt-room-arch{position:absolute;left:28%;right:28%;top:5px;bottom:25px;border:4px double #9c8763;border-bottom:0;border-radius:44% 44% 0 0;background:radial-gradient(ellipse at top,#3a5244,#14251e 75%);box-shadow:0 0 0 4px #171d17,inset 0 0 18px #090e0c}
+.bt-room-light{position:absolute;top:17px;width:7px;height:52px;border-radius:6px;background:linear-gradient(#766344,#eedcaa,#9b7950);box-shadow:0 0 16px 7px #d2b97b30}
+.bt-room-light-left{left:15%}.bt-room-light-right{right:15%}
+.bt-room-floor{position:absolute;inset:auto -30% -34px;height:75px;background:repeating-linear-gradient(90deg,#88765030 0 1px,transparent 1px 35px),linear-gradient(#222b24,#090f0c);transform:perspective(170px) rotateX(46deg);transform-origin:50% 0}
+.bt-table-rail{margin-top:12px;position:relative;border-radius:46% 46% 27% 27% / 15% 15% 12% 12%;padding:6px 6px 10px;background:linear-gradient(#d9bd85 0%,#a18857 9%,#745136 28%,#34281f 60%,#473225 81%,#ae8a56 89%,#3d2a1d 100%);border:1px solid #a88b58;box-shadow:0 9px 0 #0b100e,0 11px 11px #0006,inset 0 1px 0 #f2d8a2}
+.bt-felt{border-radius:inherit;background:radial-gradient(ellipse at 50% 18%,#346f54,#20503b 48%,#12372b 90%);box-shadow:inset 0 0 0 2px #92a17a40,inset 0 8px 19px #071e16aa;gap:6px;padding:8px 13px 14px}
+.bt-dealer-portrait{max-height:100px;max-width:142px}
+.bt-dealer-name{font-size:11px;letter-spacing:.03em;color:#eee4cc}
+.bt-dealer-zone{gap:5px}
+.bt-hand-head{font-size:13px}.bt-hand-head b{font-size:16px}
+.bt-felt-mark{opacity:.8}.bt-felt-mark b{font-size:14px;letter-spacing:.06em}.bt-felt-mark small{font-size:10px}
+.bt-player-zone .bt-card{width:clamp(57px,16vw,78px)}
+.bt-card{box-shadow:0 3px 3px #0005,0 1px 0 #fff; border-color:#d5c4a3}
+.bt-card-index b{font-size:clamp(20px,5.7vw,27px)}
+.bt-hand-many .bt-card{width:clamp(44px,12vw,60px)}
+.gr-slot .gr-cabinet{border:3px solid #9a8256;padding:8px;border-radius:21px;background:linear-gradient(110deg,#5f4e38 0%,#272e27 6%,#111e18 24%,#25382a 72%,#342d21 94%,#6d5a3c 100%);box-shadow:0 5px 0 #282017,0 9px 0 #100e0a,0 14px 19px #0006,inset 0 0 0 2px #d3b781}
+.gr-slot .jd-machine-top{padding:2px 4px 7px;color:#f2e1b4}
+.gr-slot .jd-stage{padding:5px;border:1px solid #d6bc89;background:linear-gradient(155deg,#d8c191,#665237 25%,#a28958 55%,#3e3323);box-shadow:inset 0 2px 6px #000a,0 4px 6px #0007}
+.gr-slot .jd-reels{--cell-h:clamp(55px,18vw,94px);gap:4px;background:#342e1d}
+.gr-slot .jd-reel{background:linear-gradient(#07130e,#1a3123,#07130e)}
+.gr-slot .jd-animal-name{font-size:clamp(10px,2.8vw,13px);letter-spacing:0}
+.gr-slot .jd-reel-moving .jd-animal{filter:none}
+.gr-slot .jd-reel-moving .jd-turtle{filter:none}
+.gr-slot .jd-reel-strip{animation-duration:.65s;will-change:transform}
+.gr-slot .jd-prize-card{margin:6px 0;padding:7px 9px;min-height:54px}
+.gr-slot .jd-console{padding:7px}
+.gr-slot .jd-spin{min-height:58px}
+.gr-slot .jd-odds-row{margin-top:4px;font-size:13px}
+.gr-slot .jd-details{margin-top:2px}
+.gr-lobby .bj-game-card{border:1px solid #ad9363;background:linear-gradient(145deg,#273c31,#111f18 58%);box-shadow:0 5px 0 #100f0b,0 8px 15px #0005}
+.gr-lobby .bj-game-art{background:radial-gradient(ellipse at 50% 35%,#4c6547,#10271c 70%);border:1px solid #8c785130}
+@media(max-width:390px){.gr-page .bj-head .bj-rules-trigger span{display:none}.gr-page .bj-head .bj-rules-trigger{width:34px;justify-content:center}.gr-page .bj-head .gr-audio{width:36px}.gr-page .bj-head h1{font-size:clamp(16px,4.6vw,22px)}.bt-stage{padding-inline:3px}.bt-felt{padding-inline:9px}.bt-room-set{height:125px}.bt-dealer-portrait{max-height:88px}}
+@media(min-width:580px){.bt-table-rail{margin:20px 8px 0}.bt-room-set{height:175px}.bt-felt{padding:14px 20px 20px}.bt-dealer-portrait{max-height:116px}.gr-slot .jd-reels{--cell-h:94px}}
+@media(prefers-reduced-motion:reduce){.gr-page *{animation:none!important;transition:none!important}}

@@ -1,8 +1,11 @@
 import { useCallback,useEffect,useRef,useState } from "react";
-import { ArrowLeft, Wallet, ShieldCheck, Info } from "lucide-react";
+import { ArrowLeft, Wallet, ShieldCheck, Info, Volume2, VolumeX } from "lucide-react";
 import { trpc } from "@/lib/trpc";
 import { type Mode,type PublicRoom } from "@shared/blackjackDemo";
-import BlackjackTable,{tableMotion,type TableMotion} from "./BlackjackTable";
+import BlackjackTable from "./BlackjackTable";
+import {tableMotion,type TableMotion} from "@shared/blackjackPresentation";
+import {useBlackjackAudio} from "./useBlackjackAudio";
+import "./GameRoom.css";
 import "./BlackjackDemo.css";
 type View={balance:number;nextGrantAt:number;serverNow:number;room:PublicRoom|null};
 const fmt=(n:number)=>n.toLocaleString("pt-BR",{maximumFractionDigits:1});
@@ -13,25 +16,43 @@ export default function BlackjackDemo({cpToken,onBack}:{cpToken:string;onBack:()
   const rulesDialog=useRef<HTMLDialogElement>(null);
   const previousRoom=useRef<PublicRoom|null|undefined>(undefined);
   const [motion,setMotion]=useState<TableMotion|null>(null);
-  const running=useRef(false),live=useRef(false),pendingJoin=useRef<{requestId:string;mode:Mode;cost:number}|null>(null);
+  const {enabled:sound,toggle:toggleSound,resume:resumeSound,cue:playCue}=useBlackjackAudio();
+  const running=useRef<Promise<View|undefined>|null>(null),interactivePending=useRef(false),live=useRef(false),pendingJoin=useRef<{requestId:string;mode:Mode;cost:number}|null>(null);
   const status=trpc.jacareDemo.blackjackStatus.useMutation(),join=trpc.jacareDemo.blackjackJoin.useMutation(),action=trpc.jacareDemo.blackjackAction.useMutation();
   const statusAsync=status.mutateAsync,joinAsync=join.mutateAsync,actionAsync=action.mutateAsync;
   const run=useCallback(async(fn:()=>Promise<View>,interactive=false)=>{
-    if(running.current)return;
-    running.current=true;
-    if(interactive)setBusy(true);
-    try{const next=await fn();if(live.current){
-      if(next.room?.phase==="waiting"||next.room?.phase==="playing")pendingJoin.current=null;
-      const previous=previousRoom.current;
-      // Do not replay animations when polling an unchanged revision or restoring an old receipt.
-      const cue=previous===null&&interactive&&next.room?{roomId:next.room.id,revision:next.room.revision,dealing:next.room.phase!=="waiting",reveal:next.room.phase==="finished"}:tableMotion(previous,next.room);
-      if(cue&&(cue.dealing||cue.reveal))setMotion(cue);
-      if(!next.room||previous?.id!==next.room.id&&!cue)setMotion(null);
-      previousRoom.current=next.room;setData(next);setError("");
-    }return next;}
-    catch(e){if(live.current)setError(e instanceof Error?e.message:"Não foi possível confirmar a rodada.");}
-    finally{running.current=false;if(live.current&&interactive)setBusy(false);}
-  },[]);
+    // Polls never consume a button press. An explicit action waits for the in-flight status.
+    if(interactive){
+      if(interactivePending.current)return;
+      interactivePending.current=true;setBusy(true);resumeSound();
+      if(running.current)await running.current;
+      if(!live.current){interactivePending.current=false;return;}
+    }else if(running.current||interactivePending.current)return;
+    const task=(async():Promise<View|undefined>=>{
+      try{
+        const next=await fn();
+        if(live.current){
+          if(next.room?.phase==="waiting"||next.room?.phase==="playing")pendingJoin.current=null;
+          const previous=previousRoom.current,cue=tableMotion(previous,next.room);
+          if(cue){setMotion(cue);playCue(cue);}
+          else if(!next.room||previous?.id!==next.room.id)setMotion(null);
+          previousRoom.current=next.room;setData(next);setError("");
+        }
+        return next;
+      }catch(e){if(live.current)setError(e instanceof Error?e.message:"Não foi possível confirmar a rodada.");}
+    })();
+    running.current=task;
+    try{return await task;}
+    finally{
+      if(running.current===task)running.current=null;
+      if(interactive){interactivePending.current=false;if(live.current)setBusy(false);}
+    }
+  },[resumeSound,playCue]);
+  useEffect(()=>{
+    if(!motion)return;
+    const timer=window.setTimeout(()=>setMotion(current=>current===motion?null:current),650);
+    return()=>clearTimeout(timer);
+  },[motion]);
   const reload=useCallback(()=>run(()=>statusAsync({cpToken})),[run,statusAsync,cpToken]);
   const room=data?.room,self=room?.seats[room.self],active=room?.phase==="waiting"||room?.phase==="playing";
   useEffect(()=>{
@@ -42,11 +63,16 @@ export default function BlackjackDemo({cpToken,onBack}:{cpToken:string;onBack:()
   },[reload]);
   useEffect(()=>{
     if(!active)return;
-    const poll=window.setInterval(()=>void reload(),2200);
-    return()=>{clearInterval(poll);};
-  },[active,reload]);
+    const ownTurn=room?.phase==="playing"&&room.turn===room.self;
+    if(ownTurn&&room.deadline&&data){
+      const timer=window.setTimeout(()=>void reload(),Math.max(100,room.deadline-data.serverNow+100));
+      return()=>clearTimeout(timer);
+    }
+    const poll=window.setInterval(()=>void reload(),2500);
+    return()=>clearInterval(poll);
+  },[active,room?.phase,room?.turn,room?.self,room?.deadline,data?.serverNow,reload]);
   async function enter(){
-    if(!data||active||busy||running.current||cost>data.balance&&!pendingJoin.current)return;
+    if(!data||active||busy||interactivePending.current||cost>data.balance&&!pendingJoin.current)return;
     const req=pendingJoin.current??{requestId:crypto.randomUUID(),mode,cost};
     pendingJoin.current=req;
     const next=await run(()=>joinAsync({cpToken,...req}),true);
@@ -54,7 +80,11 @@ export default function BlackjackDemo({cpToken,onBack}:{cpToken:string;onBack:()
   }
   async function command(value:"start"|"hit"|"stand"|"leave"){
     if(!room)return;
-    await run(()=>actionAsync({cpToken,roomId:room.id,revision:room.revision,action:value}),true);
+    await run(()=>{
+      const latest=previousRoom.current;
+      if(!latest||latest.id!==room.id||latest.revision!==room.revision)throw Error("Mesa atualizada. Confira a vez e confirme sua ação novamente.");
+      return actionAsync({cpToken,roomId:room.id,revision:room.revision,action:value});
+    },true);
   }
   const yours=room?.phase==="playing"&&room.turn===room.self;
   const playing=room?.phase==="playing",waiting=room?.phase==="waiting";
@@ -63,22 +93,22 @@ export default function BlackjackDemo({cpToken,onBack}:{cpToken:string;onBack:()
   const multiplayer=room?.mode==="multiplayer"&&(active||finished)||!active&&mode==="multiplayer";
   const net=self?self.payoutHalf/2-self.cost:0;
   const validCost=Number.isInteger(cost)&&cost>=1&&cost<=50&&cost<=(data?.balance??0);
-  return <main className="bj-page bj-compact bj-readable bj-table-screen"><div className="bj-shell">
+  return <main className="bj-page bj-compact bj-readable bj-table-screen gr-page"><div className="bj-shell">
     <header className="bj-head">
       <button type="button" onClick={onBack} disabled={busy} aria-label="Voltar aos jogos"><ArrowLeft size={18}/> Jogos</button>
       <h1>BLACKJACK <em>21</em></h1>
-      <button type="button" className="bj-rules-trigger" onClick={()=>rulesDialog.current?.showModal()} aria-label="Regras e pagamentos"><Info size={18}/> Regras</button>
+      <div className="gr-head-actions"><button type="button" className="gr-audio" onClick={()=>void toggleSound()} aria-label={sound?"Desativar som":"Ativar som"} aria-pressed={sound}>{sound?<Volume2 size={19}/>:<VolumeX size={19}/>}</button><button type="button" className="bj-rules-trigger" onClick={()=>rulesDialog.current?.showModal()} aria-label="Regras e pagamentos"><Info size={19}/><span>Regras</span></button></div>
     </header>
     <section className="bj-wallet">
       <Wallet size={22}/><div><small>SALDO FICTÍCIO</small><strong>{data?fmt(data.balance):"—"} <small>créditos</small></strong></div>
       <div className="bj-cost"><small>{active?"RODADA":"MODO"}</small><b>{active&&self?fmt(self.cost):displayMode==="solo"?"Solo":"Multiplayer"}</b></div>
     </section>
     <BlackjackTable room={room} multiplayer={multiplayer} motion={motion}/>
-    <div className="bj-round-status" role="status" aria-live="polite">
+    <div className="bj-round-status" role="status" aria-live="polite" aria-busy={busy}>
       {finished&&self?.outcome?<><div><strong>{outcomes[self.outcome]}</strong><span>Usado: {fmt(self.cost)} · Devolvido: {fmt(self.payoutHalf/2)}</span></div><b className="bj-net-value">{net>0?"+":""}{fmt(net)} <small>créd.</small></b></>:
       waiting?<><div><strong>Aguardando jogadores reais</strong><span>Mínimo de 2 para iniciar</span></div><b>{room.seats.length}/5</b></>:
       playing?<><div><strong>{yours?"Sua vez":(room.turn!==null?room.seats[room.turn].label:"Dealer")+" está jogando"}</strong><span>Após 90 s sem ação, a mão para.</span></div></>:
-      <div><strong>Escolha o valor da rodada</strong><span>Créditos fictícios, sem valor monetário.</span></div>}
+      <div><strong>{busy?"Confirmando com o servidor":"Escolha o valor da rodada"}</strong><span>Créditos fictícios, sem valor monetário.</span></div>}
     </div>
     {error&&<div className="bj-error" role="alert"><span>{error}</span><button disabled={busy} onClick={()=>void reload()}>Consultar novamente</button>{pendingJoin.current&&!active&&<button disabled={busy} onClick={()=>{pendingJoin.current=null;void reload();}}>Voltar à seleção</button>}</div>}
     <div className="bj-controls-dock">
