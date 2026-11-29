@@ -4,6 +4,8 @@ import { toast } from "sonner";
 import AdminActionPasswordDialog from "@/components/AdminActionPasswordDialog";
 export default function JacareDemoSettings(){
   const query=trpc.jacareDemo.adminConfig.useQuery(undefined,{retry:false});
+  const blackjack=trpc.jacareDemo.blackjackAdmin.useQuery(undefined,{retry:false});
+  const fmt=(n:number)=>n.toLocaleString("pt-BR",{maximumFractionDigits:2});
   const [draft,setDraft]=useState<string|null>(null);
   const [open,setOpen]=useState(false);
   const value=draft??String(query.data?.housePercent??"");
@@ -25,6 +27,19 @@ export default function JacareDemoSettings(){
     </div>}
     {query.data&&<div className="grid grid-cols-2 gap-3 text-sm"><div>Total utilizado<br/><strong>{query.data.totals.spent.toLocaleString("pt-BR")}</strong></div><div>Total premiado<br/><strong>{query.data.totals.paid.toLocaleString("pt-BR")}</strong></div><div>Fundo disponível<br/><strong>{(query.data.fund/100).toLocaleString("pt-BR")}</strong></div><div>Reserva acumulada<br/><strong>{((query.data.totals.spent*100-query.data.totals.allocated)/100).toLocaleString("pt-BR")}</strong></div><button type="button" onClick={()=>void query.refetch()}>Atualizar totais</button></div>}
     <button type="button" className="rounded-lg bg-emerald-600 px-5 py-3 font-bold disabled:opacity-50" disabled={!query.data||!valid||Number(value)===query.data.housePercent||save.isPending} onClick={()=>setOpen(true)}>Salvar percentual</button>
+    <div className="rounded-xl border border-emerald-700/50 p-4 space-y-3">
+      <h2 className="text-xl font-bold">Blackjack 21 · Resultado virtual</h2>
+      <p className="text-sm text-white/70">Contabilidade das mãos concluídas, separada do fundo do Jacaré. Resultados positivos ou negativos não alteram a distribuição das cartas.</p>
+      {blackjack.isError&&<p role="alert" className="text-red-300">Falha ao consultar resultados.</p>}
+      {blackjack.data&&<div className="grid grid-cols-2 gap-3 text-sm">
+        <div>Mãos concluídas<br/><strong>{fmt(blackjack.data.hands)}</strong></div>
+        <div>Total utilizado<br/><strong>{fmt(blackjack.data.spent)}</strong></div>
+        <div>Total devolvido<br/><strong>{fmt(blackjack.data.paid)}</strong></div>
+        <div>Resultado da casa<br/><strong className={blackjack.data.net<0?"text-red-300":"text-emerald-300"}>{fmt(blackjack.data.net)}</strong></div>
+        <div>Margem efetiva<br/><strong>{fmt(blackjack.data.margin)}%</strong></div>
+      </div>}
+      <button type="button" onClick={()=>void blackjack.refetch()} className="underline">Atualizar Blackjack</button>
+    </div>
     <a href="/jacar%C3%A9" target="_blank" rel="noreferrer" className="block text-sm underline text-emerald-300">Abrir demonstração</a>
     <AdminActionPasswordDialog title="Autorizar configuração do Jacaré" open={open} description="Confirme a senha interna para alterar a distribuição fictícia." onCancel={()=>setOpen(false)} isPending={save.isPending} onConfirm={password=>{if(valid)save.mutate({housePercent:Number(value),editPassword:password})}}/>
   </section>;

@@ -3,6 +3,7 @@ import { ArrowLeft, Coins, Gift, Info, Wallet, RotateCw, Minus, Plus, ShieldChec
 import { trpc } from "@/lib/trpc";
 import { PAYLINES,ODDS_SCALE,quoteRound,type Animal,type DemoResult } from "@shared/jacareDaily";
 import "./JacareDemo.css";
+import BlackjackDemo from "./BlackjackDemo";
 type View={balance:number;nextGrantAt:number;serverNow:number;sequence:number;granted:number;last:DemoResult|null;housePercent:number;fund:number};
 const chance=(weight:number)=>(weight*100/ODDS_SCALE).toLocaleString("pt-BR",{maximumFractionDigits:4})+"%";
 const labels:Record<Animal,string>={croc:"Jacaré",fish:"Peixe",duck:"Pato",turtle:"Tartaruga",bonus:"Bônus"};
@@ -80,7 +81,7 @@ function playTone(ctx:AudioContext,animal:Animal){
   gain.gain.setValueAtTime(.001,t);gain.gain.exponentialRampToValueAtTime(.065,t+.06);gain.gain.exponentialRampToValueAtTime(.001,t+.43);
   osc.connect(filter);filter.connect(gain);gain.connect(ctx.destination);osc.start(t);osc.stop(t+.45);
 }
-function Game({cpToken}:{cpToken:string}){
+function Game({cpToken,onBack}:{cpToken:string;onBack:()=>void}){
   const [result,setResult]=useState<View|null>(null),[cost,setCost]=useState(1),[error,setError]=useState("");
   const [rolling,setRolling]=useState(false),[pending,setPending]=useState<DemoResult|null>(null),[stopped,setStopped]=useState(0);
   const [loading,setLoading]=useState(true),[guide,setGuide]=useState(false),[sound,setSound]=useState(false);
@@ -126,7 +127,7 @@ function Game({cpToken}:{cpToken:string}){
   const last=result?.last,locked=loading||rolling||!!error||!result;
   const reward=last?.reward??0,net=reward-(last?.cost??0);
   return <main className="jd-page"><div className="jd-shell">
-    <header className="jd-top"><a href="/" className="jd-back"><ArrowLeft size={18}/> Voltar</a><span className="jd-demo">DEMONSTRAÇÃO · 18+</span><span className="jd-account"><ShieldCheck size={16}/> Conectado</span></header>
+    <header className="jd-top"><button type="button" className="jd-back" disabled={rolling} onClick={onBack}><ArrowLeft size={18}/> Jogos</button><span className="jd-demo">DEMONSTRAÇÃO · 18+</span><span className="jd-account"><ShieldCheck size={16}/> Conectado</span></header>
     <section className="jd-hero" aria-label="Jacaré Dourado"><div className="jd-hero-art"><div className="jd-hero-image"/></div><div className="jd-hero-copy"><div className="jd-hero-kicker">TESOUROS DO JACARÉ</div><h1>JACARÉ <strong>DOURADO</strong></h1><span className="jd-hero-sub">Coleção dos animais dourados</span></div></section>
     <section className="jd-machine">
       <div className="jd-machine-top"><span><Gift size={16}/> 4 COLUNAS · 5 LINHAS</span><button className="jd-sound" type="button" aria-label={sound?"Desativar som":"Ativar som"} aria-pressed={sound} onClick={()=>void toggleSound()}>{sound?<Volume2 size={18}/>:<VolumeX size={18}/>}</button></div>
@@ -157,6 +158,29 @@ function Game({cpToken}:{cpToken:string}){
     <footer className="jd-footer"><span>JACARÉ DOURADO</span><span>Créditos sem valor monetário</span></footer>
   </div></main>;
 }
+function Hub({cpToken}:{cpToken:string}){
+  const [game,setGame]=useState<"hub"|"jacare"|"blackjack">("hub"),[balance,setBalance]=useState<number|null>(null),[error,setError]=useState("");
+  const status=trpc.jacareDemo.status.useMutation();
+  const statusAsync=status.mutateAsync;
+  useEffect(()=>{
+    if(game!=="hub")return;
+    let live=true;
+    setBalance(null);setError("");
+    statusAsync({cpToken}).then(v=>{if(live)setBalance(v.balance);}).catch(()=>{if(live)setError("Não foi possível consultar o saldo. Confira seu login.");});
+    return()=>{live=false;};
+  },[game,cpToken,statusAsync]);
+  if(game==="jacare")return <Game cpToken={cpToken} onBack={()=>setGame("hub")}/>;
+  if(game==="blackjack")return <BlackjackDemo cpToken={cpToken} onBack={()=>setGame("hub")}/>;
+  return <main className="bj-hub"><div className="bj-hub-shell">
+    <header className="bj-hub-head"><a href="/"><ArrowLeft size={18}/> Voltar</a><h1>H2 GAMES</h1><small>DEMO · 18+</small></header>
+    <div className="bj-wallet"><Wallet size={26}/><div><small>CARTEIRA COMPARTILHADA</small><strong>{balance===null?"—":count(balance)} <small>créditos fictícios</small></strong></div></div>
+    {error&&<p role="alert">{error} <a href="/login">Entrar</a></p>}
+    <div className="bj-game-grid">
+      <button type="button" className="bj-game-card" onClick={()=>setGame("jacare")}><div className="bj-game-art"><Asset kind="croc"/></div><h2>JACARÉ DOURADO</h2><p>Quatro colunas, cinco linhas.</p><strong>ABRIR JOGO</strong></button>
+      <button type="button" className="bj-game-card" onClick={()=>setGame("blackjack")}><div className="bj-game-art"><span className="bj-card"><b>A</b><strong>♠</strong><small>A</small></span><span className="bj-card bj-red"><b>K</b><strong>♥</strong><small>K</small></span></div><h2>BLACKJACK 21</h2><p>Dealer e clientes reais.</p><strong>ABRIR JOGO</strong></button>
+    </div><p className="bj-hub-note">1.000 créditos gratuitos a cada 24h · sem valor monetário</p>
+  </div></main>;
+}
 export default function JacareDemo(){
   const [cpToken,setCpToken]=useState(readToken);
   useEffect(()=>{
@@ -166,5 +190,5 @@ export default function JacareDemo(){
     return()=>{clearInterval(timer);window.removeEventListener("storage",sync);window.removeEventListener("focus",sync);};
   },[]);
   if(!cpToken)return <main className="jd-page"><div className="jd-login"><ShieldCheck size={42}/><h1>Entre no site principal</h1><p>Use seu cadastro H2 para acessar a demonstração.</p><a href="/login">Entrar</a></div></main>;
-  return <Game key={cpToken} cpToken={cpToken}/>;
+  return <Hub key={cpToken} cpToken={cpToken}/>;
 }
