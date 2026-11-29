@@ -1,4 +1,5 @@
-import { randomInt } from "node:crypto";
+import { randomInt,randomUUID } from "node:crypto";
+import { begin as beginBlackjack,play as playBlackjack,expireTurn,newSeat,publicRoom,shuffledDeck,type Room,type Mode } from "../../shared/blackjackDemo";
 import { sql } from "drizzle-orm";
 import { z } from "zod";
 import { TRPCError } from "@trpc/server";
@@ -46,6 +47,28 @@ async function storage(){
         paid_credits BIGINT UNSIGNED NOT NULL DEFAULT 0
       ) ENGINE=InnoDB`);
       await db.execute(sql`INSERT IGNORE INTO jacare_demo_global_v1(id) VALUES(1)`);
+      // Keep the original whole-credit wallet and store its optional half credit separately.
+      await db.execute(sql`CREATE TABLE IF NOT EXISTS jacare_demo_half_v1(
+        customer_id INT NOT NULL PRIMARY KEY,half_credit TINYINT UNSIGNED NOT NULL
+      ) ENGINE=InnoDB`);
+      await db.execute(sql`CREATE TABLE IF NOT EXISTS jacare_blackjack_rooms_v1(
+        id CHAR(36) CHARACTER SET ascii COLLATE ascii_bin PRIMARY KEY,
+        mode VARCHAR(16) NOT NULL,phase VARCHAR(16) NOT NULL,state_json MEDIUMTEXT NOT NULL,
+        created_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+        INDEX blackjack_match(mode,phase,created_at)
+      ) ENGINE=InnoDB`);
+      await db.execute(sql`CREATE TABLE IF NOT EXISTS jacare_blackjack_members_v1(
+        customer_id INT NOT NULL PRIMARY KEY,room_id CHAR(36) CHARACTER SET ascii COLLATE ascii_bin NULL,
+        request_id CHAR(36) CHARACTER SET ascii COLLATE ascii_bin NULL
+      ) ENGINE=InnoDB`);
+      await db.execute(sql`CREATE TABLE IF NOT EXISTS jacare_blackjack_match_v1(id TINYINT UNSIGNED PRIMARY KEY) ENGINE=InnoDB`);
+      await db.execute(sql`INSERT IGNORE INTO jacare_blackjack_match_v1(id) VALUES(1)`);
+      await db.execute(sql`CREATE TABLE IF NOT EXISTS jacare_blackjack_ledger_v1(
+        room_id CHAR(36) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,customer_id INT NOT NULL,
+        cost INT UNSIGNED NOT NULL,payout_half INT UNSIGNED NOT NULL,outcome VARCHAR(16) NOT NULL,
+        settled_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+        PRIMARY KEY(room_id,customer_id)
+      ) ENGINE=InnoDB`);
     })().catch(error=>{schemaReady=undefined;throw error;});
   }
   await schemaReady;
@@ -95,32 +118,38 @@ function oldBalance(row:LegacyRow|undefined){
   if(!Number.isSafeInteger(balance)||balance<0||balance>MAX_BALANCE)throw Error("invalid_legacy_balance");
   return balance;
 }
-function view(row:Row,now:number,housePercent:number,totals:GlobalTotals,granted=0){
+function view(row:Row,now:number,housePercent:number,totals:GlobalTotals,granted=0,half=0){
   // Old receipts used a different paytable: preserve the wallet, not the obsolete receipt.
   const last=row.last_result_json?JSON.parse(row.last_result_json) as DemoResult&{mode?:string}:null;
-  return {balance:Number(row.balance),nextGrantAt:Number(row.next_grant_at),serverNow:now,sequence:Number(row.sequence_no),granted,last:last?.mode==="global-multiplier-v1"?last:null,housePercent,fund:globalFund(totals)};
+  return {balance:Number(row.balance)+half/2,nextGrantAt:Number(row.next_grant_at),serverNow:now,sequence:Number(row.sequence_no),granted,last:last?.mode==="global-multiplier-v1"?last:null,housePercent,fund:globalFund(totals)};
 }
 const fields=sql`balance,next_grant_at,sequence_no,pool_json,pool_index,pool_percent,last_result_json`;
 const draw=randomInt;
-async function applyDaily(id:number,cost?:number,expectedSequence?:number,terms?:string){
-  const db=await storage();
-  return db.transaction(async tx=>{
+type Tx=Parameters<Parameters<NonNullable<Awaited<ReturnType<typeof getDb>>>["transaction"]>[0]>[0];
+async function wallet(tx:Tx,id:number){
     let [rows]=await tx.execute(sql`SELECT ${fields} FROM jacare_demo_daily_v3 WHERE customer_id=${id} FOR UPDATE`);
     let row=(rows as unknown as Row[])[0];
     if(!row){
       const [old]=await tx.execute(sql`SELECT p.pool_json,p.round_index,COALESCE(c.carried_credits,0) AS carried_credits FROM jacare_demo_players_v2 p LEFT JOIN jacare_demo_carry_v1 c ON c.customer_id=p.customer_id WHERE p.customer_id=${id}`);
       const balance=oldBalance((old as unknown as LegacyRow[])[0]);
-      // Retain the old storage shape for compatibility. These tickets are never used by global rounds.
       const pool=JSON.stringify(createTickets(40,draw));
       await tx.execute(sql`INSERT INTO jacare_demo_daily_v3(customer_id,balance,next_grant_at,pool_json,pool_percent) VALUES(${id},${balance},${Date.now()+DAY_MS},${pool},40) ON DUPLICATE KEY UPDATE customer_id=customer_id`);
       [rows]=await tx.execute(sql`SELECT ${fields} FROM jacare_demo_daily_v3 WHERE customer_id=${id} FOR UPDATE`);
       row=(rows as unknown as Row[])[0];
       if(!row)throw Error("demo_init_failed");
     }
-    const now=Date.now();
-    const refill=dailyGrant(Number(row.balance),Number(row.next_grant_at),now);
+    const now=Date.now(),refill=dailyGrant(Number(row.balance),Number(row.next_grant_at),now);
     row={...row,balance:refill.balance,next_grant_at:refill.nextGrantAt};
     if(refill.granted)await tx.execute(sql`UPDATE jacare_demo_daily_v3 SET balance=${refill.balance},next_grant_at=${refill.nextGrantAt} WHERE customer_id=${id}`);
+    const [halfRows]=await tx.execute(sql`SELECT half_credit FROM jacare_demo_half_v1 WHERE customer_id=${id} FOR UPDATE`);
+    const half=Number((halfRows as unknown as {half_credit:number}[])[0]?.half_credit??0);
+    if(half!==0&&half!==1)throw Error("invalid_half_credit");
+    return {row,now,refill,half};
+}
+async function applyDaily(id:number,cost?:number,expectedSequence?:number,terms?:string){
+  const db=await storage();
+  return db.transaction(async tx=>{
+    const {row,now,refill,half}=await wallet(tx,id);
     // Serialize every new round across all customer accounts on one global row.
     const [globalRows]=await tx.execute(cost===undefined?
       sql`SELECT spent_credits,allocated_hundredths,paid_credits FROM jacare_demo_global_v1 WHERE id=1`:
@@ -128,10 +157,10 @@ async function applyDaily(id:number,cost?:number,expectedSequence?:number,terms?
     const totals=totalsFrom((globalRows as unknown as GlobalRow[])[0]);
     const [configRows]=await tx.execute(sql`SELECT house_percent FROM jacare_demo_config WHERE id=1`);
     const housePercent=parseHousePercent((configRows as unknown as {house_percent:number}[])[0]?.house_percent);
-    if(cost===undefined)return view(row,now,housePercent,totals,refill.granted);
+    if(cost===undefined)return view(row,now,housePercent,totals,refill.granted,half);
     const sequence=Number(row.sequence_no);
     if(expectedSequence!==sequence){
-      if(typeof expectedSequence==="number"&&expectedSequence<sequence)return view(row,now,housePercent,totals,refill.granted);
+      if(typeof expectedSequence==="number"&&expectedSequence<sequence)return view(row,now,housePercent,totals,refill.granted,half);
       throw new TRPCError({code:"CONFLICT",message:"Consulte seu saldo antes de girar."});
     }
     if(refill.balance<cost)throw new TRPCError({code:"BAD_REQUEST",message:"Créditos fictícios insuficientes."});
@@ -143,11 +172,122 @@ async function applyDaily(id:number,cost?:number,expectedSequence?:number,terms?
     const resultJson=JSON.stringify(result);
     await tx.execute(sql`UPDATE jacare_demo_global_v1 SET spent_credits=${next.spent},allocated_hundredths=${next.allocated},paid_credits=${next.paid} WHERE id=1`);
     await tx.execute(sql`UPDATE jacare_demo_daily_v3 SET balance=${balance},sequence_no=${nextSequence},last_result_json=${resultJson} WHERE customer_id=${id}`);
-    return view({...row,balance,sequence_no:nextSequence,last_result_json:resultJson},now,housePercent,next,refill.granted);
+    return view({...row,balance,sequence_no:nextSequence,last_result_json:resultJson},now,housePercent,next,refill.granted,half);
   },{isolationLevel:"read committed"});
+}
+
+// Blackjack never touches the Jacaré prize fund. It uses the same wallet, with an independent ledger.
+type Membership={room_id:string|null;request_id:string|null};
+async function lockMember(tx:Tx,id:number){
+  await tx.execute(sql`INSERT IGNORE INTO jacare_blackjack_members_v1(customer_id) VALUES(${id})`);
+  const [rows]=await tx.execute(sql`SELECT room_id,request_id FROM jacare_blackjack_members_v1 WHERE customer_id=${id} FOR UPDATE`);
+  const member=(rows as unknown as Membership[])[0];
+  if(!member)throw Error("demo_membership_missing");
+  return member;
+}
+async function lockRoom(tx:Tx,id:string|null):Promise<Room|null>{
+  if(!id)return null;
+  const [rows]=await tx.execute(sql`SELECT state_json FROM jacare_blackjack_rooms_v1 WHERE id=${id} FOR UPDATE`);
+  const row=(rows as unknown as {state_json:string}[])[0];
+  return row?JSON.parse(row.state_json) as Room:null;
+}
+async function adjustWallet(tx:Tx,id:number,deltaHalf:number){
+  const w=await wallet(tx,id);
+  const halfTotal=w.half+deltaHalf;
+  const balance=Number(w.row.balance)+Math.floor(halfTotal/2);
+  const half=((halfTotal%2)+2)%2;
+  if(!Number.isSafeInteger(balance)||balance<0||balance>MAX_BALANCE)throw new TRPCError({code:"BAD_REQUEST",message:"Saldo fictício insuficiente ou limite de saldo atingido."});
+  await tx.execute(sql`UPDATE jacare_demo_daily_v3 SET balance=${balance} WHERE customer_id=${id}`);
+  await tx.execute(sql`INSERT INTO jacare_demo_half_v1(customer_id,half_credit) VALUES(${id},${half}) ON DUPLICATE KEY UPDATE half_credit=${half}`);
+}
+async function saveBlackjack(tx:Tx,room:Room,before:Room["phase"]){
+  if(room.phase==="finished"&&before!=="finished"){
+    const humans=room.seats.filter(s=>s.customerId!==null).sort((a,b)=>a.customerId!-b.customerId!);
+    for(const s of humans){
+      if(s.outcome===null)throw Error("unsettled_demo_hand");
+      // Unique ledger entry and wallet update in the same transaction, under the room lock.
+      await tx.execute(sql`INSERT INTO jacare_blackjack_ledger_v1(room_id,customer_id,cost,payout_half,outcome) VALUES(${room.id},${s.customerId!},${s.cost},${s.payoutHalf},${s.outcome})`);
+      await adjustWallet(tx,s.customerId!,s.payoutHalf);
+    }
+  }
+  const json=JSON.stringify(room);
+  await tx.execute(sql`UPDATE jacare_blackjack_rooms_v1 SET phase=${room.phase},state_json=${json} WHERE id=${room.id}`);
+}
+async function refreshRoom(tx:Tx,room:Room|null){
+  if(room&&expireTurn(room,Date.now()))await saveBlackjack(tx,room,"playing");
+  return room;
+}
+async function blackjackView(tx:Tx,id:number,room:Room|null){
+  const w=await wallet(tx,id);
+  return {balance:Number(w.row.balance)+w.half/2,nextGrantAt:Number(w.row.next_grant_at),serverNow:w.now,room:room?publicRoom(room,id):null};
+}
+type BlackjackCommand={kind:"join";requestId:string;mode:Mode;cost:number}|{kind:"action";roomId:string;revision:number;action:"start"|"hit"|"stand"|"leave"}|{kind:"status"};
+async function blackjack(id:number,command:BlackjackCommand){
+  const db=await storage();
+  return db.transaction(async tx=>{
+    const member=await lockMember(tx,id);
+    let room=await refreshRoom(tx,await lockRoom(tx,member.room_id));
+    if(command.kind==="status")return blackjackView(tx,id,room);
+    if(command.kind==="join"){
+      if(member.request_id===command.requestId||room&&(room.phase==="waiting"||room.phase==="playing"))return blackjackView(tx,id,room);
+      const mode=command.mode;
+      if(mode==="multiplayer"){
+        await tx.execute(sql`SELECT id FROM jacare_blackjack_match_v1 WHERE id=1 FOR UPDATE`);
+        const [open]=await tx.execute(sql`SELECT state_json FROM jacare_blackjack_rooms_v1 WHERE mode='multiplayer' AND phase='waiting' ORDER BY created_at,id LIMIT 1 FOR UPDATE`);
+        const first=(open as unknown as {state_json:string}[])[0];
+        room=first?JSON.parse(first.state_json) as Room:null;
+        if(room&&room.seats.length>=5)room=null;
+      }else room=null;
+      if(!room){
+        room={id:randomUUID(),mode,phase:"waiting",revision:0,seats:[],dealer:[],deck:[],turn:null,deadline:null};
+        await tx.execute(sql`INSERT INTO jacare_blackjack_rooms_v1(id,mode,phase,state_json) VALUES(${room.id},${mode},'waiting',${JSON.stringify(room)})`);
+      }
+      await adjustWallet(tx,id,-command.cost*2);
+      room.seats.push(newSeat(id,command.cost));
+      if(mode==="bots")room.seats.push(newSeat(null,0),newSeat(null,0));
+      room.revision++;
+      await tx.execute(sql`UPDATE jacare_blackjack_members_v1 SET room_id=${room.id},request_id=${command.requestId} WHERE customer_id=${id}`);
+      if(mode!=="multiplayer")beginBlackjack(room,shuffledDeck(draw),Date.now());
+      await saveBlackjack(tx,room,"waiting");
+      return blackjackView(tx,id,room);
+    }
+    if(!room||room.id!==command.roomId||room.revision!==command.revision)return blackjackView(tx,id,room);
+    const before=room.phase;
+    if(command.action==="leave"){
+      if(room.phase!=="waiting")throw new TRPCError({code:"BAD_REQUEST",message:"Conclua a mão em andamento antes de sair da mesa."});
+      const seat=room.seats.find(s=>s.customerId===id);
+      if(!seat)throw Error("not_your_room");
+      await adjustWallet(tx,id,seat.cost*2);
+      room.seats=room.seats.filter(s=>s.customerId!==id);room.revision++;
+      if(!room.seats.length)room.phase="cancelled";
+      await tx.execute(sql`UPDATE jacare_blackjack_members_v1 SET room_id=NULL WHERE customer_id=${id}`);
+      await saveBlackjack(tx,room,before);
+      return blackjackView(tx,id,null);
+    }
+    if(command.action==="start"){
+      if(room.mode!=="multiplayer"||room.phase!=="waiting"||room.seats.length<2)throw new TRPCError({code:"BAD_REQUEST",message:"Aguarde pelo menos dois jogadores."});
+      beginBlackjack(room,shuffledDeck(draw),Date.now());
+    }else{
+      if(room.phase!=="playing"||room.turn===null||room.seats[room.turn].customerId!==id)throw new TRPCError({code:"BAD_REQUEST",message:"Não é sua vez."});
+      playBlackjack(room,id,command.action,Date.now());
+    }
+    await saveBlackjack(tx,room,before);
+    return blackjackView(tx,id,room);
+  },{isolationLevel:"read committed"});
+}
+async function blackjackStats(){
+  const db=await storage();
+  const [rows]=await db.execute(sql`SELECT COUNT(*) AS hands,COALESCE(SUM(cost),0) AS spent,COALESCE(SUM(payout_half),0) AS paid_half FROM jacare_blackjack_ledger_v1`);
+  const r=(rows as unknown as {hands:number|string;spent:number|string;paid_half:number|string}[])[0];
+  const hands=Number(r.hands),spent=Number(r.spent),paid=Number(r.paid_half)/2;
+  return {hands,spent,paid,net:spent-paid,margin:spent?(spent-paid)*100/spent:0};
 }
 export const jacareDemoRouter=router({
   adminConfig:adminProcedure.query(getConfig),
+  blackjackAdmin:adminProcedure.query(blackjackStats),
+  blackjackStatus:publicProcedure.input(sessionInput).mutation(async({input})=>blackjack(await customerId(input.cpToken),{kind:"status"})),
+  blackjackJoin:publicProcedure.input(sessionInput.extend({requestId:z.string().uuid(),mode:z.enum(["solo","bots","multiplayer"]),cost:z.number().int().min(1).max(50)})).mutation(async({input})=>blackjack(await customerId(input.cpToken),{kind:"join",requestId:input.requestId,mode:input.mode,cost:input.cost})),
+  blackjackAction:publicProcedure.input(sessionInput.extend({roomId:z.string().uuid(),revision:z.number().int().nonnegative(),action:z.enum(["start","hit","stand","leave"])})).mutation(async({input})=>blackjack(await customerId(input.cpToken),{kind:"action",roomId:input.roomId,revision:input.revision,action:input.action})),
   update:adminProcedure.input(z.object({housePercent:z.number().int().min(0).max(100),editPassword:z.string().min(1).max(256)})).mutation(async({input})=>{
     if(!isLoanEditPasswordValid(input.editPassword))throw new TRPCError({code:"FORBIDDEN",message:"Senha interna inválida."});
     const db=await storage();
