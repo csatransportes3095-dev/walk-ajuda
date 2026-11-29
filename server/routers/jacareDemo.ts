@@ -7,7 +7,7 @@ import { getDb } from "../db";
 import { isLoanEditPasswordValid } from "../loanEditAuthorization";
 import { requireCustomerSession } from "../customerSession";
 import { isCustomerOtpModeEnabled,getVerifiedCustomerOtpSession } from "../customerOtpAccess";
-import { parseHousePercent,demoBudget,demoPrizePool,shuffleDemoPool,DEMO_ROUNDS,DEMO_CREDITS,DEMO_COST } from "../../shared/jacareDemo";
+import { parseHousePercent,demoBudget,demoPrizePool,shuffleDemoPool,DEMO_ROUNDS,DEMO_CREDITS,DEMO_COST,demoRoundResult } from "../../shared/jacareDemo";
 
 let schemaReady:Promise<void>|undefined;
 async function storage(){
@@ -64,7 +64,9 @@ function view(row:CycleRow){
   const {pool,usedUnits}=decode(row);
   const used=usedUnits*DEMO_COST;
   const won=pool.slice(0,usedUnits).reduce((a,b)=>a+b,0);
-  return {cycleId:row.cycle_id,usedUnits,balance:DEMO_CREDITS-used+won,remainingPlay:DEMO_CREDITS-used,lastCost:row.last_cost,lastReward:row.last_reward,complete:usedUnits===DEMO_ROUNDS};
+  const lastUnits=Number(row.last_cost??0)/DEMO_COST;
+  const lastBonus=lastUnits>0&&Number.isInteger(lastUnits)&&lastUnits<=usedUnits&&demoRoundResult(pool,usedUnits-lastUnits,usedUnits).bonus;
+  return {cycleId:row.cycle_id,usedUnits,balance:DEMO_CREDITS-used+won,remainingPlay:DEMO_CREDITS-used,lastCost:row.last_cost,lastReward:row.last_reward,lastBonus,complete:usedUnits===DEMO_ROUNDS};
 }
 const columns=sql`cycle_id,pool_json,round_index,last_cost,last_reward`;
 function newCycle(percent:number):CycleRow{
@@ -119,7 +121,7 @@ export const jacareDemoRouter=router({
       if(input.expectedUnits!==usedUnits)throw new TRPCError({code:"CONFLICT",message:"Atualize a sessão."});
       const next=usedUnits+input.cost/DEMO_COST;
       if(next>DEMO_ROUNDS||input.cost>view(row).balance)throw new TRPCError({code:"BAD_REQUEST",message:"Escolha um valor menor para concluir o ciclo."});
-      const reward=pool.slice(usedUnits,next).reduce((a,b)=>a+b,0);
+      const {reward}=demoRoundResult(pool,usedUnits,next);
       await tx.execute(sql`UPDATE jacare_demo_players_v2 SET round_index=${next},last_cost=${input.cost},last_reward=${reward} WHERE customer_id=${id}`);
       return view({...row,round_index:next,last_cost:input.cost,last_reward:reward});
     });

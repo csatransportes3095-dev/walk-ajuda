@@ -1,7 +1,7 @@
 name: Jacare demo checks
 on:
   pull_request:
-    branches: [feat/validrapay-commercial-direct-20261129]
+    branches: [feat/validrapay-commercial-direct-20261129, feat/jacare-dourado-demo-20261129]
   workflow_dispatch:
 permissions:
   contents: read
