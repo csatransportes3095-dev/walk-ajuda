@@ -3,24 +3,42 @@ import { sql } from "drizzle-orm";
 import { z } from "zod";
 import { TRPCError } from "@trpc/server";
 import { adminProcedure,publicProcedure,router } from "../_core/trpc";
-import { getDb,getSystemConfig,setSystemConfig } from "../db";
+import { getDb } from "../db";
 import { isLoanEditPasswordValid } from "../loanEditAuthorization";
-import { JACARE_CONFIG_KEY,parseHousePercent,demoBudget,demoPrizePool,shuffleDemoPool,demoStats,DEMO_ROUNDS } from "../../shared/jacareDemo";
+import { parseHousePercent,demoBudget,demoPrizePool,shuffleDemoPool,demoStats,DEMO_ROUNDS } from "../../shared/jacareDemo";
 
-async function getConfig(){
-  if(!await getDb())throw new TRPCError({code:"SERVICE_UNAVAILABLE"});
-  const housePercent=parseHousePercent(await getSystemConfig(JACARE_CONFIG_KEY));
-  return {housePercent,...demoBudget(housePercent)};
-}
+let schemaReady:Promise<void>|undefined;
 async function storage(){
   const db=await getDb();
   if(!db)throw new TRPCError({code:"SERVICE_UNAVAILABLE"});
-  await db.execute(sql`CREATE TABLE IF NOT EXISTS jacare_demo_cycles(
-    token_hash CHAR(64) CHARACTER SET ascii COLLATE ascii_bin PRIMARY KEY,
-    pool_json TEXT NOT NULL,round_index INT UNSIGNED NOT NULL DEFAULT 0,
-    expires_at DATETIME NOT NULL,KEY expiry(expires_at)
-  ) ENGINE=InnoDB`);
+  if(!schemaReady){
+    schemaReady=(async()=>{
+      await db.execute(sql`CREATE TABLE IF NOT EXISTS jacare_demo_config(
+        id TINYINT UNSIGNED PRIMARY KEY,house_percent TINYINT UNSIGNED NOT NULL
+      ) ENGINE=InnoDB`);
+      await db.execute(sql`CREATE TABLE IF NOT EXISTS jacare_demo_cycles(
+        token_hash CHAR(64) CHARACTER SET ascii COLLATE ascii_bin PRIMARY KEY,
+        pool_json TEXT NOT NULL,round_index INT UNSIGNED NOT NULL DEFAULT 0,
+        expires_at DATETIME NOT NULL,KEY expiry(expires_at)
+      ) ENGINE=InnoDB`);
+    })().catch(error=>{schemaReady=undefined;throw error;});
+  }
+  await schemaReady;
   return db;
+}
+async function getConfig(){
+  const db=await storage();
+  const [rows]=await db.execute(sql`SELECT house_percent FROM jacare_demo_config WHERE id=1`);
+  const housePercent=parseHousePercent((rows as unknown as {house_percent:number}[])[0]?.house_percent);
+  return {housePercent,...demoBudget(housePercent)};
+}
+// Bound anonymous creation without collecting player identity.
+let startWindow=0,startCount=0;
+function reserveStart(){
+  const now=Date.now();
+  if(now-startWindow>=60000){startWindow=now;startCount=0;}
+  if(startCount>=120)throw new TRPCError({code:"TOO_MANY_REQUESTS",message:"Muitas sessões abertas. Tente mais tarde."});
+  startCount++;
 }
 const tokenSchema=z.string().regex(/^[a-f0-9]{64}$/);
 const hash=(token:string)=>createHash("sha256").update(token).digest("hex");
@@ -36,14 +54,15 @@ export const jacareDemoRouter=router({
   adminConfig:adminProcedure.query(getConfig),
   update:adminProcedure.input(z.object({housePercent:z.number().int().min(0).max(100),editPassword:z.string().min(1).max(256)})).mutation(async({input})=>{
     if(!isLoanEditPasswordValid(input.editPassword))throw new TRPCError({code:"FORBIDDEN",message:"Senha interna inválida."});
-    if(!await getDb())throw new TRPCError({code:"SERVICE_UNAVAILABLE"});
-    await setSystemConfig(JACARE_CONFIG_KEY,String(input.housePercent));
+    const db=await storage();
+    await db.execute(sql`INSERT INTO jacare_demo_config(id,house_percent) VALUES(1,${input.housePercent}) ON DUPLICATE KEY UPDATE house_percent=${input.housePercent}`);
     const saved=await getConfig();
     if(saved.housePercent!==input.housePercent)throw new TRPCError({code:"CONFLICT",message:"Alteração não confirmada."});
     return saved;
   }),
   // No accounts, real balances, deposits, payments or redemption. Only anonymous, short-lived demo state.
   start:publicProcedure.mutation(async()=>{
+    reserveStart();
     const config=await getConfig();
     const db=await storage();
     const pool=shuffleDemoPool(demoPrizePool(config.housePercent),randomInt);
