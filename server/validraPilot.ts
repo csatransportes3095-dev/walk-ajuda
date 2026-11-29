@@ -55,11 +55,11 @@ export async function listValidraPilotProducts() {
   return db.select({ id: products.id, name: products.name }).from(products).where(eq(products.isActive, 1));
 }
 export async function getValidraPilotStatus() {
-  const db = await ensureValidraPilotStorage();
+  const db = await (await import("./validraCommercial")).ensureCommercialStorage();
   const [rows] = await db.execute(sql`SELECT g.*,c.phone,p.name AS product_name,
     (g.expires_at > CURRENT_TIMESTAMP(3)) AS unexpired
     FROM validra_pilot_grants g JOIN customers c ON c.id=g.customer_id
-    JOIN products p ON p.id=g.product_id ORDER BY (g.slot=1) DESC,g.created_at DESC,g.id DESC LIMIT 1`);
+    JOIN products p ON p.id=g.product_id WHERE NOT EXISTS(SELECT 1 FROM validra_commercial_grants c WHERE c.grant_id=g.id) ORDER BY (g.slot=1) DESC,g.created_at DESC,g.id DESC LIMIT 1`);
   const g=(rows as unknown as Array<Grant & {unexpired:number}>)[0];
   if(!g) return null;
   return {id:g.id,phone:g.phone,productId:Number(g.product_id),productName:g.product_name,
@@ -126,10 +126,12 @@ export async function claimValidraPilot(p:Purchase) {
     if(!pilotGrantMatches(existing,p))throw new Error("validra_pilot_attempt_conflict");
     return;
   }
-  if(!validraPilotEnabled())throw new Error("validra_pilot_disabled");
+  const commercial=await import("./validraCommercial");
+  const isCommercial=await commercial.commercialGrantExists(p.externalId);
+  if(isCommercial?!(await commercial.commercialActive()):!validraPilotEnabled())throw new Error("validra_pilot_disabled");
   await db.execute(sql`UPDATE validra_pilot_grants SET slot=NULL,claimed_external_id=${p.externalId},
     claimed_digest=${p.purchaseDigest},claimed_amount_cents=${p.amountCents}
-    WHERE id=${p.externalId} AND slot=1 AND expires_at>CURRENT_TIMESTAMP(3) AND revoked_at IS NULL AND claimed_external_id IS NULL
+    WHERE id=${p.externalId} AND (slot=1 OR EXISTS(SELECT 1 FROM validra_commercial_grants c WHERE c.grant_id=validra_pilot_grants.id AND c.active_customer_id=${p.customerId})) AND expires_at>CURRENT_TIMESTAMP(3) AND revoked_at IS NULL AND claimed_external_id IS NULL
     AND customer_id=${p.customerId} AND product_id=${p.productId} AND max_cents>=${p.amountCents}`);
   const [bound]=await db.execute(sql`SELECT * FROM validra_pilot_grants WHERE claimed_external_id=${p.externalId}`);
   const grant=(bound as unknown as Grant[])[0];
@@ -144,9 +146,11 @@ export async function claimValidraPilotPost(input:{externalId:string;customerId:
   const grant=(rows as unknown as Array<{id:string;post_started_at:Date|null}>)[0];
   if(!grant)throw new Error("validra_pilot_not_authorized");
   if(grant.post_started_at)return false;
-  if(!validraPilotEnabled())throw new Error("validra_pilot_disabled");
+  const commercial=await import("./validraCommercial");
+  const isCommercial=await commercial.commercialGrantExists(input.externalId);
+  if(isCommercial?!(await commercial.commercialActive()):!validraPilotEnabled())throw new Error("validra_pilot_disabled");
   const [result]=await db.execute(sql`UPDATE validra_pilot_grants SET post_started_at=CURRENT_TIMESTAMP(3)
-    WHERE id=${grant.id} AND post_started_at IS NULL AND expires_at>CURRENT_TIMESTAMP(3)`);
+    WHERE id=${grant.id} AND post_started_at IS NULL AND revoked_at IS NULL AND expires_at>CURRENT_TIMESTAMP(3)`);
   if(Number((result as unknown as {affectedRows:number}).affectedRows)===1)return true;
   const [current]=await db.execute(sql`SELECT post_started_at FROM validra_pilot_grants WHERE id=${grant.id}`);
   if((current as unknown as Array<{post_started_at:Date|null}>)[0]?.post_started_at)return false;
