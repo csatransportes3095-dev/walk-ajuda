@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { sql } from "drizzle-orm";
 import { getSystemConfig } from "./db";
-import { parseCheckoutProvider } from "./checkoutPaymentProvider";
+import { parseCommercialCheckoutMode, allowsManualCheckout } from "./checkoutPaymentProvider";
 import { requireCustomerSession } from "./customerSession";
 import { resolveValidraSingleCheckout } from "./validraCheckoutPricing";
 import { ensureValidraPilotStorage,validraPilotEligible } from "./validraPilot";
@@ -11,8 +11,15 @@ import { validraPurchaseDigest } from "./validraCheckout";
 // The ADM switch remains the source of truth; deployment alone does not activate.
 export const VALIDRA_COMMERCIAL_READY=true;
 export const COMMERCIAL_PROVIDER_KEY="checkout_payment_provider_commercial_v1";
+export async function commercialCheckoutMode(){
+  if(!await (await import("./db")).getDb()) throw new Error("validra_database_unavailable");
+  return parseCommercialCheckoutMode(await getSystemConfig(COMMERCIAL_PROVIDER_KEY));
+}
 export async function commercialActive(){
-  return VALIDRA_COMMERCIAL_READY&&parseCheckoutProvider(await getSystemConfig(COMMERCIAL_PROVIDER_KEY))==="validrapay";
+  return VALIDRA_COMMERCIAL_READY&&(await commercialCheckoutMode())!=="manual";
+}
+export async function manualCheckoutAllowed(){
+  return allowsManualCheckout(await commercialCheckoutMode());
 }
 type Selection=Parameters<typeof resolveValidraSingleCheckout>[0];
 export function commercialSelectionDigest(input:Selection){return validraPurchaseDigest({productId:input.productId,optionId:input.optionId,priceModelId:input.priceModelId??null,warrantyTierId:input.warrantyTierId??null});}
