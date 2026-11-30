@@ -7,6 +7,7 @@ import "./GameRoom.css";
 import "./JacareReelSprite.css";
 import {useJacareReelSprite} from "./useJacareReelSprite";
 import BlackjackDemo from "./BlackjackDemo";
+import {useGameActivity} from "./useGameActivity";
 type View={balance:number;nextGrantAt:number;serverNow:number;sequence:number;granted:number;last:DemoResult|null;housePercent:number;fund:number};
 const chance=(weight:number)=>(weight*100/ODDS_SCALE).toLocaleString("pt-BR",{maximumFractionDigits:4})+"%";
 const labels:Record<Animal,string>={croc:"Jacaré",fish:"Peixe",duck:"Pato",turtle:"Tartaruga",bonus:"Bônus"};
@@ -174,6 +175,7 @@ function Game({cpToken,onBack,embedded=false}:{cpToken:string;onBack:()=>void;em
 
 function Hub({cpToken}:{cpToken:string}){
   const [game,setGame]=useState<"hub"|"jacare"|"blackjack">("hub"),[balance,setBalance]=useState<number|null>(null),[error,setError]=useState("");
+  useGameActivity(cpToken,game);
   const status=trpc.jacareDemo.status.useMutation();
   const statusAsync=status.mutateAsync;
   useEffect(()=>{
@@ -191,7 +193,7 @@ function Hub({cpToken}:{cpToken:string}){
     {game==="jacare"?<div className="jd-open-card"><Game cpToken={cpToken} onBack={()=>setGame("hub")} embedded/></div>:<div className="bj-game-grid">
       <button type="button" className="bj-game-card" onClick={()=>setGame("jacare")}><div className="bj-game-art"><Asset kind="croc"/></div><h2>JACARÉ DOURADO</h2><p>Quatro colunas, cinco linhas.</p><strong>ABRIR JOGO</strong></button>
       <button type="button" className="bj-game-card" onClick={()=>setGame("blackjack")}><div className="bj-game-art"><span className="bj-card"><b>A</b><strong>♠</strong><small>A</small></span><span className="bj-card bj-red"><b>K</b><strong>♥</strong><small>K</small></span></div><h2>BLACKJACK 21</h2><p>Dealer e clientes reais.</p><strong>ABRIR JOGO</strong></button>
-    </div>}{game==="hub"&&<p className="bj-hub-note">1.000 créditos gratuitos a cada 24h · sem valor monetário</p>}
+    </div>}{game==="hub"&&<p className="bj-hub-note">1.000 créditos gratuitos a cada 24h · sem valor monetário<br/>Presença e duração aproximada de uso registradas para administração dos jogos.</p>}
   </div></main>;
 }
 export default function JacareDemo(){

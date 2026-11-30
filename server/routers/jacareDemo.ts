@@ -8,6 +8,7 @@ import { z } from "zod";
 import { TRPCError } from "@trpc/server";
 import { adminProcedure,publicProcedure,router } from "../_core/trpc";
 import { getDb } from "../db";
+import {gameActivityGame,gameActivityFilter,gameActivityDetailInput,recordGameActivity,gameActivityOverview,gameActivityRounds} from "../gameActivity";
 import { isLoanEditPasswordValid } from "../loanEditAuthorization";
 import { requireCustomerSession } from "../customerSession";
 import { isCustomerOtpModeEnabled,getVerifiedCustomerOtpSession } from "../customerOtpAccess";
@@ -459,6 +460,9 @@ async function grantCredits(input:GrantInput,operator:string){
   },{isolationLevel:"read committed"});
 }
 export const jacareDemoRouter=router({
+  gamePresence:publicProcedure.input(sessionInput.extend({game:gameActivityGame,engaged:z.boolean()})).mutation(async({input})=>recordGameActivity(await customerId(input.cpToken),input.game,input.engaged)),
+  gameActivity:adminProcedure.input(gameActivityFilter).query(({input})=>gameActivityOverview(input)),
+  gameActivityRounds:adminProcedure.input(gameActivityDetailInput).query(async({input})=>{await storage();return gameActivityRounds(input.id);}),
   adminConfig:adminProcedure.query(getConfig),
   roundAudit:adminProcedure.input(auditInput).query(({input})=>auditRounds(input)),
   grantCustomers:adminProcedure.input(z.object({query:z.string().trim().min(1).max(128).refine(v=>/^\d+$/.test(v)||v.length>=3,"Informe nome, telefone, CPF ou número do cadastro.")})).query(({input})=>findGrantCustomers(input.query)),

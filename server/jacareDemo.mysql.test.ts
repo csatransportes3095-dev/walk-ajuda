@@ -230,5 +230,46 @@ describe.skipIf(!url)("Jacaré authenticated demo integration",()=>{
     expect(await admin.adminConfig()).toEqual(jacare);
     expect(await admin.blackjackAdmin()).toEqual(blackjack);
   },30000);
+  it("records authenticated game presence, merges tabs, expires sessions and protects admin history",async()=>{
+    await expect(guest.gameActivity({})).rejects.toMatchObject({code:"FORBIDDEN"});
+    await expect(guest.gameActivityRounds({id:"1"})).rejects.toMatchObject({code:"FORBIDDEN"});
+    await expect(guest.gamePresence({cpToken:invalid,game:"jacare",engaged:true})).rejects.toMatchObject({code:"UNAUTHORIZED"});
+    const start=Date.now(),clock=vi.spyOn(Date,"now").mockReturnValue(start);
+    try{
+      const pulse=(game:"jacare"|"blackjack",engaged=true,cpToken=aToken)=>guest.gamePresence({cpToken,game,engaged});
+      await pulse("jacare");
+      await pulse("jacare");
+      await pulse("blackjack",true,bToken);
+      let d=await admin.gameActivity({status:"online"});
+      expect(d.totals).toMatchObject({online:2,jacare:1,blackjack:1,day:2});
+      expect(d.rows).toHaveLength(2);
+      const row=d.rows.find(r=>r.customerId===101)!;
+      expect(row).toMatchObject({name:"Cliente Teste A",game:"jacare",startedAt:start,lastSeen:start,activeMs:0,online:true});
+      clock.mockReturnValue(start+60_000);
+      await pulse("jacare");
+      await pulse("jacare");
+      d=await admin.gameActivity({customer:"101",game:"jacare",status:"online"});
+      expect(d.rows).toHaveLength(1);
+      expect(d.rows[0]).toMatchObject({id:row.id,durationMs:60_000,activeMs:60_000,lastActivity:start+60_000});
+      clock.mockReturnValue(start+120_000);
+      await pulse("jacare",false);
+      d=await admin.gameActivity({customer:"Cliente Teste A",game:"jacare"});
+      expect(d.rows[0]).toMatchObject({durationMs:120_000,activeMs:60_000,lastActivity:start+60_000});
+      const v=await guest.status({cpToken:aToken});
+      await guest.spin({cpToken:aToken,sequence:v.sequence,cost:1,terms:quoteRound(v.fund,v.housePercent,1).terms});
+      expect(await admin.gameActivityRounds({id:row.id})).toMatchObject({rounds:1});
+      clock.mockReturnValue(start+300_000);
+      d=await admin.gameActivity({status:"online"});
+      expect(d.totals.online).toBe(0);
+      await pulse("jacare");
+      d=await admin.gameActivity({customer:"101",game:"jacare",status:"all"});
+      expect(d.rows).toHaveLength(2);
+      expect(d.rows[0]).toMatchObject({online:true,startedAt:start+300_000,activeMs:0});
+      expect(d.rows[1]).toMatchObject({id:row.id,online:false,lastSeen:start+120_000});
+      expect((await admin.gameActivity({status:"offline",game:"jacare"})).rows).toHaveLength(1);
+      await pulse("blackjack");
+      expect((await admin.gameActivity({status:"online"})).totals).toMatchObject({online:1,jacare:1,blackjack:1});
+    }finally{clock.mockRestore();}
+  },30000);
 
 });

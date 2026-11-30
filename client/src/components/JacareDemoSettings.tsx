@@ -4,6 +4,7 @@ import { toast } from "sonner";
 import AdminActionPasswordDialog from "@/components/AdminActionPasswordDialog";
 import JacareDemoExtraCredits from "@/components/JacareDemoExtraCredits";
 import JacareRoundAudit from "@/components/JacareRoundAudit";
+import GameActivityMonitor from "@/components/GameActivityMonitor";
 export default function JacareDemoSettings(){
   const query=trpc.jacareDemo.adminConfig.useQuery(undefined,{retry:false});
   const blackjack=trpc.jacareDemo.blackjackAdmin.useQuery(undefined,{retry:false});
@@ -20,6 +21,7 @@ export default function JacareDemoSettings(){
     <h2 className="text-2xl font-bold">Jacaré Dourado</h2>
     <p className="text-sm text-white/70">Fundo compartilhado entre todas as contas: o percentual de cada rodada alimenta o orçamento global. Prêmios seguem multiplicadores fixos, com chances divulgadas e limite de saldo disponível. Alterações valem para rodadas futuras, sem reclassificar o saldo já acumulado. Cada conta recebe 1.000 créditos fictícios a cada 24 horas, mantendo o saldo acumulado. Sem depósitos, saques ou conversão em reais.</p>
     {query.isError&&<p role="alert" className="text-red-300">Não foi possível consultar a configuração. <button type="button" className="underline" onClick={()=>void query.refetch()}>Tentar novamente</button></p>}
+    <GameActivityMonitor/>
     <label className="block text-sm">Reserva da casa virtual (%)
       <input type="number" min={0} max={100} step={1} value={value} onChange={e=>setDraft(e.target.value)} disabled={!query.data||save.isPending||open} className="mt-2 block w-full max-w-xs rounded-lg bg-black/40 border border-white/20 p-3"/>
     </label>
