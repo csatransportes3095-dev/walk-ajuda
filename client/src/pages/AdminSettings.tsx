@@ -93,9 +93,9 @@ export default function AdminSettings() {
   const revokePilot=trpc.pix.revokeValidraPilot.useMutation({onSuccess:()=>{setPilotAction(null);void pilotStatus.refetch();toast.success("Autorização cancelada.");},onError:e=>toast.error(e.message)});
   const pilotCents=/^\d+(?:[,.]\d{1,2})?$/.test(pilotLimit.trim())?Math.round(Number(pilotLimit.replace(",","."))*100):0;
   const [providerPasswordOpen, setProviderPasswordOpen] = useState(false);
-  const [nextProvider, setNextProvider] = useState<"manual" | "validrapay">("manual");
+  const [nextProvider, setNextProvider] = useState<"manual" | "validrapay" | "validrapay_only">("manual");
   const providerMutation = trpc.pix.setCheckoutProvider.useMutation({
-    onSuccess: () => { setProviderPasswordOpen(false); void providerQuery.refetch(); toast.success("Forma de pagamento atualizada."); },
+    onSuccess: () => { setProviderPasswordOpen(false); void providerQuery.refetch(); void refetchPix(); toast.success("Forma de pagamento atualizada."); },
     onError: error => toast.error(error.message),
   });
   const [showNewPixForm, setShowNewPixForm] = useState(false);
@@ -1293,7 +1293,7 @@ export default function AdminSettings() {
           <div className="space-y-4">
             <div className="bg-[#111128] border border-purple-500/40 rounded-xl p-4 space-y-3">
               <h2 className="text-lg font-bold text-white">Forma de pagamento</h2>
-              <p className="text-xs text-white/70">ValidraPay automático para compras individuais compatíveis. Carrinho, cupons, revendedores e parcelamentos continuam no PIX manual.</p>
+              <p className="text-xs text-white/70">Selecione como receber pagamentos. A opção somente automático desativa todas as contas manuais sem apagá-las. Modalidades ainda não integradas serão bloqueadas, nunca redirecionadas para Pix manual.</p>
               {providerQuery.isError ? <p className="text-red-300 text-sm">Não foi possível consultar a configuração.</p> : !providerQuery.data ? <p className="text-white/60 text-sm">Carregando...</p> : (
                 <div className="grid gap-2">
                   <div className="col-span-full space-y-1">
@@ -1303,12 +1303,12 @@ export default function AdminSettings() {
                     {validraReadiness.data&&<p className="text-xs">{validraReadiness.data.ready?"Credenciais e webhook confirmados pelo provedor.":"Conexão ainda não validada. Confira as credenciais e o webhook no ambiente."}</p>}
                     {validraReadiness.isError&&<p className="text-xs text-red-400">Não foi possível testar a conexão.</p>}
                   </div>
-                  {(["manual", "validrapay"] as const).map(provider => (
-                    <button key={provider} type="button" disabled={providerMutation.isPending || providerQuery.data?.provider === provider || (provider === "validrapay" && !providerQuery.data?.validraReady)}
+                  {(["manual", "validrapay", "validrapay_only"] as const).map(provider => (
+                    <button key={provider} type="button" disabled={providerMutation.isPending || providerQuery.data?.mode === provider || (provider !== "manual" && !providerQuery.data?.validraReady)}
                       onClick={() => { setNextProvider(provider); setProviderPasswordOpen(true); }}
                       className="flex justify-between items-center rounded-lg border border-purple-500/30 p-3 text-white disabled:opacity-70">
-                      <span>{provider === "manual" ? "PIX manual" : "ValidraPay — compras individuais"}</span>
-                      <span className="text-xs">{providerQuery.data?.provider === provider ? "ATIVO" : provider === "validrapay" && !providerQuery.data?.validraReady ? "EM INTEGRAÇÃO" : "INATIVO"}</span>
+                      <span>{provider === "manual" ? "PIX manual" : provider === "validrapay_only" ? "SOMENTE AUTOMÁTICO — DESATIVAR TODOS OS PIX MANUAIS" : "ValidraPay + manual para modalidades não integradas"}</span>
+                      <span className="text-xs">{providerQuery.data?.mode === provider ? "ATIVO" : provider !== "manual" && !providerQuery.data?.validraReady ? "EM INTEGRAÇÃO" : "INATIVO"}</span>
                     </button>
                   ))}
                 </div>
@@ -1342,7 +1342,7 @@ export default function AdminSettings() {
               <AdminActionPasswordDialog open={pilotAction!==null} description="Confirme a senha interna para alterar o piloto." onCancel={()=>setPilotAction(null)} isPending={armPilot.isPending||revokePilot.isPending} onConfirm={password=>{if(pilotAction==="arm")armPilot.mutate({phone:pilotPhone,productId:Number(pilotProduct),maxCents:pilotCents,editPassword:password});else if(pilotAction==="revoke"&&pilotStatus.data?.grant)revokePilot.mutate({id:pilotStatus.data.grant.id,editPassword:password});}}/>
             </div>
             <div className="flex items-center justify-between">
-              <h2 className="text-lg font-bold text-white">Contas PIX</h2>
+              <h2 className="text-lg font-bold text-white">Contas PIX manuais</h2>
               <Button onClick={() => showNewPixForm ? setShowNewPixForm(false) : setPixPasswordAction('openCreate')} className="bg-purple-600 hover:bg-purple-700 text-white text-xs px-3 py-1.5 h-auto flex items-center gap-1">
                 <Plus className="w-3.5 h-3.5" /> Adicionar Conta PIX
               </Button>
@@ -1389,6 +1389,7 @@ export default function AdminSettings() {
               </div>
             )}
 
+            {providerQuery.data?.manualEnabled === false && <p className="rounded border border-amber-400/40 p-3 text-sm text-amber-200">TODOS OS PIX MANUAIS DESATIVADOS. As chaves permanecem cadastradas para eventual reativação.</p>}
             {/* Lista de contas */}
             {(pixAccounts as PixAccount[]).length === 0 && (
               <div className="bg-[#111128] border border-white/10 rounded-xl p-6 text-center text-gray-400 text-sm">
@@ -1404,11 +1405,11 @@ export default function AdminSettings() {
                       ? <CheckCircle2 className="w-5 h-5 text-green-400" />
                       : <Circle className="w-5 h-5 text-gray-500" />}
                     <span className="font-semibold text-white text-sm">{acc.label}</span>
-                    {acc.isActive === 1 && <span className="text-xs bg-green-500/20 text-green-400 px-2 py-0.5 rounded-full font-medium">ATIVA</span>}
+                    {acc.isActive === 1 && <span className="text-xs bg-green-500/20 text-green-400 px-2 py-0.5 rounded-full font-medium">{providerQuery.data?.manualEnabled === false ? "DESATIVADA PELO MODO AUTOMÁTICO" : "ATIVA"}</span>}
                   </div>
                   <div className="flex items-center gap-1">
                     {acc.isActive !== 1 && (
-                      <Button onClick={() => { setPixActionId(acc.id); setPixPasswordAction('activate'); }} disabled={setActivePixMut.isPending} className="bg-green-600/20 hover:bg-green-600/40 text-green-400 text-xs px-2 py-1 h-auto border border-green-500/30">
+                      <Button onClick={() => { setPixActionId(acc.id); setPixPasswordAction('activate'); }} disabled={setActivePixMut.isPending || providerQuery.data?.manualEnabled !== true} className="bg-green-600/20 hover:bg-green-600/40 text-green-400 text-xs px-2 py-1 h-auto border border-green-500/30">
                         Ativar
                       </Button>
                     )}
