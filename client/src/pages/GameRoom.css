@@ -1,4 +1,4 @@
-/* Lightweight architectural room and cabinet: static surfaces, no WebGL, video or external assets. */
+/* Shared architectural skin; Blackjack's camera scene is isolated in BlackjackTable.css. */
 .gr-page{background:radial-gradient(ellipse at 50% 0,#3d3828 0%,#15231f 25%,#09120f 58%,#080e0c 100%);position:relative;isolation:isolate}
 .gr-page:before{content:"";position:absolute;inset:0;pointer-events:none;z-index:-1;background:linear-gradient(90deg,#070c0b 0%,transparent 18%,transparent 82%,#070c0b 100%),repeating-linear-gradient(90deg,#bf9e6620 0 1px,#1c2822 1px 4px,transparent 4px 16.66%);opacity:.45}
 .gr-page .bj-shell,.gr-page .jd-shell,.gr-page .bj-hub-shell{position:relative;z-index:1}
@@ -12,23 +12,6 @@
 .gr-page .bj-primary,.gr-page .bj-actions button:first-child,.gr-page .jd-spin{background:linear-gradient(#e4d4ac,#c6a56b);border:1px solid #dbc795;color:#18231b;box-shadow:0 2px 0 #645032}
 .gr-page button:disabled{box-shadow:none;cursor:not-allowed}
 .gr-page button:focus-visible,.gr-page a:focus-visible{outline:2px solid #fff0c8;outline-offset:2px}
-.bt-stage{overflow:hidden;border-radius:24px;background:linear-gradient(#151b1a,#25251e);padding:5px 5px 8px;box-sizing:border-box;box-shadow:0 4px 12px #0005}
-.bt-room-set{position:absolute;inset:0 0 auto;height:145px;overflow:hidden;pointer-events:none;z-index:-1;background:linear-gradient(90deg,#161c19 0%,#514538 1%,#292a24 4%,#242b25 16%,#766347 17%,#252b25 18%,#151e1b 30%,#303a31 50%,#151e1b 70%,#252b25 82%,#766347 83%,#242b25 84%,#292a24 96%,#514538 99%,#161c19 100%)}
-.bt-room-arch{position:absolute;left:28%;right:28%;top:5px;bottom:25px;border:4px double #9c8763;border-bottom:0;border-radius:44% 44% 0 0;background:radial-gradient(ellipse at top,#3a5244,#14251e 75%);box-shadow:0 0 0 4px #171d17,inset 0 0 18px #090e0c}
-.bt-room-light{position:absolute;top:17px;width:7px;height:52px;border-radius:6px;background:linear-gradient(#766344,#eedcaa,#9b7950);box-shadow:0 0 16px 7px #d2b97b30}
-.bt-room-light-left{left:15%}.bt-room-light-right{right:15%}
-.bt-room-floor{position:absolute;inset:auto -30% -34px;height:75px;background:repeating-linear-gradient(90deg,#88765030 0 1px,transparent 1px 35px),linear-gradient(#222b24,#090f0c);transform:perspective(170px) rotateX(46deg);transform-origin:50% 0}
-.bt-table-rail{margin-top:12px;position:relative;border-radius:46% 46% 27% 27% / 15% 15% 12% 12%;padding:6px 6px 10px;background:linear-gradient(#d9bd85 0%,#a18857 9%,#745136 28%,#34281f 60%,#473225 81%,#ae8a56 89%,#3d2a1d 100%);border:1px solid #a88b58;box-shadow:0 9px 0 #0b100e,0 11px 11px #0006,inset 0 1px 0 #f2d8a2}
-.bt-felt{border-radius:inherit;background:radial-gradient(ellipse at 50% 18%,#346f54,#20503b 48%,#12372b 90%);box-shadow:inset 0 0 0 2px #92a17a40,inset 0 8px 19px #071e16aa;gap:6px;padding:8px 13px 14px}
-.bt-dealer-portrait{max-height:100px;max-width:142px}
-.bt-dealer-name{font-size:11px;letter-spacing:.03em;color:#eee4cc}
-.bt-dealer-zone{gap:5px}
-.bt-hand-head{font-size:13px}.bt-hand-head b{font-size:16px}
-.bt-felt-mark{opacity:.8}.bt-felt-mark b{font-size:14px;letter-spacing:.06em}.bt-felt-mark small{font-size:10px}
-.bt-player-zone .bt-card{width:clamp(57px,16vw,78px)}
-.bt-card{box-shadow:0 3px 3px #0005,0 1px 0 #fff; border-color:#d5c4a3}
-.bt-card-index b{font-size:clamp(20px,5.7vw,27px)}
-.bt-hand-many .bt-card{width:clamp(44px,12vw,60px)}
 .gr-slot .gr-cabinet{border:3px solid #9a8256;padding:8px;border-radius:21px;background:linear-gradient(110deg,#5f4e38 0%,#272e27 6%,#111e18 24%,#25382a 72%,#342d21 94%,#6d5a3c 100%);box-shadow:0 5px 0 #282017,0 9px 0 #100e0a,0 14px 19px #0006,inset 0 0 0 2px #d3b781}
 .gr-slot .jd-machine-top{padding:2px 4px 7px;color:#f2e1b4}
 .gr-slot .jd-stage{padding:5px;border:1px solid #d6bc89;background:linear-gradient(155deg,#d8c191,#665237 25%,#a28958 55%,#3e3323);box-shadow:inset 0 2px 6px #000a,0 4px 6px #0007}
@@ -45,34 +28,17 @@
 .gr-slot .jd-details{margin-top:2px}
 .gr-lobby .bj-game-card{border:1px solid #ad9363;background:linear-gradient(145deg,#273c31,#111f18 58%);box-shadow:0 5px 0 #100f0b,0 8px 15px #0005}
 .gr-lobby .bj-game-art{background:radial-gradient(ellipse at 50% 35%,#4c6547,#10271c 70%);border:1px solid #8c785130}
-@media(max-width:390px){.gr-page .bj-head .bj-rules-trigger span{display:none}.gr-page .bj-head .bj-rules-trigger{width:34px;justify-content:center}.gr-page .bj-head .gr-audio{width:36px}.gr-page .bj-head h1{font-size:clamp(16px,4.6vw,22px)}.bt-stage{padding-inline:3px}.bt-felt{padding-inline:9px}.bt-room-set{height:125px}.bt-dealer-portrait{max-height:88px}}
-@media(min-width:580px){.bt-table-rail{margin:20px 8px 0}.bt-room-set{height:175px}.bt-felt{padding:14px 20px 20px}.bt-dealer-portrait{max-height:116px}.gr-slot .jd-reels{--cell-h:94px}}
+@media(max-width:390px){
+ .gr-page .bj-head .bj-rules-trigger span{display:none}
+ .gr-page .bj-head .bj-rules-trigger{width:34px;justify-content:center}
+ .gr-page .bj-head .gr-audio{width:36px}
+ .gr-page .bj-head h1{font-size:clamp(16px,4.6vw,22px)}
+}
+@media(min-width:580px){
+ .gr-slot .jd-reels{--cell-h:94px}
+}
 @media(prefers-reduced-motion:reduce){.gr-page *{animation:none!important;transition:none!important}}
 
-/* Camera-facing demo composition, static architectural layers instead of video downloads. */
-.gr-page .bt-stage{border:1px solid #8f7754;background:#0d1413;padding:0 4px 8px}
-.bt-stage .bt-room-set{height:100%;background:linear-gradient(90deg,#0c1312 0%,#362c24 6%,#171f1e 7%,#282822 22%,#8c7451 23%,#1b2622 24%,#101a18 50%,#1b2622 76%,#8c7451 77%,#282822 78%,#171f1e 93%,#362c24 94%,#0c1312 100%)}
-.bt-stage .bt-room-arch{top:12px;bottom:auto;height:150px;left:23%;right:23%;border-width:5px;background:radial-gradient(ellipse at top,#43554d,#111b19 80%)}
-.bt-camera-stage{height:clamp(105px,28vw,175px);display:grid;position:relative;align-items:end;justify-items:center;overflow:hidden}
-.bt-camera-stage .bt-dealer-side{height:100%;position:absolute;inset:0;display:flex;align-items:center;justify-content:flex-end;flex-direction:column;gap:0}
-.bt-camera-stage .bt-dealer-portrait{width:auto;height:100%;max-height:none;max-width:75%;object-fit:contain;flex-shrink:1}
-.bt-camera-stage .bt-dealer-name{position:absolute;bottom:2px;left:7px;background:#101b18e8;border:1px solid #b3996c75;color:#f2e6cc;padding:4px 7px;border-radius:3px;font-size:10px;letter-spacing:.02em}
-.bt-camera-sign{position:absolute;top:9px;right:10px;display:grid;gap:2px;text-align:right;color:#ead7b3;z-index:1}
-.bt-camera-sign strong{font-size:12px;font-family:Georgia,serif;letter-spacing:.05em}
-.bt-camera-sign small{font-size:8px;color:#d2c3a8}
-.bt-camera-trim{position:absolute;bottom:0;left:0;right:0;height:3px;background:linear-gradient(90deg,#463325,#dec395,#463325)}
-.bt-stage .bt-table-rail{margin:0;position:relative;border-radius:15px 15px 35% 35% / 12px 12px 15% 15%;padding:5px 6px 8px}
-.bt-stage .bt-felt{border-radius:inherit;padding:7px 9px 13px;gap:5px}
-.bt-stage .bt-dealer-zone{display:flex;align-items:center;justify-content:center;min-height:94px}
-.bt-stage .bt-dealer-hand{padding:0 28px;flex:1}
-.bt-stage .bt-deck{top:24px;right:5px}
-.bt-stage .bt-hand{min-height:84px;gap:5px}
-.bt-stage .bt-felt-mark{opacity:.75}
-.bt-stage .bt-hand-head{font-size:12px}
-.bt-stage .bt-card{width:clamp(48px,14.2vw,70px)}
-.bt-stage .bt-player-zone .bt-card{width:clamp(53px,15vw,74px)}
-.bt-stage .bt-hand-many .bt-card{width:clamp(37px,10.5vw,52px)}
-.bt-stage .bt-hand-many .bt-card-index b{font-size:18px}
 .gr-slot .jd-cinema{border:3px solid #b59c70;border-radius:22px;padding:8px;background:linear-gradient(90deg,#362b24,#79603d 2%,#19211d 5%,#101916 50%,#19211d 95%,#79603d 98%,#362b24);box-shadow:0 6px 0 #33271c,0 11px 13px #0008}
 .jd-cabinet-brand{display:grid;grid-template-columns:auto 1fr;column-gap:6px;align-items:center;line-height:1.1}
 .jd-cabinet-brand>span{grid-row:span 2;font:900 24px Georgia,serif;color:#ddc393;border:1px solid #927c57;padding:4px;border-radius:4px}
@@ -90,4 +56,4 @@
 .gr-slot .jd-cabinet-screen .jd-reel-moving:nth-child(3) .jd-live-strip{animation-duration:.66s}
 .gr-slot .jd-cabinet-screen .jd-reel-moving:nth-child(4) .jd-live-strip{animation-duration:.70s}
 @media(prefers-reduced-motion:reduce){.gr-slot .jd-live-strip{animation:none!important}}
-@media(min-width:580px){.bt-camera-stage{height:175px}.bt-stage .bt-room-arch{height:185px}.bt-stage .bt-felt{padding:12px 15px 18px}.gr-slot .jd-cabinet-screen .jd-reels{--cell-h:105px}}
+@media(min-width:580px){.gr-slot .jd-cabinet-screen .jd-reels{--cell-h:105px}}

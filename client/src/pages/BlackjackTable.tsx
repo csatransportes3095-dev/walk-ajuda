@@ -1,106 +1,522 @@
-import type { CSSProperties } from "react";
-import { handValue,type Card,type PublicRoom } from "@shared/blackjackDemo";
+import { useEffect, useRef, useState } from "react";
+import { handValue, type Card, type PublicRoom } from "@shared/blackjackDemo";
+import {
+  dealerClipState,
+  tableMotionAnimationDuration,
+  TABLE_CARD_DEAL_DURATION_MS,
+  TABLE_CARD_FLIP_DURATION_MS,
+  type DealerClipState,
+  type TableMotion,
+} from "@shared/blackjackPresentation";
+import {
+  BLACKJACK_DEALER_CLIP_STATES,
+  BLACKJACK_DEALER_CLIP_SOURCES,
+  BLACKJACK_DEALER_POSTER,
+} from "./blackjackMedia";
 import "./BlackjackTable.css";
 
-const suits={spades:"♠",hearts:"♥",clubs:"♣",diamonds:"♦"} as const;
-type Suit=Card["suit"];
-const red=(suit:Suit)=>suit==="hearts"||suit==="diamonds";
-const cardKey=(card:Card|null)=>card?card.rank+"-"+card.suit:"hidden";
-import type {TableMotion} from "@shared/blackjackPresentation";
+const suits = { spades: "♠", hearts: "♥", clubs: "♣", diamonds: "♦" } as const;
+const suitNames = { spades: "espadas", hearts: "copas", clubs: "paus", diamonds: "ouros" } as const;
+const clipStates = BLACKJACK_DEALER_CLIP_STATES;
+const clipLabels: Record<DealerClipState, string> = {
+  idle: "Dealer aguardando",
+  preparing: "Dealer preparando a distribuição",
+  dealing: "Dealer distribuindo",
+  revealing: "Dealer revelando a carta",
+  ending: "Dealer encerrando a rodada",
+};
+const outcomes = { win: "Vitória", blackjack: "Blackjack", push: "Empate", loss: "Derrota" } as const;
 
-function DealerPortrait({dealing,version}:{dealing:boolean;version:string}){
-  return <svg className={"bt-dealer-portrait"+(dealing?" bt-dealer-portrait-active":"")} viewBox="0 0 180 122" role="img" aria-label="Ilustração do dealer virtual">
-    <defs>
-      <linearGradient id="bt-jacket" x1="0" x2="1" y1="0" y2="1"><stop stopColor="#37413b"/><stop offset="1" stopColor="#111b18"/></linearGradient>
-      <linearGradient id="bt-skin" x1="0" x2="1" y1="0" y2=".6"><stop stopColor="#edc7a8"/><stop offset=".65" stopColor="#d4a17d"/><stop offset="1" stopColor="#a9694b"/></linearGradient>
-      <linearGradient id="bt-shirt" x1="0" x2=".6" y1="0" y2="1"><stop stopColor="#fff9e8"/><stop offset="1" stopColor="#b3c1b8"/></linearGradient>
-      <radialGradient id="bt-halo"><stop stopColor="#c8ab75" stopOpacity=".27"/><stop offset="1" stopColor="#c8ab75" stopOpacity="0"/></radialGradient>
-    </defs>
-    <ellipse cx="90" cy="60" rx="64" ry="58" fill="url(#bt-halo)"/>
-    <path d="M26 111Q29 82 53 77L73 72H107L126 78Q151 83 154 111Z" fill="url(#bt-jacket)" stroke="#89938a" strokeWidth=".7"/>
-    <path d="M73 72L89 114 108 72 98 63H81Z" fill="url(#bt-shirt)"/>
-    <path d="M77 68L90 81 103 68 107 78 90 93 72 78Z" fill="#faf3df"/>
-    <path d="M72 73L59 82 76 99 90 114 80 81Z M108 73L121 82 104 99 90 114 101 81Z" fill="#26382e" stroke="#56675a" strokeWidth=".7"/>
-    <path d="M79 60L80 69Q90 78 100 69L101 60Z" fill="url(#bt-skin)"/>
-    <path d="M79 81L90 86 101 81V92L90 88 79 92Z" fill="#17201e" stroke="#c4a26c" strokeWidth=".5"/>
-    <circle cx="90" cy="98" r="1.5" fill="#c6a66d"/><circle cx="90" cy="106" r="1.5" fill="#c6a66d"/>
-    <path d="M66 36Q65 12 87 8 112 6 115 31L111 49H69Z" fill="#211d1a"/>
-    <path d="M70 32Q78 33 84 24 100 24 110 31L108 52Q105 64 90 69 76 65 72 53Z" fill="url(#bt-skin)" stroke="#986449" strokeWidth=".65"/>
-    <path d="M68 40Q61 35 65 47 67 53 72 51M111 40Q119 35 115 47 113 53 109 51" fill="url(#bt-skin)" stroke="#b2795b" strokeWidth=".6"/>
-    <path d="M69 35Q67 20 78 14 97 3 110 18L114 34Q109 25 101 22 83 32 69 35Z" fill="#292520"/>
-    <path d="M74 38Q80 35 85 38M96 38Q101 35 106 38" fill="none" stroke="#634332" strokeWidth="1.4" strokeLinecap="round"/>
-    <path d="M75 42Q80 39 84 42M97 42Q102 39 106 42" fill="none" stroke="#3e3026" strokeWidth="1.2" strokeLinecap="round"/>
-    <circle cx="80" cy="42" r="1.3" fill="#27251f"/><circle cx="102" cy="42" r="1.3" fill="#27251f"/>
-    <path d="M91 41L88 49Q90 51 93 49M84 56Q91 59 98 56" fill="none" stroke="#8c5942" strokeWidth="1.1" strokeLinecap="round"/>
-    <path d="M35 108L51 88 62 95 54 108 73 111 72 118 46 117Q37 116 35 108Z" fill="#34433a" stroke="#64756b" strokeWidth=".8"/>
-    <path d="M66 108L76 108 82 113 74 119 64 117Z" fill="url(#bt-shirt)"/>
-    <path d="M77 109Q83 106 94 111L99 114Q96 119 86 118L77 117Z" fill="url(#bt-skin)"/>
-    <g key={version} className={dealing?"bt-dealer-arm bt-dealer-arm-moving":"bt-dealer-arm"}>
-      <path d="M143 108L129 88 117 95 126 108 108 111 109 118 135 117Q143 116 143 108Z" fill="#34433a" stroke="#64756b" strokeWidth=".8"/>
-      <path d="M114 108L105 108 100 113 107 119 117 117Z" fill="url(#bt-shirt)"/>
-      <path d="M105 109Q99 106 88 111L83 114Q86 119 96 118L105 117Z" fill="url(#bt-skin)"/>
-    </g>
-    <path d="M18 120Q90 113 162 120" fill="none" stroke="#c6a66d" strokeWidth="1.5" opacity=".75"/>
-  </svg>;
+function roundedRect(ctx: CanvasRenderingContext2D, x: number, y: number, width: number, height: number, radius: number) {
+  const r = Math.min(radius, width / 2, height / 2);
+  ctx.beginPath();
+  ctx.moveTo(x + r, y);
+  ctx.lineTo(x + width - r, y);
+  ctx.quadraticCurveTo(x + width, y, x + width, y + r);
+  ctx.lineTo(x + width, y + height - r);
+  ctx.quadraticCurveTo(x + width, y + height, x + width - r, y + height);
+  ctx.lineTo(x + r, y + height);
+  ctx.quadraticCurveTo(x, y + height, x, y + height - r);
+  ctx.lineTo(x, y + r);
+  ctx.quadraticCurveTo(x, y, x + r, y);
+  ctx.closePath();
 }
 
-function PlayingCard({card,kind,animate,reveal,delay}:{card:Card|null;kind:"dealer"|"player";animate:boolean;reveal:boolean;delay:number}){
-  const style={"--bt-delay":delay+"ms"} as CSSProperties;
-  return <div style={style} className={"bt-card-slot"+(animate?(reveal?" bt-reveal":" bt-deal-"+kind):"")}>
-    {!card?<div className="bt-card bt-card-back" role="img" aria-label="Carta oculta"><span>H2</span></div>:
-    <div className={"bt-card"+(red(card.suit)?" bt-card-red":"")} role="img" aria-label={card.rank+" "+suits[card.suit]}>
-      <span className="bt-card-index"><b>{card.rank}</b><small>{suits[card.suit]}</small></span>
-      <strong className="bt-card-pip">{suits[card.suit]}</strong>
-      <span className="bt-card-index bt-card-index-bottom"><b>{card.rank}</b><small>{suits[card.suit]}</small></span>
-    </div>}
-  </div>;
+function drawCard(
+  ctx: CanvasRenderingContext2D,
+  x: number,
+  y: number,
+  width: number,
+  height: number,
+  card: Card | null,
+  rotation: number,
+  scaleX: number,
+  opacity: number,
+) {
+  ctx.save();
+  ctx.globalAlpha = opacity;
+  ctx.translate(x + width / 2, y + height / 2);
+  ctx.rotate(rotation);
+  ctx.scale(scaleX, 1);
+  ctx.shadowColor = "rgba(0,0,0,.48)";
+  ctx.shadowBlur = Math.max(5, width * 0.12);
+  ctx.shadowOffsetY = Math.max(2, height * 0.045);
+
+  const left = -width / 2;
+  const top = -height / 2;
+  roundedRect(ctx, left, top, width, height, width * 0.1);
+  const face = ctx.createLinearGradient(left, top, left + width, top + height);
+  if (card) {
+    face.addColorStop(0, "#fffdf7");
+    face.addColorStop(1, "#e9e2d2");
+  } else {
+    face.addColorStop(0, "#294d38");
+    face.addColorStop(1, "#102e22");
+  }
+  ctx.fillStyle = face;
+  ctx.fill();
+  ctx.shadowColor = "transparent";
+  ctx.shadowBlur = 0;
+  ctx.shadowOffsetY = 0;
+
+  if (!card) {
+    ctx.save();
+    roundedRect(ctx, left + width * 0.09, top + height * 0.055, width * 0.82, height * 0.89, width * 0.06);
+    ctx.clip();
+    ctx.strokeStyle = "rgba(226,203,151,.32)";
+    ctx.lineWidth = Math.max(0.7, width * 0.018);
+    for (let offset = -height; offset < width; offset += Math.max(5, width * 0.16)) {
+      ctx.beginPath();
+      ctx.moveTo(left + offset, top);
+      ctx.lineTo(left + offset + height, top + height);
+      ctx.stroke();
+    }
+    ctx.restore();
+    roundedRect(ctx, left + width * 0.09, top + height * 0.055, width * 0.82, height * 0.89, width * 0.06);
+    ctx.strokeStyle = "rgba(235,213,162,.78)";
+    ctx.lineWidth = Math.max(0.8, width * 0.022);
+    ctx.stroke();
+    ctx.fillStyle = "#f3dfb2";
+    ctx.font = `700 ${Math.max(11, width * 0.27)}px Georgia, serif`;
+    ctx.textAlign = "center";
+    ctx.textBaseline = "middle";
+    ctx.fillText("H2", 0, 0);
+  } else {
+    const color = card.suit === "hearts" || card.suit === "diamonds" ? "#a52b39" : "#18251d";
+    ctx.fillStyle = color;
+    ctx.textAlign = "left";
+    ctx.textBaseline = "top";
+    ctx.font = `700 ${Math.max(13, width * 0.3)}px Georgia, serif`;
+    ctx.fillText(card.rank, left + width * 0.11, top + height * 0.065);
+    ctx.font = `700 ${Math.max(10, width * 0.2)}px Georgia, serif`;
+    ctx.fillText(suits[card.suit], left + width * 0.13, top + height * 0.36);
+    ctx.textAlign = "center";
+    ctx.textBaseline = "middle";
+    ctx.font = `700 ${Math.max(23, width * 0.58)}px Georgia, serif`;
+    ctx.fillText(suits[card.suit], 0, 0);
+    ctx.save();
+    ctx.translate(width * 0.36, height * 0.39);
+    ctx.rotate(Math.PI);
+    ctx.textAlign = "left";
+    ctx.textBaseline = "top";
+    ctx.font = `700 ${Math.max(13, width * 0.3)}px Georgia, serif`;
+    ctx.fillText(card.rank, 0, 0);
+    ctx.font = `700 ${Math.max(10, width * 0.2)}px Georgia, serif`;
+    ctx.fillText(suits[card.suit], width * 0.02, height * 0.3);
+    ctx.restore();
+  }
+
+  roundedRect(ctx, left, top, width, height, width * 0.1);
+  ctx.strokeStyle = card ? "rgba(75,57,31,.38)" : "rgba(239,217,168,.85)";
+  ctx.lineWidth = Math.max(0.8, width * 0.025);
+  ctx.stroke();
+  ctx.restore();
 }
-function Hand({cards,roomId,kind,motion}:{cards:(Card|null)[];roomId:string;kind:"dealer"|"player";motion:TableMotion|null}){
-  return <div className={"bt-hand"+(cards.length>4?" bt-hand-many":"")}>
-    {cards.length?cards.map((card,i)=>{
-      const cue=motion?.roomId===roomId?motion.cards.find(c=>c.kind===kind&&c.index===i):undefined;
-      return <PlayingCard key={roomId+":"+kind+":"+i+":"+cardKey(card)} card={card} kind={kind} animate={!!cue} reveal={!!cue?.flip} delay={cue?.delay??0}/>;
-    }):<div className="bt-hand-empty" aria-label="Aguardando cartas"><span>♠</span><span>♣</span></div>}
-  </div>;
+
+function drawHand(
+  ctx: CanvasRenderingContext2D,
+  cards: (Card | null)[],
+  kind: "dealer" | "player" | null,
+  roomId: string,
+  motion: TableMotion | null,
+  centerX: number,
+  topY: number,
+  cardWidth: number,
+  cardHeight: number,
+  width: number,
+  height: number,
+  elapsed: number,
+  reducedMotion: boolean,
+) {
+  if (!cards.length) return;
+  const spacing = cardWidth * (cards.length > 4 ? 0.57 : 0.7);
+  const handWidth = cardWidth + Math.max(0, cards.length - 1) * spacing;
+
+  cards.forEach((card, index) => {
+    const cue = kind && motion?.roomId === roomId
+      ? motion.cards.find((item) => item.kind === kind && item.index === index)
+      : undefined;
+    const progress = cue && !reducedMotion
+      ? Math.min(1, Math.max(0, (elapsed - cue.delay) / TABLE_CARD_DEAL_DURATION_MS))
+      : 1;
+    if (cue && !reducedMotion && elapsed < cue.delay) return;
+    const eased = 1 - (1 - progress) ** 3;
+    const targetX = centerX - handWidth / 2 + index * spacing;
+    const targetY = topY + Math.abs(index - (cards.length - 1) / 2) * cardWidth * 0.035;
+    const sourceX = width * 0.83 - cardWidth / 2;
+    const sourceY = height * 0.49;
+    const x = cue && !reducedMotion ? sourceX + (targetX - sourceX) * eased : targetX;
+    const y = cue && !reducedMotion ? sourceY + (targetY - sourceY) * eased : targetY;
+    const flipProgress = cue?.flip && !reducedMotion
+      ? Math.min(1, Math.max(0, (elapsed - cue.delay) / TABLE_CARD_FLIP_DURATION_MS))
+      : 1;
+    const hidden = card === null || (!!cue?.flip && !reducedMotion && flipProgress < 0.5);
+    const scaleX = cue?.flip && !reducedMotion
+      ? Math.max(0.035, Math.abs(Math.cos(Math.PI * flipProgress)))
+      : 1;
+    const rotation = (index - (cards.length - 1) / 2) * 0.045 + (cue && !reducedMotion ? (1 - eased) * 0.12 : 0);
+    drawCard(ctx, x, y, cardWidth, cardHeight, hidden ? null : card, rotation, scaleX, cue && !reducedMotion ? Math.max(0.1, progress) : 1);
+  });
 }
-export default function BlackjackTable({room,multiplayer,motion}:{room:PublicRoom|null|undefined;multiplayer:boolean;motion:TableMotion|null}){
-  const self=room?.seats[room.self],otherSeats=room?.mode==="multiplayer"?room.seats.filter((_,i)=>i!==room.self):[];
-  const dealer=room?.dealer??[],dealerVisible=dealer.filter((c):c is Card=>c!==null);
-  const dealerPoints=dealerVisible.length?(room?.phase==="finished"?handValue(dealerVisible)+" pts":handValue(dealerVisible)+" + ?"):"—";
-  const roundId=room?.id??"idle";
-  const anim=motion?.roomId===roundId&&motion.dealing;
-  const outcomes={win:"Vitória",blackjack:"Blackjack",push:"Empate",loss:"Derrota"} as const;
-  return <section className={"bt-stage"+(anim?" bt-stage-dealing":"")+(motion?.reveal?" bt-stage-reveal":"")} aria-label="Mesa de Blackjack com dealer virtual">
-    <div className="bt-room-set" aria-hidden="true"><div className="bt-room-arch"/><div className="bt-room-light bt-room-light-left"/><div className="bt-room-light bt-room-light-right"/><div className="bt-room-floor"/></div>
-    <div className="bt-camera-stage">
-      <div className="bt-camera-sign"><strong>BLACKJACK 21</strong><small>MESA VIRTUAL · DEMONSTRAÇÃO</small></div>
-      <div className="bt-dealer-side">
-        <DealerPortrait dealing={!!anim} version={motion?motion.roomId+":"+motion.revision:"idle"}/>
-        <div className="bt-dealer-name">DEALER VIRTUAL</div>
-      </div>
-      <div className="bt-camera-trim" aria-hidden="true"/>
-    </div>
-    <div className="bt-table-rail"><div className="bt-felt">
-      <div className="bt-dealer-zone">
-        <div className="bt-dealer-hand">
-          <div className="bt-hand-head"><span>CASA</span><b>{dealerPoints}</b></div>
-          <Hand cards={dealer} roomId={roundId} kind="dealer" motion={motion}/>
+
+function drawScene(
+  canvas: HTMLCanvasElement,
+  room: PublicRoom | null | undefined,
+  motion: TableMotion | null,
+  startedAt: number,
+  now: number,
+  reducedMotion: boolean,
+) {
+  const rect = canvas.getBoundingClientRect();
+  if (!rect.width || !rect.height) return;
+  const pixelRatio = Math.min(window.devicePixelRatio || 1, 2);
+  const pixelWidth = Math.max(1, Math.round(rect.width * pixelRatio));
+  const pixelHeight = Math.max(1, Math.round(rect.height * pixelRatio));
+  if (canvas.width !== pixelWidth || canvas.height !== pixelHeight) {
+    canvas.width = pixelWidth;
+    canvas.height = pixelHeight;
+  }
+  const ctx = canvas.getContext("2d");
+  if (!ctx) return;
+  ctx.setTransform(pixelRatio, 0, 0, pixelRatio, 0, 0);
+  ctx.clearRect(0, 0, rect.width, rect.height);
+  if (!room) return;
+
+  const elapsed = now - startedAt;
+  const narrow = rect.width <= 600;
+  const dealerBaseWidth = Math.min(82, rect.width * 0.115, rect.height * 0.17);
+  const dealerSpacingFactor = room.dealer.length > 4 ? 0.57 : 0.7;
+  const dealerHandFactor = 1 + Math.max(0, room.dealer.length - 1) * dealerSpacingFactor;
+  const dealerCardWidth = Math.min(dealerBaseWidth, rect.width * 0.58 / dealerHandFactor);
+  const dealerCardHeight = dealerCardWidth * 1.42;
+  drawHand(
+    ctx,
+    room.dealer,
+    "dealer",
+    room.id,
+    motion,
+    rect.width / 2,
+    rect.height * (narrow ? 0.39 : 0.38),
+    dealerCardWidth,
+    dealerCardHeight,
+    rect.width,
+    rect.height,
+    elapsed,
+    reducedMotion,
+  );
+
+  const seatCount = Math.max(1, room.seats.length);
+  const seatWidth = rect.width * 0.94 / seatCount;
+  const longestHand = Math.max(2, ...room.seats.map((seat) => seat.cards.length));
+  const playerSpacingFactor = longestHand > 4 ? 0.57 : 0.7;
+  const playerHandFactor = 1 + Math.max(0, longestHand - 1) * playerSpacingFactor;
+  const playerCardWidth = Math.min(dealerBaseWidth, seatWidth / playerHandFactor * 0.88);
+  const playerCardHeight = playerCardWidth * 1.42;
+  const playerTopY = rect.height * (narrow ? 0.67 : 0.68);
+  room.seats.forEach((seat, index) => {
+    const centerX = rect.width * 0.03 + seatWidth * (index + 0.5);
+    drawHand(
+      ctx,
+      seat.cards,
+      index === room.self ? "player" : null,
+      room.id,
+      index === room.self ? motion : null,
+      centerX,
+      playerTopY,
+      playerCardWidth,
+      playerCardHeight,
+      rect.width,
+      rect.height,
+      elapsed,
+      reducedMotion,
+    );
+  });
+}
+
+function useReducedMotion() {
+  const [reduced, setReduced] = useState(() => typeof window !== "undefined" && window.matchMedia("(prefers-reduced-motion: reduce)").matches);
+  useEffect(() => {
+    const media = window.matchMedia("(prefers-reduced-motion: reduce)");
+    const update = () => setReduced(media.matches);
+    update();
+    media.addEventListener("change", update);
+    return () => media.removeEventListener("change", update);
+  }, []);
+  return reduced;
+}
+
+function cardName(card: Card | null) {
+  return card ? `${card.rank} de ${suitNames[card.suit]}` : "carta virada para baixo";
+}
+
+export default function BlackjackTable({
+  room,
+  multiplayer,
+  motion,
+  outcomesVisible,
+  onPresentationComplete,
+  clipSources,
+  dealerStateOverride,
+}: {
+  room: PublicRoom | null | undefined;
+  multiplayer: boolean;
+  motion: TableMotion | null;
+  outcomesVisible: boolean;
+  onPresentationComplete: (roomId: string, revision: number) => void;
+  clipSources?: Partial<Record<DealerClipState, string | null>>;
+  dealerStateOverride?: DealerClipState | null;
+}) {
+  const canvasRef = useRef<HTMLCanvasElement>(null);
+  const [presentation, setPresentation] = useState<DealerClipState>("idle");
+  const [readyClips, setReadyClips] = useState<Partial<Record<DealerClipState, boolean>>>({});
+  const [failedClips, setFailedClips] = useState<Partial<Record<DealerClipState, boolean>>>({});
+  const [endedClips, setEndedClips] = useState<Partial<Record<DealerClipState, boolean>>>({});
+  const videoRefs = useRef<Partial<Record<DealerClipState, HTMLVideoElement | null>>>({});
+  const presentationTimers = useRef<number[]>([]);
+  const presentationKey = useRef("");
+  const previousRoomId = useRef<string | null>(null);
+  const reducedMotion = useReducedMotion();
+  const resolvedClipSources = clipSources
+    ? { ...BLACKJACK_DEALER_CLIP_SOURCES, ...clipSources }
+    : BLACKJACK_DEALER_CLIP_SOURCES;
+  const activePresentation = dealerStateOverride ?? presentation;
+  const currentMotion = room && motion?.roomId === room.id && motion.revision === room.revision ? motion : null;
+
+  function clearPresentationTimers() {
+    presentationTimers.current.forEach(window.clearTimeout);
+    presentationTimers.current = [];
+  }
+
+  function schedulePresentation(next: DealerClipState, delay: number) {
+    const timer = window.setTimeout(() => {
+      presentationTimers.current = presentationTimers.current.filter((item) => item !== timer);
+      setPresentation(next);
+    }, delay);
+    presentationTimers.current.push(timer);
+  }
+
+  useEffect(() => {
+    const roomId = room?.id ?? null;
+    if (previousRoomId.current !== roomId) {
+      clearPresentationTimers();
+      presentationKey.current = "";
+      previousRoomId.current = roomId;
+    }
+    if (dealerStateOverride !== null && dealerStateOverride !== undefined) return;
+    if (!room || room.phase === "waiting") {
+      clearPresentationTimers();
+      presentationKey.current = `waiting:${roomId ?? "none"}:${room?.revision ?? 0}`;
+      setPresentation("idle");
+      return;
+    }
+
+    if (currentMotion) {
+      const eventKey = `motion:${currentMotion.roomId}:${currentMotion.revision}`;
+      if (presentationKey.current === eventKey) return;
+      clearPresentationTimers();
+      presentationKey.current = eventKey;
+      const next = dealerClipState(room, currentMotion);
+      const duration = tableMotionAnimationDuration(currentMotion);
+      setPresentation(next);
+      if (next === "preparing") {
+        schedulePresentation("dealing", 500);
+        schedulePresentation("idle", Math.max(1700, duration + 100));
+      } else if (next === "revealing") {
+        const flip = currentMotion.cards.find((card) => card.kind === "dealer" && card.flip);
+        const revealEnd = (flip?.delay ?? 0) + TABLE_CARD_FLIP_DURATION_MS;
+        const dealerDrawFollows = currentMotion.cards.some((card) => card.kind === "dealer" && !card.flip && card.index > 1);
+        if (dealerDrawFollows) schedulePresentation("dealing", revealEnd);
+        schedulePresentation("ending", Math.max(revealEnd, duration));
+        schedulePresentation("idle", Math.max(1800, duration + 1500));
+      } else if (next === "ending") {
+        schedulePresentation("idle", 1500);
+      }
+      return;
+    }
+
+    if (presentationKey.current === `motion:${room.id}:${room.revision}`) return;
+    if (room.phase === "finished") {
+      const eventKey = `finished:${room.id}:${room.revision}`;
+      if (presentationKey.current === eventKey) return;
+      clearPresentationTimers();
+      presentationKey.current = eventKey;
+      setPresentation("ending");
+      schedulePresentation("idle", 1500);
+      return;
+    }
+
+    const eventKey = `idle:${room.id}:${room.revision}`;
+    if (presentationKey.current !== eventKey) {
+      clearPresentationTimers();
+      presentationKey.current = eventKey;
+      setPresentation("idle");
+    }
+  }, [room?.id, room?.revision, room?.phase, currentMotion, dealerStateOverride]);
+
+  useEffect(() => {
+    if (!room || !currentMotion) return;
+    const roomId = room.id;
+    const revision = room.revision;
+    const delay = reducedMotion ? 0 : tableMotionAnimationDuration(currentMotion);
+    const timer = window.setTimeout(() => onPresentationComplete(roomId, revision), delay);
+    return () => window.clearTimeout(timer);
+  }, [room?.id, room?.revision, currentMotion, reducedMotion, onPresentationComplete]);
+
+  useEffect(() => {
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+    const startedAt = performance.now();
+    const animate = !reducedMotion && !!currentMotion?.cards.length;
+    const animationEnd = startedAt + tableMotionAnimationDuration(currentMotion);
+    let frame = 0;
+
+    const draw = (now: number) => {
+      drawScene(canvas, room, currentMotion, startedAt, now, reducedMotion);
+      if (animate && now < animationEnd) frame = window.requestAnimationFrame(draw);
+    };
+    const resize = new ResizeObserver(() => {
+      if (!animate) draw(performance.now());
+    });
+    resize.observe(canvas);
+    if (animate) frame = window.requestAnimationFrame(draw);
+    else draw(performance.now());
+
+    return () => {
+      resize.disconnect();
+      window.cancelAnimationFrame(frame);
+    };
+  }, [room?.id, room?.revision, room?.phase, room?.mode, room?.self, room?.seats.length, multiplayer, currentMotion, reducedMotion]);
+
+  useEffect(() => {
+    for (const state of clipStates) {
+      const video = videoRefs.current[state];
+      if (!video) continue;
+      if (reducedMotion || state !== activePresentation || !readyClips[state]) {
+        video.pause();
+        continue;
+      }
+      if (state !== "idle") video.currentTime = 0;
+      const playback = video.play();
+      if (playback) void playback.catch(() => setFailedClips((current) => ({ ...current, [state]: true })));
+    }
+  }, [activePresentation, readyClips, reducedMotion]);
+
+  useEffect(() => () => {
+    clearPresentationTimers();
+    for (const video of Object.values(videoRefs.current)) video?.pause();
+  }, []);
+
+  const dealer = room?.dealer ?? [];
+  const dealerScoreCards = dealer.filter((card, index): card is Card => card !== null && (index === 0 || outcomesVisible));
+  const dealerPoints = dealerScoreCards.length
+    ? outcomesVisible && room?.phase === "finished"
+      ? `${handValue(dealerScoreCards)} pts`
+      : `${handValue(dealerScoreCards)} + ?`
+    : "?";
+  const seats = room?.seats ?? [];
+  const hasVideo = Object.values(resolvedClipSources).some(Boolean);
+  const activeVideoSource = resolvedClipSources[activePresentation];
+  const videoFailed = !!failedClips[activePresentation];
+  const videoNote = videoFailed
+    ? "Vídeo indisponível; imagem fixa em exibição."
+    : reducedMotion
+      ? "Movimento reduzido ativo."
+      : !activeVideoSource
+        ? hasVideo ? "Vídeo desta ação aguardando produção." : "Clipes WebM do dealer aguardando produção."
+        : "";
+  const dealerLabel = !room || room.phase !== "finished"
+    ? clipLabels.idle
+    : !outcomesVisible
+      ? "Dealer revelando sua mão"
+      : clipLabels[activePresentation];
+  const screenReaderDealer = dealer.map((card, index) => index === 0 || outcomesVisible ? card : null);
+  const seatColumns = `repeat(${Math.max(1, seats.length)}, minmax(0, 1fr))`;
+
+  return (
+    <section className="bt-stage" aria-label="Mesa de Blackjack com dealer virtual">
+      <div className="bt-scene" data-dealer-state={activePresentation}>
+        <img className="bt-scene-poster" src={BLACKJACK_DEALER_POSTER} alt="" draggable={false} />
+        {clipStates.map((state) => {
+          const src = resolvedClipSources[state];
+          if (!src) return null;
+          return (
+            <video
+              key={state}
+              ref={(node) => { videoRefs.current[state] = node; }}
+              className={`bt-dealer-video${state === activePresentation && !reducedMotion && !endedClips[state] ? " bt-dealer-video-active" : ""}${failedClips[state] ? " bt-dealer-video-failed" : ""}`}
+              src={src}
+              poster={BLACKJACK_DEALER_POSTER}
+              muted
+              playsInline
+              loop={dealerStateOverride ? true : state === "idle"}
+              preload="auto"
+              aria-hidden="true"
+              onCanPlay={() => setReadyClips((current) => current[state] ? current : { ...current, [state]: true })}
+              onError={() => setFailedClips((current) => ({ ...current, [state]: true }))}
+              onPlay={() => setEndedClips((current) => ({ ...current, [state]: false }))}
+              onEnded={() => setEndedClips((current) => ({ ...current, [state]: true }))}
+            />
+          );
+        })}
+        <div className="bt-scene-shade" aria-hidden="true" />
+        <canvas ref={canvasRef} className="bt-cards-canvas" aria-hidden="true" />
+
+        <div className="bt-dealer-meta">
+          <div className="bt-dealer-state">
+            <span className="bt-dealer-light" aria-hidden="true" />
+            {dealerLabel}
+          </div>
+          <div className="bt-dealer-score"><span>CASA</span><b>{dealerPoints}</b></div>
         </div>
-        <div className={"bt-deck"+(anim?" bt-deck-active":"")} aria-hidden="true"><i/><i/><i/><span>H2</span></div>
+
+        <div className={`bt-seats${multiplayer ? " bt-seats-multiplayer" : ""}`} style={{ gridTemplateColumns: seatColumns }} aria-label="Jogadores e resultados">
+          {seats.map((seat, index) => {
+            const isSelf = index === room?.self;
+            const isTurn = room?.phase === "playing" && room.turn === index;
+            const outcome = outcomesVisible ? seat.outcome : null;
+            return (
+              <div
+                key={`${index}-${seat.label}`}
+                className={`bt-seat${isSelf ? " bt-seat-self" : ""}${isTurn ? " bt-seat-turn" : ""}`}
+                data-self={isSelf}
+                data-turn={isTurn}
+              >
+                <span className="bt-seat-name">{seat.label}</span>
+                <span className="bt-seat-summary">
+                  {seat.cards.length ? `${handValue(seat.cards)} pts` : "Aguardando"}
+                  {outcome && ` · ${outcomes[outcome]}`}
+                </span>
+              </div>
+            );
+          })}
+        </div>
+
+        <div className="bt-sr-only" aria-live="polite">
+          Dealer: {screenReaderDealer.map(cardName).join(", ") || "aguardando cartas"}.{" "}
+          {seats.map((seat) => `${seat.label}: ${seat.cards.map(cardName).join(", ") || "aguardando cartas"}.`).join(" ")}
+        </div>
       </div>
-      <div className="bt-felt-mark" aria-hidden="true"><span/><div><b>BLACKJACK 21</b><small>DEALER PARA EM 17</small></div><span/></div>
-      {multiplayer&&<div className="bt-seats" aria-label="Outros jogadores">{Array.from({length:4},(_,i)=>{
-        const s=otherSeats[i];
-        const turn=room?.turn!==null&&room?.turn!==undefined&&room.seats[room.turn]===s;
-        return <div key={i} className={"bt-seat"+(s?" bt-seat-active":"")+(turn?" bt-seat-turn":"")}>
-          <span>{s?.label??"Livre"}</span>
-          {s?<><div className="bt-mini-cards">{s.cards.map((c,j)=><span key={j} className={red(c.suit)?"bt-mini-red":""}>{c.rank}{suits[c.suit]}</span>)}</div><b>{s.cards.length?handValue(s.cards)+" pts":"Aguardando"}</b>{s.outcome&&<small>{outcomes[s.outcome]}</small>}</>:<i>+</i>}
-        </div>;
-      })}</div>}
-      <div className="bt-player-zone">
-        <div className="bt-hand-head"><span>SUAS CARTAS</span><b>{self?.cards.length?handValue(self.cards)+" pts":"—"}</b></div>
-        <Hand cards={self?.cards??[]} roomId={roundId} kind="player" motion={motion}/>
-      </div>
-    </div></div>
-  </section>;
+      {videoNote && <p className="bt-media-note" role="status">{videoNote}</p>}
+    </section>
+  );
 }

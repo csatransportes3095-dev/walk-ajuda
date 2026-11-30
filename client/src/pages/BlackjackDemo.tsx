@@ -16,7 +16,7 @@ export default function BlackjackDemo({cpToken,onBack}:{cpToken:string;onBack:()
   const rulesDialog=useRef<HTMLDialogElement>(null);
   const previousRoom=useRef<PublicRoom|null|undefined>(undefined);
   const [motion,setMotion]=useState<TableMotion|null>(null);
-  const {enabled:sound,toggle:toggleSound,resume:resumeSound,cue:playCue}=useBlackjackAudio();
+  const {enabled:sound,ambientEnabled,toggle:toggleSound,toggleAmbient,resume:resumeSound,cue:playCue}=useBlackjackAudio();
   const running=useRef<Promise<View|undefined>|null>(null),interactivePending=useRef(false),live=useRef(false),pendingJoin=useRef<{requestId:string;mode:Mode;cost:number}|null>(null);
   const status=trpc.jacareDemo.blackjackStatus.useMutation(),join=trpc.jacareDemo.blackjackJoin.useMutation(),action=trpc.jacareDemo.blackjackAction.useMutation();
   const statusAsync=status.mutateAsync,joinAsync=join.mutateAsync,actionAsync=action.mutateAsync;
@@ -48,11 +48,9 @@ export default function BlackjackDemo({cpToken,onBack}:{cpToken:string;onBack:()
       if(interactive){interactivePending.current=false;if(live.current)setBusy(false);}
     }
   },[resumeSound,playCue]);
-  useEffect(()=>{
-    if(!motion)return;
-    const timer=window.setTimeout(()=>setMotion(current=>current===motion?null:current),650);
-    return()=>clearTimeout(timer);
-  },[motion]);
+  const onPresentationComplete=useCallback((roomId:string,revision:number)=>{
+    setMotion(current=>current?.roomId===roomId&&current.revision===revision?null:current);
+  },[]);
   const reload=useCallback(()=>run(()=>statusAsync({cpToken})),[run,statusAsync,cpToken]);
   const room=data?.room,self=room?.seats[room.self],active=room?.phase==="waiting"||room?.phase==="playing";
   useEffect(()=>{
@@ -89,6 +87,8 @@ export default function BlackjackDemo({cpToken,onBack}:{cpToken:string;onBack:()
   const yours=room?.phase==="playing"&&room.turn===room.self;
   const playing=room?.phase==="playing",waiting=room?.phase==="waiting";
   const finished=room?.phase==="finished"&&!!self?.outcome;
+  const revealPending=!!room&&motion?.roomId===room.id&&motion.revision===room.revision;
+  const outcomesVisible=finished&&!revealPending;
   const displayMode=active?room.mode:mode;
   const multiplayer=room?.mode==="multiplayer"&&(active||finished)||!active&&mode==="multiplayer";
   const net=self?self.payoutHalf/2-self.cost:0;
@@ -97,15 +97,16 @@ export default function BlackjackDemo({cpToken,onBack}:{cpToken:string;onBack:()
     <header className="bj-head">
       <button type="button" onClick={onBack} disabled={busy} aria-label="Voltar aos jogos"><ArrowLeft size={18}/> Jogos</button>
       <h1>BLACKJACK <em>21</em></h1>
-      <div className="gr-head-actions"><button type="button" className="gr-audio" onClick={()=>void toggleSound()} aria-label={sound?"Desativar som":"Ativar som"} aria-pressed={sound}>{sound?<Volume2 size={19}/>:<VolumeX size={19}/>}</button><button type="button" className="bj-rules-trigger" onClick={()=>rulesDialog.current?.showModal()} aria-label="Regras e pagamentos"><Info size={19}/><span>Regras</span></button></div>
+      <div className="gr-head-actions"><button type="button" className="gr-audio" onClick={()=>void toggleSound()} aria-label={sound?"Desativar efeitos sonoros":"Ativar efeitos sonoros"} aria-pressed={sound}>{sound?<Volume2 size={19}/>:<VolumeX size={19}/>}</button><button type="button" className="bt-ambient-toggle" onClick={()=>void toggleAmbient()} aria-label={ambientEnabled?"Desativar ambiente":"Ativar ambiente"} aria-pressed={ambientEnabled}>Amb.</button><button type="button" className="bj-rules-trigger" onClick={()=>rulesDialog.current?.showModal()} aria-label="Regras e pagamentos"><Info size={19}/><span>Regras</span></button></div>
     </header>
     <section className="bj-wallet">
       <Wallet size={22}/><div><small>SALDO FICTÍCIO</small><strong>{data?fmt(data.balance):"—"} <small>créditos</small></strong></div>
       <div className="bj-cost"><small>{active?"RODADA":"MODO"}</small><b>{active&&self?fmt(self.cost):displayMode==="solo"?"Solo":"Multiplayer"}</b></div>
     </section>
-    <BlackjackTable room={room} multiplayer={multiplayer} motion={motion}/>
+    <BlackjackTable room={room} multiplayer={multiplayer} motion={motion} outcomesVisible={outcomesVisible} onPresentationComplete={onPresentationComplete}/>
     <div className="bj-round-status" role="status" aria-live="polite" aria-busy={busy}>
-      {finished&&self?.outcome?<><div><strong>{outcomes[self.outcome]}</strong><span>Usado: {fmt(self.cost)} · Devolvido: {fmt(self.payoutHalf/2)}</span></div><b className="bj-net-value">{net>0?"+":""}{fmt(net)} <small>créd.</small></b></>:
+      {finished&&!outcomesVisible?<div><strong>Dealer revelando sua mão</strong><span>O resultado aparece após a revelação completa.</span></div>:
+      finished&&self?.outcome?<><div><strong>{outcomes[self.outcome]}</strong><span>Usado: {fmt(self.cost)} · Devolvido: {fmt(self.payoutHalf/2)}</span></div><b className="bj-net-value">{net>0?"+":""}{fmt(net)} <small>créd.</small></b></>:
       waiting?<><div><strong>Aguardando jogadores reais</strong><span>Mínimo de 2 para iniciar</span></div><b>{room.seats.length}/5</b></>:
       playing?<><div><strong>{yours?"Sua vez":(room.turn!==null?room.seats[room.turn].label:"Dealer")+" está jogando"}</strong><span>Após 90 s sem ação, a mão para.</span></div></>:
       <div><strong>{busy?"Confirmando com o servidor":"Escolha o valor da rodada"}</strong><span>Créditos fictícios, sem valor monetário.</span></div>}

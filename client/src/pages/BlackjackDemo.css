@@ -116,4 +116,7 @@
 .bj-table-screen .bj-quick button{min-height:42px;padding:4px;font-size:16px}
 .bj-table-screen .bj-footer{font-size:11px;padding:0;min-height:14px}
 .bj-table-screen .bj-balance-note{font-size:13px}
+.bj-table-screen .gr-head-actions{gap:4px}
+.bj-table-screen .bt-ambient-toggle{width:auto;min-width:42px;height:36px;justify-content:center;padding:5px 8px;border:1px solid #85734d;border-radius:999px;background:#0d1a15;color:#d9c89f;font-size:10px;font-weight:800;letter-spacing:.04em}
+.bj-table-screen .bt-ambient-toggle[aria-pressed=true]{background:#e1c47f;color:#17231b;border-color:#f0d699}
 @media(max-width:360px){.bj-table-screen{padding-inline:8px}.bj-table-screen .bj-head h1{font-size:17px}.bj-table-screen .bj-head button{font-size:12px}}

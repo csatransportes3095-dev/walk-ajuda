@@ -332,7 +332,8 @@ async function blackjack(id:number,command:BlackjackCommand){
     if(command.kind==="status")return blackjackView(tx,id,room);
     if(command.kind==="join"){
       const [seen]=await tx.execute(sql`SELECT request_id FROM jacare_blackjack_requests_v1 WHERE customer_id=${id} AND request_id=${command.requestId}`);
-      if((seen as unknown[]).length||member.request_id===command.requestId||room&&(room.phase==="waiting"||room.phase==="playing"))return blackjackView(tx,id,room);
+      const seenRows=seen as unknown as {request_id:string}[];
+      if(seenRows.length||member.request_id===command.requestId||room&&(room.phase==="waiting"||room.phase==="playing"))return blackjackView(tx,id,room);
       await tx.execute(sql`INSERT INTO jacare_blackjack_requests_v1(customer_id,request_id) VALUES(${id},${command.requestId})`);
       const mode=command.mode;
       if(mode==="multiplayer"){
@@ -441,7 +442,8 @@ async function grantCredits(input:GrantInput,operator:string){
     const id=input.customerId;
     // Serialize all grants for this recipient; the existing wallet row lock also serializes both games.
     const [customers]=await tx.execute(sql`SELECT id FROM customers WHERE id=${id} AND deletedAt IS NULL AND COALESCE(blocked,0)=0 FOR UPDATE`);
-    if(!(customers as unknown[]).length)throw new TRPCError({code:"NOT_FOUND",message:"Cliente ativo não localizado."});
+    const customerRows=customers as unknown as {id:number}[];
+    if(!customerRows.length)throw new TRPCError({code:"NOT_FOUND",message:"Cliente ativo não localizado."});
     const [existingRows]=await tx.execute(sql`SELECT request_id,customer_id,credits,reason,operator_id,balance_before_whole,balance_after_whole,half_credit,created_at_ms FROM jacare_demo_admin_grants_v1 WHERE request_id=${input.requestId}`);
     const existing=(existingRows as unknown as GrantRow[])[0];
     if(existing){
