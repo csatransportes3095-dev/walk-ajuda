@@ -21,7 +21,7 @@ vi.mock("./_core/trpc",async()=>{
   })};
 });
 import { getDb } from "./db";
-import { quoteRound } from "../shared/jacareDaily";
+import { quoteRound,ODDS_SCALE,LEGACY_ODDS_SCALE } from "../shared/jacareDaily";
 import { jacareDemoRouter } from "./routers/jacareDemo";
 const url=process.env.JACARE_TEST_DATABASE_URL;
 describe.skipIf(!url)("Jacaré authenticated demo integration",()=>{
@@ -61,6 +61,9 @@ describe.skipIf(!url)("Jacaré authenticated demo integration",()=>{
     await expect(guest.spin({...input(aToken,a,50),terms:"stale"})).rejects.toMatchObject({code:"CONFLICT"});
     expect((await admin.adminConfig()).totals.spent).toBe(0);
     const first=input(aToken,a,50);
+    // Even a legacy all-zero quote cannot authorize a new-version round.
+    await expect(guest.spin({...first,terms:"40:50:0,0,0,0,0"})).rejects.toMatchObject({code:"CONFLICT"});
+    expect((await admin.adminConfig()).totals.spent).toBe(0);
     const [x,retry]=await Promise.all([guest.spin(first),guest.spin(first)]);
     // Empty fund plus 30 credits cannot afford even the 1x prize of a 50-credit round.
     expect(x).toMatchObject({sequence:8,balance:1150,fund:3000,last:{cost:50,reward:0,symbol:null,mode:"global-multiplier-v1"}});
@@ -91,9 +94,16 @@ describe.skipIf(!url)("Jacaré authenticated demo integration",()=>{
     expect(global.totals).toEqual({spent:1000,allocated:60000,paid:totalPaid});
     expect(global.fund).toBe(60000-totalPaid*100);
     expect(totalPaid).toBeLessThanOrEqual(600);
+    // Simulate a historical v1 receipt in this disposable database only.
+    // Its original empty-fund draw was a loss under either distribution.
+    const legacyQuote=quoteRound(0,40,50);
+    const legacyCounts=[100,30,10,3,1];
+    await pool.execute("UPDATE jacare_demo_round_audit_v1 SET quote_json=?,draw_index=0 WHERE spent_after=50",[JSON.stringify({...legacyQuote,scale:LEGACY_ODDS_SCALE,terms:"40:50:0,0,0,0,0",table:legacyQuote.table.map((t,i)=>({...t,weight:legacyCounts[i]*60}))})]);
     const audit=await admin.roundAudit({});
     expect(audit).toMatchObject({totals:global.totals,recorded:{rounds:20,spent:1000,allocated:60000,paid:totalPaid,errors:0},opening:{spent:0,allocated:0,paid:0},difference:{spent:0,allocated:0,paid:0},reconciled:true});
     expect(audit.rows).toHaveLength(20);
+    expect(audit.rows.at(-1)?.quote.scale).toBe(LEGACY_ODDS_SCALE);
+    expect(audit.rows.slice(0,-1).every(r=>r.quote.scale===ODDS_SCALE)).toBe(true);
     expect(audit.rows.every(r=>r.consistent&&r.balanceBefore-r.cost+r.reward===r.balanceAfter&&Math.abs(r.fundBefore+r.contribution-r.reward-r.fundAfter)<.00001)).toBe(true);
     expect(audit.rows.at(-1)).toMatchObject({customerId:101,sequence:8,cost:50,reward:0,fundBefore:0,fundAfter:30});
     expect(audit.recorded.losses+audit.recorded.returned+audit.recorded.wins).toBe(20);

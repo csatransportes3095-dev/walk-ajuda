@@ -75,7 +75,13 @@ export function makeResult(tickets:Ticket[],random:(upper:number)=>number):DemoR
 
 // Fixed multipliers for the recreational, globally funded demonstration.
 // A hundredth of a virtual credit is the accounting unit; wallet payouts are integers.
-export const ODDS_SCALE=60000;
+// Keep the legacy scale for immutable historical audit receipts.
+export const LEGACY_ODDS_SCALE=60000;
+export const ODDS_SCALE=600000;
+// Lower-variance recreational distribution. Preserve all prize multipliers and
+// the same expected gross return when all prizes are funded. These weights
+// are independent of individual history; legacy ticket pools remain unchanged.
+const GLOBAL_PRIZE_COUNTS=[2200,1000,30,3,2] as const;
 export type GlobalTotals={spent:number;allocated:number;paid:number};
 export function globalFund(totals:GlobalTotals){
   const {spent,allocated,paid}=totals;
@@ -84,7 +90,7 @@ export function globalFund(totals:GlobalTotals){
 }
 export function multiplierTable(percent:number){
   rewardBudget(percent);
-  return PRIZE_TABLE.map(t=>({kind:t.kind,multiplier:t.base,weight:t.count*(100-percent)}));
+  return PRIZE_TABLE.map((t,i)=>({kind:t.kind,multiplier:t.base,weight:GLOBAL_PRIZE_COUNTS[i]*(100-percent)}));
 }
 export function quoteRound(fund:number,percent:number,cost:number){
   if(!Number.isSafeInteger(fund)||fund<0||!Number.isInteger(cost)||cost<MIN_COST||cost>MAX_COST)throw Error("invalid_global_quote");
@@ -93,7 +99,7 @@ export function quoteRound(fund:number,percent:number,cost:number){
   const table=multiplierTable(percent).map(t=>({...t,payout:t.multiplier*cost,eligible:available>=t.multiplier*cost*100,activeWeight:available>=t.multiplier*cost*100?t.weight:0}));
   const winWeight=table.reduce((sum,t)=>sum+t.activeWeight,0);
   // Confirm the exact distribution shown to the player; don't settle a changed quote.
-  const terms=percent+":"+cost+":"+table.map(t=>t.activeWeight).join(",");
+  const terms="v2:"+percent+":"+cost+":"+table.map(t=>t.activeWeight).join(",");
   return {table,winWeight,terms,available};
 }
 export function settleGlobal(totals:GlobalTotals,percent:number,cost:number,random:(upper:number)=>number){

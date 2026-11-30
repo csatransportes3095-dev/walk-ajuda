@@ -39,11 +39,31 @@ describe("Collective virtual budget and fixed multipliers",()=>{
     expect(quoteRound(1000000,40,1).table.map(t=>t.payout)).toEqual([1,3,10,40,190]);
     expect(quoteRound(1000000,100,50).winWeight).toBe(0);
   });
+  it("reduces variance without changing the fully funded expected gross return",()=>{
+    const oldCounts=[100,30,10,3,1];
+    for(let p=0;p<=100;p++){
+      const q=quoteRound(1000000,p,50);
+      const oldWin=oldCounts.reduce((a,b)=>a+b,0)*(100-p)/60000;
+      const oldNet=oldCounts.slice(1).reduce((a,b)=>a+b,0)*(100-p)/60000;
+      const net=q.table.filter(t=>t.multiplier>1).reduce((s,t)=>s+t.activeWeight,0)/ODDS_SCALE;
+      expect(q.winWeight/ODDS_SCALE).toBeGreaterThanOrEqual(oldWin);
+      expect(net).toBeGreaterThanOrEqual(oldNet);
+      const oldSecondMoment=q.table.reduce((s,t,i)=>s+oldCounts[i]*(100-p)*t.multiplier**2,0)/60000;
+      const newSecondMoment=q.table.reduce((s,t)=>s+t.activeWeight*t.multiplier**2,0)/ODDS_SCALE;
+      expect(newSecondMoment).toBeLessThanOrEqual(oldSecondMoment);
+      expect(q.table.reduce((s,t)=>s+t.activeWeight*t.multiplier,0)).toBe(6000*(100-p));
+    }
+    const q=quoteRound(1000000,10,1);
+    expect(q.table.map(t=>t.activeWeight)).toEqual([198000,90000,2700,270,180]);
+    expect(q.winWeight).toBe(291150);
+    expect(q.terms.startsWith("v2:")).toBe(true);
+    expect(quoteRound(0,10,50).winWeight).toBe(0);
+  });
   it("uses the disclosed distribution, yields exact multipliers and draws only one winning line",()=>{
     const totals={spent:20000,allocated:1200000,paid:0};
     for(let p=0;p<=100;p++){
       const q=quoteRound(globalFund(totals),p,50);
-      expect(q.table.reduce((s,t)=>s+t.activeWeight*t.multiplier,0)).toBe(600*(100-p));
+      expect(q.table.reduce((s,t)=>s+t.activeWeight*t.multiplier,0)).toBe(6000*(100-p));
       expect(q.winWeight).toBeLessThan(ODDS_SCALE);
     }
     const q=quoteRound(globalFund(totals),40,50);

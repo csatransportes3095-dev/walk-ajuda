@@ -13,7 +13,7 @@ import { isLoanEditPasswordValid } from "../loanEditAuthorization";
 import { requireCustomerSession } from "../customerSession";
 import { isCustomerOtpModeEnabled,getVerifiedCustomerOtpSession } from "../customerOtpAccess";
 import { parseHousePercent,demoBudget,DEMO_ROUNDS,DEMO_CREDITS,DEMO_COST } from "../../shared/jacareDemo";
-import { DAILY_CREDITS,DAY_MS,MAX_BALANCE,ODDS_SCALE,createTickets,dailyGrant,globalFund,quoteRound,settleGlobal,type DemoResult,type GlobalTotals } from "../../shared/jacareDaily";
+import { DAILY_CREDITS,DAY_MS,MAX_BALANCE,ODDS_SCALE,LEGACY_ODDS_SCALE,createTickets,dailyGrant,globalFund,quoteRound,settleGlobal,type DemoResult,type GlobalTotals } from "../../shared/jacareDaily";
 
 let schemaReady:Promise<void>|undefined;
 async function storage(){
@@ -230,7 +230,7 @@ function auditView(r:AuditRow){
   const drawIndex=Number(r.draw_index);
   let remaining=drawIndex,selected:DemoResult["symbol"]=null,expected=0;
   for(const tier of quote.table){if(remaining<tier.activeWeight){selected=tier.kind;expected=tier.payout;break;}remaining-=tier.activeWeight;}
-  const consistent=Number.isInteger(drawIndex)&&drawIndex>=0&&drawIndex<quote.scale&&quote.scale===ODDS_SCALE
+  const consistent=Number.isInteger(drawIndex)&&drawIndex>=0&&drawIndex<quote.scale&&(quote.scale===ODDS_SCALE||quote.scale===LEGACY_ODDS_SCALE)
     &&selected===r.symbol&&expected===reward&&contribution===cost*(100-percent)
     &&before+contribution-reward*100===after&&after>=0
     &&Number(r.balance_before)-cost+reward===Number(r.balance_after);
