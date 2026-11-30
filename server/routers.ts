@@ -1549,6 +1549,7 @@ export const appRouter = router({
           const paymentProvider = VALIDRA_CHECKOUT_READY ? parseCheckoutProvider(await getSystemConfig(CHECKOUT_PROVIDER_KEY)) : "manual";
           const usingValidra = paymentProvider === "validrapay" || Boolean(input.validraAttemptId);
           const pilot = !VALIDRA_CHECKOUT_READY && Boolean(input.validraAttemptId);
+          if(!usingValidra && !(await (await import("./validraCommercial")).manualCheckoutAllowed())) return {success:false,message:"PIX manual desativado. Consulte o pagamento anterior ou fale com o suporte."};
           if (usingValidra && !input.validraAttemptId) {
             return { success: false, message: "Checkout ValidraPay ainda não disponível. Nenhuma cobrança foi criada." };
           }
@@ -8962,7 +8963,8 @@ export const appRouter = router({
       const { getDb } = await import("./db");
       if (!await getDb()) throw new TRPCError({ code: "SERVICE_UNAVAILABLE" });
       const commercial=await import("./validraCommercial");
-      return { provider: (await commercial.commercialActive()) ? "validrapay" as const : "manual" as const, validraReady: commercial.VALIDRA_COMMERCIAL_READY, pilotEnabled: (await import("./validraPilot")).validraPilotEnabled() };
+      const mode=await commercial.commercialCheckoutMode();
+      return { mode, provider: mode==="manual" ? "manual" as const : "validrapay" as const, manualEnabled: mode!=="validrapay_only", validraReady: commercial.VALIDRA_COMMERCIAL_READY, pilotEnabled: (await import("./validraPilot")).validraPilotEnabled() };
     }),
     validraCheckoutSelection: publicProcedure.input(z.object({
       cpToken:z.string().min(32).max(256),phone:z.string().min(8).max(32),
@@ -8997,12 +8999,12 @@ export const appRouter = router({
       catch{return {ready:false,configured:true,chargesEnabled:false,webhookConfigured:false,validScopes:false};}
     }),
     setCheckoutProvider: adminProcedure
-      .input(z.object({ provider: z.enum(["manual", "validrapay"]), editPassword: z.string().min(1) }))
+      .input(z.object({ provider: z.enum(["manual", "validrapay", "validrapay_only"]), editPassword: z.string().min(1) }))
       .mutation(async ({ input }) => {
         if (!isLoanEditPasswordValid(input.editPassword)) throw new TRPCError({ code: "FORBIDDEN", message: "Senha interna inválida ou não configurada." });
         const { COMMERCIAL_PROVIDER_KEY, VALIDRA_COMMERCIAL_READY } = await import("./validraCommercial");
-        if (input.provider === "validrapay" && !VALIDRA_COMMERCIAL_READY) throw new TRPCError({ code: "PRECONDITION_FAILED", message: "ValidraPay ainda não liberada para checkout." });
-        if(input.provider==="validrapay"){
+        if (input.provider !== "manual" && !VALIDRA_COMMERCIAL_READY) throw new TRPCError({ code: "PRECONDITION_FAILED", message: "ValidraPay ainda não liberada para checkout." });
+        if(input.provider!=="manual"){
           try{
             const {ValidraPayClient}=await import("./validraPay");
             if(!(await new ValidraPayClient().checkReadiness()).ready)throw new Error("not_ready");
@@ -9026,7 +9028,7 @@ export const appRouter = router({
 
     list: adminProcedure.query(async () => await listPixAccounts()),
 
-    getActive: publicProcedure.query(async () => await getActivePixAccount()),
+    getActive: publicProcedure.query(async () => (await (await import("./validraCommercial")).manualCheckoutAllowed()) ? await getActivePixAccount() : null),
 
     create: adminProcedure
       .input(z.object({
@@ -9071,6 +9073,7 @@ export const appRouter = router({
         if (!isLoanEditPasswordValid(input.editPassword)) {
           throw new TRPCError({ code: "FORBIDDEN", message: "Senha interna inválida ou não configurada." });
         }
+        if(!(await (await import("./validraCommercial")).manualCheckoutAllowed())) throw new TRPCError({code:"PRECONDITION_FAILED",message:"Reative o PIX manual antes de selecionar uma conta."});
         await setActivePixAccount(input.id);
         return { success: true };
       }),
