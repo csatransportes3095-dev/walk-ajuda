@@ -207,6 +207,8 @@ export function ColombiaBot({ products, onStartNormal, onSelectProduct, onSelect
 
   // Buscar pix ativo e nome do cliente logado
   const { data: activePix } = trpc.pix.getActive.useQuery();
+  const checkoutProvider = trpc.pix.checkoutProvider.useQuery(undefined,{refetchOnWindowFocus:true,refetchInterval:15000,retry:false});
+  const manualCheckoutEnabled=checkoutProvider.data?.manualEnabled === true && !checkoutProvider.isError;
   const { data: settingsData } = trpc.settings.getAll.useQuery();
   // Sincroniza chave, beneficiário e instituição mesmo quando apenas o banco muda no ADM.
   // A mensagem mantém o valor da compra; os dados da conta vêm sempre da conta Pix ativa.
@@ -1364,6 +1366,7 @@ export function ColombiaBot({ products, onStartNormal, onSelectProduct, onSelect
         );
 
       case "pix-payment":
+        if (!manualCheckoutEnabled && !msg.uploaded) return <div key={idx} role="alert" className="ml-10 mb-4 rounded-xl border border-amber-400/40 p-4 text-amber-200">PIX manual indisponível. Não faça pagamento nesta conversa. Consulte o atendimento pelo checkout oficial.</div>;
         if (msg.uploaded) {
           const isPdf = msg.previewMime === "application/pdf" || /\.pdf(?:$|\?)/i.test(msg.previewUrl || "");
           return (
