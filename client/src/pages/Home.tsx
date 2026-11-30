@@ -319,7 +319,7 @@ export default function Home() {
   const sitePromoOverrides = globalPromotionOverridesIndividual(globalPromotion, promotionNowMs);
   const botEnabled = Boolean(settings && settings.bot_assistant_enabled !== '0');
   const { data: activePix } = trpc.pix.getActive.useQuery();
-  const checkoutProvider = trpc.pix.checkoutProvider.useQuery();
+  const checkoutProvider = trpc.pix.checkoutProvider.useQuery(undefined,{refetchOnWindowFocus:true,refetchInterval:15000,retry:false});
   const [validraPayment, setValidraPayment] = useState<{ externalId: string; status: string; amount: string; pixCopyPaste: string | null; qrCodePngBase64: string | null; expiresAt: string | null } | null>(null);
   const { data: faqData } = trpc.faq.getPublic.useQuery();
 
@@ -1121,9 +1121,10 @@ export default function Home() {
   }, [manualCustomerCheck.data]);
 
   // Configurações dinâmicas do PIX
-  const PIX_KEY = activePix?.pixKey || settings?.pix_key || "11915193551";
-  const PIX_NAME = activePix?.pixName || settings?.pix_name || "Adiel Cardeal dos Santos";
-  const PIX_BANK = activePix?.pixBank || settings?.pix_bank || "99Pay";
+  const manualCheckoutEnabled = checkoutProvider.data?.manualEnabled === true && !checkoutProvider.isError;
+  const PIX_KEY = manualCheckoutEnabled ? (activePix?.pixKey || settings?.pix_key || "11915193551") : "";
+  const PIX_NAME = manualCheckoutEnabled ? (activePix?.pixName || settings?.pix_name || "Adiel Cardeal dos Santos") : "";
+  const PIX_BANK = manualCheckoutEnabled ? (activePix?.pixBank || settings?.pix_bank || "99Pay") : "";
 
   const WHATSAPP_NUMBER_RAW = settings?.whatsapp_number || "5511978307371";
   const WHATSAPP_NUMBER = WHATSAPP_NUMBER_RAW.replace(/[^\d+]/g, '');
@@ -1595,8 +1596,8 @@ export default function Home() {
   },[pilotKey,checkPilotEligibility]);
   const pilotChecking=Boolean(pilotKey&&pilotDecision?.key!==pilotKey);
   const pilotEligible=Boolean(pilotKey&&pilotDecision?.key===pilotKey&&pilotDecision.eligible);
-  const checkoutBlocked=Boolean(pilotKey&&pilotDecision?.key===pilotKey&&pilotDecision.blocked);
   const usingValidraCheckout = Boolean(savedValidraAttempt || pilotEligible);
+  const checkoutBlocked=Boolean(pilotKey&&pilotDecision?.key===pilotKey&&pilotDecision.blocked)||(!usingValidraCheckout&&!pilotChecking&&!manualCheckoutEnabled);
   const currentValidraPayment = validraPayment?.externalId === savedValidraAttempt ? validraPayment : null;
 
   const handleFinalSubmit = async () => {
