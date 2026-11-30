@@ -7,17 +7,19 @@
 .bt-dealer-video-failed{opacity:0}
 .bt-scene-shade{position:absolute;z-index:2;inset:0;pointer-events:none;background:linear-gradient(180deg,#06120d9c 0%,#07140d24 18%,transparent 38%,#07130b20 59%,#03100bbc 100%),linear-gradient(90deg,#06110d26,transparent 24%,transparent 76%,#06110d26)}
 .bt-cards-canvas{position:absolute;z-index:3;inset:0;width:100%;height:100%;pointer-events:none}
-.bt-dealer-meta,.bt-seats,.bt-media-note,.bt-sr-only{position:absolute;z-index:4}
+.bt-dealer-meta,.bt-media-note,.bt-sr-only{position:absolute;z-index:4}
 .bt-dealer-meta{top:63%;left:0;right:0;display:flex;align-items:center;justify-content:center;gap:12px;min-height:16px;color:#fff4d7;text-align:center;text-shadow:0 2px 6px #000c}
-.bt-dealer-state{display:flex;align-items:center;gap:6px;font-size:10px;font-weight:750;line-height:1.15}
+.bt-dealer-state{display:flex;align-items:center;gap:6px;font-size:16px;font-weight:750;line-height:1}
 .bt-dealer-light{width:6px;height:6px;flex:0 0 6px;border-radius:50%;background:#c9ae71;box-shadow:0 0 9px #e6cc8b88}
 .bt-dealer-score{display:flex;align-items:center;gap:5px}
-.bt-dealer-score span{font-size:8px;font-weight:850;letter-spacing:.13em;color:#e0c58b}
-.bt-dealer-score b{font-size:11px;font-variant-numeric:tabular-nums}
-.bt-seats{top:94%;left:3%;right:3%;bottom:1%;display:grid;align-items:start;gap:2px;text-align:center;color:#fff4da;text-shadow:0 2px 6px #000e}
+.bt-dealer-score span{font-size:16px;font-weight:850;line-height:1;letter-spacing:.13em;color:#e0c58b}
+.bt-dealer-score b{font-size:18px;font-weight:800;line-height:1;font-variant-numeric:tabular-nums}
+.bt-seats{display:grid;align-items:start;gap:2px;margin:5px 3% 0;text-align:center;color:#fff4da;text-shadow:0 2px 6px #000e}
 .bt-seat{display:grid;justify-items:center;align-content:start;gap:2px;min-width:0;padding:0 3px;font-size:9px;line-height:1.1}
-.bt-seat-name{display:block;max-width:100%;overflow:hidden;font-size:10px;font-weight:750;text-overflow:ellipsis;white-space:nowrap}
-.bt-seat-summary{display:block;max-width:100%;overflow:hidden;color:#e4d4b1;font-size:9px;font-weight:700;line-height:1.1;text-overflow:ellipsis;white-space:nowrap}
+.bt-seat-name{display:block;max-width:100%;overflow:hidden;color:#fff4da;font-size:16px;font-weight:750;text-overflow:ellipsis;text-shadow:0 1px 4px #000e;white-space:nowrap}
+.bt-seat-summary{display:block;max-width:100%;color:#fff4da;font-size:18px;font-weight:750;line-height:1.1;overflow-wrap:anywhere;text-shadow:0 1px 4px #000e}
+.bt-seat-outcome{font-size:18px;font-weight:750;line-height:1.1}
+.bt-seat-outcome-separator{font-size:18px;font-weight:750}
 .bt-seat-turn .bt-seat-summary{color:#f1d58f}
 .bt-seat-turn .bt-seat-name{color:#f1d58f}
 .bt-media-note{position:static;margin:7px 2px 0;color:#d9c89f;font-size:10px;font-weight:650;line-height:1.35;text-align:center}
@@ -28,23 +30,18 @@
  .bt-scene{aspect-ratio:1.2/1;min-height:310px;max-height:440px;border-radius:20px}
  .bt-scene-poster,.bt-dealer-video{object-position:center}
  .bt-dealer-meta{top:58%;gap:8px;min-height:14px}
- .bt-dealer-state{gap:4px;font-size:8px}
+ .bt-dealer-state{gap:4px}
  .bt-dealer-light{width:5px;height:5px;flex-basis:5px}
- .bt-dealer-score span{font-size:7px}
- .bt-dealer-score b{font-size:9px}
- .bt-seats{top:86%;left:2%;right:2%;bottom:2%;gap:1px}
- .bt-seat{gap:1px;padding:0 1px}
- .bt-seat-name{font-size:8px}
- .bt-seat-summary{font-size:7px}
+ .bt-seats{gap:4px;margin:6px 2% 0}
+ .bt-seat{gap:2px;padding:0 1px}
+ .bt-seat-outcome{display:block}
+ .bt-seat-outcome-separator{display:none}
  .bt-media-note{font-size:9px}
 }
 
 @media(max-width:360px){
  .bt-scene{min-height:300px}
  .bt-dealer-meta{gap:6px}
- .bt-dealer-state{font-size:7px}
- .bt-seat-name{font-size:7px}
- .bt-seat-summary{font-size:6px}
 }
 
 @media(prefers-reduced-motion:reduce){

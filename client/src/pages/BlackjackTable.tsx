@@ -489,32 +489,36 @@ export default function BlackjackTable({
           <div className="bt-dealer-score"><span>CASA</span><b>{dealerPoints}</b></div>
         </div>
 
-        <div className={`bt-seats${multiplayer ? " bt-seats-multiplayer" : ""}`} style={{ gridTemplateColumns: seatColumns }} aria-label="Jogadores e resultados">
-          {seats.map((seat, index) => {
-            const isSelf = index === room?.self;
-            const isTurn = room?.phase === "playing" && room.turn === index;
-            const outcome = outcomesVisible ? seat.outcome : null;
-            return (
-              <div
-                key={`${index}-${seat.label}`}
-                className={`bt-seat${isSelf ? " bt-seat-self" : ""}${isTurn ? " bt-seat-turn" : ""}`}
-                data-self={isSelf}
-                data-turn={isTurn}
-              >
-                <span className="bt-seat-name">{seat.label}</span>
-                <span className="bt-seat-summary">
-                  {seat.cards.length ? `${handValue(seat.cards)} pts` : "Aguardando"}
-                  {outcome && ` · ${outcomes[outcome]}`}
-                </span>
-              </div>
-            );
-          })}
-        </div>
-
         <div className="bt-sr-only" aria-live="polite">
           Dealer: {screenReaderDealer.map(cardName).join(", ") || "aguardando cartas"}.{" "}
           {seats.map((seat) => `${seat.label}: ${seat.cards.map(cardName).join(", ") || "aguardando cartas"}.`).join(" ")}
         </div>
+      </div>
+      <div className={`bt-seats${multiplayer ? " bt-seats-multiplayer" : ""}`} style={{ gridTemplateColumns: seatColumns }} aria-label="Jogadores e resultados">
+        {seats.map((seat, index) => {
+          const isSelf = index === room?.self;
+          const isTurn = room?.phase === "playing" && room.turn === index;
+          const outcome = outcomesVisible ? seat.outcome : null;
+          return (
+            <div
+              key={`${index}-${seat.label}`}
+              className={`bt-seat${isSelf ? " bt-seat-self" : ""}${isTurn ? " bt-seat-turn" : ""}`}
+              data-self={isSelf}
+              data-turn={isTurn}
+            >
+              <span className="bt-seat-name">{seat.label}</span>
+              <span className="bt-seat-summary">
+                {seat.cards.length ? `${handValue(seat.cards)} pts` : "Aguardando"}
+                {outcome && (
+                  <>
+                    <span className="bt-seat-outcome-separator" aria-hidden="true"> · </span>
+                    <span className="bt-seat-outcome">{outcomes[outcome]}</span>
+                  </>
+                )}
+              </span>
+            </div>
+          );
+        })}
       </div>
       {videoNote && <p className="bt-media-note" role="status">{videoNote}</p>}
     </section>
