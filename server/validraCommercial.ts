@@ -15,7 +15,7 @@ export async function commercialActive(){
   return VALIDRA_COMMERCIAL_READY&&parseCheckoutProvider(await getSystemConfig(COMMERCIAL_PROVIDER_KEY))==="validrapay";
 }
 type Selection=Parameters<typeof resolveValidraSingleCheckout>[0];
-export function commercialSelectionDigest(input:Selection){return validraPurchaseDigest({productId:input.productId,optionId:input.optionId,priceModelId:input.priceModelId??null,warrantyTierId:input.warrantyTierId??null});}
+export function commercialSelectionDigest(input:Selection){return validraPurchaseDigest({productId:input.productId,optionId:input.optionId,priceModelId:input.priceModelId??null,warrantyTierId:input.warrantyTierId??null,...(input.couponCode?.trim()?{couponCode:input.couponCode.trim().toUpperCase()}: {})});}
 export async function ensureCommercialStorage(){
   const db=await ensureValidraPilotStorage();
   await db.execute(sql`CREATE TABLE IF NOT EXISTS validra_commercial_grants(
@@ -51,6 +51,8 @@ export async function selectValidraCheckout(input:Selection){
   if(enabled){
     try{price=await resolveValidraSingleCheckout(input,vip);}
     catch(e){
+      // A coupon selected for the automatic flow must never silently fall back to manual.
+      if(input.couponCode?.trim())throw e;
       // Known unsupported selections remain manual; infrastructure errors do not.
       if(!["validra_checkout_type_not_ready","validra_selection_required","validra_selection_unavailable","validra_customer_not_eligible","validra_invalid_amount"].includes(String((e as Error)?.message)))throw e;
     }
@@ -96,6 +98,6 @@ export async function selectValidraCheckout(input:Selection){
     return {eligible:true,grantId:id,blocked:false};
   },{isolationLevel:"read committed"});
   if(result)return result;
-  const grantId=enabled?null:await validraPilotEligible(input);
+  const grantId=enabled||input.couponCode?.trim()?null:await validraPilotEligible(input);
   return {eligible:Boolean(grantId),grantId,blocked:false};
 }

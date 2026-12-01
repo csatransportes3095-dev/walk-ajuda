@@ -1,8 +1,9 @@
 import { eq, sql } from "drizzle-orm";
-import { accessCodePhones, accessCodes, orderCounter, orderStatusHistory, financialSales } from "../drizzle/schema";
+import { accessCodePhones, accessCodes, orderCounter, orderStatusHistory, financialSales, coupons } from "../drizzle/schema";
 import { createSqlOrderPersistenceStore, persistPublicOrder, type PublicOrderPersistenceInput } from "./orderPersistence";
 import { ensureValidraAttemptStorage, reconcileValidraAttempt } from "./validraAttemptStorage";
 import { ValidraPayClient, validraAmount, validraChargeIsPaid, type ValidraCharge } from "./validraPay";
+import type { ValidraSingleCoupon } from "./validraCheckoutPricing";
 
 type AttemptRow = {
   customer_id: number;
@@ -26,6 +27,7 @@ export type TrustedPaidOrderInput = {
   customerId: number;
   purchaseDigest: string;
   amountCents: number;
+  coupon?: ValidraSingleCoupon;
   order: Omit<PublicOrderPersistenceInput, "cpTokenValid" | "accessCode" | "generalPassword" | "pricePaid">;
 };
 
@@ -110,6 +112,8 @@ export async function persistPaidValidraOrder(input: TrustedPaidOrderInput, clie
       saleValue:input.amountCents,costValue:0,paymentMethod:"pix",
       status:"pago",saleDate:receivedAt,receivedDate:receivedAt,notes:null,
     });
+    // The use was reserved before the provider POST; only record its completion here.
+    if(input.coupon)await tx.update(coupons).set({usedAt:new Date(receivedAt),usedBy:input.order.clientName??null}).where(eq(coupons.id,input.coupon.id));
     await tx.execute(sql`UPDATE validra_checkout_attempts SET state = 'consumed', registration_id = ${persisted.registrationId}
       WHERE external_id = ${input.externalId} AND state = 'pending' AND registration_id IS NULL AND charge_id = ${verified.chargeId}`);
     const [committedRows] = await tx.execute(sql`SELECT registration_id, state FROM validra_checkout_attempts WHERE external_id = ${input.externalId}`);

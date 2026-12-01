@@ -1689,7 +1689,7 @@ export const appRouter = router({
           }
           // Cupom: o servidor é a fonte oficial do valor final.
           // Nunca confia no desconto calculado pelo navegador.
-          if (!globalPromotionOverridesIndividual(globalPromo) && input.couponCode) {
+          if (!usingValidra && !globalPromotionOverridesIndividual(globalPromo) && input.couponCode) {
             // Mesmo que o navegador omita o produto, um cupom restrito nao passa.
             const couponCheck = await validateCoupon(input.couponCode, [input.productId || 0], [input.optionId || 0]);
             if (!couponCheck.valid || !couponCheck.discountType || couponCheck.discountValue == null) {
@@ -1763,6 +1763,15 @@ export const appRouter = router({
             input.service = validraContext.service;
             input.nameOption = validraContext.nameOption;
             input.price = validraContext.price;
+            if (validraContext.coupon) {
+              input.couponCode = validraContext.coupon.code;
+              input.originalPrice = "R$ " + (validraContext.coupon.baseCents / 100).toFixed(2).replace(".", ",");
+              input.cartTotal = validraContext.coupon.baseCents / 100;
+              input.cartCouponCode = validraContext.coupon.code;
+              input.cartCouponDiscount = validraContext.coupon.discountCents / 100;
+              couponAppliedAtCheckout = true;
+              promotionalOrderAtCheckout = true;
+            }
             input.paymentProof = undefined;
             input.paymentProofUrl = undefined;
             input.paymentProofMime = undefined;
@@ -1976,7 +1985,7 @@ export const appRouter = router({
                 }
                 const purchaseDigest=await reserveValidraRecovery(recoverySnapshot,VALIDRA_CHECKOUT_READY&&paymentProvider==="validrapay"&&!ctx.validraRecovery,pilot);
                 const paymentInput={
-                  externalId:input.validraAttemptId,customerId:validraContext.customerId,purchaseDigest,amountCents:validraContext.amountCents,
+                  externalId:input.validraAttemptId,customerId:validraContext.customerId,purchaseDigest,amountCents:validraContext.amountCents,coupon:validraContext.coupon,
                   order:{effectivePhone,clientName:input.clientName,serviceName:input.service,serviceOption:input.nameOption,productId:input.productId,answers:input.answers},
                 };
                 const outcome=ctx.validraRecovery?await (async()=>{
@@ -2018,6 +2027,7 @@ export const appRouter = router({
             }
           } catch (e) {
             console.error('[OrderStatus] Erro ao persistir pedido antes das notificações:', e);
+            if (validraContext?.coupon && ["validra_coupon_unavailable","validra_coupon_terminal"].includes(String((e as Error)?.message))) return { success:false, validraCouponRetry:true as const, message:"Cupom indisponível ou PIX expirado/cancelado. Revise o cupom antes de iniciar uma nova tentativa." };
             if (validraContext) return { success: false, message: String((e as Error)?.message) === "validra_wait_before_retry" ? "Aguarde 5 segundos para consultar novamente." : "Não foi possível confirmar esta tentativa. Não faça outro PIX; consulte novamente ou fale com o suporte." };
           }
           if (!isPersistedPublicOrder(persistedOrder)) {
@@ -2387,7 +2397,7 @@ export const appRouter = router({
               }
             } catch (e) { console.error('[Customer] Erro ao salvar dados do cliente:', e); }
           }
-          if (input.couponCode) {
+          if (input.couponCode && !validraContext?.coupon) {
             const isSingleOrder = !input.cartGroupId;
             const isLastCartItem = !!input.cartGroupId
               && Number(input.cartItemCount || 0) > 0
@@ -8967,7 +8977,7 @@ export const appRouter = router({
     validraCheckoutSelection: publicProcedure.input(z.object({
       cpToken:z.string().min(32).max(256),phone:z.string().min(8).max(32),
       productId:z.number().int().positive(),optionId:z.number().int().positive(),
-      priceModelId:z.number().int().positive().optional(),warrantyTierId:z.number().int().positive().optional()
+      priceModelId:z.number().int().positive().optional(),warrantyTierId:z.number().int().positive().optional(),couponCode:z.string().trim().min(1).max(64).optional()
     })).mutation(async({input})=>await (await import("./validraCommercial")).selectValidraCheckout(input)),
     validraPilotEligibility: publicProcedure.input(z.object({
       cpToken:z.string().min(32).max(256),phone:z.string().min(8).max(32),

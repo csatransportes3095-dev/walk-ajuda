@@ -1,0 +1,21 @@
+name: ValidraPay individual coupon
+on:
+  push:
+    branches: [fix/validrapay-cupom-individual-20261130]
+permissions:
+  contents: read
+jobs:
+  unit-and-build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm exec vitest run server/validraIndividualCoupon.test.ts server/validraPay.test.ts server/validraOrderPersistence.test.ts server/validraCheckout.test.ts
+      - run: pnpm exec vite build
+      - run: pnpm exec esbuild server/_core/index.ts --platform=node --packages=external --bundle --format=esm --outfile=/tmp/validra-server-check.mjs

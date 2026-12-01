@@ -1293,7 +1293,7 @@ export default function AdminSettings() {
           <div className="space-y-4">
             <div className="bg-[#111128] border border-purple-500/40 rounded-xl p-4 space-y-3">
               <h2 className="text-lg font-bold text-white">Forma de pagamento</h2>
-              <p className="text-xs text-white/70">ValidraPay automático para compras individuais compatíveis. Carrinho, cupons, revendedores e parcelamentos continuam no PIX manual.</p>
+              <p className="text-xs text-white/70">ValidraPay automático para compras individuais compatíveis, inclusive com cupom. Carrinho, revendedores e parcelamentos continuam no PIX manual.</p>
               {providerQuery.isError ? <p className="text-red-300 text-sm">Não foi possível consultar a configuração.</p> : !providerQuery.data ? <p className="text-white/60 text-sm">Carregando...</p> : (
                 <div className="grid gap-2">
                   <div className="col-span-full space-y-1">
