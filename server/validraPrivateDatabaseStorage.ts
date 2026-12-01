@@ -48,13 +48,13 @@ export async function putValidraDatabaseObject(key:string,body:Buffer,mimeType:s
 }
 export async function headValidraDatabaseObject(key:string){
   const db=await ensureValidraPrivateDatabaseStorage();
-  const [rows]=await db.execute(sql`SELECT o.byte_length,o.etag,COUNT(c.chunk_index) AS chunks,COALESCE(SUM(OCTET_LENGTH(c.payload)),0) AS stored
+  const [rows]=await db.execute(sql`SELECT o.byte_length,o.etag,COUNT(c.chunk_index) AS chunks,COALESCE(SUM(OCTET_LENGTH(c.payload)),0) AS stored_bytes
     FROM validra_private_objects o LEFT JOIN validra_private_chunks c ON c.file_key=o.file_key
     WHERE o.file_key=${key} GROUP BY o.file_key,o.byte_length,o.etag`);
-  const row=(rows as unknown as Array<{byte_length:number|string;etag:string;chunks:number|string;stored:number|string}>)[0];
+  const row=(rows as unknown as Array<{byte_length:number|string;etag:string;chunks:number|string;stored_bytes:number|string}>)[0];
   if(!row)return null;
   const length=Number(row.byte_length);
-  if(!Number.isSafeInteger(length)||length<1||length>MAX_BYTES||Number(row.stored)!==length||Number(row.chunks)!==Math.ceil(length/CHUNK)||!isValidraDatabaseEtag(row.etag))throw new Error("validra_document_storage_unavailable");
+  if(!Number.isSafeInteger(length)||length<1||length>MAX_BYTES||Number(row.stored_bytes)!==length||Number(row.chunks)!==Math.ceil(length/CHUNK)||!isValidraDatabaseEtag(row.etag))throw new Error("validra_document_storage_unavailable");
   return {httpStatus:200,contentLength:length,etag:row.etag};
 }
 /** Only called after the existing registry/session authorization check. */
