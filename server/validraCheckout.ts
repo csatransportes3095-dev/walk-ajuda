@@ -26,7 +26,10 @@ export async function runValidraCheckout(input: TrustedPaidOrderInput, allowNew:
       ? { kind: "duplicate" as const, registrationId: persisted.registrationId }
       : { kind: "persisted" as const, order: persisted };
   }
-  if (charge.status !== "processing" && charge.status !== "active") throw new Error("validra_payment_needs_review");
+  if (charge.status !== "processing" && charge.status !== "active") {
+    if(input.coupon && await (await import("./validraPaymentRecovery")).releaseTerminalIndividualCoupon(input.externalId,charge))throw new Error("validra_coupon_terminal");
+    throw new Error("validra_payment_needs_review");
+  }
   return { kind: "payment" as const, payment: {
     externalId: input.externalId,
     status: charge.status,

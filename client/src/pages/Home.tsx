@@ -1588,20 +1588,21 @@ export default function Home() {
   // POST body; neither a phone nor a token from an anonymous lookup grants access.
   const {mutateAsync:checkPilotEligibility}=trpc.pix.validraCheckoutSelection.useMutation();
   const [pilotDecision,setPilotDecision]=useState<{key:string;eligible:boolean;grantId:string|null;blocked:boolean}|null>(null);
+  const validraCouponCode = !sitePromoOverrides && couponDiscount && couponCode.trim() ? couponCode.trim().toUpperCase() : undefined;
   const canCheckPilot=Boolean(customerSessionToken.length>=32 &&
     clientPhone.trim() && selectedProduct?.id && selectedOption?.id && cart.length===0 &&
-    !couponDiscount && !activeResellerSlug && !resellerInfo?.isReseller && !thirdPartyName.trim() && !thirdPartyPhone.trim() &&
+    (!validraCouponCode || checkoutProvider.data?.provider === "validrapay") && !activeResellerSlug && !resellerInfo?.isReseller && !thirdPartyName.trim() && !thirdPartyPhone.trim() &&
     !getResellerDiscountAmount() && vipInstallmentSelection.mode!=="vip_installment" &&
     !restoredFileUrls.paymentProof && paymentProofUploadState!=="uploading" && paymentProofUploadState!=="preparing");
   const pilotKey=canCheckPilot&&step==="cadastro"&&cadastroSubStep==="pagamento"&&!savedValidraAttempt
-    ? validraStorageKey+":"+customerSessionToken+":"+(checkoutProvider.data?.provider??"loading")+":"+Boolean(checkoutProvider.data?.pilotEnabled) : "";
+    ? validraStorageKey+":"+customerSessionToken+":"+(checkoutProvider.data?.provider??"loading")+":"+Boolean(checkoutProvider.data?.pilotEnabled)+":"+(validraCouponCode??"") : "";
   useEffect(()=>{
     if(!pilotKey){setPilotDecision(null);return;}
     let active=true;
     setPilotDecision(null);
     void checkPilotEligibility({cpToken:customerSessionToken,phone:clientPhone.trim(),
       productId:selectedProduct!.id,optionId:selectedOption!.id,
-      priceModelId:selectedPriceModel?.id||undefined,warrantyTierId:selectedTier?.id||undefined})
+      priceModelId:selectedPriceModel?.id||undefined,warrantyTierId:selectedTier?.id||undefined,couponCode:validraCouponCode})
       .then(result=>{if(active)setPilotDecision({key:pilotKey,eligible:result.eligible,grantId:result.grantId,blocked:result.blocked});})
       .catch(()=>{if(active)setPilotDecision({key:pilotKey,eligible:false,grantId:null,blocked:true});});
     return()=>{active=false;};
@@ -1627,7 +1628,7 @@ export default function Home() {
     if (!clientEmail.trim()) { reportSubmitFailure('Preencha seu email para receber atualizações do pedido'); submitLockRef.current = false; return; }
     const emailRegex = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
     if (!emailRegex.test(clientEmail.trim())) { reportSubmitFailure('Digite um email válido'); submitLockRef.current = false; return; }
-    if (usingValidraCheckout && (cart.length > 1 || couponDiscount || activeResellerSlug || getResellerDiscountAmount() > 0 || vipInstallmentSelection.mode === 'vip_installment')) {
+    if (usingValidraCheckout && (cart.length > 1 || activeResellerSlug || getResellerDiscountAmount() > 0 || vipInstallmentSelection.mode === 'vip_installment')) {
       reportSubmitFailure('Esta modalidade ainda não está disponível na ValidraPay. Nenhum PIX foi gerado.');
       return;
     }
@@ -2120,6 +2121,16 @@ export default function Home() {
         })(),
       });
 
+      if (usingValidraCheckout && 'validraCouponRetry' in result && result.validraCouponRetry) {
+        localStorage.removeItem(validraStorageKey);
+        validraFrozenSubmission.current=null;
+        setValidraPayment(null);
+        setPilotDecision(null);
+        setCouponValid(null);
+        setCouponDiscount(null);
+        reportSubmitFailure(result.message || 'Revise o cupom e tente novamente.');
+        return;
+      }
       if (usingValidraCheckout && 'validraPayment' in result && result.validraPayment) {
         setValidraPayment(result.validraPayment);
         return;
