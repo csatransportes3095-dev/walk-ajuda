@@ -10,8 +10,10 @@ import { createSqlOrderPersistenceStore } from "./orderPersistence";
 import { loadOwnedValidraCart,listOwnedValidraCartOrders,type ValidraCartSnapshot } from "./validraCartPersistence";
 import { runValidraCartCheckout } from "./validraCartCheckout";
 import { ValidraPayClient } from "./validraPay";
+import { requireCustomerSession } from "./customerSession";
+import { assertValidraConfirmedAmount } from "./validraCartApi";
 
-type PublicCartInput={externalId:string;cpToken:string;phone:string;items?:CartSelection[];forms?:ValidraItemFormInput[];couponCode?:string};
+type PublicCartInput={externalId:string;cpToken:string;phone:string;items?:CartSelection[];forms?:ValidraItemFormInput[];couponCode?:string;expectedAmountCents?:number};
 
 export async function assembleValidraCartForms(specs:ValidraItemRequirements[],forms:ValidraItemFormInput[]|undefined,owner:{customerId:number;phone:string},externalId:string){
   if(forms&&forms.length!==specs.length)throw new Error("validra_cart_form_invalid");
@@ -53,6 +55,9 @@ function publicSummary(snapshot:ValidraCartSnapshot){
  * Unsupported commercial and advanced requirements remain blocked. Resume
  * is based only on the stored quote, not edited browser forms. */
 export async function checkoutPublicValidraCart(input:PublicCartInput,allowNew:boolean){
+  // Defense in depth: both fresh attempts and resume require the owner session.
+  const identity=await requireCustomerSession(input.cpToken,input.phone);
+  input={...input,phone:identity.phone};
   const db=await getDb();
   if(!db)throw new Error("validra_database_unavailable");
   const [customer]=await db.select().from(customers).where(eq(customers.phone,input.phone)).limit(1);
@@ -71,6 +76,7 @@ export async function checkoutPublicValidraCart(input:PublicCartInput,allowNew:b
     await createSqlOrderPersistenceStore(db as unknown as Parameters<typeof createSqlOrderPersistenceStore>[0]).assertNoOpenVipInstallmentDebt?.(owner.phone);
     const quote=await resolveValidraCartQuote({cpToken:input.cpToken,phone:owner.phone,items:input.items,couponCode:input.couponCode});
     if(quote.customerId!==owner.customerId||quote.phone!==owner.phone)throw new Error("validra_customer_mismatch");
+    assertValidraConfirmedAmount(input.expectedAmountCents,quote.amountCents);
     // Fetch current catalogue requirements for EVERY position. A repeated
     // option has a separate submission and cannot borrow another item's data.
     const specs=await loadValidraItemRequirements(quote.items);

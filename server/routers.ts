@@ -228,6 +228,7 @@ import { r2DeleteObjects, r2GetObjectBuffer } from "./r2Storage";
 import { getAdminJwtSecret } from "./adminJwt";
 import { configureRaffleAutomation, performRaffleDraw, updateRafflePrizeStatus } from "./raffleAutomation";
 import { requireCustomerSession } from "./customerSession";
+import { authorizeValidraCart,validraCartPrepareInput,validraCartSubmitInput,validraCartDocumentInput,validraCartAudioInput } from "./validraCartApi";
 import { clientReferralsRouter } from "./clientReferralsRouter";
 import { resolveReferralDeclaration, restrictedReferralAccessError } from "./referral";
 import {
@@ -293,6 +294,22 @@ function inspectQuestionAudio(buffer: Buffer, declaredMime: string): { mimeType:
   if (isMp4 && (declaredMime === 'audio/mp4' || declaredMime === '')) return { mimeType: 'audio/mp4', ext: 'm4a' };
   if (isMp3 && (declaredMime === 'audio/mpeg' || declaredMime === '')) return { mimeType: 'audio/mpeg', ext: 'mp3' };
   return null;
+}
+
+async function authorizeValidraCartRequest(input:{cpToken:string;phone:string},operation:"start"|"resume",req:import("express").Request){
+  const {VALIDRA_CART_READY,VALIDRA_EXCLUSIVE_READY}=await import("./checkoutPaymentProvider");
+  const {commercialCheckoutMode}=await import("./validraCommercial");
+  return authorizeValidraCart(input,operation,{
+    cartReady:VALIDRA_CART_READY,exclusiveReady:VALIDRA_EXCLUSIVE_READY,
+    requireSession:requireCustomerSession,
+    getMode:commercialCheckoutMode,
+    assertAccess:async(phone)=>{
+      const clientIp=(String(req.headers["x-forwarded-for"]||"")).split(",")[0].trim()||req.socket?.remoteAddress||"unknown";
+      if(clientIp!=="unknown"&&await isIpBlocked(clientIp))throw new TRPCError({code:"FORBIDDEN",message:"Acesso bloqueado."});
+      if((await checkPhoneBlockedAndBlockIp(phone,clientIp,"fazer_pedido")).blocked)
+        throw new TRPCError({code:"FORBIDDEN",message:"Acesso bloqueado."});
+    },
+  });
 }
 
 async function validateQuestionAudioAccess(input: { phone?: string; accessCode?: string; cpToken?: string }): Promise<{ phone: string }> {
@@ -8959,12 +8976,51 @@ export const appRouter = router({
   // === CONTAS PIX ===
   pix: router({
     checkoutProvider: publicProcedure.query(async () => {
-      const { CHECKOUT_PROVIDER_KEY, parseCheckoutProvider, VALIDRA_CHECKOUT_READY } = await import("./checkoutPaymentProvider");
+      const { VALIDRA_CART_READY, canActivateValidraExclusive } = await import("./checkoutPaymentProvider");
       const { getDb } = await import("./db");
       if (!await getDb()) throw new TRPCError({ code: "SERVICE_UNAVAILABLE" });
       const commercial=await import("./validraCommercial");
       const mode=await commercial.commercialCheckoutMode();
-      return { mode, provider: mode==="manual" ? "manual" as const : "validrapay" as const, manualEnabled: mode!=="validrapay_only", validraReady: commercial.VALIDRA_COMMERCIAL_READY, pilotEnabled: (await import("./validraPilot")).validraPilotEnabled() };
+      return { mode, provider: mode==="manual" ? "manual" as const : "validrapay" as const, manualEnabled: mode!=="validrapay_only", validraReady: commercial.VALIDRA_COMMERCIAL_READY, cartReady: VALIDRA_CART_READY, exclusiveReady: canActivateValidraExclusive(), pilotEnabled: (await import("./validraPilot")).validraPilotEnabled() };
+    }),
+    // All cart endpoints are staged behind the cart gate. The ordinary pilot
+    // remains separate. The server never trusts the submitted phone or price.
+    validraCartPrepare: publicProcedure.input(validraCartPrepareInput).mutation(async({input,ctx})=>{
+      const access=await authorizeValidraCartRequest(input,"start",ctx.req);
+      const {resolveValidraCartQuote}=await import("./validraCartQuote");
+      const {loadValidraItemRequirements}=await import("./validraCartForms");
+      const quote=await resolveValidraCartQuote({...input,phone:access.phone});
+      const requirements=await loadValidraItemRequirements(quote.items);
+      return {amountCents:quote.amountCents,subtotalCents:quote.subtotalCents,couponCents:quote.couponCents,
+        resellerCents:quote.resellerCents,items:quote.items.map(item=>({service:item.serviceName,option:item.serviceOption,
+          amountCents:item.amountCents})),requirements};
+    }),
+    validraCartSubmit: publicProcedure.input(validraCartSubmitInput).mutation(async({input,ctx})=>{
+      const access=await authorizeValidraCartRequest(input,input.action,ctx.req);
+      const {checkoutPublicValidraCart}=await import("./validraCartPublic");
+      const identity={externalId:input.externalId,cpToken:input.cpToken,phone:access.phone};
+      if(input.action==="resume")return checkoutPublicValidraCart(identity,access.allowNew);
+      return checkoutPublicValidraCart({...identity,items:input.items,forms:input.forms,
+        couponCode:input.couponCode,expectedAmountCents:input.expectedAmountCents},access.allowNew);
+    }),
+    validraCartUploadDocument: publicProcedure.input(validraCartDocumentInput).mutation(async({input,ctx})=>{
+      const access=await authorizeValidraCartRequest(input,"start",ctx.req);
+      const [spec]=await (await import("./validraCartForms")).loadValidraItemRequirements([input.item]);
+      const document=spec?.documents.find(doc=>doc.fieldId===input.fieldId);
+      if(!document)throw new TRPCError({code:"BAD_REQUEST",message:"Documento não solicitado para esta opção."});
+      const {createValidraDocumentUpload}=await import("./validraDocumentStorage");
+      const uploaded=await createValidraDocumentUpload(access.phone,document.label,input.data);
+      return {fileKey:uploaded.fileKey,mimeType:uploaded.mimeType};
+    }),
+    validraCartUploadAudio: publicProcedure.input(validraCartAudioInput).mutation(async({input,ctx})=>{
+      const access=await authorizeValidraCartRequest(input,"start",ctx.req);
+      const [spec]=await (await import("./validraCartForms")).loadValidraItemRequirements([input.item]);
+      const question=spec?.questions.find(q=>q.id===input.questionId&&q.fieldType==="audio");
+      if(!question?.audio)throw new TRPCError({code:"BAD_REQUEST",message:"Áudio não solicitado para esta opção."});
+      return (await import("./validraDocumentStorage")).createValidraAudioUpload(access.phone,{
+        flowId:input.flowId,itemIndex:input.itemIndex,productId:input.item.productId,optionId:input.item.optionId,
+        questionId:input.questionId,
+      },input.source,input.data,question.audio);
     }),
     validraCheckoutSelection: publicProcedure.input(z.object({
       cpToken:z.string().min(32).max(256),phone:z.string().min(8).max(32),
@@ -9003,6 +9059,8 @@ export const appRouter = router({
       .mutation(async ({ input }) => {
         if (!isLoanEditPasswordValid(input.editPassword)) throw new TRPCError({ code: "FORBIDDEN", message: "Senha interna inválida ou não configurada." });
         const { COMMERCIAL_PROVIDER_KEY, VALIDRA_COMMERCIAL_READY } = await import("./validraCommercial");
+        const { canActivateValidraExclusive } = await import("./checkoutPaymentProvider");
+        if(input.provider==="validrapay_only"&&!canActivateValidraExclusive())throw new TRPCError({code:"PRECONDITION_FAILED",message:"Modo exclusivamente automático ainda não liberado."});
         if (input.provider !== "manual" && !VALIDRA_COMMERCIAL_READY) throw new TRPCError({ code: "PRECONDITION_FAILED", message: "ValidraPay ainda não liberada para checkout." });
         if(input.provider!=="manual"){
           try{

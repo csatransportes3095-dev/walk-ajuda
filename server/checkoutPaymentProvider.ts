@@ -21,3 +21,8 @@ export function allowsManualCheckout(mode: CommercialCheckoutMode): boolean {
 // disable the manual fallback until the entire cart and guided checkout pass.
 export const VALIDRA_CART_READY: boolean = false;
 export const VALIDRA_EXCLUSIVE_READY: boolean = false;
+
+/** Both gates are required before the admin may disable the manual fallback. */
+export function canActivateValidraExclusive(cartReady=VALIDRA_CART_READY,exclusiveReady=VALIDRA_EXCLUSIVE_READY):boolean {
+  return cartReady&&exclusiveReady;
+}

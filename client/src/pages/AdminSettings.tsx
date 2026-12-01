@@ -1304,11 +1304,11 @@ export default function AdminSettings() {
                     {validraReadiness.isError&&<p className="text-xs text-red-400">Não foi possível testar a conexão.</p>}
                   </div>
                   {(["manual", "validrapay", "validrapay_only"] as const).map(provider => (
-                    <button key={provider} type="button" disabled={providerMutation.isPending || providerQuery.data?.mode === provider || (provider !== "manual" && !providerQuery.data?.validraReady)}
+                    <button key={provider} type="button" disabled={providerMutation.isPending || providerQuery.data?.mode === provider || (provider !== "manual" && !providerQuery.data?.validraReady) || (provider === "validrapay_only" && !providerQuery.data?.exclusiveReady)}
                       onClick={() => { setNextProvider(provider); setProviderPasswordOpen(true); }}
                       className="flex justify-between items-center rounded-lg border border-purple-500/30 p-3 text-white disabled:opacity-70">
                       <span>{provider === "manual" ? "PIX manual" : provider === "validrapay_only" ? "SOMENTE AUTOMÁTICO — DESATIVAR TODOS OS PIX MANUAIS" : "ValidraPay + manual para modalidades não integradas"}</span>
-                      <span className="text-xs">{providerQuery.data?.mode === provider ? "ATIVO" : provider !== "manual" && !providerQuery.data?.validraReady ? "EM INTEGRAÇÃO" : "INATIVO"}</span>
+                      <span className="text-xs">{providerQuery.data?.mode === provider ? "ATIVO" : (provider !== "manual" && !providerQuery.data?.validraReady) || (provider === "validrapay_only" && !providerQuery.data?.exclusiveReady) ? "EM INTEGRAÇÃO" : "INATIVO"}</span>
                     </button>
                   ))}
                 </div>

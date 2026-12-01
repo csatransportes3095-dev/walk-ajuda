@@ -19,6 +19,6 @@ jobs:
           node-version: '22'
           cache: pnpm
       - run: pnpm install --frozen-lockfile
-      - run: pnpm exec vitest run server/validraCartTotals.test.ts server/checkoutPaymentProvider.exclusive.test.ts server/validraPay.test.ts server/validraOrderPersistence.test.ts server/validraCheckout.test.ts
+      - run: pnpm exec vitest run server/validraCartTotals.test.ts server/validraCartApi.test.ts server/checkoutPaymentProvider.exclusive.test.ts server/validraPay.test.ts server/validraOrderPersistence.test.ts server/validraCheckout.test.ts
       - run: pnpm exec vite build
       - run: pnpm exec esbuild server/_core/index.ts --platform=node --packages=external --bundle --format=esm --outfile=/tmp/validra-server-check.mjs
