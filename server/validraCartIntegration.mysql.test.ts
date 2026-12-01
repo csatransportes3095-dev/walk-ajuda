@@ -11,6 +11,8 @@ import { calculateValidraCartTotals } from "./validraCartTotals";
 import { ValidraPayClient, validraAmount, type ValidraCharge } from "./validraPay";
 import { ensureCommercialStorage } from "./validraCommercial";
 import { ensureValidraRecoveryStorage } from "./validraPaymentRecovery";
+import {ensureValidraPrivateDatabaseStorage,putValidraDatabaseObject,getValidraDatabaseObject} from "./validraPrivateDatabaseStorage";
+import {createValidraDocumentUpload,readAuthorizedValidraDocument} from "./validraDocumentStorage";
 
 const dbUrl=process.env.VALIDRA_TEST_DATABASE_URL;
 const phone="11999990000";
@@ -63,15 +65,28 @@ describe.skipIf(!dbUrl)("ValidraPay cart with isolated MySQL and simulated provi
    if(url.protocol!=="mysql:"||url.hostname!=="127.0.0.1"||url.pathname!=="/validra_ci"||url.username!=="validra_ci")throw new Error("Only the disposable CI database is allowed");
    pool=createPool(dbUrl!);vi.mocked(getDb).mockResolvedValue(drizzle(pool));
    for(const ddl of [...fixtureSchema,couponSchema])await pool.query(ddl);
-   await ensureValidraCartStorage();await ensureCommercialStorage();await ensureValidraRecoveryStorage();
+   await ensureValidraCartStorage();await ensureCommercialStorage();await ensureValidraRecoveryStorage();await ensureValidraPrivateDatabaseStorage();
  },30000);
  beforeEach(async()=>{
-   for(const table of ["validra_cart_post_claims","validra_notice_jobs","validra_order_followup","validra_cart_orders","validra_cart_snapshots","validra_payment_recovery","validra_commercial_grants","validra_pilot_grants","validra_checkout_attempts","financialSales","orderStatusHistory","accessCodePhones","accessCodes","orderCounter","customers","orderStatusTypes","coupons"])await pool.query("DELETE FROM "+table);
+   for(const table of ["validra_private_chunks","validra_private_objects","validra_document_uploads","validra_cart_post_claims","validra_notice_jobs","validra_order_followup","validra_cart_orders","validra_cart_snapshots","validra_payment_recovery","validra_commercial_grants","validra_pilot_grants","validra_checkout_attempts","financialSales","orderStatusHistory","accessCodePhones","accessCodes","orderCounter","customers","orderStatusTypes","coupons"])await pool.query("DELETE FROM "+table);
    await pool.execute("INSERT INTO customers (id,phone) VALUES (21,?),(22,?)",[phone,"11999990001"]);
    await pool.execute("INSERT INTO orderStatusTypes (`key`) VALUES ('pedido_recebido')");
    await pool.execute("INSERT INTO coupons (id,code,discountType,discountValue,maxUses) VALUES (1,'TESTE','fixed',10,1)");
  });
  afterAll(async()=>{if(pool)await pool.end()});
+ it("stores a multi-chunk attachment privately, verifies integrity, and rejects another customer",async()=>{
+   const body=Buffer.concat([Buffer.from("%PDF-1.7\n"),Buffer.alloc(600000,65)]);
+   const uploaded=await createValidraDocumentUpload(phone,"private fixture",body.toString("base64"));
+   const result=await readAuthorizedValidraDocument(uploaded.fileKey,{admin:false,ownerPhone:phone});
+   expect(result.buffer.equals(body)).toBe(true);
+   expect(result.mimeType).toBe("application/pdf");
+   expect(await count("validra_private_chunks")).toBe(3);
+   await expect(readAuthorizedValidraDocument(uploaded.fileKey,{admin:false,ownerPhone:"11999990001"})).rejects.toThrow("validra_document_not_authorized");
+   await expect(readAuthorizedValidraDocument(uploaded.fileKey,{admin:true})).rejects.toThrow("validra_document_not_authorized");
+   await expect(putValidraDatabaseObject(uploaded.fileKey,body,"application/pdf",21)).rejects.toThrow();
+   await pool.execute("UPDATE validra_private_chunks SET payload=CONCAT(0x42,SUBSTRING(payload,2)) WHERE file_key=? AND chunk_index=0",[uploaded.fileKey]);
+   await expect(readAuthorizedValidraDocument(uploaded.fileKey,{admin:false,ownerPhone:phone})).rejects.toThrow("validra_document_storage_unavailable");
+ });
  it.each([false,true])("charges exact multi-item total (coupon=%s) and records all orders only after payment",async useCoupon=>{
    const f=makeCart(useCoupon);
    expect(await runValidraCartCheckout(f.externalId,f.snapshot,true,f.client,true)).toMatchObject({kind:"payment",payment:{amount:useCoupon?"49.90":"59.90"}});

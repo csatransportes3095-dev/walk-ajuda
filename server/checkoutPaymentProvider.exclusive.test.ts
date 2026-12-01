@@ -14,9 +14,13 @@ describe("automatic-only checkout",()=>{
     expect(validraCartOperationalReady({...env,VALIDRA_PRIVATE_R2_CONFIRMED:"false"})).toBe(false);
     expect(validraCartOperationalReady({...env,VALIDRA_PRIVATE_R2_BUCKET_NAME:"legacy-public"})).toBe(false);
     expect(validraCartOperationalReady({...env,VALIDRA_CART_ENABLED:"false"})).toBe(false);
+    const db={VALIDRA_API_KEY:"test",VALIDRA_WEBHOOK_SECRET:"test",DATABASE_URL:"mysql://fixture.invalid/test"};
+    expect(validraCartOperationalReady(db)).toBe(true);
+    expect(validraCartOperationalReady({...db,VALIDRA_CART_ENABLED:"false"})).toBe(false);
+    expect(validraCartOperationalReady({...db,VALIDRA_WEBHOOK_SECRET:""})).toBe(false);
   });
   it("requires both release gates before enabling automatic-only checkout",()=>{
-    expect(canActivateValidraExclusive()).toBe(false);
+    expect(canActivateValidraExclusive(false)).toBe(false);
     expect(canActivateValidraExclusive(true,false)).toBe(false);
     expect(canActivateValidraExclusive(false,true)).toBe(false);
     expect(canActivateValidraExclusive(true,true)).toBe(true);

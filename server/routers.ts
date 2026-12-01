@@ -9083,6 +9083,12 @@ export const appRouter = router({
         }
         const { getDb } = await import("./db");
         if (!await getDb()) throw new TRPCError({ code: "SERVICE_UNAVAILABLE" });
+        if(input.provider==="validrapay_only"){
+          try{
+            await (await import("./validraCartPersistence")).ensureValidraCartStorage();
+            await (await import("./validraPrivateStorage")).ensureValidraPrivateStorageReady();
+          }catch{throw new TRPCError({code:"PRECONDITION_FAILED",message:"Armazenamento privado do checkout indisponível. Nenhuma configuração foi alterada."});}
+        }
         await setSystemConfig(COMMERCIAL_PROVIDER_KEY, input.provider);
         if (await getSystemConfig(COMMERCIAL_PROVIDER_KEY) !== input.provider) throw new TRPCError({ code: "CONFLICT", message: "Não foi possível confirmar a alteração." });
         return { provider: input.provider };

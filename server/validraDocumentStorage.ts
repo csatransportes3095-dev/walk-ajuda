@@ -57,7 +57,7 @@ export async function createValidraDocumentUpload(authenticatedPhone:string,labe
       customer.phone!==authenticatedPhone||Number(customer.blocked)!==0||customer.deletedAt)throw new Error("validra_customer_mismatch");
   const fileKey="order-docs/validra-"+randomUUID()+"."+ext;
   const fileUrl=privateValidraFileUrl(fileKey);
-  await putPrivateValidraObject(fileKey,buffer,mimeType);
+  await putPrivateValidraObject(fileKey,buffer,mimeType,customer.id);
   const head=await headPrivateValidraObject(fileKey);
   if(head.httpStatus!==200||head.contentLength!==buffer.length||!head.etag||head.etag.length>256)throw new Error("validra_document_storage_unavailable");
   // Do not upsert: an existing key may never be reassigned to another owner.
@@ -173,7 +173,7 @@ export async function createValidraAudioUpload(authenticatedPhone:string,scope:V
   if(owners.length!==1||!owner||owner.blocked||owner.deletedAt||owner.phone!==authenticatedPhone)throw new Error("validra_customer_mismatch");
   const fileKey="order-docs/validra-audio-"+randomUUID()+".wav";
   const fileUrl=privateValidraFileUrl(fileKey),mimeType="audio/wav";
-  await putPrivateValidraObject(fileKey,buffer,mimeType);
+  await putPrivateValidraObject(fileKey,buffer,mimeType,owner.id);
   const head=await headPrivateValidraObject(fileKey);
   if(head.httpStatus!==200||head.contentLength!==buffer.length||!head.etag||head.etag.length>256)throw new Error("validra_document_storage_unavailable");
   await db.transaction(async tx=>{
