@@ -75,6 +75,11 @@ export async function ensureValidraCartStorage() {
     coupon_state VARCHAR(16) NOT NULL DEFAULT 'none',
     created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
   ) ENGINE=InnoDB`);
+  await db.execute(sql`CREATE TABLE IF NOT EXISTS validra_cart_post_claims (
+    external_id VARCHAR(64) CHARACTER SET ascii COLLATE ascii_bin PRIMARY KEY,
+    next_check_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+    KEY validra_cart_due(next_check_at)
+  ) ENGINE=InnoDB`);
   await db.execute(sql`CREATE TABLE IF NOT EXISTS validra_cart_orders (
     external_id VARCHAR(64) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
     item_index INT NOT NULL, registration_id INT NOT NULL UNIQUE,
@@ -150,8 +155,9 @@ export async function reserveValidraCart(externalId: string, snapshot: ValidraCa
            (g.post_started_at IS NOT NULL AND NOT (COALESCE(a.state,'')='consumed' AND COALESCE(r.state,'')='complete')
             AND NOT (COALESCE(r.state,'')='review' AND COALESCE(r.result_code,'') IN ('provider_expired','provider_cancelled')))) LIMIT 1`);
         if((grants as unknown[]).length)throw new Error("validra_other_attempt_pending");
-        const [other]=await tx.execute(sql`SELECT external_id FROM validra_checkout_attempts
-          WHERE customer_id=${quote.customerId} AND state<>'consumed' AND external_id<>${externalId} LIMIT 1`);
+        const [other]=await tx.execute(sql`SELECT a.external_id FROM validra_checkout_attempts a LEFT JOIN validra_payment_recovery r ON r.external_id=a.external_id
+          WHERE a.customer_id=${quote.customerId} AND a.state NOT IN ('consumed','expired','cancelled') AND a.external_id<>${externalId}
+          AND NOT (COALESCE(r.state,'')='review' AND COALESCE(r.result_code,'') IN ('provider_expired','provider_cancelled')) LIMIT 1`);
         if((other as unknown[]).length)throw new Error("validra_other_attempt_pending");
       }
       if (quote.coupon) {
@@ -266,4 +272,44 @@ export async function persistPaidValidraCart(externalId: string, charge: Validra
     }
     return {duplicate:false as const,orders:results};
   });
+}
+
+/** Claim the right to POST once; an ambiguous response is recovered by GET only. */
+export async function claimValidraCartPost(input:{externalId:string;customerId:number;purchaseDigest:string;amountCents:number}){
+  const db=await ensureValidraCartStorage();
+  const [claim]=await db.execute(sql`INSERT IGNORE INTO validra_cart_post_claims(external_id,next_check_at)
+    SELECT a.external_id,CURRENT_TIMESTAMP(3)+INTERVAL 30 SECOND FROM validra_checkout_attempts a
+    JOIN validra_cart_snapshots s ON s.external_id=a.external_id
+    WHERE a.external_id=${input.externalId} AND a.customer_id=${input.customerId}
+    AND a.purchase_digest=${input.purchaseDigest} AND a.amount_cents=${input.amountCents}
+    AND a.state='pending' AND a.charge_id IS NULL`);
+  return Number((claim as unknown as {affectedRows:number}).affectedRows)===1;
+}
+
+/** Release exactly once, only on a bound, provider-confirmed unpaid terminal charge. */
+export async function releaseTerminalValidraCart(externalId:string,charge:ValidraCharge){
+  if(!["expired","cancelled"].includes(charge.status)||charge.external_id!==externalId||charge.payment!==null||
+     charge.amount_refunded!=="0.00"||charge.paid_after_expiration||charge.paid_after_cancellation)return false;
+  const db=await ensureValidraCartStorage();
+  return db.transaction(async tx=>{
+    const [rows]=await tx.execute(sql`SELECT a.*,s.snapshot_json,s.coupon_state FROM validra_checkout_attempts a
+      JOIN validra_cart_snapshots s ON s.external_id=a.external_id WHERE a.external_id=${externalId} FOR UPDATE`);
+    const row=(rows as unknown as Array<Attempt&{snapshot_json:string;coupon_state:string}>)[0];
+    if(!row||row.charge_id!==charge.id||validraAmount(Number(row.amount_cents))!==charge.amount)return false;
+    if(["expired","cancelled"].includes(row.state))return true;
+    if(row.state!=="pending"||row.registration_id!==null)return false;
+    const snapshot=JSON.parse(row.snapshot_json) as ValidraCartSnapshot;
+    if(validateSnapshot(snapshot)!==row.purchase_digest||snapshot.quote.customerId!==Number(row.customer_id)||snapshot.quote.amountCents!==Number(row.amount_cents))throw new Error("validra_attempt_conflict");
+    if(snapshot.quote.coupon){
+      if(row.coupon_state!=="reserved")throw new Error("validra_coupon_reservation_conflict");
+      const [locked]=await tx.execute(sql`SELECT id,status,maxUses,currentUses FROM coupons WHERE id=${snapshot.quote.coupon.id} FOR UPDATE`);
+      const coupon=(locked as unknown as Array<{id:number;status:"active"|"used"|"disabled";maxUses:number|null;currentUses:number|null}>)[0];
+      if(!coupon||Number(coupon.currentUses||0)<1)throw new Error("validra_coupon_reservation_conflict");
+      const uses=Number(coupon.currentUses)-1;
+      await tx.update(coupons).set({currentUses:uses,status:coupon.status==="disabled"?"disabled":coupon.maxUses&&uses>=coupon.maxUses?"used":"active"}).where(eq(coupons.id,coupon.id));
+      await tx.execute(sql`UPDATE validra_cart_snapshots SET coupon_state='released' WHERE external_id=${externalId}`);
+    }
+    await tx.execute(sql`UPDATE validra_checkout_attempts SET state=${charge.status} WHERE external_id=${externalId} AND state='pending'`);
+    return true;
+  },{isolationLevel:"read committed"});
 }

@@ -110,6 +110,14 @@ export default function ValidraCartCheckout({cpToken,phone,items,allowNew,onClos
     });
   }
   async function acceptResult(result:Awaited<ReturnType<typeof submit.mutateAsync>>){
+    if(result.kind==="terminal"){
+      const pending=readPendingValidraCart(phone);
+      if(pending&&pending!==attempt&&pending!==flowId)throw new Error("Outra tentativa foi encontrada. Consulte antes de pagar.");
+      if(pending)localStorage.removeItem(key);
+      setAttempt("");setPayment(null);setNotStarted(false);setQuote(null);setDrafts([]);setFlowId(crypto.randomUUID());
+      setError("Pix expirado ou cancelado sem pagamento confirmado. Consulte o valor para iniciar uma nova compra.");
+      return;
+    }
     if(result.kind==="not_started"){setNotStarted(true);setPayment(null);return;}
     setNotStarted(false);
     if(result.kind==="payment"){setPayment(result.payment);return;}

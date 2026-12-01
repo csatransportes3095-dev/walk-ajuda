@@ -6,6 +6,7 @@ vi.mock("./db",()=>({getDb:vi.fn(),addOrderStatus:vi.fn(),generateOrderNumber:vi
 import { getDb } from "./db";
 import { ensureValidraCartStorage,loadOwnedValidraCart,persistPaidValidraCart,listOwnedValidraCartOrders,type ValidraCartSnapshot } from "./validraCartPersistence";
 import { runValidraCartCheckout } from "./validraCartCheckout";
+import { processNextValidraCart } from "./validraCartWorker";
 import { calculateValidraCartTotals } from "./validraCartTotals";
 import { ValidraPayClient, validraAmount, type ValidraCharge } from "./validraPay";
 import { ensureCommercialStorage } from "./validraCommercial";
@@ -46,7 +47,7 @@ function makeCart(useCoupon=true,baseAmounts=[2500,3490],customerId=21,ownerPhon
       expect(url).toBe("https://app.validrapay.com/v1/charges");
       expect(init.headers).toMatchObject({"Idempotency-Key":"chg-"+externalId});
       expect(JSON.parse(String(init.body))).toMatchObject({external_id:externalId,amount});
-    }else expect(url).toBe("https://app.validrapay.com/v1/charges/"+charge.id);
+    }else expect([ "https://app.validrapay.com/v1/charges/"+charge.id,"https://app.validrapay.com/v1/charges/by-external-id/"+externalId]).toContain(url);
     return new Response(JSON.stringify(charge),{status:init?.method==="POST"?201:200});
   });
   const client=new ValidraPayClient(syntheticKey,transport);
@@ -65,7 +66,7 @@ describe.skipIf(!dbUrl)("ValidraPay cart with isolated MySQL and simulated provi
    await ensureValidraCartStorage();await ensureCommercialStorage();await ensureValidraRecoveryStorage();
  },30000);
  beforeEach(async()=>{
-   for(const table of ["validra_notice_jobs","validra_order_followup","validra_cart_orders","validra_cart_snapshots","validra_payment_recovery","validra_commercial_grants","validra_pilot_grants","validra_checkout_attempts","financialSales","orderStatusHistory","accessCodePhones","accessCodes","orderCounter","customers","orderStatusTypes","coupons"])await pool.query("DELETE FROM "+table);
+   for(const table of ["validra_cart_post_claims","validra_notice_jobs","validra_order_followup","validra_cart_orders","validra_cart_snapshots","validra_payment_recovery","validra_commercial_grants","validra_pilot_grants","validra_checkout_attempts","financialSales","orderStatusHistory","accessCodePhones","accessCodes","orderCounter","customers","orderStatusTypes","coupons"])await pool.query("DELETE FROM "+table);
    await pool.execute("INSERT INTO customers (id,phone) VALUES (21,?),(22,?)",[phone,"11999990001"]);
    await pool.execute("INSERT INTO orderStatusTypes (`key`) VALUES ('pedido_recebido')");
    await pool.execute("INSERT INTO coupons (id,code,discountType,discountValue,maxUses) VALUES (1,'TESTE','fixed',10,1)");
@@ -100,6 +101,29 @@ describe.skipIf(!dbUrl)("ValidraPay cart with isolated MySQL and simulated provi
    const other=makeCart(true,[2500,3490],22,"11999990001");
    await expect(runValidraCartCheckout(other.externalId,other.snapshot,true,other.client,true)).rejects.toThrow("validra_coupon_unavailable");
    expect(other.transport).not.toHaveBeenCalled();
+ });
+ it("recovers a paid cart without the browser and never repeats an ambiguous POST",async()=>{
+   const f=makeCart();
+   f.transport.mockRejectedValueOnce(new Error("lost response"));
+   await expect(runValidraCartCheckout(f.externalId,f.snapshot,true,f.client,true)).rejects.toThrow();
+   f.paid();
+   await pool.execute("UPDATE validra_cart_post_claims SET next_check_at=CURRENT_TIMESTAMP(3) WHERE external_id=?",[f.externalId]);
+   expect(await processNextValidraCart(f.client)).toBe(true);
+   expect(await count("financialSales")).toBe(2);
+   expect(f.transport.mock.calls.filter(([,init])=>init?.method==="POST")).toHaveLength(1);
+ });
+ it("releases an expired unpaid coupon only once and permits a new checkout",async()=>{
+   const f=makeCart();
+   await runValidraCartCheckout(f.externalId,f.snapshot,true,f.client,true);
+   f.paid({status:"expired",payment:null});
+   await pool.execute("UPDATE validra_cart_post_claims SET next_check_at=CURRENT_TIMESTAMP(3) WHERE external_id=?",[f.externalId]);
+   expect(await processNextValidraCart(f.client)).toBe(true);
+   expect(await processNextValidraCart(f.client)).toBe(false);
+   expect(await loadOwnedValidraCart(f.externalId,{customerId:21,phone})).toMatchObject({state:"expired"});
+   expect(Number((await queryRows("SELECT currentUses FROM coupons WHERE id=1"))[0].currentUses)).toBe(0);
+   expect(await count("financialSales")).toBe(0);
+   const next=makeCart();
+   expect(await runValidraCartCheckout(next.externalId,next.snapshot,true,next.client,true)).toMatchObject({kind:"payment"});
  });
  it("rolls back both orders if the second insert fails after payment",async()=>{
    const f=makeCart(true,[2500,3490],21,phone,true);

@@ -71,6 +71,7 @@ export async function checkoutPublicValidraCart(input:PublicCartInput,allowNew:b
   if(existing){
     snapshot=existing.snapshot;
     if(input.items)assertValidraConfirmedAmount(input.expectedAmountCents,snapshot.quote.amountCents);
+    if(["expired","cancelled"].includes(existing.state))return {kind:"terminal" as const,status:existing.state};
     if(existing.state==="consumed")return {kind:"persisted" as const,orders:await listOwnedValidraCartOrders(input.externalId,owner),summary:publicSummary(snapshot)};
   }else{
     if(!input.items?.length)return {kind:"not_started" as const};
@@ -95,6 +96,7 @@ export async function checkoutPublicValidraCart(input:PublicCartInput,allowNew:b
     }))};
   }
   const result=await runValidraCartCheckout(input.externalId,snapshot,allowNew,new ValidraPayClient(),true);
+  if(result.kind==="terminal")return result;
   if(result.kind==="payment")return {...result,summary:publicSummary(snapshot)};
   const orders=result.kind==="duplicate"?await listOwnedValidraCartOrders(input.externalId,owner):result.orders;
   return {kind:"persisted" as const,orders,summary:publicSummary(snapshot)};
