@@ -24,6 +24,8 @@ import { getVehicleModels, getVehicleQuestionKind, VEHICLE_BRANDS, VEHICLE_COLOR
 import { applyVipBenefitToPrice, formatBrazilMoney, parseBrazilMoney } from "@shared/vipPricing";
 import { calculateGlobalPromotionPrice, globalPromotionIsActive, globalPromotionOverridesIndividual, globalPromotionPrice } from "@shared/globalPromotion";
 import { publicSiteUrl } from "@shared/publicLinks";
+import ValidraCartCheckout,{readPendingValidraCart} from "@/components/ValidraCartCheckout";
+import type { ValidraCartSelection } from "@shared/validraCartCheckoutFlow";
 
 type Step = "home" | "registration" | "name-select" | "upload" | "pdf-upload" | "questions" | "cadastro" | "success";
 type FlowOrigin = "storefront" | "cart" | "legacy";
@@ -319,7 +321,7 @@ export default function Home() {
   const sitePromoOverrides = globalPromotionOverridesIndividual(globalPromotion, promotionNowMs);
   const botEnabled = Boolean(settings && settings.bot_assistant_enabled !== '0');
   const { data: activePix } = trpc.pix.getActive.useQuery();
-  const checkoutProvider = trpc.pix.checkoutProvider.useQuery();
+  const checkoutProvider = trpc.pix.checkoutProvider.useQuery(undefined,{refetchOnWindowFocus:true,refetchInterval:15000,retry:false});
   const [validraPayment, setValidraPayment] = useState<{ externalId: string; status: string; amount: string; pixCopyPaste: string | null; qrCodePngBase64: string | null; expiresAt: string | null } | null>(null);
   const { data: faqData } = trpc.faq.getPublic.useQuery();
 
@@ -910,6 +912,8 @@ export default function Home() {
   // ===== CARRINHO =====
   const [cart, setCart] = useState<CartItem[]>([]);
   const [showCart, setShowCart] = useState(false);
+  const [validraCartModal,setValidraCartModal]=useState<ValidraCartSelection[]|null>(null);
+  const [validraInitialCoupon,setValidraInitialCoupon]=useState("");
   const [cartPendingProduct, setCartPendingProduct] = useState<Product | null>(null);
 
   const addToCart = (product: Product, option: ProductOption | null, priceModel: OptionPriceModel | null = null, tier: WarrantyTier | null = null) => {
@@ -941,6 +945,16 @@ export default function Home() {
 
   const startCartCheckout = () => {
     if (cart.length === 0) return;
+    setValidraInitialCoupon("");
+    if(customerSessionToken.length>=32&&clientPhoneFromSession&&readPendingValidraCart(clientPhoneFromSession)){
+      setShowCart(false);setValidraCartModal([]);return;
+    }
+    if(checkoutProvider.data?.cartReady&&checkoutProvider.data.provider==="validrapay"&&!checkoutProvider.isError){
+      if(customerSessionToken.length<32||!clientPhoneFromSession){toast.error("Faça login novamente antes de pagar.");return;}
+      if(cart.some(item=>!item.option)){toast.error("Selecione uma opção para cada item do carrinho.");return;}
+      setShowCart(false);setValidraCartModal(cart.map(item=>({productId:item.product.id,optionId:item.option!.id,
+        priceModelId:item.priceModel?.id||undefined,warrantyTierId:item.tier?.id||undefined})));return;
+    }
     setFlowOrigin('cart');
     // Usa o primeiro item do carrinho para iniciar o fluxo
     const first = cart[0];
@@ -1121,9 +1135,10 @@ export default function Home() {
   }, [manualCustomerCheck.data]);
 
   // Configurações dinâmicas do PIX
-  const PIX_KEY = activePix?.pixKey || settings?.pix_key || "11915193551";
-  const PIX_NAME = activePix?.pixName || settings?.pix_name || "Adiel Cardeal dos Santos";
-  const PIX_BANK = activePix?.pixBank || settings?.pix_bank || "99Pay";
+  const manualCheckoutEnabled = checkoutProvider.data?.manualEnabled === true && !checkoutProvider.isError;
+  const PIX_KEY = manualCheckoutEnabled ? (activePix?.pixKey || settings?.pix_key || "11915193551") : "";
+  const PIX_NAME = manualCheckoutEnabled ? (activePix?.pixName || settings?.pix_name || "Adiel Cardeal dos Santos") : "";
+  const PIX_BANK = manualCheckoutEnabled ? (activePix?.pixBank || settings?.pix_bank || "99Pay") : "";
 
   const WHATSAPP_NUMBER_RAW = settings?.whatsapp_number || "5511978307371";
   const WHATSAPP_NUMBER = WHATSAPP_NUMBER_RAW.replace(/[^\d+]/g, '');
@@ -1575,32 +1590,34 @@ export default function Home() {
   // POST body; neither a phone nor a token from an anonymous lookup grants access.
   const {mutateAsync:checkPilotEligibility}=trpc.pix.validraCheckoutSelection.useMutation();
   const [pilotDecision,setPilotDecision]=useState<{key:string;eligible:boolean;grantId:string|null;blocked:boolean}|null>(null);
+  const validraCouponCode = !sitePromoOverrides && couponDiscount && couponCode.trim() ? couponCode.trim().toUpperCase() : undefined;
   const canCheckPilot=Boolean(customerSessionToken.length>=32 &&
     clientPhone.trim() && selectedProduct?.id && selectedOption?.id && cart.length===0 &&
-    !couponDiscount && !activeResellerSlug && !resellerInfo?.isReseller && !thirdPartyName.trim() && !thirdPartyPhone.trim() &&
+    (!validraCouponCode || checkoutProvider.data?.provider === "validrapay") && !activeResellerSlug && !resellerInfo?.isReseller && !thirdPartyName.trim() && !thirdPartyPhone.trim() &&
     !getResellerDiscountAmount() && vipInstallmentSelection.mode!=="vip_installment" &&
     !restoredFileUrls.paymentProof && paymentProofUploadState!=="uploading" && paymentProofUploadState!=="preparing");
   const pilotKey=canCheckPilot&&step==="cadastro"&&cadastroSubStep==="pagamento"&&!savedValidraAttempt
-    ? validraStorageKey+":"+customerSessionToken+":"+(checkoutProvider.data?.provider??"loading")+":"+Boolean(checkoutProvider.data?.pilotEnabled) : "";
+    ? validraStorageKey+":"+customerSessionToken+":"+(checkoutProvider.data?.provider??"loading")+":"+Boolean(checkoutProvider.data?.pilotEnabled)+":"+(validraCouponCode??"") : "";
   useEffect(()=>{
     if(!pilotKey){setPilotDecision(null);return;}
     let active=true;
     setPilotDecision(null);
     void checkPilotEligibility({cpToken:customerSessionToken,phone:clientPhone.trim(),
       productId:selectedProduct!.id,optionId:selectedOption!.id,
-      priceModelId:selectedPriceModel?.id||undefined,warrantyTierId:selectedTier?.id||undefined})
+      priceModelId:selectedPriceModel?.id||undefined,warrantyTierId:selectedTier?.id||undefined,couponCode:validraCouponCode})
       .then(result=>{if(active)setPilotDecision({key:pilotKey,eligible:result.eligible,grantId:result.grantId,blocked:result.blocked});})
       .catch(()=>{if(active)setPilotDecision({key:pilotKey,eligible:false,grantId:null,blocked:true});});
     return()=>{active=false;};
   },[pilotKey,checkPilotEligibility]);
   const pilotChecking=Boolean(pilotKey&&pilotDecision?.key!==pilotKey);
   const pilotEligible=Boolean(pilotKey&&pilotDecision?.key===pilotKey&&pilotDecision.eligible);
-  const checkoutBlocked=Boolean(pilotKey&&pilotDecision?.key===pilotKey&&pilotDecision.blocked);
   const usingValidraCheckout = Boolean(savedValidraAttempt || pilotEligible);
+  const pendingCartAttempt=customerSessionToken.length>=32&&Boolean(readPendingValidraCart(clientPhoneFromSession));
+  const checkoutBlocked=pendingCartAttempt||Boolean(pilotKey&&pilotDecision?.key===pilotKey&&pilotDecision.blocked)||(!usingValidraCheckout&&!pilotChecking&&!manualCheckoutEnabled);
   const currentValidraPayment = validraPayment?.externalId === savedValidraAttempt ? validraPayment : null;
 
   const handleFinalSubmit = async () => {
-    if (submitLockRef.current || isSubmitting || pilotChecking || checkoutBlocked) return;
+    if (submitLockRef.current || isSubmitting || pilotChecking || checkoutBlocked || readPendingValidraCart(clientPhoneFromSession)) return;
     setSubmitFailure('');
     const reportSubmitFailure = (message: string, options?: { duration?: number }) => {
       setSubmitFailure(message);
@@ -1613,7 +1630,7 @@ export default function Home() {
     if (!clientEmail.trim()) { reportSubmitFailure('Preencha seu email para receber atualizações do pedido'); submitLockRef.current = false; return; }
     const emailRegex = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
     if (!emailRegex.test(clientEmail.trim())) { reportSubmitFailure('Digite um email válido'); submitLockRef.current = false; return; }
-    if (usingValidraCheckout && (cart.length > 1 || couponDiscount || activeResellerSlug || getResellerDiscountAmount() > 0 || vipInstallmentSelection.mode === 'vip_installment')) {
+    if (usingValidraCheckout && (cart.length > 1 || activeResellerSlug || getResellerDiscountAmount() > 0 || vipInstallmentSelection.mode === 'vip_installment')) {
       reportSubmitFailure('Esta modalidade ainda não está disponível na ValidraPay. Nenhum PIX foi gerado.');
       return;
     }
@@ -2106,6 +2123,25 @@ export default function Home() {
         })(),
       });
 
+      if (usingValidraCheckout && 'validraExpired' in result && result.validraExpired) {
+        localStorage.removeItem(validraStorageKey);
+        validraFrozenSubmission.current=null;
+        setValidraPayment(null);
+        setPilotDecision(null);
+        resetAllStates();
+        toast.info("Pix vencido. Compra não paga descartada.");
+        return;
+      }
+      if (usingValidraCheckout && 'validraCouponRetry' in result && result.validraCouponRetry) {
+        localStorage.removeItem(validraStorageKey);
+        validraFrozenSubmission.current=null;
+        setValidraPayment(null);
+        setPilotDecision(null);
+        setCouponValid(null);
+        setCouponDiscount(null);
+        reportSubmitFailure(result.message || 'Revise o cupom e tente novamente.');
+        return;
+      }
       if (usingValidraCheckout && 'validraPayment' in result && result.validraPayment) {
         setValidraPayment(result.validraPayment);
         return;
@@ -4585,6 +4621,7 @@ export default function Home() {
                     <p className="text-white font-bold text-center">R$ {currentValidraPayment.amount.replace(".", ",")}</p>
                     {currentValidraPayment.qrCodePngBase64 && <img className="mx-auto max-w-56 rounded-lg" alt="QR Code Pix" src={"data:image/png;base64," + currentValidraPayment.qrCodePngBase64} />}
                     {currentValidraPayment.pixCopyPaste && <button type="button" className="w-full rounded-lg bg-blue-600 p-3 text-white font-bold" onClick={async () => { try { await navigator.clipboard.writeText(currentValidraPayment.pixCopyPaste!); toast.success("PIX copiado!"); } catch { toast.error("Não foi possível copiar o PIX."); } }}>COPIAR PIX</button>}
+                    {currentValidraPayment.expiresAt&&<p className="text-amber-300 text-center text-sm">Válido até {new Date(currentValidraPayment.expiresAt).toLocaleTimeString("pt-BR")}. Novos Pix vencem em 5 minutos.</p>}
                     <p className="text-white/70 text-sm text-center">{currentValidraPayment.status === "processing" ? "Preparando cobrança. Consulte novamente." : "Pague uma única vez. A confirmação é consultada automaticamente nesta tela. Não envie comprovante."}</p>
                   </> : <p className="text-white/70 text-sm text-center">Gere a cobrança para receber o QR Code e o Pix copia e cola.</p>}
                 </div>
@@ -4723,6 +4760,7 @@ export default function Home() {
                   <><div className="w-10 h-10 rounded-full bg-white/20 flex items-center justify-center flex-shrink-0"><svg width="22" height="22" viewBox="0 0 24 24" fill="white"><path d="M6 2l.01 6L10 12l-3.99 4.01L6 22h12v-6l-4-4 4-3.99V2H6zm10 14.5V20H8v-3.5l4-4 4 4z"/></svg></div><div className="text-left"><p className="text-white font-black text-base">CLIQUE AQUI PARA FINALIZAR</p><p className="text-green-200 text-xs font-normal">Seu pedido será liberado após a confirmação do pagamento.</p></div><svg width="20" height="20" viewBox="0 0 24 24" fill="white"><polyline points="9 18 15 12 9 6"/></svg></>
                 ) : paymentProofUploadState === 'preparing' || paymentProofUploadState === 'uploading' ? 'AGUARDE O ENVIO DO COMPROVANTE' : 'ENVIE O COMPROVANTE PARA FINALIZAR'}
               </button>
+              {usingValidraCheckout&&savedValidraAttempt&&<button type="button" className="w-full rounded-xl border border-red-500/40 p-3 text-red-300 font-bold" disabled={isSubmitting} onClick={()=>{setValidraPayment(null);validraFrozenSubmission.current=null;setPilotDecision(null);resetAllStates();toast.info("Compra descartada da tela. O Pix anterior será liberado após o vencimento confirmado.");}}>DESISTIR DA COMPRA</button>}
               <button onClick={() => { if (vipInstallmentSelection.mode === 'vip_installment') releaseVipCheckoutReservation(); setCadastroSubStep('resumo'); }} disabled={isSubmitting}
                 className="w-full px-4 py-3 bg-white/5 hover:bg-white/10 text-white/70 font-semibold rounded-xl transition-all duration-300 disabled:opacity-50 border border-white/10 flex items-center justify-center gap-2">
                 <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#ef4444" strokeWidth="2"><polyline points="15 18 9 12 15 6"/></svg>
@@ -5085,6 +5123,19 @@ export default function Home() {
         </div>
       )}
 
+      {validraCartModal!==null&&customerSessionToken.length>=32&&clientPhoneFromSession&&<ValidraCartCheckout
+        key={clientPhoneFromSession} cpToken={customerSessionToken} phone={clientPhoneFromSession} items={validraCartModal} initialCoupon={validraInitialCoupon}
+        allowNew={Boolean(checkoutProvider.data?.cartReady&&checkoutProvider.data.provider==="validrapay"&&!checkoutProvider.isError)}
+        onClose={()=>{const pending=readPendingValidraCart(clientPhoneFromSession);setValidraCartModal(null);setValidraInitialCoupon("");if(pending){setCart([]);setShowCart(false);resetAllStates();}else setShowCart(true);}}
+        onComplete={(summary,orders)=>{
+          setValidraCartModal(null);setShowCart(false);setCart([]);setShowResumeModal(false);
+          try{localStorage.removeItem(PROGRESS_KEY);localStorage.removeItem(UPLOADED_FILES_KEY);}catch{}
+          setSubmittedOrderData({cartItems:summary.items.map(item=>({service:item.service,nameOption:item.nameOption,price:formatBrazilMoney(item.amountCents/100)})),
+            answers:[],docs:[],totalValue:formatBrazilMoney(summary.amountCents/100),referrerName:"",referrerPhone:"",
+            clientName:summary.clientName,clientPhone:summary.phone,clientCity:clientCity||"",profilePhotoUrl:String(myProfileQuery.data?.profilePhotoUrl||"").trim()||undefined});
+          setAutomaticScheduleLinks([]);setPostOrderScheduleDecision("completed");setPostOrderReferralStep("done");
+          setSuccessMessage(orders.length+" pedido(s) registrado(s). Pagamento confirmado!");setStep("success");
+        }}/>} 
       {/* ===== MODAL: CARRINHO ===== */}
       {showCart && (
         <div className="fixed inset-0 z-[60] flex items-center justify-center bg-black/60 backdrop-blur-sm p-4">
@@ -5100,6 +5151,7 @@ export default function Home() {
               </button>
             </div>
 
+            {pendingCartAttempt&&<button type="button" className="mb-4 w-full rounded-lg bg-blue-600 p-3 font-bold text-white" onClick={()=>{setShowCart(false);setValidraCartModal([]);}}>Consultar Pix pendente</button>}
             {cart.length === 0 ? (
               <div className="text-center py-10">
                 <ShoppingCart className="w-12 h-12 text-white/20 mx-auto mb-3" />
@@ -6226,6 +6278,13 @@ export default function Home() {
           botWelcome={settings?.bot_assistant_welcome || undefined}
           directEntry={matchBot}
           onStartNormal={() => setShowColombiaBot(false)}
+          onAutomaticPix={(selection,coupon,phone)=>{
+            if(customerSessionToken.length<32||!clientPhoneFromSession||phone.replace(/\D/g,"")!==clientPhoneFromSession.replace(/\D/g,"")){
+              toast.error("Entre com a conta do cliente para continuar no Pix automático.");return;
+            }
+            setValidraInitialCoupon(coupon);setShowColombiaBot(false);setShowCart(false);
+            setValidraCartModal(readPendingValidraCart(clientPhoneFromSession)?[]:[selection]);
+          }}
           onSelectProduct={(product: any) => {
             setShowColombiaBot(false);
             handleServiceClick(product);
