@@ -9009,7 +9009,10 @@ export const appRouter = router({
       const document=spec?.documents.find(doc=>doc.fieldId===input.fieldId);
       if(!document)throw new TRPCError({code:"BAD_REQUEST",message:"Documento não solicitado para esta opção."});
       const {createValidraDocumentUpload}=await import("./validraDocumentStorage");
-      const uploaded=await createValidraDocumentUpload(access.phone,document.label,input.data);
+      const {validraCartDocumentScopeLabel}=await import("../shared/validraCartCheckoutFlow");
+      const label=validraCartDocumentScopeLabel({externalId:input.externalId,itemIndex:input.itemIndex,
+        productId:input.item.productId,optionId:input.item.optionId,fieldId:document.fieldId});
+      const uploaded=await createValidraDocumentUpload(access.phone,label,input.data);
       return {fileKey:uploaded.fileKey,mimeType:uploaded.mimeType};
     }),
     validraCartUploadAudio: publicProcedure.input(validraCartAudioInput).mutation(async({input,ctx})=>{

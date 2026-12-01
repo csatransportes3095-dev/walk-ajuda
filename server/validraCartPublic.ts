@@ -12,6 +12,7 @@ import { runValidraCartCheckout } from "./validraCartCheckout";
 import { ValidraPayClient } from "./validraPay";
 import { requireCustomerSession } from "./customerSession";
 import { assertValidraConfirmedAmount } from "./validraCartApi";
+import { validraCartDocumentScopeLabel } from "../shared/validraCartCheckoutFlow";
 
 type PublicCartInput={externalId:string;cpToken:string;phone:string;items?:CartSelection[];forms?:ValidraItemFormInput[];couponCode?:string;expectedAmountCents?:number};
 
@@ -24,7 +25,9 @@ export async function assembleValidraCartForms(specs:ValidraItemRequirements[],f
   const result=[];
   for(const [index,form] of validated.entries()){
     const documents=[],audioAnswers=[];
-    for(const doc of form.documents)documents.push(await resolveOwnedValidraDocument(doc,owner,externalId));
+    for(const doc of form.documents)documents.push(await resolveOwnedValidraDocument({...doc,bindingLabel:validraCartDocumentScopeLabel({
+      externalId,itemIndex:index,productId:specs[index].productId,optionId:specs[index].optionId,fieldId:doc.fieldId,
+    })},owner,externalId));
     for(const audio of form.audio)audioAnswers.push(await resolveOwnedValidraAudio({
       flowId:audio.flowId,itemIndex:index,productId:specs[index].productId,optionId:specs[index].optionId,questionId:audio.questionId,
     },audio.fileKey,audio,owner,externalId));
@@ -67,6 +70,7 @@ export async function checkoutPublicValidraCart(input:PublicCartInput,allowNew:b
   const existing=await loadOwnedValidraCart(input.externalId,owner);
   if(existing){
     snapshot=existing.snapshot;
+    if(input.items)assertValidraConfirmedAmount(input.expectedAmountCents,snapshot.quote.amountCents);
     if(existing.state==="consumed")return {kind:"persisted" as const,orders:await listOwnedValidraCartOrders(input.externalId,owner),summary:publicSummary(snapshot)};
   }else{
     if(!input.items?.length)return {kind:"not_started" as const};

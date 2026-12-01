@@ -20,7 +20,7 @@ export const validraCartSubmitInput=z.discriminatedUnion("action",[
   identity.extend({action:z.literal("resume"),externalId}).strict(),
 ]);
 export const validraCartDocumentInput=identity.extend({
-  item:selection,fieldId:z.string().min(1).max(128),data:z.string().min(4).max(20971648),
+  item:selection,externalId,itemIndex:z.number().int().min(0).max(29),fieldId:z.string().min(1).max(128),data:z.string().min(4).max(20971648),
 }).strict();
 export const validraCartAudioInput=identity.extend({
   item:selection,flowId:z.string().uuid(),itemIndex:z.number().int().min(0).max(29),questionId:positiveId,

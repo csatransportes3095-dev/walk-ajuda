@@ -5,7 +5,7 @@ import { putPrivateValidraObject, headPrivateValidraObject, getPrivateValidraObj
 import type { ValidraTransaction } from "./validraOrderPersistence";
 import { validateValidraWav,validraWavDuration,validraAudioKey,validraAudioScopeLabel,VALIDRA_AUDIO_MAX_BYTES,type ValidraAudioScope } from "./validraAudioFormat";
 
-export type ValidraCartDocument = {label:string;fileKey:string;fileUrl:string;mimeType:string};
+export type ValidraCartDocument = {label:string;bindingLabel?:string;fileKey:string;fileUrl:string;mimeType:string};
 export type ValidraCartAudio=ValidraCartDocument&ValidraAudioScope&{fileSize:number;durationSeconds:number};
 type Owner={customerId:number;phone:string};
 type StoredDocument={customer_id:number;customer_phone:string;label:string;file_url:string;mime_type:string;
@@ -68,7 +68,7 @@ export async function createValidraDocumentUpload(authenticatedPhone:string,labe
 
 function requireBinding(row:StoredDocument|undefined,doc:ValidraCartDocument,owner:Owner,externalId:string,allowUnreserved:boolean){
   if(!row||Number(row.customer_id)!==owner.customerId||row.customer_phone!==owner.phone||
-      row.label!==doc.label||row.file_url!==doc.fileUrl||doc.fileUrl!==privateValidraFileUrl(doc.fileKey)||row.mime_type!==doc.mimeType||
+      row.label!==(doc.bindingLabel??doc.label)||row.file_url!==doc.fileUrl||doc.fileUrl!==privateValidraFileUrl(doc.fileKey)||row.mime_type!==doc.mimeType||
       (row.reserved_external_id!==externalId&&!(allowUnreserved&&row.reserved_external_id===null))||
       !Number.isSafeInteger(Number(row.byte_length))||Number(row.byte_length)<=0||Number(row.byte_length)>MAX_DOCUMENT_BYTES||!row.etag)
     throw new Error("validra_document_not_authorized");
@@ -84,7 +84,7 @@ function uniqueDocuments(documents:ValidraCartDocument[]){
   const refs=new Map<string,ValidraCartDocument>();
   for(const doc of documents){
     const prior=refs.get(doc.fileKey);
-    if(prior&&(prior.label!==doc.label||prior.fileUrl!==doc.fileUrl||prior.mimeType!==doc.mimeType))throw new Error("validra_document_not_authorized");
+    if(prior)throw new Error("validra_document_not_authorized");
     refs.set(doc.fileKey,doc);
   }
   if(refs.size>60)throw new Error("validra_invalid_cart_snapshot");
@@ -107,8 +107,8 @@ export async function preflightValidraDocuments(db:DocumentDb,documents:ValidraC
 }
 
 /** Lock ownership and reserve once, atomically with the purchase snapshot.
- * The same document may be referenced by multiple items in one cart, but
- * never attached to a different payment attempt. No network I/O here. */
+ * A file key may be used only once across all items and never attached to a
+ * different payment attempt. No network I/O here. */
 export async function bindValidraDocuments(tx:ValidraTransaction,documents:ValidraCartDocument[],owner:Owner,externalId:string,allowReserve:boolean){
   for(const doc of uniqueDocuments(documents)){
     const [rows]=await tx.execute(sql`SELECT * FROM validra_document_uploads WHERE file_key=${doc.fileKey} FOR UPDATE`);
@@ -122,12 +122,12 @@ export async function bindValidraDocuments(tx:ValidraTransaction,documents:Valid
 
 /** Resolve only the authenticated owner's registered file key. Neither URLs,
  * MIME types nor labels are accepted from the public cart request. */
-export async function resolveOwnedValidraDocument(input:{fileKey:string;label:string;pdfOnly:boolean;imageOnly:boolean},owner:Owner,externalId:string):Promise<ValidraCartDocument>{
+export async function resolveOwnedValidraDocument(input:{fileKey:string;label:string;bindingLabel?:string;pdfOnly:boolean;imageOnly:boolean},owner:Owner,externalId:string):Promise<ValidraCartDocument>{
   const db=await ensureValidraDocumentStorage();
   const [rows]=await db.execute(sql`SELECT * FROM validra_document_uploads WHERE file_key=${input.fileKey}`);
   const row=(rows as unknown as StoredDocument[])[0];
-  if(!row||row.label!==input.label)throw new Error("validra_document_not_authorized");
-  const doc={fileKey:input.fileKey,label:input.label,fileUrl:row.file_url,mimeType:row.mime_type};
+  if(!row||row.label!==(input.bindingLabel??input.label))throw new Error("validra_document_not_authorized");
+  const doc={fileKey:input.fileKey,label:input.label,...(input.bindingLabel?{bindingLabel:input.bindingLabel}:{}),fileUrl:row.file_url,mimeType:row.mime_type};
   requireBinding(row,doc,owner,externalId,true);
   if(!/^(image\/(jpeg|png|webp)|application\/pdf)$/.test(doc.mimeType)||(input.pdfOnly&&doc.mimeType!=="application/pdf")||(input.imageOnly&&!/^image\/(jpeg|png|webp)$/.test(doc.mimeType)))
     throw new Error("validra_cart_form_invalid");

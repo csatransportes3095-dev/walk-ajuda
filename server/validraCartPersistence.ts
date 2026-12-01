@@ -104,6 +104,8 @@ function validateSnapshot(snapshot: ValidraCartSnapshot) {
       quote.items.some(i=>!Number.isSafeInteger(i.amountCents)||i.amountCents<0||i.amountCents>2147483647)||
       quote.items.reduce((sum,i)=>sum+i.amountCents,0)!==quote.amountCents||
       orders.some((o,i)=>o.effectivePhone!==quote.phone||o.productId!==quote.items[i].productId||o.serviceName!==quote.items[i].serviceName||o.serviceOption!==quote.items[i].serviceOption||!validDocuments(o.documents)||!validAudio(o,quote.items[i].productId,quote.items[i].optionId,i)||(o.clientName?.length??0)>256||!Number.isSafeInteger(quote.items[i].optionId)||quote.items[i].optionId<=0)) throw new Error("validra_invalid_cart_snapshot");
+  const keys=cartUploads(orders).map(doc=>doc.fileKey);
+  if(keys.length>60||new Set(keys).size!==keys.length)throw new Error("validra_invalid_cart_snapshot");
   return validraPurchaseDigest(snapshot);
 }
 
