@@ -81,6 +81,7 @@ interface Props {
   onSelectProduct: (product: Product) => void;
   onSelectOption: (product: Product, option: ProductOption) => void;
   onOrderComplete: (data: BotOrderData) => void;
+  onAutomaticPix?: (selection:{productId:number;optionId:number;priceModelId?:number},coupon:string,phone:string)=>void;
   botName?: string;
   botAvatar?: string;
   botWelcome?: string;
@@ -101,7 +102,7 @@ function createAudioFlowId() {
 
 // ── Componente ───────────────────────────────────────────────────────────────────────────
 
-export function ColombiaBot({ products, onStartNormal, onSelectProduct, onSelectOption, onOrderComplete, botName, botAvatar, botWelcome, directEntry = false }: Props) {
+export function ColombiaBot({ products, onStartNormal, onSelectProduct, onSelectOption, onOrderComplete, onAutomaticPix, botName, botAvatar, botWelcome, directEntry = false }: Props) {
   const displayName = botName || 'Carminha';
   const displayAvatar = botAvatar || '';
   const [messages, setMessages] = useState<ChatMsg[]>([]);
@@ -1366,6 +1367,17 @@ export function ColombiaBot({ products, onStartNormal, onSelectProduct, onSelect
         );
 
       case "pix-payment":
+        if(!msg.uploaded&&checkoutProvider.data?.cartReady&&checkoutProvider.data.provider==="validrapay"&&!checkoutProvider.isError&&onAutomaticPix&&flowState.current.product&&flowState.current.option){
+          return <div key={idx} className="ml-10 mb-4 space-y-3 rounded-xl border border-blue-500/40 p-4 text-white">
+            <p className="font-bold">PIX AUTOMÁTICO VALIDRAPAY</p>
+            <p className="text-sm text-slate-300">Confira o valor e os documentos no checkout oficial. O cupom será validado pelo servidor. Não gere outro Pix se já pagou uma chave anterior.</p>
+            <button type="button" className="w-full rounded-lg bg-blue-600 p-3 font-bold" onClick={()=>{
+              const state=flowState.current;
+              if(!state.product||!state.option)return;
+              onAutomaticPix({productId:state.product.id,optionId:state.option.id,priceModelId:state.priceModel?.id||undefined},!sitePromoOverrides&&state.couponDiscount?state.couponCode:"",state.clientPhone);
+            }}>CONTINUAR PARA PIX AUTOMÁTICO</button>
+          </div>;
+        }
         if (!manualCheckoutEnabled && !msg.uploaded) return <div key={idx} role="alert" className="ml-10 mb-4 rounded-xl border border-amber-400/40 p-4 text-amber-200">PIX manual indisponível. Não faça pagamento nesta conversa. Consulte o atendimento pelo checkout oficial.</div>;
         if (msg.uploaded) {
           const isPdf = msg.previewMime === "application/pdf" || /\.pdf(?:$|\?)/i.test(msg.previewUrl || "");

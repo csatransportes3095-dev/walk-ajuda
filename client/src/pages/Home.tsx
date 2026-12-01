@@ -913,6 +913,7 @@ export default function Home() {
   const [cart, setCart] = useState<CartItem[]>([]);
   const [showCart, setShowCart] = useState(false);
   const [validraCartModal,setValidraCartModal]=useState<ValidraCartSelection[]|null>(null);
+  const [validraInitialCoupon,setValidraInitialCoupon]=useState("");
   const [cartPendingProduct, setCartPendingProduct] = useState<Product | null>(null);
 
   const addToCart = (product: Product, option: ProductOption | null, priceModel: OptionPriceModel | null = null, tier: WarrantyTier | null = null) => {
@@ -944,6 +945,7 @@ export default function Home() {
 
   const startCartCheckout = () => {
     if (cart.length === 0) return;
+    setValidraInitialCoupon("");
     if(customerSessionToken.length>=32&&clientPhoneFromSession&&readPendingValidraCart(clientPhoneFromSession)){
       setShowCart(false);setValidraCartModal([]);return;
     }
@@ -5111,9 +5113,9 @@ export default function Home() {
       )}
 
       {validraCartModal!==null&&customerSessionToken.length>=32&&clientPhoneFromSession&&<ValidraCartCheckout
-        key={clientPhoneFromSession} cpToken={customerSessionToken} phone={clientPhoneFromSession} items={validraCartModal}
+        key={clientPhoneFromSession} cpToken={customerSessionToken} phone={clientPhoneFromSession} items={validraCartModal} initialCoupon={validraInitialCoupon}
         allowNew={Boolean(checkoutProvider.data?.cartReady&&checkoutProvider.data.provider==="validrapay"&&!checkoutProvider.isError)}
-        onClose={()=>{setValidraCartModal(null);setShowCart(true);}}
+        onClose={()=>{setValidraCartModal(null);setValidraInitialCoupon("");setShowCart(true);}}
         onComplete={(summary,orders)=>{
           setValidraCartModal(null);setShowCart(false);setCart([]);setShowResumeModal(false);
           try{localStorage.removeItem(PROGRESS_KEY);localStorage.removeItem(UPLOADED_FILES_KEY);}catch{}
@@ -6265,6 +6267,13 @@ export default function Home() {
           botWelcome={settings?.bot_assistant_welcome || undefined}
           directEntry={matchBot}
           onStartNormal={() => setShowColombiaBot(false)}
+          onAutomaticPix={(selection,coupon,phone)=>{
+            if(customerSessionToken.length<32||!clientPhoneFromSession||phone.replace(/\D/g,"")!==clientPhoneFromSession.replace(/\D/g,"")){
+              toast.error("Entre com a conta do cliente para continuar no Pix automático.");return;
+            }
+            setValidraInitialCoupon(coupon);setShowColombiaBot(false);setShowCart(false);
+            setValidraCartModal(readPendingValidraCart(clientPhoneFromSession)?[]:[selection]);
+          }}
           onSelectProduct={(product: any) => {
             setShowColombiaBot(false);
             handleServiceClick(product);

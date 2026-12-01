@@ -19,7 +19,16 @@ export function allowsManualCheckout(mode: CommercialCheckoutMode): boolean {
 
 // Separate release gates: do not unlock the existing individual pilot or
 // disable the manual fallback until the entire cart and guided checkout pass.
-export const VALIDRA_CART_READY: boolean = false;
+/** Release only on an explicitly confirmed isolated private document bucket.
+ * Never infer that a public bucket is private or write credentials here. */
+export function validraCartOperationalReady(env:Record<string,string|undefined>=process.env):boolean{
+  const bucket=env.VALIDRA_PRIVATE_R2_BUCKET_NAME?.trim();
+  return Boolean(env.VALIDRA_CART_ENABLED!=="false"&&env.VALIDRA_API_KEY?.trim()&&env.VALIDRA_WEBHOOK_SECRET?.trim()&&
+    bucket&&bucket!==env.R2_BUCKET_NAME?.trim()&&env.R2_ENDPOINT?.trim()&&
+    env.VALIDRA_PRIVATE_R2_ACCESS_KEY_ID?.trim()&&env.VALIDRA_PRIVATE_R2_SECRET_ACCESS_KEY?.trim()&&
+    env.VALIDRA_PRIVATE_R2_CONFIRMED==="true");
+}
+export const VALIDRA_CART_READY: boolean = validraCartOperationalReady();
 export const VALIDRA_EXCLUSIVE_READY: boolean = false;
 
 /** Both gates are required before the admin may disable the manual fallback. */

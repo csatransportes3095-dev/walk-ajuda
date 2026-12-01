@@ -6,7 +6,7 @@ import {buildValidraCartForms,makeValidraCartDrafts,isValidraCartAttemptId,valid
 type Summary={amountCents:number;items:{service:string;nameOption:string;amountCents:number}[];clientName:string;phone:string};
 type Quote={amountCents:number;subtotalCents:number;couponCents:number;resellerCents:number;items:{service:string;option:string;amountCents:number}[];requirements:ValidraItemRequirements[]};
 type Payment={externalId:string;status:string;amount:string;pixCopyPaste:string|null;qrCodePngBase64:string|null;expiresAt:string|null};
-type Props={cpToken:string;phone:string;items:ValidraCartSelection[];allowNew:boolean;onClose:()=>void;onComplete:(summary:Summary,orders:number[])=>void};
+type Props={cpToken:string;phone:string;items:ValidraCartSelection[];initialCoupon?:string;allowNew:boolean;onClose:()=>void;onComplete:(summary:Summary,orders:number[])=>void};
 const money=(cents:number)=>new Intl.NumberFormat("pt-BR",{style:"currency",currency:"BRL"}).format(cents/100);
 const errorText=(e:unknown)=>e instanceof Error?e.message:"Não foi possível concluir a operação.";
 const btn="rounded-lg bg-blue-600 px-4 py-2 font-bold text-white disabled:opacity-50";
@@ -75,14 +75,14 @@ function CartAudio({disabled,min,max,allowFileUpload,allowRerecord,attached,onUp
     {error&&<p role="alert" className="text-red-300">{error}</p>}
   </div>;
 }
-export default function ValidraCartCheckout({cpToken,phone,items,allowNew,onClose,onComplete}:Props){
+export default function ValidraCartCheckout({cpToken,phone,items,initialCoupon="",allowNew,onClose,onComplete}:Props){
   const prepare=trpc.pix.validraCartPrepare.useMutation({retry:false});
   const submit=trpc.pix.validraCartSubmit.useMutation({retry:false});
   const uploadDoc=trpc.pix.validraCartUploadDocument.useMutation({retry:false});
   const uploadAudio=trpc.pix.validraCartUploadAudio.useMutation({retry:false});
   const [attempt,setAttempt]=useState(()=>readPendingValidraCart(phone)||"");
   const [flowId,setFlowId]=useState(()=>crypto.randomUUID());
-  const [coupon,setCoupon]=useState("");
+  const [coupon,setCoupon]=useState(initialCoupon);
   const [quote,setQuote]=useState<Quote|null>(null),[drafts,setDrafts]=useState<ValidraCartDraft[]>([]);
   const [payment,setPayment]=useState<Payment|null>(null);
   const [busy,setBusy]=useState(false),[error,setError]=useState(""),[notStarted,setNotStarted]=useState(false);
