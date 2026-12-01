@@ -16,3 +16,8 @@ export function parseCommercialCheckoutMode(value: string | null): CommercialChe
 export function allowsManualCheckout(mode: CommercialCheckoutMode): boolean {
   return mode !== "validrapay_only";
 }
+
+// Separate release gates: do not unlock the existing individual pilot or
+// disable the manual fallback until the entire cart and guided checkout pass.
+export const VALIDRA_CART_READY: boolean = false;
+export const VALIDRA_EXCLUSIVE_READY: boolean = false;

@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { sql } from "drizzle-orm";
 import { getSystemConfig } from "./db";
-import { parseCommercialCheckoutMode, allowsManualCheckout } from "./checkoutPaymentProvider";
+import { parseCommercialCheckoutMode, allowsManualCheckout, VALIDRA_CART_READY } from "./checkoutPaymentProvider";
 import { requireCustomerSession } from "./customerSession";
 import { resolveValidraSingleCheckout } from "./validraCheckoutPricing";
 import { ensureValidraPilotStorage,validraPilotEligible } from "./validraPilot";
@@ -52,6 +52,7 @@ export async function selectValidraCheckout(input:Selection){
   const enabled=await commercialActive();
   const db=await ensureCommercialStorage();
   await ensureValidraRecoveryStorage();
+  if(VALIDRA_CART_READY)await (await import("./validraCartPersistence")).ensureValidraCartStorage();
   const key=commercialSelectionDigest(input);
   const vip=await (await import("./routers/vipMemberships")).isVipMemberByPhone(identity.phone);
   let price:Awaited<ReturnType<typeof resolveValidraSingleCheckout>>|null=null;
@@ -67,6 +68,10 @@ export async function selectValidraCheckout(input:Selection){
     const [customers]=await tx.execute(sql`SELECT id FROM customers WHERE phone=${identity.phone} AND blocked=0 AND deletedAt IS NULL LIMIT 1 FOR UPDATE`);
     const customer=(customers as unknown as Array<{id:number}>)[0];
     if(!customer)throw new Error("validra_customer_not_eligible");
+    if(VALIDRA_CART_READY){
+      const [carts]=await tx.execute(sql`SELECT a.external_id FROM validra_checkout_attempts a JOIN validra_cart_snapshots s ON s.external_id=a.external_id WHERE a.customer_id=${customer.id} AND a.state='pending' LIMIT 1`);
+      if((carts as unknown[]).length)return {eligible:false,grantId:null,blocked:true};
+    }
     const [rows]=await tx.execute(sql`SELECT c.grant_id,c.selection_digest,g.claimed_external_id,g.post_started_at,g.revoked_at,g.max_cents,
       (g.expires_at>CURRENT_TIMESTAMP(3)) AS unexpired,a.state AS attempt_state,r.state AS recovery_state,r.result_code
       FROM validra_commercial_grants c JOIN validra_pilot_grants g ON g.id=c.grant_id

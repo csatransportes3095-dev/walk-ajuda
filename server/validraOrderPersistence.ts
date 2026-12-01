@@ -44,7 +44,7 @@ export function validatePaidOrderBinding(row: AttemptRow | undefined, input: Pic
  * or schema DDL inside the transaction. Notify only after commit, and never
  * from the duplicate response. */
 export async function persistPaidValidraOrder(input: TrustedPaidOrderInput, client = new ValidraPayClient(), verifiedServerCharge?: ValidraCharge) {
-  const amount = validraAmount(input.amountCents);
+  validraAmount(input.amountCents);
   if (!/^[A-Za-z0-9_-]{1,64}$/.test(input.externalId) || !/^[a-f0-9]{64}$/.test(input.purchaseDigest)) throw new Error("validra_invalid_attempt");
   const db = await ensureValidraAttemptStorage();
   const [preRows] = await db.execute(sql`SELECT customer_id, purchase_digest, amount_cents, charge_id, registration_id, state
@@ -70,35 +70,7 @@ export async function persistPaidValidraOrder(input: TrustedPaidOrderInput, clie
     if (!customer || customer.deletedAt || Number(customer.blocked) !== 0 ||
       customer.phone.replace(/\D/g, "") !== input.order.effectivePhone.replace(/\D/g, "")) throw new Error("validra_customer_mismatch");
 
-    const store = createSqlOrderPersistenceStore(tx as unknown as Parameters<typeof createSqlOrderPersistenceStore>[0]);
-    // Use insertId, not SELECT latest by phone; concurrent independent orders
-    // may otherwise attach documents/status to the wrong registration.
-    store.createAccessCode = async value => {
-      await tx.insert(accessCodes).values(value).onDuplicateKeyUpdate({ set: { code: value.code } });
-      return store.findAccessCodeId(value.code);
-    };
-    store.createAccessCodePhone = async (codeId, phone, consumed) => {
-      const [result] = await tx.insert(accessCodePhones).values({ codeId, phone, consumed });
-      return positiveId(result.insertId);
-    };
-    const persisted = await persistPublicOrder({
-      ...input.order,
-      cpTokenValid: true,
-      pricePaid: "R$ " + amount.replace(".", ","),
-    }, {
-      store,
-      generateOrderNumber: async () => {
-        const [result] = await tx.insert(orderCounter).values({ createdAt: new Date() });
-        return positiveId(result.insertId);
-      },
-      addOrderStatus: async data => {
-        const [result] = await tx.insert(orderStatusHistory).values({ ...data, orderNumber: positiveId(data.orderNumber) });
-        const [status] = await tx.select().from(orderStatusHistory).where(eq(orderStatusHistory.id, positiveId(result.insertId))).limit(1);
-        if (!status) throw new Error("validra_order_persistence_failed");
-        return status;
-      },
-    });
-    if (!persisted.orderNumber) throw new Error("validra_order_persistence_failed");
+    const persisted = await persistValidraOrderInTransaction(tx, input.order, input.amountCents);
     // The only added business effect is the existing financial sale marked
     // paid, in the same transaction as consuming this confirmed Pix.
     await tx.insert(financialSales).values({
@@ -117,4 +89,40 @@ export async function persistPaidValidraOrder(input: TrustedPaidOrderInput, clie
     if (committed?.state !== "consumed" || Number(committed.registration_id) !== persisted.registrationId) throw new Error("validra_order_binding_failed");
     return { duplicate: false as const, ...persisted };
   });
+}
+
+export type ValidraTransaction = Parameters<Parameters<Awaited<ReturnType<typeof ensureValidraAttemptStorage>>["transaction"]>[0]>[0];
+/** Reused by a confirmed cart: caller owns the transaction and financial row. */
+export async function persistValidraOrderInTransaction(tx:ValidraTransaction,order:TrustedPaidOrderInput["order"],amountCents:number){
+  if(!Number.isSafeInteger(amountCents)||amountCents<0||amountCents>2147483647)throw new Error("validra_invalid_item_amount");
+    const store = createSqlOrderPersistenceStore(tx as unknown as Parameters<typeof createSqlOrderPersistenceStore>[0]);
+    // Use insertId, not SELECT latest by phone; concurrent independent orders
+    // may otherwise attach documents/status to the wrong registration.
+    store.createAccessCode = async value => {
+      await tx.insert(accessCodes).values(value).onDuplicateKeyUpdate({ set: { code: value.code } });
+      return store.findAccessCodeId(value.code);
+    };
+    store.createAccessCodePhone = async (codeId, phone, consumed) => {
+      const [result] = await tx.insert(accessCodePhones).values({ codeId, phone, consumed });
+      return positiveId(result.insertId);
+    };
+    const persisted = await persistPublicOrder({
+      ...order,
+      cpTokenValid: true,
+      pricePaid: "R$ " + (amountCents / 100).toFixed(2).replace(".", ","),
+    }, {
+      store,
+      generateOrderNumber: async () => {
+        const [result] = await tx.insert(orderCounter).values({ createdAt: new Date() });
+        return positiveId(result.insertId);
+      },
+      addOrderStatus: async data => {
+        const [result] = await tx.insert(orderStatusHistory).values({ ...data, orderNumber: positiveId(data.orderNumber) });
+        const [status] = await tx.select().from(orderStatusHistory).where(eq(orderStatusHistory.id, positiveId(result.insertId))).limit(1);
+        if (!status) throw new Error("validra_order_persistence_failed");
+        return status;
+      },
+    });
+    if (!persisted.orderNumber) throw new Error("validra_order_persistence_failed");
+    return persisted;
 }

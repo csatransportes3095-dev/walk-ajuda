@@ -52,12 +52,12 @@ export async function getOrCreateValidraCharge(input: { externalId: string; cust
     ? await client.getCharge({ ...attempt, chargeId: row.charge_id })
     : pilot && !(await (await import("./validraPilot")).claimValidraPilotPost(input))
       ? await client.getChargeByExternalId(attempt)
-      : await client.createCharge(attempt);
+      : !pilot && !allowNew ? await client.getChargeByExternalId(attempt) : await client.createCharge(attempt);
   await bindValidraCharge(input.externalId, input.customerId, charge);
   return { kind: "charge" as const, charge };
 }
 
-async function bindValidraCharge(externalId: string, customerId: number, charge: ValidraCharge) {
+export async function bindValidraCharge(externalId: string, customerId: number, charge: ValidraCharge) {
   const db = await ensureValidraAttemptStorage();
   await db.execute(sql`UPDATE validra_checkout_attempts SET charge_id = ${charge.id}
     WHERE external_id = ${externalId} AND customer_id = ${customerId}
