@@ -16,7 +16,7 @@ export async function processNextValidraCart(client=new ValidraPayClient()){
       ORDER BY p.next_check_at,p.external_id LIMIT 1 FOR UPDATE SKIP LOCKED`);
     const row=(rows as unknown as Array<{external_id:string;customer_id:number;amount_cents:number|string}>)[0];
     if(!row)return null;
-    await tx.execute(sql`UPDATE validra_cart_post_claims SET next_check_at=CURRENT_TIMESTAMP(3)+INTERVAL 90 SECOND WHERE external_id=${row.external_id}`);
+    await tx.execute(sql`UPDATE validra_cart_post_claims SET next_check_at=CURRENT_TIMESTAMP(3)+INTERVAL 15 SECOND WHERE external_id=${row.external_id}`);
     return row;
   },{isolationLevel:"read committed"});
   if(!job)return false;

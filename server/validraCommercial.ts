@@ -102,7 +102,12 @@ export async function selectValidraCheckout(input:Selection,allowRecovery=true):
       WHERE g.customer_id=${customer.id} AND c.grant_id IS NULL AND g.revoked_at IS NULL
       AND ((g.slot=1 AND g.expires_at>CURRENT_TIMESTAMP(3)) OR (g.post_started_at IS NOT NULL AND NOT (COALESCE(a.state,'')='consumed' AND COALESCE(r.state,'')='complete') AND NOT (COALESCE(r.state,'')='review' AND COALESCE(r.result_code,'') IN ('provider_expired','provider_cancelled')))) LIMIT 1 FOR UPDATE`);
     const priorPilot=(pilotRows as unknown as Array<{id:string;claimed_external_id:string|null;post_started_at:Date|null}>)[0];
-    if(priorPilot)return {eligible:false,grantId:null,blocked:true,recoveryTarget:priorPilot.post_started_at&&priorPilot.claimed_external_id?{externalId:priorPilot.claimed_external_id,customerId:Number(customer.id)}:null};
+    if(priorPilot){
+      if(!priorPilot.post_started_at&&!priorPilot.claimed_external_id){
+        const [revoked]=await tx.execute(sql`UPDATE validra_pilot_grants SET slot=NULL,revoked_at=CURRENT_TIMESTAMP(3) WHERE id=${priorPilot.id} AND claimed_external_id IS NULL AND post_started_at IS NULL`);
+        if(Number((revoked as unknown as {affectedRows:number}).affectedRows)!==1)return {eligible:false,grantId:null,blocked:true,recoveryTarget:null};
+      }else return {eligible:false,grantId:null,blocked:true,recoveryTarget:priorPilot.post_started_at&&priorPilot.claimed_external_id?{externalId:priorPilot.claimed_external_id,customerId:Number(customer.id)}:null};
+    }
     if(Number(customer.id)!==price.customerId)throw new Error("validra_customer_not_eligible");
     const id=randomUUID();
     await tx.execute(sql`INSERT INTO validra_pilot_grants(id,slot,customer_id,product_id,max_cents,expires_at)

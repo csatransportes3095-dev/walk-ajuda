@@ -187,6 +187,7 @@ export async function loadOwnedValidraCart(externalId:string,owner:{customerId:n
   const row=(rows as unknown as Array<Attempt&{snapshot_json:string|null}>)[0];
   if(!row)return null;
   if(Number(row.customer_id)!==owner.customerId||!row.snapshot_json)throw new Error("validra_attempt_conflict");
+  if(["expired","cancelled"].includes(row.state)&&row.snapshot_json==="{}")return {snapshot:null,state:row.state};
   const snapshot=JSON.parse(row.snapshot_json) as ValidraCartSnapshot;
   if(validateSnapshot(snapshot)!==row.purchase_digest||snapshot.quote.customerId!==owner.customerId||
       snapshot.quote.phone!==owner.phone||snapshot.quote.amountCents!==Number(row.amount_cents))
@@ -196,7 +197,7 @@ export async function loadOwnedValidraCart(externalId:string,owner:{customerId:n
 
 export async function listOwnedValidraCartOrders(externalId:string,owner:{customerId:number;phone:string}){
   const owned=await loadOwnedValidraCart(externalId,owner);
-  if(!owned||owned.state!=="consumed")throw new Error("validra_attempt_conflict");
+  if(!owned||owned.state!=="consumed"||!owned.snapshot)throw new Error("validra_attempt_conflict");
   const db=await ensureValidraCartStorage();
   const [rows]=await db.execute(sql`SELECT registration_id,order_status_id,order_number FROM validra_cart_orders
     WHERE external_id=${externalId} ORDER BY item_index`);
@@ -309,6 +310,7 @@ export async function releaseTerminalValidraCart(externalId:string,charge:Validr
       await tx.update(coupons).set({currentUses:uses,status:coupon.status==="disabled"?"disabled":coupon.maxUses&&uses>=coupon.maxUses?"used":"active"}).where(eq(coupons.id,coupon.id));
       await tx.execute(sql`UPDATE validra_cart_snapshots SET coupon_state='released' WHERE external_id=${externalId}`);
     }
+    await tx.execute(sql`UPDATE validra_cart_snapshots SET snapshot_json='{}' WHERE external_id=${externalId}`);
     await tx.execute(sql`UPDATE validra_checkout_attempts SET state=${charge.status} WHERE external_id=${externalId} AND state='pending'`);
     return true;
   },{isolationLevel:"read committed"});

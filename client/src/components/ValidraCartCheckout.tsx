@@ -114,7 +114,7 @@ export default function ValidraCartCheckout({cpToken,phone,items,initialCoupon="
       const pending=readPendingValidraCart(phone);
       if(pending&&pending!==attempt&&pending!==flowId)throw new Error("Outra tentativa foi encontrada. Consulte antes de pagar.");
       if(pending)localStorage.removeItem(key);
-      setAttempt("");setPayment(null);setNotStarted(false);setQuote(null);setDrafts([]);setFlowId(crypto.randomUUID());
+      setAttempt("");setPayment(null);setNotStarted(false);setQuote(null);setDrafts([]);setCoupon("");setFlowId(crypto.randomUUID());
       setError("Pix expirado ou cancelado sem pagamento confirmado. Consulte o valor para iniciar uma nova compra.");
       return;
     }
@@ -190,6 +190,7 @@ export default function ValidraCartCheckout({cpToken,phone,items,initialCoupon="
         {payment?<><p className="font-bold">R$ {payment.amount.replace(".",",")}</p>
           {payment.status==="active"&&payment.qrCodePngBase64&&<img className="mx-auto max-w-56 rounded" alt="QR Code Pix" src={"data:image/png;base64,"+payment.qrCodePngBase64}/>}
           {payment.status==="active"&&payment.pixCopyPaste&&<button className={btn} onClick={()=>void navigator.clipboard.writeText(payment.pixCopyPaste!).catch(()=>setError("Não foi possível copiar o Pix."))}>Copiar Pix</button>}
+          {payment.expiresAt&&<p className="text-sm text-amber-300">Pix válido até {new Date(payment.expiresAt).toLocaleTimeString("pt-BR")} (novas cobranças: 5 minutos).</p>}
           <p className="text-sm text-slate-300">A confirmação é consultada automaticamente. Não envie comprovante.</p>
         </>:<p className="text-sm text-amber-300">Tentativa salva. Consulte o servidor antes de pagar ou iniciar outra compra.</p>}
         {notStarted&&<p className="text-sm text-amber-300">O servidor ainda não encontrou esta tentativa. Não gere outro Pix; consulte novamente ou procure o suporte.</p>}
@@ -228,7 +229,7 @@ export default function ValidraCartCheckout({cpToken,phone,items,initialCoupon="
         </>}
       </>}
       {working&&<p role="status" className="text-sm text-blue-300">Processando com segurança...</p>}
-      {!completed&&<button className="block text-sm underline" disabled={working} onClick={onClose}>{attempt?"Fechar e consultar depois":"Voltar"}</button>}
+      {!completed&&<button className="block text-sm underline" disabled={working} onClick={onClose}>{attempt?"Desistir da compra (aguardar vencimento do Pix)":"Voltar"}</button>}
     </div>
   </div>;
 }

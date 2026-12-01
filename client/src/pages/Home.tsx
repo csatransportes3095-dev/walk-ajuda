@@ -2123,6 +2123,15 @@ export default function Home() {
         })(),
       });
 
+      if (usingValidraCheckout && 'validraExpired' in result && result.validraExpired) {
+        localStorage.removeItem(validraStorageKey);
+        validraFrozenSubmission.current=null;
+        setValidraPayment(null);
+        setPilotDecision(null);
+        resetAllStates();
+        toast.info("Pix vencido. Compra não paga descartada.");
+        return;
+      }
       if (usingValidraCheckout && 'validraCouponRetry' in result && result.validraCouponRetry) {
         localStorage.removeItem(validraStorageKey);
         validraFrozenSubmission.current=null;
@@ -4612,6 +4621,7 @@ export default function Home() {
                     <p className="text-white font-bold text-center">R$ {currentValidraPayment.amount.replace(".", ",")}</p>
                     {currentValidraPayment.qrCodePngBase64 && <img className="mx-auto max-w-56 rounded-lg" alt="QR Code Pix" src={"data:image/png;base64," + currentValidraPayment.qrCodePngBase64} />}
                     {currentValidraPayment.pixCopyPaste && <button type="button" className="w-full rounded-lg bg-blue-600 p-3 text-white font-bold" onClick={async () => { try { await navigator.clipboard.writeText(currentValidraPayment.pixCopyPaste!); toast.success("PIX copiado!"); } catch { toast.error("Não foi possível copiar o PIX."); } }}>COPIAR PIX</button>}
+                    {currentValidraPayment.expiresAt&&<p className="text-amber-300 text-center text-sm">Válido até {new Date(currentValidraPayment.expiresAt).toLocaleTimeString("pt-BR")}. Novos Pix vencem em 5 minutos.</p>}
                     <p className="text-white/70 text-sm text-center">{currentValidraPayment.status === "processing" ? "Preparando cobrança. Consulte novamente." : "Pague uma única vez. A confirmação é consultada automaticamente nesta tela. Não envie comprovante."}</p>
                   </> : <p className="text-white/70 text-sm text-center">Gere a cobrança para receber o QR Code e o Pix copia e cola.</p>}
                 </div>
@@ -4750,6 +4760,7 @@ export default function Home() {
                   <><div className="w-10 h-10 rounded-full bg-white/20 flex items-center justify-center flex-shrink-0"><svg width="22" height="22" viewBox="0 0 24 24" fill="white"><path d="M6 2l.01 6L10 12l-3.99 4.01L6 22h12v-6l-4-4 4-3.99V2H6zm10 14.5V20H8v-3.5l4-4 4 4z"/></svg></div><div className="text-left"><p className="text-white font-black text-base">CLIQUE AQUI PARA FINALIZAR</p><p className="text-green-200 text-xs font-normal">Seu pedido será liberado após a confirmação do pagamento.</p></div><svg width="20" height="20" viewBox="0 0 24 24" fill="white"><polyline points="9 18 15 12 9 6"/></svg></>
                 ) : paymentProofUploadState === 'preparing' || paymentProofUploadState === 'uploading' ? 'AGUARDE O ENVIO DO COMPROVANTE' : 'ENVIE O COMPROVANTE PARA FINALIZAR'}
               </button>
+              {usingValidraCheckout&&savedValidraAttempt&&<button type="button" className="w-full rounded-xl border border-red-500/40 p-3 text-red-300 font-bold" disabled={isSubmitting} onClick={()=>{setValidraPayment(null);validraFrozenSubmission.current=null;setPilotDecision(null);resetAllStates();toast.info("Compra descartada da tela. O Pix anterior será liberado após o vencimento confirmado.");}}>DESISTIR DA COMPRA</button>}
               <button onClick={() => { if (vipInstallmentSelection.mode === 'vip_installment') releaseVipCheckoutReservation(); setCadastroSubStep('resumo'); }} disabled={isSubmitting}
                 className="w-full px-4 py-3 bg-white/5 hover:bg-white/10 text-white/70 font-semibold rounded-xl transition-all duration-300 disabled:opacity-50 border border-white/10 flex items-center justify-center gap-2">
                 <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#ef4444" strokeWidth="2"><polyline points="15 18 9 12 15 6"/></svg>
@@ -5115,7 +5126,7 @@ export default function Home() {
       {validraCartModal!==null&&customerSessionToken.length>=32&&clientPhoneFromSession&&<ValidraCartCheckout
         key={clientPhoneFromSession} cpToken={customerSessionToken} phone={clientPhoneFromSession} items={validraCartModal} initialCoupon={validraInitialCoupon}
         allowNew={Boolean(checkoutProvider.data?.cartReady&&checkoutProvider.data.provider==="validrapay"&&!checkoutProvider.isError)}
-        onClose={()=>{setValidraCartModal(null);setValidraInitialCoupon("");setShowCart(true);}}
+        onClose={()=>{const pending=readPendingValidraCart(clientPhoneFromSession);setValidraCartModal(null);setValidraInitialCoupon("");if(pending){setCart([]);setShowCart(false);resetAllStates();}else setShowCart(true);}}
         onComplete={(summary,orders)=>{
           setValidraCartModal(null);setShowCart(false);setCart([]);setShowResumeModal(false);
           try{localStorage.removeItem(PROGRESS_KEY);localStorage.removeItem(UPLOADED_FILES_KEY);}catch{}

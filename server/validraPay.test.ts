@@ -29,7 +29,7 @@ describe("ValidraPay cobrança Pix: contrato isolado", () => {
       expect(req?.method).toBe("POST");
       expect(req?.redirect).toBe("error");
       expect(req?.headers).toMatchObject({ "Idempotency-Key": "chg-" + attempt.externalId });
-      expect(JSON.parse(String(req?.body))).toEqual({ amount: "49.90", external_id: attempt.externalId, expires_in: 1800, description: "Pedido" });
+      expect(JSON.parse(String(req?.body))).toEqual({ amount: "49.90", external_id: attempt.externalId, expires_in: 300, description: "Pedido" });
     }
   });
 

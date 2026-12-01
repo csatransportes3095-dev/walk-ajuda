@@ -69,9 +69,10 @@ export async function checkoutPublicValidraCart(input:PublicCartInput,allowNew:b
   let snapshot:ValidraCartSnapshot;
   const existing=await loadOwnedValidraCart(input.externalId,owner);
   if(existing){
+    if(["expired","cancelled"].includes(existing.state))return {kind:"terminal" as const,status:existing.state};
+    if(!existing.snapshot)throw new Error("validra_attempt_conflict");
     snapshot=existing.snapshot;
     if(input.items)assertValidraConfirmedAmount(input.expectedAmountCents,snapshot.quote.amountCents);
-    if(["expired","cancelled"].includes(existing.state))return {kind:"terminal" as const,status:existing.state};
     if(existing.state==="consumed")return {kind:"persisted" as const,orders:await listOwnedValidraCartOrders(input.externalId,owner),summary:publicSummary(snapshot)};
   }else{
     if(!input.items?.length)return {kind:"not_started" as const};

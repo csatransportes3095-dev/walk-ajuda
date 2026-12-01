@@ -48,7 +48,7 @@ function makeCart(useCoupon=true,baseAmounts=[2500,3490],customerId=21,ownerPhon
     if(init?.method==="POST"){
       expect(url).toBe("https://app.validrapay.com/v1/charges");
       expect(init.headers).toMatchObject({"Idempotency-Key":"chg-"+externalId});
-      expect(JSON.parse(String(init.body))).toMatchObject({external_id:externalId,amount});
+      expect(JSON.parse(String(init.body))).toMatchObject({external_id:externalId,amount,expires_in:300});
     }else expect([ "https://app.validrapay.com/v1/charges/"+charge.id,"https://app.validrapay.com/v1/charges/by-external-id/"+externalId]).toContain(url);
     return new Response(JSON.stringify(charge),{status:init?.method==="POST"?201:200});
   });
@@ -134,7 +134,8 @@ describe.skipIf(!dbUrl)("ValidraPay cart with isolated MySQL and simulated provi
    await pool.execute("UPDATE validra_cart_post_claims SET next_check_at=CURRENT_TIMESTAMP(3) WHERE external_id=?",[f.externalId]);
    expect(await processNextValidraCart(f.client)).toBe(true);
    expect(await processNextValidraCart(f.client)).toBe(false);
-   expect(await loadOwnedValidraCart(f.externalId,{customerId:21,phone})).toMatchObject({state:"expired"});
+   expect(await loadOwnedValidraCart(f.externalId,{customerId:21,phone})).toMatchObject({state:"expired",snapshot:null});
+   expect((await queryRows("SELECT snapshot_json FROM validra_cart_snapshots WHERE external_id=?",[f.externalId]))[0].snapshot_json).toBe("{}");
    expect(Number((await queryRows("SELECT currentUses FROM coupons WHERE id=1"))[0].currentUses)).toBe(0);
    expect(await count("financialSales")).toBe(0);
    const next=makeCart();
