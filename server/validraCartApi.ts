@@ -11,7 +11,7 @@ const externalId=z.string().uuid();
 const form=z.object({
   audioFlowId:z.string().uuid().optional(),
   answers:z.array(z.object({questionId:positiveId,answer:z.string().max(2000)}).strict()).max(60),
-  documents:z.array(z.object({fieldId:z.string().max(128),fileKey:z.string().regex(/^order-docs\\/[A-Za-z0-9_.-]{1,480}$/)}).strict()).max(30),
+  documents:z.array(z.object({fieldId:z.string().max(128),fileKey:z.string().regex(new RegExp("^order-docs/[A-Za-z0-9_.-]{1,480}$"))}).strict()).max(30),
 }).strict();
 export const validraCartPrepareInput=identity.extend({items,couponCode}).strict();
 export const validraCartSubmitInput=z.discriminatedUnion("action",[
