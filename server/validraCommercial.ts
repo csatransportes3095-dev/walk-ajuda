@@ -5,7 +5,7 @@ import { parseCheckoutProvider } from "./checkoutPaymentProvider";
 import { requireCustomerSession } from "./customerSession";
 import { resolveValidraSingleCheckout } from "./validraCheckoutPricing";
 import { ensureValidraPilotStorage,validraPilotEligible } from "./validraPilot";
-import { ensureValidraRecoveryStorage } from "./validraPaymentRecovery";
+import { ensureValidraRecoveryStorage,recoverOwnedBoundValidraPayment } from "./validraPaymentRecovery";
 import { validraPurchaseDigest } from "./validraCheckout";
 
 // The ADM switch remains the source of truth; deployment alone does not activate.
@@ -40,7 +40,8 @@ export async function assertCommercialSelection(id:string,input:Selection,custom
   if(Number(row.customer_id)!==customerId||row.selection_digest!==commercialSelectionDigest(input)||Number(row.max_cents)!==amountCents)throw new Error("validra_commercial_selection_changed");
   return true;
 }
-export async function selectValidraCheckout(input:Selection){
+type CheckoutSelectionResult={eligible:boolean;grantId:string|null;blocked:boolean};
+export async function selectValidraCheckout(input:Selection,allowRecovery=true):Promise<CheckoutSelectionResult>{
   const identity=await requireCustomerSession(input.cpToken,input.phone);
   const enabled=await commercialActive();
   const db=await ensureCommercialStorage();
@@ -79,16 +80,17 @@ export async function selectValidraCheckout(input:Selection){
       }else if(row.selection_digest===key){
         return {eligible:true,grantId:row.grant_id,blocked:false};
       }else{
-        return {eligible:false,grantId:null,blocked:true};
+        return {eligible:false,grantId:null,blocked:true,recoveryTarget:row.post_started_at&&row.claimed_external_id?{externalId:row.claimed_external_id,customerId:Number(customer.id)}:null};
       }
     }
     if(!enabled||!price)return null;
     // An unresolved controlled pilot for this customer must not overlap a commercial charge.
-    const [pilotRows]=await tx.execute(sql`SELECT g.id FROM validra_pilot_grants g LEFT JOIN validra_commercial_grants c ON c.grant_id=g.id
+    const [pilotRows]=await tx.execute(sql`SELECT g.id,g.claimed_external_id,g.post_started_at FROM validra_pilot_grants g LEFT JOIN validra_commercial_grants c ON c.grant_id=g.id
       LEFT JOIN validra_checkout_attempts a ON a.external_id=g.id LEFT JOIN validra_payment_recovery r ON r.external_id=g.id
       WHERE g.customer_id=${customer.id} AND c.grant_id IS NULL AND g.revoked_at IS NULL
       AND ((g.slot=1 AND g.expires_at>CURRENT_TIMESTAMP(3)) OR (g.post_started_at IS NOT NULL AND NOT (COALESCE(a.state,'')='consumed' AND COALESCE(r.state,'')='complete') AND NOT (COALESCE(r.state,'')='review' AND COALESCE(r.result_code,'') IN ('provider_expired','provider_cancelled')))) LIMIT 1 FOR UPDATE`);
-    if((pilotRows as unknown[]).length)return {eligible:false,grantId:null,blocked:true};
+    const priorPilot=(pilotRows as unknown as Array<{id:string;claimed_external_id:string|null;post_started_at:Date|null}>)[0];
+    if(priorPilot)return {eligible:false,grantId:null,blocked:true,recoveryTarget:priorPilot.post_started_at&&priorPilot.claimed_external_id?{externalId:priorPilot.claimed_external_id,customerId:Number(customer.id)}:null};
     if(Number(customer.id)!==price.customerId)throw new Error("validra_customer_not_eligible");
     const id=randomUUID();
     await tx.execute(sql`INSERT INTO validra_pilot_grants(id,slot,customer_id,product_id,max_cents,expires_at)
@@ -97,7 +99,17 @@ export async function selectValidraCheckout(input:Selection){
       VALUES(${id},${price.customerId},${price.customerId},${key})`);
     return {eligible:true,grantId:id,blocked:false};
   },{isolationLevel:"read committed"});
-  if(result)return result;
+  if(result){
+    // Recover the specific old payment outside the authorization transaction.
+    // Only a verified and fully completed original order can unlock a retry.
+    if(allowRecovery&&result.blocked&&"recoveryTarget" in result&&result.recoveryTarget){
+      try{
+        const target=result.recoveryTarget;
+        if(await recoverOwnedBoundValidraPayment(target.externalId,target.customerId))return selectValidraCheckout(input,false);
+      }catch{console.warn("[ValidraPay] Existing payment recovery needs retry");}
+    }
+    return {eligible:result.eligible,grantId:result.grantId,blocked:result.blocked};
+  }
   const grantId=enabled||input.couponCode?.trim()?null:await validraPilotEligible(input);
   return {eligible:Boolean(grantId),grantId,blocked:false};
 }

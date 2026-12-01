@@ -13,6 +13,7 @@ export type ValidraPricing={customerId:number;phone:string;amountCents:number;se
 export type ValidraRecoverySnapshot={version:1;input:Record<string,unknown>;pricing:ValidraPricing;audioDrafts:QuestionAudioDraft[];promotionalOrderAtCheckout:boolean;couponAppliedAtCheckout:boolean};
 export type ValidraRecoveryContext={snapshot:ValidraRecoverySnapshot;charge:ValidraCharge};
 type Resume=(context:ValidraRecoveryContext)=>Promise<unknown>;
+let resumeExistingPayment:Resume|undefined;
 type Row={external_id:string;customer_id:number;amount_cents:number|string;purchase_digest:string;registration_id:number|null;attempt_state:string;state:string;snapshot_json:string|null;lease_token:string|null};
 
 export async function ensureValidraRecoveryStorage(){
@@ -203,7 +204,52 @@ export async function processNextValidraRecovery(resume:Resume,client=new Validr
   }catch{await finish("pending","reconciliation_retry");}
   return true;
 }
+
+/** Called only after authenticated checkout encounters a specific earlier
+ * grant. Use its existing bound charge; never POST or create another Pix.
+ * The original order routine remains the source of truth for completion. */
+export async function recoverOwnedBoundValidraPayment(externalId:string,customerId:number,resume=resumeExistingPayment):Promise<boolean>{
+  if(!resume||!Number.isSafeInteger(customerId)||customerId<=0)return false;
+  const db=await ensureValidraRecoveryStorage();
+  const [rows]=await db.execute(sql`SELECT a.external_id,a.customer_id,a.amount_cents,a.purchase_digest,a.registration_id,a.state AS attempt_state,
+    r.state,r.snapshot_json,r.lease_token
+    FROM validra_checkout_attempts a JOIN validra_payment_recovery r ON r.external_id=a.external_id
+    JOIN validra_pilot_grants g ON g.claimed_external_id=a.external_id
+    WHERE a.external_id=${externalId} AND a.customer_id=${customerId}
+      AND a.charge_id IS NOT NULL AND g.customer_id=a.customer_id
+      AND g.claimed_digest=a.purchase_digest AND g.claimed_amount_cents=a.amount_cents AND g.post_started_at IS NOT NULL`);
+  const row=(rows as unknown as Row[])[0];
+  if(!row)return false;
+  if(row.attempt_state==="consumed")return row.state==="complete";
+  if(row.attempt_state!=="pending"||row.state!=="pending")return false;
+  const snapshot=validatedSnapshot(row);
+  const token=randomUUID();
+  // Atomic per-attempt lease avoids the worker's global locking query;
+  // a live worker or another browser must not recover this job concurrently.
+  const [claim]=await db.execute(sql`UPDATE validra_payment_recovery SET lease_token=${token},lease_until=CURRENT_TIMESTAMP(3)+INTERVAL 180 SECOND
+    WHERE external_id=${externalId} AND state='pending' AND next_check_at<=CURRENT_TIMESTAMP(3)
+      AND (lease_until IS NULL OR lease_until<CURRENT_TIMESTAMP(3))`);
+  if(Number((claim as unknown as {affectedRows:number}).affectedRows)!==1)return false;
+  try{
+    const charge=await fetchBoundValidraCharge(externalId,customerId);
+    if(!validraChargeIsPaid(charge,{externalId,amountCents:Number(row.amount_cents)}))return false;
+    await resume({snapshot,charge});
+    const [finished]=await db.execute(sql`SELECT a.state AS attempt_state,r.state FROM validra_checkout_attempts a
+      JOIN validra_payment_recovery r ON r.external_id=a.external_id
+      WHERE a.external_id=${externalId} AND a.customer_id=${customerId}`);
+    const result=(finished as unknown as Array<{attempt_state:string;state:string}>)[0];
+    return result?.attempt_state==="consumed"&&result.state==="complete";
+  }finally{
+    // Completion clears the lease itself; otherwise preserve the pending
+    // attempt and throttle retries. Never mark a charge paid ourselves.
+    await db.execute(sql`UPDATE validra_payment_recovery SET lease_token=NULL,lease_until=NULL,
+      next_check_at=CURRENT_TIMESTAMP(3)+INTERVAL 60 SECOND
+      WHERE external_id=${externalId} AND state='pending' AND lease_token=${token}`);
+  }
+}
+
 export function startValidraRecoveryWorker(resume:Resume){
+  resumeExistingPayment=resume;
   // Continue GET-only recovery even after the ADM disables new pilot charges.
   if(!VALIDRA_CHECKOUT_READY&&!validraPilotEnabled()&&!validraApiConfigured())return;
   let running=false;

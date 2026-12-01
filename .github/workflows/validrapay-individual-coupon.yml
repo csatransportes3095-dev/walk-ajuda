@@ -1,7 +1,7 @@
 name: ValidraPay individual coupon
 on:
   push:
-    branches: [fix/validrapay-cupom-individual-20261130]
+    branches: [fix/validrapay-cupom-individual-20261130, fix/validrapay-recovery-existing-payment-20261201]
 permissions:
   contents: read
 jobs:
@@ -16,6 +16,6 @@ jobs:
           node-version: '22'
           cache: pnpm
       - run: pnpm install --frozen-lockfile
-      - run: pnpm exec vitest run server/validraIndividualCoupon.test.ts server/validraPay.test.ts server/validraOrderPersistence.test.ts server/validraCheckout.test.ts
+      - run: pnpm exec vitest run server/validraExistingPaymentRecovery.test.ts server/validraIndividualCoupon.test.ts server/validraPay.test.ts server/validraOrderPersistence.test.ts server/validraCheckout.test.ts
       - run: pnpm exec vite build
       - run: pnpm exec esbuild server/_core/index.ts --platform=node --packages=external --bundle --format=esm --outfile=/tmp/validra-server-check.mjs
