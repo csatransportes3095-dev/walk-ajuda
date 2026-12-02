@@ -9,6 +9,7 @@ import express from "express";
 import { registerValidraWebhook } from "../validraWebhook";
 import { startValidraRecoveryWorker } from "../validraPaymentRecovery";
 import { startValidraCartWorker } from "../validraCartWorker";
+import { startChassiCorePaymentWorker } from "../chassiCorePayments";
 import type { TrpcContext } from "./context";
 import { registerSiteIdentity } from "../siteAccessIdentity";
 import { createSiteAccessGateway } from "../siteAccessGateway";
@@ -784,6 +785,7 @@ async function startServer() {
       return caller.uploads.submitFiles(recovery.snapshot.input as Parameters<typeof caller.uploads.submitFiles>[0]);
     });
     startValidraCartWorker();
+    startChassiCorePaymentWorker();
     // Empréstimos: reconcilia multas sem depender do ADM aberto.
     // Reutiliza a rotina do painel e os bloqueios de concorrência do MySQL.
     const reconcileLateFees = () => {

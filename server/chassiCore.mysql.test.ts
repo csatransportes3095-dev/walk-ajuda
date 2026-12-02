@@ -1,9 +1,9 @@
 import express from "express";
-import { randomUUID } from "node:crypto";
+import { createHmac, randomUUID } from "node:crypto";
 import type { Server } from "node:http";
 import { createPool, type Pool } from "mysql2/promise";
 import { drizzle } from "drizzle-orm/mysql2";
-import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 
 const mocks=vi.hoisted(()=>({getDb:vi.fn(),isAdmin:vi.fn()}));
 vi.mock("./db",()=>({getDb:mocks.getDb}));
@@ -16,13 +16,66 @@ vi.mock("./fipeCatalogProxy",()=>({createFipeCatalogService:()=>({load:async (r:
   source:"cache",
 })})}));
 import { registerChassiCoreAccounts } from "./chassiCoreAccounts";
+import { processNextChassiCoreReconciliation, processNextChassiCoreWebhookEvent, type ChassiCorePaymentRuntime, type ChassiCoreValidraClient } from "./chassiCorePayments";
+import { registerValidraWebhook } from "./validraWebhook";
+import { validraAmount, type ValidraCharge } from "./validraPay";
 
 const enabled=process.env.CHASSICORE_ISOLATED_DB==="1";
 describe.skipIf(!enabled)("ChassiCore - disposable MySQL, synthetic data only",()=>{
-  let pool:Pool,server:Server,url:string;
+  let pool:Pool,server:Server,url:string,webhookUrl:string;
   const adminCookie="synthetic_admin=1";
   const pass="Synthetic-password-2026";
+  const webhookSecret="synthetic-validrapay-webhook-secret";
   let sequence=0;
+  let paymentEnabled=false;
+  let providerResponseMode:"normal"|"wrong_amount"="normal";
+  let providerCreateCalls=0;
+  const syntheticCharges=new Map<string,ValidraCharge>();
+  const syntheticClient:ChassiCoreValidraClient={
+    checkReadiness:async()=>({ready:true,chargesEnabled:true,webhookConfigured:true,validScopes:true}),
+    createCharge:async attempt=>{
+      providerCreateCalls++;
+      const current=syntheticCharges.get(attempt.externalId);
+      if(current)return current;
+      const amount=validraAmount(attempt.amountCents);
+      const charge:ValidraCharge={
+        id:"chg_"+randomUUID().replace(/-/g,""),
+        external_id:attempt.externalId,
+        status:"active",
+        amount:providerResponseMode==="wrong_amount"?validraAmount(attempt.amountCents+100):amount,
+        pix_copy_paste:"000201-SYNTHETIC-"+attempt.externalId,
+        qr_code_png_base64:"c3ludGhldGlj",
+        expires_at:new Date(Date.now()+300000).toISOString(),
+        updated_at:new Date().toISOString(),
+        payment:null,
+        amount_refunded:"0.00",
+        paid_after_expiration:false,
+        paid_after_cancellation:false,
+      };
+      syntheticCharges.set(attempt.externalId,charge);
+      return charge;
+    },
+    getCharge:async attempt=>{
+      const charge=syntheticCharges.get(attempt.externalId);
+      if(!charge||charge.id!==attempt.chargeId)throw new Error("validra_charge_mismatch");
+      return charge;
+    },
+    getChargeByExternalId:async attempt=>{
+      const charge=syntheticCharges.get(attempt.externalId);
+      if(!charge)throw new Error("validra_charge_not_found");
+      return charge;
+    },
+  };
+  const paymentRuntime:ChassiCorePaymentRuntime={
+    chargesEnabled:()=>paymentEnabled,
+    createClient:()=>syntheticClient,
+  };
+  const clearProvider=()=>{
+    paymentEnabled=false;
+    providerResponseMode="normal";
+    providerCreateCalls=0;
+    syntheticCharges.clear();
+  };
   const phone=()=>`119${10_000_000+((Date.now()+sequence++)%90_000_000)}`;
   const suffix=()=>`${Date.now()}-${sequence++}`;
   beforeAll(async()=>{
@@ -38,15 +91,23 @@ describe.skipIf(!enabled)("ChassiCore - disposable MySQL, synthetic data only",(
     mocks.isAdmin.mockImplementation(req=>req.headers.cookie===adminCookie);
     const app=express();
     app.use("/api/chassicore",express.json({limit:"8kb"}));
-    registerChassiCoreAccounts(app);
+    registerChassiCoreAccounts(app,paymentRuntime);
+    registerValidraWebhook(app);
     await new Promise<void>((resolve,reject)=>{server=app.listen(0,"127.0.0.1",resolve);server.once("error",reject);});
     const address=server.address();
     if(!address||typeof address==="string")throw Error("Isolated server not listening");
     url="http://127.0.0.1:"+address.port+"/api/chassicore";
+    webhookUrl="http://127.0.0.1:"+address.port+"/webhooks/validrapay";
   },20000);
+  beforeEach(()=>{
+    clearProvider();
+    vi.stubEnv("VALIDRA_WEBHOOK_SECRET",webhookSecret);
+    vi.stubEnv("VALIDRA_WEBHOOK_PREVIOUS_SECRET","");
+  });
   afterAll(async()=>{
     if(server)await new Promise<void>(resolve=>{server.close(()=>resolve());server.closeAllConnections();});
     if(pool)await pool.end();
+    vi.unstubAllEnvs();
   });
   async function req(path:string,body?:object,cookie?:string){
     const headers:Record<string,string>={};
@@ -58,6 +119,40 @@ describe.skipIf(!enabled)("ChassiCore - disposable MySQL, synthetic data only",(
     const text=await response.text();
     expect(response.status,text).toBe(status);
     return text?JSON.parse(text):null;
+  }
+  function setSyntheticChargePaid(externalId:string,refundedCents=0,fullyRefunded=false){
+    const charge=syntheticCharges.get(externalId);
+    if(!charge)throw Error("Synthetic ValidraPay charge not found");
+    const amountRefunded=refundedCents===0?"0.00":validraAmount(refundedCents);
+    syntheticCharges.set(externalId,{
+      ...charge,
+      status:fullyRefunded?"refunded":"paid",
+      amount_refunded:amountRefunded,
+      payment:{
+        end_to_end_id:"SYN-"+externalId,
+        amount:charge.amount,
+        paid_at:new Date(Date.now()-1000).toISOString(),
+      },
+      updated_at:new Date().toISOString(),
+    });
+  }
+  async function sendSyntheticWebhook(externalId:string,eventId="evt_"+randomUUID().replace(/-/g,"").slice(0,26)){
+    const charge=syntheticCharges.get(externalId);
+    if(!charge)throw Error("Synthetic ValidraPay charge not found");
+    return sendWebhookCharge(charge,eventId);
+  }
+  async function sendWebhookCharge(charge:ValidraCharge,eventId="evt_"+randomUUID().replace(/-/g,"").slice(0,26)){
+    const raw=JSON.stringify({
+      id:eventId,type:"charge.updated",api_version:"v1",environment:"production",
+      created_at:new Date().toISOString(),data:{charge},
+    });
+    const timestamp=Math.floor(Date.now()/1000);
+    const signature=createHmac("sha256",webhookSecret).update(timestamp+"."+raw).digest("hex");
+    return fetch(webhookUrl,{
+      method:"POST",
+      headers:{"Content-Type":"application/json","Validra-Signature":"t="+timestamp+",v1="+signature},
+      body:raw,
+    });
   }
   async function login(phone:string,password=pass){
     const response=await req("/login",{phone,password});
@@ -184,6 +279,192 @@ describe.skipIf(!enabled)("ChassiCore - disposable MySQL, synthetic data only",(
     expect(references.entries).toHaveLength(2);
   },20000);
 
+  it("reconciles simulated ValidraPay payments, deduplicates notices, and accounts for refunds",async()=>{
+    paymentEnabled=true;
+    const financeBefore=await expectStatus(await req("/admin/commerce/finance",undefined,adminCookie),200);
+    const product=await createCommercialProduct(false,3);
+    const customerPhone=phone();
+    await expectStatus(await req("/register",{phone:customerPhone,password:pass}),201);
+    const cookie=await login(customerPhone);
+    const idempotencyKey=randomUUID();
+    const orderBody={productId:product.id,quantity:1,idempotencyKey};
+
+    const created=await expectStatus(await req("/orders",orderBody,cookie),201);
+    expect(created).toMatchObject({
+      paymentStatus:"pending",
+      payment:{amount:"25.00",pixCopyPaste:expect.stringContaining("SYNTHETIC"),qrCodePngBase64:"c3ludGhldGlj"},
+    });
+    expect(created.orderId).toEqual(expect.any(Number));
+    expect(syntheticCharges.size).toBe(1);
+    const [attemptRows]=await pool.query(
+      "SELECT id,external_id,provider_charge_id,amount_cents,status FROM chassicore_payment_attempts WHERE order_id=?",
+      [created.orderId],
+    );
+    const attempt=(attemptRows as Array<{id:number;external_id:string;provider_charge_id:string;amount_cents:number;status:string}>)[0];
+    expect(attempt).toMatchObject({amount_cents:2500,status:"pending"});
+    expect(attempt.external_id).toMatch(/^cc_[a-f0-9]{32}$/);
+    expect(attempt.provider_charge_id).toMatch(/^chg_[a-f0-9]{32}$/);
+
+    const repeated=await expectStatus(await req("/orders",orderBody,cookie),200);
+    expect(repeated).toMatchObject({orderId:created.orderId,orderNumber:created.orderNumber,paymentStatus:"pending"});
+    expect(syntheticCharges.size).toBe(1);
+    expect(providerCreateCalls).toBe(1);
+    const [reservedRows]=await pool.query(
+      "SELECT stock_quantity,reserved_quantity FROM chassicore_commercial_products WHERE id=?",
+      [product.id],
+    );
+    expect((reservedRows as Array<{stock_quantity:number;reserved_quantity:number}>)[0]).toMatchObject({
+      stock_quantity:3,reserved_quantity:1,
+    });
+
+    await pool.execute(
+      "UPDATE chassicore_payment_reconciliation SET next_check_at=UTC_TIMESTAMP(3)-INTERVAL 1 SECOND WHERE attempt_id=?",
+      [attempt.id],
+    );
+    expect(await processNextChassiCoreReconciliation(syntheticClient)).toBe(true);
+    const [pendingReconciliation]=await pool.query(
+      "SELECT state,attempts FROM chassicore_payment_reconciliation WHERE attempt_id=?",
+      [attempt.id],
+    );
+    expect((pendingReconciliation as Array<{state:string;attempts:number}>)[0]).toMatchObject({state:"pending",attempts:1});
+
+    setSyntheticChargePaid(attempt.external_id);
+    const duplicateEventId="evt_"+randomUUID().replace(/-/g,"").slice(0,26);
+    expect((await sendSyntheticWebhook(attempt.external_id,duplicateEventId)).status).toBe(204);
+    expect((await sendSyntheticWebhook(attempt.external_id,duplicateEventId)).status).toBe(204);
+    const [queuedEvents]=await pool.query(
+      "SELECT COUNT(*) AS count FROM chassicore_payment_webhook_events WHERE external_id=?",
+      [attempt.external_id],
+    );
+    expect(Number((queuedEvents as Array<{count:number}>)[0].count)).toBe(1);
+    expect(await processNextChassiCoreWebhookEvent(syntheticClient)).toBe(true);
+    expect(await processNextChassiCoreWebhookEvent(syntheticClient)).toBe(false);
+    expect((await sendSyntheticWebhook(attempt.external_id)).status).toBe(204);
+    expect(await processNextChassiCoreWebhookEvent(syntheticClient)).toBe(true);
+
+    const ordersAfterPayment=await expectStatus(await req("/orders",undefined,cookie),200);
+    expect(ordersAfterPayment.orders).toEqual([
+      expect.objectContaining({id:created.orderId,paymentStatus:"approved",paymentReview:false}),
+    ]);
+    let [stockRows]=await pool.query(
+      "SELECT stock_quantity,reserved_quantity FROM chassicore_commercial_products WHERE id=?",
+      [product.id],
+    );
+    expect((stockRows as Array<{stock_quantity:number;reserved_quantity:number}>)[0]).toMatchObject({
+      stock_quantity:2,reserved_quantity:0,
+    });
+    let [saleRows]=await pool.query(
+      "SELECT COUNT(*) AS count FROM chassicore_stock_movements WHERE order_id=? AND reason='sale'",
+      [created.orderId],
+    );
+    expect(Number((saleRows as Array<{count:number}>)[0].count)).toBe(1);
+
+    setSyntheticChargePaid(attempt.external_id,500);
+    expect((await sendSyntheticWebhook(attempt.external_id)).status).toBe(204);
+    expect(await processNextChassiCoreWebhookEvent(syntheticClient)).toBe(true);
+    const partiallyRefunded=await expectStatus(await req("/admin/commerce/finance",undefined,adminCookie),200);
+    expect(partiallyRefunded.totalCents).toBe(Number(financeBefore.totalCents)+2000);
+    expect(partiallyRefunded.refundedCents).toBe(Number(financeBefore.refundedCents)+500);
+    expect(partiallyRefunded.partialRefundCount).toBe(Number(financeBefore.partialRefundCount)+1);
+
+    setSyntheticChargePaid(attempt.external_id,2500,true);
+    expect((await sendSyntheticWebhook(attempt.external_id)).status).toBe(204);
+    expect(await processNextChassiCoreWebhookEvent(syntheticClient)).toBe(true);
+    const fullyRefunded=await expectStatus(await req("/admin/commerce/finance",undefined,adminCookie),200);
+    expect(fullyRefunded.totalCents).toBe(Number(financeBefore.totalCents));
+    expect(fullyRefunded.refundedCents).toBe(Number(financeBefore.refundedCents)+2500);
+    expect(fullyRefunded.refundedCount).toBe(Number(financeBefore.refundedCount)+1);
+    const finalOrders=await expectStatus(await req("/orders",undefined,cookie),200);
+    expect(finalOrders.orders[0]).toMatchObject({paymentStatus:"refunded",refundedCents:2500});
+    [stockRows]=await pool.query(
+      "SELECT stock_quantity,reserved_quantity FROM chassicore_commercial_products WHERE id=?",
+      [product.id],
+    );
+    expect((stockRows as Array<{stock_quantity:number;reserved_quantity:number}>)[0]).toMatchObject({
+      stock_quantity:2,reserved_quantity:0,
+    });
+    [saleRows]=await pool.query(
+      "SELECT COUNT(*) AS count FROM chassicore_stock_movements WHERE order_id=? AND reason='sale'",
+      [created.orderId],
+    );
+    expect(Number((saleRows as Array<{count:number}>)[0].count)).toBe(1);
+  },30000);
+
+  it("keeps existing H2 ValidraPay webhook events out of the ChassiCore queue",async()=>{
+    const externalId="h2_"+randomUUID().replace(/-/g,"");
+    const charge:ValidraCharge={
+      id:"chg_"+randomUUID().replace(/-/g,""),
+      external_id:externalId,
+      status:"active",
+      amount:"25.00",
+      pix_copy_paste:"H2-SYNTHETIC-PIX",
+      qr_code_png_base64:null,
+      expires_at:new Date(Date.now()+300000).toISOString(),
+      updated_at:new Date().toISOString(),
+      payment:null,
+      amount_refunded:"0.00",
+      paid_after_expiration:false,
+      paid_after_cancellation:false,
+    };
+    expect((await sendWebhookCharge(charge)).status).toBe(204);
+    const [existingInbox]=await pool.query(
+      "SELECT COUNT(*) AS count FROM validra_webhook_events WHERE external_id=?",
+      [externalId],
+    );
+    expect(Number((existingInbox as Array<{count:number}>)[0].count)).toBe(1);
+    const [chassiCoreQueue]=await pool.query(
+      "SELECT COUNT(*) AS count FROM chassicore_payment_webhook_events WHERE external_id=?",
+      [externalId],
+    );
+    expect(Number((chassiCoreQueue as Array<{count:number}>)[0].count)).toBe(0);
+  },15000);
+
+  it("blocks protected-product checkout before creating a provider charge without current authorization",async()=>{
+    paymentEnabled=true;
+    const product=await createCommercialProduct(true,2);
+    const customerPhone=phone();
+    await expectStatus(await req("/register",{phone:customerPhone,password:pass}),201);
+    const cookie=await login(customerPhone);
+    const idempotencyKey=randomUUID();
+    const response=await req("/orders",{productId:product.id,quantity:1,idempotencyKey},cookie);
+    expect(response.status).toBe(409);
+    expect(await response.json()).toMatchObject({error:expect.stringContaining("autorização profissional")});
+    expect(providerCreateCalls).toBe(0);
+    const [orderRows]=await pool.query("SELECT COUNT(*) AS count FROM chassicore_commercial_orders WHERE idempotency_key=?",[idempotencyKey]);
+    expect(Number((orderRows as Array<{count:number}>)[0].count)).toBe(0);
+    const [stockRows]=await pool.query("SELECT stock_quantity,reserved_quantity FROM chassicore_commercial_products WHERE id=?",[product.id]);
+    expect((stockRows as Array<{stock_quantity:number;reserved_quantity:number}>)[0]).toMatchObject({
+      stock_quantity:2,reserved_quantity:0,
+    });
+  },20000);
+
+  it("moves an amount-mismatched provider response to manual review without approving stock",async()=>{
+    paymentEnabled=true;
+    providerResponseMode="wrong_amount";
+    const product=await createCommercialProduct(false,2);
+    const customerPhone=phone();
+    await expectStatus(await req("/register",{phone:customerPhone,password:pass}),201);
+    const cookie=await login(customerPhone);
+    const idempotencyKey=randomUUID();
+    const body={productId:product.id,quantity:1,idempotencyKey};
+    const response=await req("/orders",body,cookie);
+    expect(response.status).toBe(409);
+    const review=await response.json();
+    expect(review).toMatchObject({paymentReview:true,orderId:expect.any(Number)});
+    const orders=await expectStatus(await req("/orders",undefined,cookie),200);
+    expect(orders.orders).toEqual([expect.objectContaining({id:review.orderId,paymentStatus:"pending",paymentReview:true})]);
+    const [reconciliationRows]=await pool.query(
+      "SELECT state FROM chassicore_payment_reconciliation WHERE attempt_id=(SELECT id FROM chassicore_payment_attempts WHERE order_id=?)",
+      [review.orderId],
+    );
+    expect((reconciliationRows as Array<{state:string}>)[0].state).toBe("review");
+    const [stockRows]=await pool.query("SELECT stock_quantity,reserved_quantity FROM chassicore_commercial_products WHERE id=?",[product.id]);
+    expect((stockRows as Array<{stock_quantity:number;reserved_quantity:number}>)[0]).toMatchObject({
+      stock_quantity:2,reserved_quantity:1,
+    });
+    expect(providerCreateCalls).toBe(1);
+  },20000);
+
   it("isolates commercial histories and blocks protected supply without current external authorization",async()=>{
     const product=await createCommercialProduct(true,2);
     const customerPhone=phone(),otherPhone=phone();
@@ -239,7 +520,7 @@ describe.skipIf(!enabled)("ChassiCore - disposable MySQL, synthetic data only",(
       productId:product.id,quantity:1,idempotencyKey,vehicleAuthorizationId:vehicleCase.id,
     },cookie);
     expect(refused.status).toBe(503);
-    expect(await refused.json()).toMatchObject({error:expect.stringContaining("Nenhuma cobrança ou pedido foi criado")});
+    expect(await refused.json()).toMatchObject({error:expect.stringContaining("Cobranças reais estão desativadas")});
     const [emptyOrders]=await pool.query("SELECT COUNT(*) AS count FROM chassicore_commercial_orders WHERE product_id=? AND idempotency_key=?",[product.id,idempotencyKey]);
     expect(Number((emptyOrders as Array<{count:number}>)[0].count)).toBe(0);
 

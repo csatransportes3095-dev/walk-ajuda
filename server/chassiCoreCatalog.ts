@@ -7,6 +7,7 @@ import { registerChassiCoreServiceReview } from "./chassiCoreServiceReview";
 import { registerChassiCoreFinance } from "./chassiCoreFinance";
 import { registerChassiCoreProducts } from "./chassiCoreProducts";
 import { registerChassiCoreCommerce } from "./chassiCoreCommerce";
+import type { ChassiCorePaymentRuntime } from "./chassiCorePayments";
 
 type Db = NonNullable<Awaited<ReturnType<typeof getDb>>>;
 type Dependencies = {
@@ -14,6 +15,7 @@ type Dependencies = {
   accountForSession: (db: Db, req: Request) => Promise<{ id: number; phone: string } | undefined>;
   adminOnly: RequestHandler;
   handle: (fn: (req: Request, res: Response) => Promise<void>) => RequestHandler;
+  paymentRuntime?: ChassiCorePaymentRuntime;
 };
 const fipe = createFipeCatalogService();
 const brandCode = z.string().regex(/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i);
@@ -81,7 +83,7 @@ export function registerChassiCoreCatalog(routes: Router, deps: Dependencies) {
   routes.get("/admin/finance/history", adminOnly, legacyFinanceDisabled);
   registerChassiCoreFinance(routes, { dbReady, adminOnly, handle });
   registerChassiCoreProducts(routes, { dbReady, accountForSession, adminOnly, handle });
-  registerChassiCoreCommerce(routes, { storage: dbReady, accountForSession, adminOnly, handle });
+  registerChassiCoreCommerce(routes, { storage: dbReady, accountForSession, adminOnly, handle, paymentRuntime: deps.paymentRuntime });
   routes.get("/catalog/config", handle(async (req,res) => {
     const db = await dbReady();
     if (!await accountForSession(db,req)) return reject(res,401,"Entre novamente na sua conta.");

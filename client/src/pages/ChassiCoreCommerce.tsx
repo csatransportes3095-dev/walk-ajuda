@@ -49,7 +49,25 @@ type Order = {
   createdAt: string;
   paidAt: string | null;
   protectedSupply?: boolean;
+  hasPaymentAttempt?: boolean;
+  refundedCents?: number;
+  paymentReview?: boolean;
 };
+type PixPayment = {
+  amount: string;
+  expiresAt: string | null;
+  pixCopyPaste: string | null;
+  qrCodePngBase64: string | null;
+};
+type PaymentResult = {
+  orderId: number;
+  orderNumber: string;
+  paymentStatus: Order["paymentStatus"];
+  payment: PixPayment | null;
+  paymentReview?: boolean;
+  refundedCents?: number;
+};
+type ProductPaymentResult = PaymentResult & { productId: number };
 type AuthorizationEntry = {
   id: number;
   accountId: number;
@@ -80,12 +98,42 @@ const paymentLabel = { pending: "Pendente", approved: "Aprovado", refused: "Recu
 const authorizationLabel = { not_required: "Não exigida", pending: "Pendente", approved: "Aprovada", rejected: "Reprovada" } as const;
 const supplyLabel = { pending: "Pendente", ready: "Pronto", replenishment: "Em abastecimento", fulfilled: "Fornecido", cancelled: "Cancelado" } as const;
 
+function PixPaymentDetails({ payment }: { payment: PixPayment }) {
+  const [copyMessage, setCopyMessage] = useState("");
+  async function copyPixCode() {
+    if (!payment.pixCopyPaste) return;
+    try {
+      await navigator.clipboard.writeText(payment.pixCopyPaste);
+      setCopyMessage("Código Pix copiado.");
+    } catch {
+      setCopyMessage("Não foi possível copiar. Selecione e copie o código manualmente.");
+    }
+  }
+  const expiration = payment.expiresAt ? new Date(payment.expiresAt) : null;
+  return <div className="space-y-2 rounded-lg border border-emerald-500/30 bg-emerald-950/20 p-3 text-sm">
+    <p className="font-bold text-emerald-200">Pagamento Pix · R$ {payment.amount}</p>
+    {expiration && Number.isFinite(expiration.getTime()) && <p className="text-xs text-white/65">Válido até {expiration.toLocaleString("pt-BR")}</p>}
+    {payment.qrCodePngBase64 && <img className="mx-auto max-h-56 w-auto rounded-lg bg-white p-2" src={"data:image/png;base64," + payment.qrCodePngBase64} alt="QR Code Pix" />}
+    {payment.pixCopyPaste && <>
+      <label className="block text-xs">Pix copia e cola
+        <textarea className={field + " min-h-24 break-all font-mono"} readOnly value={payment.pixCopyPaste} />
+      </label>
+      <button type="button" className={secondary} onClick={() => void copyPixCode()}>Copiar código Pix</button>
+      {copyMessage && <p role="status" className="text-xs text-white/70">{copyMessage}</p>}
+    </>}
+    {!payment.pixCopyPaste && !payment.qrCodePngBase64 && <p className="text-xs text-white/70">A cobrança está sendo processada. Atualize o status antes de tentar novamente.</p>}
+  </div>;
+}
+
 export function ChassiCoreCommercialAvailability({ vehicle }: { vehicle: Vehicle }) {
   const [products, setProducts] = useState<PublicProduct[]>([]);
   const [loading, setLoading] = useState(false);
   const [busy, setBusy] = useState(false);
+  const [chargesEnabled, setChargesEnabled] = useState(false);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
+  const [payment, setPayment] = useState<ProductPaymentResult | null>(null);
+  const [checkoutKeys, setCheckoutKeys] = useState<Record<number, string>>({});
   const [professionalReference, setProfessionalReference] = useState("");
   const [vehicleReferences, setVehicleReferences] = useState<Record<number, string>>({});
   const key = new URLSearchParams({
@@ -95,9 +143,12 @@ export function ChassiCoreCommercialAvailability({ vehicle }: { vehicle: Vehicle
   async function refresh() {
     setLoading(true);
     setError("");
+    setProducts([]);
+    setChargesEnabled(false);
     try {
-      const data = await call<{ products: PublicProduct[] }>("/catalog/commercial?" + key);
+      const data = await call<{ products: PublicProduct[]; chargesEnabled: boolean }>("/catalog/commercial?" + key);
       setProducts(data.products);
+      setChargesEnabled(data.chargesEnabled);
     } catch (cause) {
       setError(errorText(cause));
     } finally {
@@ -127,6 +178,34 @@ export function ChassiCoreCommercialAvailability({ vehicle }: { vehicle: Vehicle
       await refresh();
     } catch (cause) { setError(errorText(cause)); }
     finally { setBusy(false); }
+  }
+  async function checkout(product: PublicProduct) {
+    setBusy(true); setError(""); setNotice("");
+    const idempotencyKey = checkoutKeys[product.id] || crypto.randomUUID();
+    if (!checkoutKeys[product.id]) setCheckoutKeys(current => ({ ...current, [product.id]: idempotencyKey }));
+    try {
+      const vehicleAuthorizationId = product.protectedSupply ? product.vehicleAuthorization?.id : undefined;
+      const result = await call<PaymentResult>("/orders", {
+        productId: product.id,
+        quantity: 1,
+        idempotencyKey,
+        ...(vehicleAuthorizationId === undefined ? {} : { vehicleAuthorizationId }),
+      });
+      setPayment({ ...result, productId: product.id });
+      if (result.paymentStatus !== "pending" || result.paymentReview) {
+        setCheckoutKeys(current => {
+          const next = { ...current };
+          delete next[product.id];
+          return next;
+        });
+      }
+      setNotice(result.paymentStatus === "pending"
+        ? result.paymentReview ? "O pagamento está em revisão. Não faça outro pagamento."
+          : "Pedido reservado. Conclua o Pix e atualize o status do pagamento."
+        : "Status do pagamento: " + paymentLabel[result.paymentStatus] + ".");
+    } catch (cause) {
+      setError(errorText(cause));
+    } finally { setBusy(false); }
   }
   if (loading) return <p className="text-sm text-white/65">Consultando produtos comerciais...</p>;
   if (error && !products.length) return <p role="alert" className="text-sm text-red-300">{error} <button type="button" className="underline" onClick={() => void refresh()}>Tentar novamente</button></p>;
@@ -166,10 +245,13 @@ export function ChassiCoreCommercialAvailability({ vehicle }: { vehicle: Vehicle
                 </div>
               : <p className="text-sm text-green-300">Autorização profissional e acesso ao veículo aprovados.</p>}
         </div>}
-        <button type="button" className={button + " w-full"} disabled>
-          {product.availability !== "available" ? "Produto em abastecimento" : !protectedReady ? "Aguardando autorização" : "Checkout indisponível"}
+        <button type="button" className={button + " w-full"} disabled={busy || !chargesEnabled || product.availability !== "available" || !protectedReady} onClick={() => void checkout(product)}>
+          {product.availability !== "available" ? "Produto em abastecimento" : !protectedReady ? "Aguardando autorização" : !chargesEnabled ? "Checkout desativado" : busy ? "Preparando pagamento..." : "Comprar com Pix"}
         </button>
-        <p className="text-xs text-white/55">Checkout temporariamente desativado: não há sandbox de pagamento aprovado. Nenhuma cobrança será iniciada.</p>
+        {!chargesEnabled && <p className="text-xs text-white/55">Cobranças reais desativadas por configuração. Nenhum pagamento será iniciado.</p>}
+        {payment?.productId === product.id && <p className="text-xs text-white/65">Pedido {payment.orderNumber} · Pagamento: {paymentLabel[payment.paymentStatus]}</p>}
+        {payment?.productId === product.id && payment.paymentReview && <p role="status" className="text-sm text-amber-200">Pagamento em revisão. Não faça outro pagamento.</p>}
+        {payment?.productId === product.id && payment.paymentStatus === "pending" && !payment.paymentReview && payment.payment && <PixPaymentDetails payment={payment.payment} />}
       </article>;
     })}
     {notice && <p role="status" className="text-sm text-green-300">{notice}</p>}
@@ -179,13 +261,24 @@ export function ChassiCoreCommercialAvailability({ vehicle }: { vehicle: Vehicle
 
 export function ChassiCoreMyOrders() {
   const [orders, setOrders] = useState<Order[]>([]);
+  const [payments, setPayments] = useState<Record<number, PaymentResult>>({});
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(true);
+  const [paymentBusyId, setPaymentBusyId] = useState<number | null>(null);
   async function refresh() {
     setLoading(true); setError("");
     try { setOrders((await call<{ orders: Order[] }>("/orders")).orders); }
     catch (cause) { setError(errorText(cause)); }
     finally { setLoading(false); }
+  }
+  async function refreshPayment(order: Order) {
+    setPaymentBusyId(order.id); setError("");
+    try {
+      const result = await call<PaymentResult>("/orders/" + order.id + "/payment", {});
+      setPayments(current => ({ ...current, [order.id]: result }));
+      await refresh();
+    } catch (cause) { setError(errorText(cause)); }
+    finally { setPaymentBusyId(null); }
   }
   useEffect(() => { void refresh(); }, []);
   return <section className={panel}>
@@ -193,13 +286,23 @@ export function ChassiCoreMyOrders() {
     {error && <p role="alert" className="text-sm text-red-300">{error}</p>}
     {loading ? <p className="text-sm text-white/60">Carregando pedidos...</p> : orders.length === 0
       ? <p className="text-sm text-white/60">Nenhum pedido comercial registrado.</p>
-      : orders.map(order => <article key={order.id} className="rounded-xl border border-white/10 p-3 text-sm">
+      : orders.map(order => {
+        const payment = payments[order.id];
+        return <article key={order.id} className="space-y-2 rounded-xl border border-white/10 p-3 text-sm">
         <p className="font-bold">Pedido {order.orderNumber}</p>
         <p>{order.brandName} · {order.modelName} · {order.version} · {order.manufacture}/{order.year}</p>
         <p>{order.quantity} un. · {money(order.totalCents)}</p>
         <p>Pagamento: {paymentLabel[order.paymentStatus]} · Autorização: {authorizationLabel[order.authorizationStatus]} · Fornecimento: {supplyLabel[order.supplyStatus]}</p>
+        {order.paymentReview && <p className="text-amber-200">Pagamento em revisão. Não faça outro pagamento.</p>}
+        {order.refundedCents ? <p>Reembolsado: {money(order.refundedCents)}</p> : null}
+        {order.paymentStatus === "pending" && order.hasPaymentAttempt !== false && <button className={secondary} disabled={loading || paymentBusyId === order.id} onClick={() => void refreshPayment(order)}>
+          {paymentBusyId === order.id ? "Consultando..." : payment ? "Atualizar status do Pix" : "Consultar pagamento Pix"}
+        </button>}
+        {payment?.paymentReview && <p role="status" className="text-amber-200">Pagamento em revisão. Não faça outro pagamento.</p>}
+        {payment?.paymentStatus === "pending" && !payment.paymentReview && payment.payment && <PixPaymentDetails payment={payment.payment} />}
         <p className="text-xs text-white/55">{new Date(order.createdAt).toLocaleString("pt-BR")}</p>
-      </article>)}
+      </article>;
+      })}
   </section>;
 }
 
@@ -345,7 +448,7 @@ function Dashboard() {
   return <section className={panel}>
     <div className="flex items-center justify-between"><h2 className="text-xl font-bold">Dashboard</h2><button className={secondary} onClick={() => void refresh()}>Atualizar</button></div>
     <div className="grid grid-cols-2 gap-3 sm:grid-cols-3">{cards.map(([label, value]) => <div key={String(label)} className="rounded-xl border border-white/10 p-3"><p className="text-xs text-white/60">{label}</p><p className="text-2xl font-bold">{value}</p></div>)}</div>
-    <p className="rounded-lg border border-amber-500/20 p-3 text-sm text-amber-200">Checkout: {data.payments.chargesEnabled ? "habilitado" : "desativado — nenhum sandbox aprovado"}. Indicadores consultados no banco; não há valores simulados.</p>
+    <p className="rounded-lg border border-amber-500/20 p-3 text-sm text-amber-200">Checkout: {data.payments.chargesEnabled ? "habilitado por configuração; a prontidão ValidraPay é conferida a cada cobrança" : "desativado por configuração"}. Indicadores consultados no banco; não há valores simulados.</p>
     {error && <p role="alert" className="text-sm text-red-300">{error}</p>}
   </section>;
 }
@@ -478,11 +581,15 @@ function Availability() {
 
 function Orders() {
   const [orders, setOrders] = useState<Order[]>([]);
+  const [chargesEnabled, setChargesEnabled] = useState(false);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   async function refresh() {
     setBusy(true); setError("");
-    try { setOrders((await call<{ orders: Order[] }>("/admin/commerce/orders?status=all")).orders); }
+    try {
+      const data = await call<{ orders: Order[]; chargesEnabled: boolean }>("/admin/commerce/orders?status=all");
+      setOrders(data.orders); setChargesEnabled(data.chargesEnabled);
+    }
     catch (cause) { setError(errorText(cause)); }
     finally { setBusy(false); }
   }
@@ -502,16 +609,18 @@ function Orders() {
   }
   return <section className={panel}>
     <div className="flex items-center justify-between"><h2 className="text-xl font-bold">Pedidos e vendas</h2><button className={secondary} disabled={busy} onClick={() => void refresh()}>Atualizar</button></div>
-    <p className="rounded-lg border border-amber-500/20 p-3 text-sm text-amber-200">Pagamentos permanecem pendentes de integração sandbox. A aprovação do pagamento não libera produtos protegidos sem autorização externa confirmada.</p>
+    <p className="rounded-lg border border-amber-500/20 p-3 text-sm text-amber-200">ValidraPay: cobranças {chargesEnabled ? "habilitadas por configuração" : "desativadas por configuração"}. A prontidão da conta é verificada antes de cada cobrança; autorização externa continua obrigatória para fornecimento protegido.</p>
     {error && <p role="alert" className="text-sm text-red-300">{error}</p>}
     {!orders.length && !busy && <p className="text-sm text-white/60">Nenhum pedido comercial registrado no banco.</p>}
     {orders.map(order => <article key={order.id} className="space-y-2 rounded-xl border border-white/10 p-3 text-sm">
       <p className="font-bold">Pedido {order.orderNumber} · {order.phone}</p>
       <p>{order.brandName} · {order.modelName} · {order.version} · {order.manufacture}/{order.year}</p>
       <p>{order.quantity} un. · {money(order.totalCents)} · Pagamento: {paymentLabel[order.paymentStatus]}</p>
+      {order.paymentReview && <p className="text-amber-200">Revisão de pagamento necessária. Não liberar o fornecimento.</p>}
+      {order.refundedCents ? <p>Reembolsado: {money(order.refundedCents)}</p> : null}
       <p>Autorização: {authorizationLabel[order.authorizationStatus]} · Fornecimento: {supplyLabel[order.supplyStatus]}</p>
       <div className="flex flex-wrap gap-2">
-        {order.paymentStatus === "pending" && <button className={secondary} disabled={busy} onClick={() => void cancel(order)}>Cancelar pedido não pago</button>}
+        {order.paymentStatus === "pending" && !order.paymentReview && <button className={secondary} disabled={busy} onClick={() => void cancel(order)}>Cancelar pedido não pago</button>}
         {order.paymentStatus === "approved" && ["approved", "not_required"].includes(order.authorizationStatus) && <>
           <button className={secondary} disabled={busy} onClick={() => void changeSupply(order, "ready")}>Marcar pronto</button>
           <button className={secondary} disabled={busy} onClick={() => void changeSupply(order, "replenishment")}>Em abastecimento</button>
@@ -593,7 +702,8 @@ function Finance() {
     <div className="grid grid-cols-2 gap-3 text-sm">
       {(["approvedCount", "pendingCount", "refusedCount", "expiredCount", "cancelledCount", "refundedCount"] as const).map(key => <p key={key} className="rounded-lg border border-white/10 p-3">{paymentLabel[key.replace("Count", "") as keyof typeof paymentLabel]}: {String(data[key])}</p>)}
     </div>
-    <p className="text-xs text-white/60">Valores calculados dos pedidos e pagamentos registrados. A integração e as cobranças estão desativadas enquanto não houver sandbox aprovado.</p>
+    <p className="text-sm">Reembolsos registrados: {money(Number(data.refundedCents))} · Reembolsos parciais: {String(data.partialRefundCount)} · Pagamentos em revisão: {String(data.paymentReviewCount)} ({money(Number(data.paymentReviewCents))})</p>
+    <p className="text-xs text-white/60">Valores calculados dos pedidos e pagamentos registrados. Cobranças reais: {data.chargesEnabled ? "habilitadas por configuração, com validação da prontidão ValidraPay" : "desativadas por configuração"}.</p>
     {Array.isArray(data.popular) && <div className="space-y-2">
       <h3 className="font-bold">Modelos mais procurados · últimos 30 dias</h3>
       {!data.popular.length && <p className="text-sm text-white/60">Nenhum interesse registrado.</p>}
@@ -665,7 +775,7 @@ function Settings() {
       <label className="block text-sm">URL HTTPS do canal autorizado do fornecedor<input className={field} type="url" maxLength={2048} value={url} disabled={busy} onChange={event => setUrl(event.target.value)} placeholder="https://fornecedor.example" /></label>
       <p className="text-xs text-white/60">Não inclua usuário, senha, token ou informação de veículo na URL.</p>
       <button className={button} disabled={busy}>Salvar configuração</button>
-      <p className="rounded-lg border border-amber-500/20 p-3 text-sm text-amber-200">Pagamentos: desativados. {paymentMessage}</p>
+      <p className="rounded-lg border border-amber-500/20 p-3 text-sm text-amber-200">Pagamentos: {paymentMessage}</p>
       {error && <p role="alert" className="text-sm text-red-300">{error}</p>}
       {notice && <p role="status" className="text-sm text-green-300">{notice}</p>}
     </form>

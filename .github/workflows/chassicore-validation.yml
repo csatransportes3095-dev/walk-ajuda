@@ -61,7 +61,7 @@ jobs:
           if(errors)process.exitCode=1;
           NODE
       - name: ChassiCore only - mocked database
-        run: pnpm exec vitest run server/chassiCore.validation.test.ts server/chassiCore.search.test.ts server/chassiCore.route.test.ts
+        run: pnpm exec vitest run server/chassiCore.validation.test.ts server/chassiCore.search.test.ts server/chassiCore.route.test.ts server/chassiCorePayments.test.ts
       - name: ChassiCore only - disposable MySQL integration
         env:
           CHASSICORE_ISOLATED_DB: '1'

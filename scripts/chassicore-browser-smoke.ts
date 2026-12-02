@@ -121,12 +121,13 @@ app.get("/api/chassicore/admin/commerce/orders",(_req,res)=>res.json({orders,nex
 app.get("/api/chassicore/admin/commerce/authorizations",(_req,res)=>res.json({professionals:[],vehicles:[]}));
 app.get("/api/chassicore/admin/commerce/finance",(_req,res)=>res.json({
   dailyCents:0,weeklyCents:0,monthlyCents:0,totalCents:0,approvedCount:0,pendingCount:0,
-  refusedCount:0,expiredCount:0,cancelledCount:0,refundedCount:0,popular:[],bestSelling:[],chargesEnabled:false,
+  refundedCents:0,refusedCount:0,expiredCount:0,cancelledCount:0,refundedCount:0,partialRefundCount:0,
+  paymentReviewCount:0,paymentReviewCents:0,popular:[],bestSelling:[],chargesEnabled:false,
 }));
 app.get("/api/chassicore/admin/commerce/movements",(_req,res)=>res.json({entries:movements}));
 app.get("/api/chassicore/admin/commerce/settings",(_req,res)=>res.json({
   supplierChannelUrl:supplierChannelUrl||"",revision:settingsRevision,
-  checkoutMessage:"Checkout desativado até a aprovação de um sandbox.",
+  checkoutMessage:"A integração ValidraPay está preparada; cobranças reais permanecem desativadas por configuração.",
 }));
 app.post("/api/chassicore/admin/commerce/settings",(req,res)=>{
   supplierChannelUrl=req.body.supplierChannelUrl;settingsRevision++;
@@ -219,7 +220,7 @@ try{
   await page.getByRole("combobox",{name:"Modelo / versão",exact:true}).fill("gs hibrido");
   await page.getByRole("option",{name:model.name,exact:true}).click();
   await page.getByText("Veículo selecionado:",{exact:false}).waitFor();
-  await page.getByText("Checkout temporariamente desativado",{exact:false}).waitFor();
+  await page.getByText("Cobranças reais desativadas por configuração",{exact:false}).waitFor();
   assert.equal(await page.getByRole("link",{name:"Abrir canal autorizado do fornecedor"}).count(),0);
   await page.getByLabel("Referência opaca do caso de autorização profissional").fill("SMOKE-PROFESSIONAL-CASE");
   await page.getByRole("button",{name:"Solicitar autorização profissional",exact:true}).click();

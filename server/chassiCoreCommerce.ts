@@ -4,6 +4,15 @@ import { sql } from "drizzle-orm";
 import { z } from "zod";
 import type { getDb } from "./db";
 import { createFipeCatalogService } from "./fipeCatalogProxy";
+import {
+  ChassiCorePaymentReviewError,
+  ensureChassiCorePaymentSupport,
+  readyChassiCorePaymentClient,
+  resolveChassiCorePaymentRuntime,
+  syncChassiCorePaymentAttempt,
+  type ChassiCorePaymentRuntime,
+} from "./chassiCorePayments";
+import { ValidraApiError } from "./validraPay";
 
 type Db = NonNullable<Awaited<ReturnType<typeof getDb>>>;
 type Dependencies = {
@@ -11,11 +20,15 @@ type Dependencies = {
   accountForSession: (db: Db, req: Request) => Promise<{ id: number; phone: string } | undefined>;
   adminOnly: RequestHandler;
   handle: (fn: (req: Request, res: Response) => Promise<void>) => RequestHandler;
+  paymentRuntime?: ChassiCorePaymentRuntime;
 };
 type ProductStatus = "active" | "inactive" | "unavailable";
 type ReferenceStatus = "available" | "unavailable" | "replenishment";
 type AuthorizationStatus = "pending" | "approved" | "rejected";
 type PaymentStatus = "pending" | "approved" | "refused" | "expired" | "cancelled" | "refunded";
+type CheckoutResult =
+  | { kind: "created" | "existing"; orderId: number; orderNumber: string; attemptId: number; paymentStatus: PaymentStatus }
+  | { kind: "conflict" | "product_missing" | "unavailable" | "professional_pending" | "vehicle_pending" | "invalid_authorization" };
 type Transaction = Parameters<Parameters<Db["transaction"]>[0]>[0];
 
 const id = z.number().int().min(1).max(2147483647);
@@ -263,6 +276,7 @@ async function ensure(db: Db) {
       revision INT UNSIGNED PRIMARY KEY,supplier_channel_url VARCHAR(2048) NULL,
       changed_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
     ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`);
+    await ensureChassiCorePaymentSupport(db);
   })().catch(error => { ready = undefined; throw error; });
   await ready;
 }
@@ -282,6 +296,7 @@ function recordAuthorizationEvent(
 
 export function registerChassiCoreCommerce(routes: Router, deps: Dependencies) {
   const { storage, accountForSession, adminOnly, handle } = deps;
+  const paymentRuntime = resolveChassiCorePaymentRuntime(deps.paymentRuntime);
   async function dbReady() {
     const db = await storage();
     await ensure(db);
@@ -327,7 +342,7 @@ export function registerChassiCoreCommerce(routes: Router, deps: Dependencies) {
         approved: Number(orderStats?.approved || 0),
         other: Number(orderStats?.other || 0),
       },
-      payments: { provider: "not_connected", chargesEnabled: false },
+      payments: { provider: "validrapay", chargesEnabled: paymentRuntime.chargesEnabled() },
     });
   }));
 
@@ -595,7 +610,7 @@ export function registerChassiCoreCommerce(routes: Router, deps: Dependencies) {
           supplierChannelUrl: supplierAccessAuthorized ? settings?.supplier_channel_url ?? null : null,
         };
       }),
-      chargesEnabled: false,
+      chargesEnabled: paymentRuntime.chargesEnabled(),
     });
   }));
 
@@ -774,9 +789,25 @@ export function registerChassiCoreCommerce(routes: Router, deps: Dependencies) {
     const db = await dbReady();
     const account = await accountForSession(db, req);
     if (!account) return reject(res, 401, "Entre novamente na sua conta.");
-    const orders = rows<Record<string, unknown>>(await db.execute(sql`SELECT ${orderFields}
+    const orders = rows<Record<string, unknown>>(await db.execute(sql`SELECT ${orderFields},
+      EXISTS(SELECT 1 FROM chassicore_payment_attempts a WHERE a.order_id=o.id) AS hasPaymentAttempt,
+      COALESCE((SELECT r.refunded_cents FROM chassicore_payment_attempts a
+        JOIN chassicore_payment_reconciliation r ON r.attempt_id=a.id WHERE a.order_id=o.id LIMIT 1),0) AS refundedCents,
+      EXISTS(SELECT 1 FROM chassicore_payment_attempts a
+        JOIN chassicore_payment_reconciliation r ON r.attempt_id=a.id
+        WHERE a.order_id=o.id AND r.state='review') AS paymentReview
       FROM chassicore_commercial_orders o WHERE o.account_id=${account.id} ORDER BY o.id DESC LIMIT 100`));
-    res.json({ orders: orders.map(order => ({ ...order, id: Number(order.id), quantity: Number(order.quantity), unitPriceCents: Number(order.unitPriceCents), totalCents: Number(order.totalCents), revision: Number(order.revision) })) });
+    res.json({ orders: orders.map(order => ({
+      ...order,
+      id: Number(order.id),
+      quantity: Number(order.quantity),
+      unitPriceCents: Number(order.unitPriceCents),
+      totalCents: Number(order.totalCents),
+      revision: Number(order.revision),
+      hasPaymentAttempt: Boolean(Number(order.hasPaymentAttempt)),
+      refundedCents: Number(order.refundedCents),
+      paymentReview: Boolean(Number(order.paymentReview)),
+    })) });
   }));
 
   routes.post("/orders", handle(async (req, res) => {
@@ -788,8 +819,254 @@ export function registerChassiCoreCommerce(routes: Router, deps: Dependencies) {
     }).strict().safeParse(req.body);
     if (!parsed.success) return reject(res, 400, "Dados do pedido inválidos.");
     const db = await dbReady();
-    if (!await accountForSession(db, req)) return reject(res, 401, "Entre novamente na sua conta.");
-    return reject(res, 503, "Checkout indisponível: não há sandbox de pagamento aprovado. Nenhuma cobrança ou pedido foi criado.");
+    const account = await accountForSession(db, req);
+    if (!account) return reject(res, 401, "Entre novamente na sua conta.");
+    let client;
+    try {
+      client = await readyChassiCorePaymentClient(paymentRuntime);
+    } catch (error) {
+      if (!(error instanceof ValidraApiError)) throw error;
+      console.error("[ChassiCore ValidraPay] Readiness check failed", { code: error.code, requestId: error.requestId });
+      return reject(res, 503, "ValidraPay indisponível. Nenhum pedido ou cobrança foi criado.");
+    }
+    if (!client) return reject(res, 503, "Cobranças reais estão desativadas ou o provedor ainda não está pronto. Nenhum pedido foi criado.");
+
+    const { productId, quantity, idempotencyKey } = parsed.data;
+    const vehicleAuthorizationId = parsed.data.vehicleAuthorizationId ?? null;
+    let checkout: CheckoutResult;
+    try {
+      checkout = await db.transaction(async tx => {
+        const previous = first<{
+          id: number | string;
+          order_number: string;
+          account_id: number | string;
+          product_id: number | string;
+          quantity: number | string;
+          vehicle_authorization_id: number | string | null;
+          payment_status: PaymentStatus;
+        }>(await tx.execute(sql`SELECT id,order_number,account_id,product_id,quantity,vehicle_authorization_id,payment_status
+          FROM chassicore_commercial_orders WHERE idempotency_key=${idempotencyKey} FOR UPDATE`));
+        if (previous) {
+          const previousAuthorizationId = previous.vehicle_authorization_id === null ? null : Number(previous.vehicle_authorization_id);
+          if (Number(previous.account_id) !== account.id || Number(previous.product_id) !== productId
+            || Number(previous.quantity) !== quantity || previousAuthorizationId !== vehicleAuthorizationId) {
+            return { kind: "conflict" as const };
+          }
+          const attempt = first<{ id: number | string }>(await tx.execute(sql`SELECT id
+            FROM chassicore_payment_attempts WHERE order_id=${previous.id} LIMIT 1`));
+          if (!attempt) throw new Error("chassicore_payment_attempt_missing");
+          return {
+            kind: "existing" as const,
+            orderId: Number(previous.id),
+            orderNumber: previous.order_number,
+            attemptId: Number(attempt.id),
+            paymentStatus: previous.payment_status,
+          };
+        }
+
+        const product = first<{
+          id: number | string;
+          brand_name: string;
+          model_name: string;
+          model_year: number | string;
+          manufacture_year: number | string;
+          commercial_version: string;
+          price_cents: number | string;
+          status: ProductStatus;
+          protected_supply: number | boolean;
+          stock_quantity: number | string;
+          reserved_quantity: number | string;
+        }>(await tx.execute(sql`SELECT id,brand_name,model_name,model_year,manufacture_year,commercial_version,
+          price_cents,status,protected_supply,stock_quantity,reserved_quantity
+          FROM chassicore_commercial_products WHERE id=${productId} FOR UPDATE`));
+        if (!product) return { kind: "product_missing" as const };
+        if (product.status !== "active" || Number(product.stock_quantity) - Number(product.reserved_quantity) < quantity) {
+          return { kind: "unavailable" as const };
+        }
+
+        const protectedSupply = Boolean(Number(product.protected_supply));
+        if (protectedSupply) {
+          const professional = first<{ status: AuthorizationStatus }>(await tx.execute(sql`SELECT status
+            FROM chassicore_professional_authorizations WHERE account_id=${account.id} FOR UPDATE`));
+          if (professional?.status !== "approved") return { kind: "professional_pending" as const };
+          if (vehicleAuthorizationId === null) return { kind: "vehicle_pending" as const };
+          const authorization = first<{ id: number | string; status: AuthorizationStatus }>(await tx.execute(sql`SELECT id,status
+            FROM chassicore_vehicle_access_authorizations
+            WHERE id=${vehicleAuthorizationId} AND account_id=${account.id} AND product_id=${productId} FOR UPDATE`));
+          if (!authorization || authorization.status !== "approved") return { kind: "vehicle_pending" as const };
+        } else if (vehicleAuthorizationId !== null) {
+          return { kind: "invalid_authorization" as const };
+        }
+
+        const unitPriceCents = Number(product.price_cents);
+        const totalCents = unitPriceCents * quantity;
+        if (!Number.isSafeInteger(totalCents) || totalCents < 51 || totalCents > 4294967295) {
+          return { kind: "unavailable" as const };
+        }
+        const orderNumber = randomUUID();
+        const externalId = "cc_" + randomUUID().replace(/-/g, "");
+        const [insertedOrder] = await tx.execute(sql`INSERT INTO chassicore_commercial_orders
+          (order_number,idempotency_key,account_id,product_id,vehicle_authorization_id,brand_name,model_name,
+           model_year,manufacture_year,commercial_version,quantity,unit_price_cents,total_cents,
+           payment_status,authorization_status,supply_status)
+          VALUES(${orderNumber},${idempotencyKey},${account.id},${productId},${vehicleAuthorizationId},
+           ${product.brand_name},${product.model_name},${Number(product.model_year)},${Number(product.manufacture_year)},
+           ${product.commercial_version},${quantity},${unitPriceCents},${totalCents},'pending',
+           ${protectedSupply ? "approved" : "not_required"},'pending')`);
+        const orderId = Number((insertedOrder as { insertId?: number }).insertId);
+        if (!Number.isSafeInteger(orderId) || orderId <= 0) throw new Error("chassicore_order_insert_failed");
+        const revision = Number(product.reserved_quantity) + quantity;
+        await tx.execute(sql`UPDATE chassicore_commercial_products
+          SET reserved_quantity=${revision},stock_revision=stock_revision+1 WHERE id=${productId}`);
+        await tx.execute(sql`INSERT INTO chassicore_stock_movements
+          (product_id,quantity_delta,stock_quantity_after,reserved_quantity_after,reason,order_id)
+          VALUES(${productId},0,${Number(product.stock_quantity)},${revision},'reservation',${orderId})`);
+        await tx.execute(sql`INSERT INTO chassicore_commercial_order_history
+          (order_id,revision,action,actor_role,payment_status,authorization_status,supply_status)
+          VALUES(${orderId},1,'created','customer','pending',${protectedSupply ? "approved" : "not_required"},'pending')`);
+        const [insertedAttempt] = await tx.execute(sql`INSERT INTO chassicore_payment_attempts
+          (order_id,provider,external_id,amount_cents,status)
+          VALUES(${orderId},'validrapay',${externalId},${totalCents},'pending')`);
+        const attemptId = Number((insertedAttempt as { insertId?: number }).insertId);
+        if (!Number.isSafeInteger(attemptId) || attemptId <= 0) throw new Error("chassicore_payment_attempt_insert_failed");
+        await tx.execute(sql`INSERT INTO chassicore_payment_reconciliation(attempt_id,state,next_check_at)
+          VALUES(${attemptId},'pending',CURRENT_TIMESTAMP(3)+INTERVAL 15 SECOND)`);
+        return { kind: "created" as const, orderId, orderNumber, attemptId, paymentStatus: "pending" as const };
+      }, { isolationLevel: "read committed" });
+    } catch (error) {
+      if (!duplicate(error)) throw error;
+      const previous = first<{
+        id: number | string;
+        order_number: string;
+        account_id: number | string;
+        product_id: number | string;
+        quantity: number | string;
+        vehicle_authorization_id: number | string | null;
+        payment_status: PaymentStatus;
+      }>(await db.execute(sql`SELECT id,order_number,account_id,product_id,quantity,vehicle_authorization_id,payment_status
+        FROM chassicore_commercial_orders WHERE idempotency_key=${idempotencyKey}`));
+      if (!previous) throw error;
+      const previousAuthorizationId = previous.vehicle_authorization_id === null ? null : Number(previous.vehicle_authorization_id);
+      if (Number(previous.account_id) !== account.id || Number(previous.product_id) !== productId
+        || Number(previous.quantity) !== quantity || previousAuthorizationId !== vehicleAuthorizationId) {
+        return reject(res, 409, "Chave de idempotência já utilizada por outro pedido.");
+      }
+      const attempt = first<{ id: number | string }>(await db.execute(sql`SELECT id
+        FROM chassicore_payment_attempts WHERE order_id=${previous.id} LIMIT 1`));
+      if (!attempt) throw new Error("chassicore_payment_attempt_missing");
+      checkout = {
+        kind: "existing",
+        orderId: Number(previous.id),
+        orderNumber: previous.order_number,
+        attemptId: Number(attempt.id),
+        paymentStatus: previous.payment_status,
+      };
+    }
+
+    if (checkout.kind === "conflict") return reject(res, 409, "Chave de idempotência já utilizada por outro pedido.");
+    if (checkout.kind === "product_missing") return reject(res, 404, "Produto não encontrado.");
+    if (checkout.kind === "unavailable") return reject(res, 409, "Produto indisponível ou estoque insuficiente.");
+    if (checkout.kind === "professional_pending") return reject(res, 409, "A autorização profissional precisa estar aprovada antes da compra.");
+    if (checkout.kind === "vehicle_pending") return reject(res, 409, "A autorização de acesso ao veículo precisa estar aprovada antes da compra.");
+    if (checkout.kind === "invalid_authorization") return reject(res, 400, "Autorização de veículo não aplicável a este produto.");
+
+    if (checkout.paymentStatus !== "pending") {
+      return res.status(checkout.kind === "created" ? 201 : 200).json({
+        orderId: checkout.orderId,
+        orderNumber: checkout.orderNumber,
+        paymentStatus: checkout.paymentStatus,
+        payment: null,
+      });
+    }
+
+    try {
+      const synced = await syncChassiCorePaymentAttempt(db, checkout.attemptId, client, true);
+      return res.status(checkout.kind === "created" ? 201 : 200).json({
+        orderId: checkout.orderId,
+        orderNumber: checkout.orderNumber,
+        paymentStatus: synced.paymentStatus,
+        refundedCents: synced.refundedCents,
+        paymentReview: synced.review,
+        payment: {
+          amount: synced.charge.amount,
+          expiresAt: synced.charge.expires_at,
+          pixCopyPaste: !synced.review && synced.paymentStatus === "pending" && synced.charge.status === "active"
+            ? synced.charge.pix_copy_paste : null,
+          qrCodePngBase64: !synced.review && synced.paymentStatus === "pending" && synced.charge.status === "active"
+            ? synced.charge.qr_code_png_base64 : null,
+        },
+      });
+    } catch (error) {
+      if (error instanceof ChassiCorePaymentReviewError) {
+        return res.status(409).json({
+          error: "Os dados da cobrança não coincidem com o pedido. O pagamento foi encaminhado para revisão.",
+          orderId: checkout.orderId,
+          orderNumber: checkout.orderNumber,
+          paymentReview: true,
+        });
+      }
+      if (!(error instanceof ValidraApiError)) throw error;
+      console.error("[ChassiCore ValidraPay] Charge request failed", { code: error.code, requestId: error.requestId });
+      return res.status(503).json({
+        error: "O pedido foi reservado, mas a cobrança ainda não foi confirmada. Consulte o pedido antes de tentar novamente.",
+        orderNumber: checkout.orderNumber,
+      });
+    }
+  }));
+
+  routes.post("/orders/:id/payment", handle(async (req, res) => {
+    const orderId = routeId.safeParse(req.params.id);
+    if (!orderId.success || !z.object({}).strict().safeParse(req.body).success) return reject(res, 400, "Pedido inválido.");
+    const db = await dbReady();
+    const account = await accountForSession(db, req);
+    if (!account) return reject(res, 401, "Entre novamente na sua conta.");
+    const order = first<{ order_number: string; payment_status: PaymentStatus; attempt_id: number | string | null }>(
+      await db.execute(sql`SELECT o.order_number,o.payment_status,a.id AS attempt_id
+        FROM chassicore_commercial_orders o LEFT JOIN chassicore_payment_attempts a ON a.order_id=o.id
+        WHERE o.id=${orderId.data} AND o.account_id=${account.id} LIMIT 1`),
+    );
+    if (!order) return reject(res, 404, "Pedido não encontrado.");
+    if (order.payment_status !== "pending") return res.json({ orderId: orderId.data, orderNumber: order.order_number, paymentStatus: order.payment_status, payment: null });
+    if (!order.attempt_id) return reject(res, 409, "Este pedido não possui uma tentativa de pagamento.");
+    let client;
+    try {
+      client = await readyChassiCorePaymentClient(paymentRuntime);
+    } catch (error) {
+      if (!(error instanceof ValidraApiError)) throw error;
+      console.error("[ChassiCore ValidraPay] Readiness check failed", { code: error.code, requestId: error.requestId });
+      return reject(res, 503, "ValidraPay indisponível. A conciliação tentará novamente.");
+    }
+    if (!client) return reject(res, 503, "Cobranças reais estão desativadas ou o provedor ainda não está pronto.");
+    try {
+      const synced = await syncChassiCorePaymentAttempt(db, Number(order.attempt_id), client, true);
+      res.json({
+        orderId: orderId.data,
+        orderNumber: order.order_number,
+        paymentStatus: synced.paymentStatus,
+        refundedCents: synced.refundedCents,
+        paymentReview: synced.review,
+        payment: {
+          amount: synced.charge.amount,
+          expiresAt: synced.charge.expires_at,
+          pixCopyPaste: !synced.review && synced.paymentStatus === "pending" && synced.charge.status === "active"
+            ? synced.charge.pix_copy_paste : null,
+          qrCodePngBase64: !synced.review && synced.paymentStatus === "pending" && synced.charge.status === "active"
+            ? synced.charge.qr_code_png_base64 : null,
+        },
+      });
+    } catch (error) {
+      if (error instanceof ChassiCorePaymentReviewError) {
+        return res.status(409).json({
+          error: "Os dados da cobrança não coincidem com o pedido. O pagamento foi encaminhado para revisão.",
+          orderId: orderId.data,
+          orderNumber: order.order_number,
+          paymentReview: true,
+        });
+      }
+      if (!(error instanceof ValidraApiError)) throw error;
+      console.error("[ChassiCore ValidraPay] Charge resume failed", { code: error.code, requestId: error.requestId });
+      return reject(res, 503, "Não foi possível consultar a cobrança. A conciliação tentará novamente.");
+    }
   }));
 
   routes.get("/admin/commerce/orders", adminOnly, handle(async (req, res) => {
@@ -801,12 +1078,27 @@ export function registerChassiCoreCommerce(routes: Router, deps: Dependencies) {
     const db = await dbReady();
     const statusFilter = parsed.data.status === "all" ? sql`1=1` : sql`o.payment_status=${parsed.data.status}`;
     const items = rows<Record<string, unknown>>(await db.execute(sql`SELECT ${orderFields},a.phone,
-      p.protected_supply AS protectedSupply
+      p.protected_supply AS protectedSupply,
+      COALESCE((SELECT r.refunded_cents FROM chassicore_payment_attempts pa
+        JOIN chassicore_payment_reconciliation r ON r.attempt_id=pa.id WHERE pa.order_id=o.id LIMIT 1),0) AS refundedCents,
+      EXISTS(SELECT 1 FROM chassicore_payment_attempts pa
+        JOIN chassicore_payment_reconciliation r ON r.attempt_id=pa.id
+        WHERE pa.order_id=o.id AND r.state='review') AS paymentReview
       FROM chassicore_commercial_orders o JOIN chassicore_accounts a ON a.id=o.account_id
       JOIN chassicore_commercial_products p ON p.id=o.product_id
       WHERE ${statusFilter} AND o.id<${parsed.data.before} ORDER BY o.id DESC LIMIT 51`));
     const page = items.slice(0, 50);
-    res.json({ orders: page.map(order => ({ ...order, id: Number(order.id), quantity: Number(order.quantity), unitPriceCents: Number(order.unitPriceCents), totalCents: Number(order.totalCents), revision: Number(order.revision), protectedSupply: Boolean(Number(order.protectedSupply)) })), next: items.length > 50 ? Number(page[49].id) : null, chargesEnabled: false });
+    res.json({ orders: page.map(order => ({
+      ...order,
+      id: Number(order.id),
+      quantity: Number(order.quantity),
+      unitPriceCents: Number(order.unitPriceCents),
+      totalCents: Number(order.totalCents),
+      revision: Number(order.revision),
+      protectedSupply: Boolean(Number(order.protectedSupply)),
+      refundedCents: Number(order.refundedCents),
+      paymentReview: Boolean(Number(order.paymentReview)),
+    })), next: items.length > 50 ? Number(page[49].id) : null, chargesEnabled: paymentRuntime.chargesEnabled(), paymentProvider: "validrapay" });
   }));
 
   routes.get("/admin/commerce/orders/:id/history", adminOnly, handle(async (req, res) => {
@@ -836,6 +1128,9 @@ export function registerChassiCoreCommerce(routes: Router, deps: Dependencies) {
       if (Number(order.revision) !== parsed.data.expectedRevision) return "conflict" as const;
       if (order.payment_status === "approved" || order.payment_status === "refunded") return "refund_required" as const;
       if (["cancelled", "expired", "refused"].includes(order.payment_status)) return "invalid" as const;
+      const attempt = first<{ status: PaymentStatus }>(await tx.execute(sql`SELECT status
+        FROM chassicore_payment_attempts WHERE order_id=${orderId.data} FOR UPDATE`));
+      if (attempt?.status === "pending") return "provider_pending" as const;
       const product = first<{ stock_quantity: number; reserved_quantity: number; stock_revision: number }>(
         await tx.execute(sql`SELECT stock_quantity,reserved_quantity,stock_revision FROM chassicore_commercial_products
           WHERE id=${order.product_id} FOR UPDATE`),
@@ -858,6 +1153,7 @@ export function registerChassiCoreCommerce(routes: Router, deps: Dependencies) {
     if (result === "missing") return reject(res, 404, "Pedido não encontrado.");
     if (result === "conflict") return reject(res, 409, "Pedido alterado por outra sessão. Atualize a lista.");
     if (result === "refund_required") return reject(res, 409, "Pedido pago: não é possível cancelar sem integração de reembolso.");
+    if (result === "provider_pending") return reject(res, 409, "A cobrança ainda pode ser paga. Aguarde a confirmação de expiração ou cancelamento do provedor.");
     if (result === "inventory_conflict") return reject(res, 409, "Reserva de estoque inconsistente; solicite conciliação administrativa.");
     if (result === "invalid") return reject(res, 409, "O pedido já está encerrado.");
     res.json({ success: true });
@@ -919,17 +1215,27 @@ export function registerChassiCoreCommerce(routes: Router, deps: Dependencies) {
   routes.get("/admin/commerce/finance", adminOnly, handle(async (_req, res) => {
     const db = await dbReady();
     const values = first<Record<string, number | string>>(await db.execute(sql`SELECT
-      COALESCE(SUM(CASE WHEN payment_status='approved' AND paid_at>=UTC_DATE() THEN total_cents ELSE 0 END),0) AS dailyCents,
-      COALESCE(SUM(CASE WHEN payment_status='approved' AND paid_at>=DATE_SUB(UTC_DATE(),INTERVAL 6 DAY) THEN total_cents ELSE 0 END),0) AS weeklyCents,
-      COALESCE(SUM(CASE WHEN payment_status='approved' AND paid_at>=DATE_FORMAT(UTC_DATE(),'%Y-%m-01') THEN total_cents ELSE 0 END),0) AS monthlyCents,
-      COALESCE(SUM(CASE WHEN payment_status='approved' THEN total_cents ELSE 0 END),0) AS totalCents,
-      COALESCE(SUM(payment_status='approved'),0) AS approvedCount,
-      COALESCE(SUM(payment_status='pending'),0) AS pendingCount,
-      COALESCE(SUM(payment_status='refused'),0) AS refusedCount,
-      COALESCE(SUM(payment_status='expired'),0) AS expiredCount,
-      COALESCE(SUM(payment_status='cancelled'),0) AS cancelledCount,
-      COALESCE(SUM(payment_status='refunded'),0) AS refundedCount
-      FROM chassicore_commercial_orders`));
+      COALESCE(SUM(CASE WHEN o.payment_status='approved' AND o.paid_at>=UTC_DATE()
+        THEN GREATEST(o.total_cents-COALESCE(r.refunded_cents,0),0) ELSE 0 END),0) AS dailyCents,
+      COALESCE(SUM(CASE WHEN o.payment_status='approved' AND o.paid_at>=DATE_SUB(UTC_DATE(),INTERVAL 6 DAY)
+        THEN GREATEST(o.total_cents-COALESCE(r.refunded_cents,0),0) ELSE 0 END),0) AS weeklyCents,
+      COALESCE(SUM(CASE WHEN o.payment_status='approved' AND o.paid_at>=DATE_FORMAT(UTC_DATE(),'%Y-%m-01')
+        THEN GREATEST(o.total_cents-COALESCE(r.refunded_cents,0),0) ELSE 0 END),0) AS monthlyCents,
+      COALESCE(SUM(CASE WHEN o.payment_status='approved'
+        THEN GREATEST(o.total_cents-COALESCE(r.refunded_cents,0),0) ELSE 0 END),0) AS totalCents,
+      COALESCE(SUM(COALESCE(r.refunded_cents,0)),0) AS refundedCents,
+      COALESCE(SUM(o.payment_status='approved'),0) AS approvedCount,
+      COALESCE(SUM(o.payment_status='pending'),0) AS pendingCount,
+      COALESCE(SUM(o.payment_status='refused'),0) AS refusedCount,
+      COALESCE(SUM(o.payment_status='expired'),0) AS expiredCount,
+      COALESCE(SUM(o.payment_status='cancelled'),0) AS cancelledCount,
+      COALESCE(SUM(o.payment_status='refunded'),0) AS refundedCount,
+      COALESCE(SUM(o.payment_status='approved' AND COALESCE(r.refunded_cents,0)>0),0) AS partialRefundCount,
+      COALESCE(SUM(r.state='review'),0) AS reviewCount,
+      COALESCE(SUM(CASE WHEN r.state='review' THEN o.total_cents ELSE 0 END),0) AS reviewCents
+      FROM chassicore_commercial_orders o
+      LEFT JOIN chassicore_payment_attempts a ON a.order_id=o.id
+      LEFT JOIN chassicore_payment_reconciliation r ON r.attempt_id=a.id`));
     const [popularRows, bestSellingRows] = await Promise.all([
       db.execute(sql`SELECT MAX(brand_name) AS brandName,MAX(model_name) AS modelName,
         model_year AS year,manufacture_year AS manufacture,COUNT(*) AS requests,
@@ -946,9 +1252,13 @@ export function registerChassiCoreCommerce(routes: Router, deps: Dependencies) {
     res.json({
       dailyCents: Number(values?.dailyCents || 0), weeklyCents: Number(values?.weeklyCents || 0),
       monthlyCents: Number(values?.monthlyCents || 0), totalCents: Number(values?.totalCents || 0),
+      refundedCents: Number(values?.refundedCents || 0),
       approvedCount: Number(values?.approvedCount || 0), pendingCount: Number(values?.pendingCount || 0),
       refusedCount: Number(values?.refusedCount || 0), expiredCount: Number(values?.expiredCount || 0),
       cancelledCount: Number(values?.cancelledCount || 0), refundedCount: Number(values?.refundedCount || 0),
+      partialRefundCount: Number(values?.partialRefundCount || 0),
+      paymentReviewCount: Number(values?.reviewCount || 0),
+      paymentReviewCents: Number(values?.reviewCents || 0),
       popular: rows<Record<string, unknown>>(popularRows).map(item => ({
         ...item, year: Number(item.year), manufacture: Number(item.manufacture),
         requests: Number(item.requests), customers: Number(item.customers),
@@ -956,7 +1266,7 @@ export function registerChassiCoreCommerce(routes: Router, deps: Dependencies) {
       bestSelling: rows<Record<string, unknown>>(bestSellingRows).map(item => ({
         ...item, productId: Number(item.productId), orders: Number(item.orders), sold: Number(item.sold),
       })),
-      chargesEnabled: false,
+      chargesEnabled: paymentRuntime.chargesEnabled(),
     });
   }));
 
@@ -996,9 +1306,11 @@ export function registerChassiCoreCommerce(routes: Router, deps: Dependencies) {
       supplierChannelUrl: settings?.supplier_channel_url ?? "",
       revision: Number(settings?.revision || 1),
       updatedAt: settings?.updated_at ?? null,
-      paymentProvider: "not_connected",
-      chargesEnabled: false,
-      checkoutMessage: "Checkout permanece desativado até a validação de um ambiente sandbox.",
+      paymentProvider: "validrapay",
+      chargesEnabled: paymentRuntime.chargesEnabled(),
+      checkoutMessage: paymentRuntime.chargesEnabled()
+        ? "O checkout consulta a prontidão da conta ValidraPay antes de criar cada cobrança."
+        : "A integração ValidraPay está preparada; cobranças reais permanecem desativadas por configuração.",
     });
   }));
 
@@ -1028,6 +1340,6 @@ export function registerChassiCoreCommerce(routes: Router, deps: Dependencies) {
     });
     if (result === "missing") return reject(res, 503, "Configuração ainda não inicializada.");
     if (result === "conflict") return reject(res, 409, "Configuração alterada por outra sessão. Atualize antes de salvar.");
-    res.json({ ...result, chargesEnabled: false });
+    res.json({ ...result, chargesEnabled: paymentRuntime.chargesEnabled() });
   }));
 }
