@@ -49,7 +49,7 @@ export async function resolveValidraSingleCheckout(input: Selection, vip: boolea
   const code = input.couponCode?.trim().toUpperCase();
   if (code) {
     if (globalPromotionOverridesIndividual(promo)) throw new Error("validra_coupon_unavailable");
-    const check = await validateCoupon(code, [product.id], [option.id]);
+    const check = await validateCoupon(code, [product.id], [option.id], customer.id);
     if (!check.valid || !check.coupon || !check.discountType || check.discountValue == null) throw new Error("validra_coupon_unavailable");
     const totals = applyCouponDiscountToCents(baseCents, { type: check.discountType, value: check.discountValue });
     amountCents = totals.totalCents;

@@ -1,3 +1,4 @@
+import { couponOwnerAllows } from "../shared/automaticCouponPolicy";
 import { eq, sql } from "drizzle-orm";
 import { accessCodePhones, coupons, financialSales, orderFiles, orderQuestionAudioAnswers } from "../drizzle/schema";
 import { ensureValidraAttemptStorage } from "./validraAttemptStorage";
@@ -162,11 +163,11 @@ export async function reserveValidraCart(externalId: string, snapshot: ValidraCa
       }
       if (quote.coupon) {
         const expected=quote.coupon;
-        const [locked]=await tx.execute(sql`SELECT id,code,discountType,discountValue,productId,optionId,status,maxUses,currentUses,startsAt,expiresAt
+        const [locked]=await tx.execute(sql`SELECT id,code,discountType,discountValue,productId,optionId,assignedCustomerId,status,maxUses,currentUses,startsAt,expiresAt
           FROM coupons WHERE id=${expected.id} FOR UPDATE`);
-        const c=(locked as unknown as Array<{id:number;code:string;discountType:string;discountValue:number;productId:number|null;optionId:number|null;status:string;maxUses:number|null;currentUses:number|null;startsAt:Date|null;expiresAt:Date|null}>)[0];
+        const c=(locked as unknown as Array<{id:number;code:string;discountType:string;discountValue:number;productId:number|null;optionId:number|null;assignedCustomerId:number|null;status:string;maxUses:number|null;currentUses:number|null;startsAt:Date|null;expiresAt:Date|null}>)[0];
         const now=Date.now();
-        if (!c||c.code!==expected.code||c.status!=="active"||c.discountType!==expected.type||Number(c.discountValue)!==expected.value||c.productId!==expected.productId||c.optionId!==expected.optionId||(c.startsAt&&+new Date(c.startsAt)>now)||(c.expiresAt&&+new Date(c.expiresAt)<=now)||(c.maxUses&&Number(c.currentUses||0)>=c.maxUses)) throw new Error("validra_coupon_unavailable");
+        if (!c||!couponOwnerAllows(c.assignedCustomerId,quote.customerId)||c.code!==expected.code||c.status!=="active"||c.discountType!==expected.type||Number(c.discountValue)!==expected.value||c.productId!==expected.productId||c.optionId!==expected.optionId||(c.startsAt&&+new Date(c.startsAt)>now)||(c.expiresAt&&+new Date(c.expiresAt)<=now)||(c.maxUses&&Number(c.currentUses||0)>=c.maxUses)) throw new Error("validra_coupon_unavailable");
         const uses=Number(c.currentUses||0)+1;
         await tx.update(coupons).set({currentUses:uses,status:c.maxUses&&uses>=c.maxUses?"used":"active"}).where(eq(coupons.id,c.id));
       }

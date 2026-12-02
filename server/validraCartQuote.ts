@@ -55,7 +55,7 @@ export async function resolveValidraCartQuote(input: { cpToken: string; phone?: 
   }
   let coupon: ValidraCouponQuote|null=null;
   if (!globalPromotion&&input.couponCode?.trim()) {
-    const checked=await validateCoupon(input.couponCode.trim().toUpperCase(),items.map(i=>i.productId),items.map(i=>i.optionId));
+    const checked=await validateCoupon(input.couponCode.trim().toUpperCase(),items.map(i=>i.productId),items.map(i=>i.optionId),customer.id);
     if (!checked.valid||!checked.coupon||!checked.discountType||checked.discountValue==null) throw new Error("validra_coupon_unavailable");
     coupon={id:checked.coupon.id,code:checked.coupon.code,type:checked.discountType,value:checked.discountValue,productId:checked.productId??null,optionId:checked.optionId??null};
   }

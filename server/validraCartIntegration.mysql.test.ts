@@ -34,7 +34,7 @@ const fixtureSchema = [
   "CREATE TABLE IF NOT EXISTS orderStatusFlows (id INT AUTO_INCREMENT PRIMARY KEY, isActive INT NOT NULL DEFAULT 1) ENGINE=InnoDB",
   "CREATE TABLE IF NOT EXISTS orderStatusFlowItems (id INT AUTO_INCREMENT PRIMARY KEY, flowId INT NOT NULL, statusKey VARCHAR(64) NOT NULL, sortOrder INT NOT NULL DEFAULT 0) ENGINE=InnoDB"
 ];
-const couponSchema="CREATE TABLE IF NOT EXISTS coupons (id INT PRIMARY KEY,code VARCHAR(64) NOT NULL UNIQUE,discountType ENUM('percentage','fixed') NOT NULL,discountValue INT NOT NULL,productId INT,optionId INT,status ENUM('active','used','disabled') NOT NULL DEFAULT 'active',maxUses INT DEFAULT 1,currentUses INT DEFAULT 0,startsAt TIMESTAMP NULL,expiresAt TIMESTAMP NULL,usedBy TEXT,usedAt TIMESTAMP NULL,createdAt TIMESTAMP DEFAULT CURRENT_TIMESTAMP) ENGINE=InnoDB";
+const couponSchema="CREATE TABLE IF NOT EXISTS coupons (id INT PRIMARY KEY,code VARCHAR(64) NOT NULL UNIQUE,discountType ENUM('percentage','fixed') NOT NULL,discountValue INT NOT NULL,productId INT,optionId INT,assignedCustomerId INT NULL,status ENUM('active','used','disabled') NOT NULL DEFAULT 'active',maxUses INT DEFAULT 1,currentUses INT DEFAULT 0,startsAt TIMESTAMP NULL,expiresAt TIMESTAMP NULL,usedBy TEXT,usedAt TIMESTAMP NULL,createdAt TIMESTAMP DEFAULT CURRENT_TIMESTAMP) ENGINE=InnoDB";
 function makeCart(useCoupon=true,baseAmounts=[2500,3490],customerId=21,ownerPhone=phone,failOrder=false){
   const externalId=randomUUID();
   const coupon=useCoupon?{id:1,code:"TESTE",type:"fixed" as const,value:10,productId:null,optionId:null}:null;

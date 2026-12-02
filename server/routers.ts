@@ -166,7 +166,7 @@ import {
   validateAccessCode, createAccessCode, listAccessCodes, toggleAccessCode,
   deleteAccessCode, renewAccessCode, checkAccessCodeCanSubmit, consumeAccessCode,
   listAccessCodePhones, listAllAccessCodePhones,
-  createCoupon, listCoupons, deleteCoupon, toggleCoupon, validateCoupon, consumeCoupon,
+  createCoupon, listCoupons, deleteCoupon, toggleCoupon, validateCoupon, consumeCoupon, listAssignedCouponsForPhone,
   createProduct, listProducts, listActiveProducts, updateProduct, deleteProduct, toggleProduct, cloneProductComplete,
   listHomeButtons, listActiveHomeButtons, createHomeButton, updateHomeButton, deleteHomeButton, reorderHomeButtons,
   listProductOptions, createProductOption, updateProductOption, deleteProductOption,
@@ -671,6 +671,7 @@ export const appRouter = router({
         discountValue: z.number().min(1),
         productId: z.number().int().positive().nullable().optional(),
         optionId: z.number().int().positive().nullable().optional(),
+        assignedCustomerId: z.number().int().positive().nullable().optional(),
         maxUses: z.number().min(1).default(1),
         startsAt: z.string().optional(),
         expiresAt: z.string().optional(),
@@ -702,7 +703,7 @@ export const appRouter = router({
           }
           const coupon = await createCoupon({
             code: input.code, productId: input.productId ?? null, optionId: input.optionId ?? null, discountType: input.discountType,
-            discountValue: input.discountValue, maxUses: input.maxUses,
+            discountValue: input.discountValue, maxUses: input.maxUses, assignedCustomerId: input.assignedCustomerId ?? null,
             startsAt, expiresAt,
           });
           return { success: true, coupon };
@@ -755,6 +756,14 @@ export const appRouter = router({
     toggle: adminProcedure
       .input(z.object({ id: z.number(), status: z.enum(['active', 'disabled']) }))
       .mutation(async ({ input }) => { await toggleCoupon(input.id, input.status); return { success: true }; }),
+
+    // POST: the customer session token is never placed in a GET URL.
+    myAutomatic: publicProcedure
+      .input(z.object({cpToken:z.string().min(32).max(512),phone:z.string().max(32).optional()}))
+      .mutation(async ({input}) => {
+        const identity=await requireCustomerSession(input.cpToken,input.phone);
+        return listAssignedCouponsForPhone(identity.phone);
+      }),
 
     validate: publicProcedure
       .input(z.object({
