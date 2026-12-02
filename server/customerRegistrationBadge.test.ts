@@ -12,8 +12,8 @@ describe("ADM Pedidos — destaque de cadastro",()=>{
     expect(html).toContain('data-customer-registration="525"');
     expect(html).toContain("text-[24px]");
     expect(html).toContain("sm:text-[28px]");
-    expect(html).toContain("bg-amber-300");
-    expect(html).toContain("text-slate-950");
+    expect(html).toContain("bg-[#8B0000]");
+    expect(html).toContain("text-white");
     expect(html).not.toContain("<button");
   });
   it("preserva números longos e não usa reticências no modo compacto",()=>{
