@@ -12,6 +12,7 @@ on:
       - 'client/chassicore.html'
       - 'client/src/chassicore*'
       - 'vite.chassicore.config.ts'
+      - 'tsconfig.chassicore.json'
       - 'server/_core/vite.ts'
       - 'scripts/chassicore-browser-smoke.ts'
       - 'package.json'
@@ -94,6 +95,8 @@ jobs:
             if(result.status!==0)throw Error('Build patch failed: '+script);
           }
           NODE
+      - name: Check ChassiCore frontend types and unresolved references
+        run: pnpm exec tsc --noEmit --project tsconfig.chassicore.json
       - name: Compile production frontend and backend (no deploy)
         env:
           NODE_ENV: production

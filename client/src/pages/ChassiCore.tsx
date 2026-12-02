@@ -5,6 +5,7 @@ import { ChassiCoreAccount, ChassiCoreAdminAccounts, call } from "./ChassiCoreAc
 import { ChassiCoreAdminCatalog } from "./ChassiCoreAdminCatalog";
 import { ChassiCoreReviewPanel, ChassiCoreMyRequests } from "./ChassiCoreReview";
 import { ChassiCoreFinancePanel } from "./ChassiCoreFinance";
+import { ChassiCoreProducts, ChassiCoreProductAvailability, type VehiclePickerProps } from "./ChassiCoreProducts";
 
 type CatalogItem = { code: string; name: string };
 
@@ -132,6 +133,7 @@ function VehicleCatalog({ admin = false }: { admin?: boolean }) {
       {brand && !models.loading && !models.error && models.items.length === 0 && <p className="text-sm text-white/65">Nenhum modelo retornado para o ano selecionado.</p>}
       {model && <p role="status" className="rounded-xl border border-white/10 bg-black/30 p-3 text-sm">Veículo selecionado: {brands.items.find(item => item.code === brand)?.name} · {missing ? "Modelo não localizado" : models.items.find(item => item.code === model)?.name} · {manufacture}/{year}</p>}
       {!admin && <>
+        {model&&<ChassiCoreProductAvailability vehicle={{brand,model,year:Number(year),manufacture:Number(manufacture)}}/>}
         {configError && <p role="alert" className="text-sm text-red-300">{configError} <button className="underline" onClick={()=>setRetry(value=>value+1)}>Tentar novamente</button></p>}
         {enabled && <button className="w-full rounded-xl bg-[#8B0000] px-4 py-3 font-bold text-white disabled:opacity-50" disabled={busy||!brand||!model||models.loading||Boolean(error)} onClick={()=>void interest()}>Registrar interesse em atendimento autorizado</button>}
         {notice && <p role="status" className="text-sm text-white/80">{notice}</p>}
@@ -140,8 +142,25 @@ function VehicleCatalog({ admin = false }: { admin?: boolean }) {
   );
 }
 
+function ServiceVehiclePicker({value,onChange,disabled=false}:VehiclePickerProps){
+  const [retry,setRetry]=useState(0);
+  const brands=useCatalog("/brands",retry);
+  const models=useCatalog(value.brand?"/brands/"+encodeURIComponent(value.brand)+"/models?year="+value.year:null,retry);
+  const years=Array.from({length:new Date().getFullYear()+2-1980},(_,i)=>new Date().getFullYear()+1-i);
+  const error=brands.error||models.error;
+  return <div className="space-y-3">
+    <CatalogSearch label="Marca" placeholder={brands.loading?"Carregando marcas...":"Digite ou selecione a marca"} items={brands.items} value={value.brand} disabled={disabled||brands.loading||Boolean(brands.error)} onChange={brand=>onChange({...value,brand,model:""})}/>
+    <div className="grid grid-cols-2 gap-3">
+      <label className="block text-sm">Ano fabricação<select className={field} value={value.manufacture} disabled={disabled} onChange={e=>onChange({...value,manufacture:Number(e.target.value)})}>{years.filter(y=>y<=value.year).map(y=><option key={y}>{y}</option>)}</select></label>
+      <label className="block text-sm">Ano modelo<select className={field} value={value.year} disabled={disabled} onChange={e=>{const year=Number(e.target.value);onChange({...value,year,manufacture:Math.min(year,value.manufacture),model:""});}}>{years.map(y=><option key={y}>{y}</option>)}</select></label>
+    </div>
+    <CatalogSearch key={value.brand+":"+value.year} label="Modelo / versão" placeholder={!value.brand?"Selecione a marca primeiro":models.loading?"Carregando modelos...":"Digite ou selecione o modelo"} items={models.items} value={value.model} disabled={disabled||!value.brand||models.loading||Boolean(models.error)} onChange={model=>onChange({...value,model})}/>
+    {error&&<p role="alert" className="text-sm text-red-300">{error} <button type="button" className="underline" onClick={()=>setRetry(i=>i+1)}>Tentar novamente</button></p>}
+  </div>;
+}
+
 const adminMenus=[
-  {id:"products",title:"Produtos e valores",description:"Vincular produto e definir valor interno",Icon:Package},
+  {id:"products",title:"Produtos e valores",description:"Cadastrar, editar, preços e disponibilidade",Icon:Package},
   {id:"fipe",title:"Catálogo FIPE",description:"Buscar marca, modelo e ano",Icon:Car},
   {id:"customers",title:"Gerenciar clientes",description:"Buscar, bloquear e redefinir senha",Icon:Users},
   {id:"requests",title:"Atendimentos",description:"Solicitações e histórico",Icon:ClipboardList},
@@ -167,12 +186,12 @@ function Shell({ admin = false }: { admin?: boolean }) {
           </button>)}</div><p className="rounded-xl border border-white/10 px-3 py-2 text-xs text-white/60">Modo de atendimento: cobrança e entrega de códigos desabilitadas.</p></>:<>
             <button type="button" onClick={()=>navigate(null)} className="flex items-center gap-2 text-sm text-white/75"><ArrowLeft className="h-4 w-4"/>Voltar aos menus</button>
             <p className="text-sm font-semibold text-white/70">{current?.title}</p>
-            {menu==="products"&&<><ChassiCoreAdminCatalog view="config"/><ChassiCoreFinancePanel view="value"/></>}
+            {menu==="products"&&<ChassiCoreProducts Picker={ServiceVehiclePicker}/> }
             {menu==="fipe"&&<VehicleCatalog admin/>}
             {menu==="customers"&&<ChassiCoreAdminAccounts/>}
             {menu==="requests"&&<ChassiCoreReviewPanel/>}
             {menu==="demand"&&<ChassiCoreAdminCatalog view="demand"/>}
-            {menu==="finance"&&<ChassiCoreFinancePanel view="history"/>}
+            {menu==="finance"&&<><ChassiCoreFinancePanel view="value"/><ChassiCoreFinancePanel view="history"/></>}
           </>}
         </>:<ChassiCoreAccount><VehicleCatalog/><ChassiCoreMyRequests/></ChassiCoreAccount>}
       </div>
