@@ -1,0 +1,48 @@
+import { useEffect,useState } from "react";
+import { call } from "./ChassiCoreAccounts";
+type Provider="manual"|"validrapay"|"validrapay_only"|"unavailable";
+type Settings={consultationEstimateCents:number|null;revision:number;provider:Provider;providerConfigurationReady:boolean;chargesEnabled:false;paymentIntegration:"not_connected"};
+const names:Record<Provider,string>={manual:"Manual",validrapay:"ValidraPay",validrapay_only:"ValidraPay exclusivo",unavailable:"Indisponível"};
+const button="rounded-xl bg-[#8B0000] px-4 py-3 font-bold text-white disabled:opacity-50";
+function format(cents:number|null){return cents===null?"":(cents/100).toFixed(2).replace(".",",");}
+export function ChassiCoreFinancePanel(){
+  const [config,setConfig]=useState<Settings|null>(null);
+  const [value,setValue]=useState("");
+  const [busy,setBusy]=useState(false);
+  const [notice,setNotice]=useState("");
+  const [error,setError]=useState("");
+  async function load(){
+    const data=await call<Settings>("/admin/finance/config");
+    setConfig(data);setValue(format(data.consultationEstimateCents));
+  }
+  async function refresh(){
+    setBusy(true);setError("");setNotice("");
+    try{await load();}catch(e){setError(e instanceof Error?e.message:"Configuração indisponível.");}finally{setBusy(false);}
+  }
+  useEffect(()=>{void refresh();},[]);
+  async function save(){
+    if(!config)return;
+    const input=value.trim();
+    if(input&&!/^\d{1,7}([,.]\d{1,2})?$/.test(input)){setError("Informe o valor em reais, com até duas casas decimais.");return;}
+    const parts=input.replace(",",".").split(".");
+    const cents=input?Number(parts[0])*100+Number((parts[1]||"").padEnd(2,"0")):null;
+    if(cents!==null&&cents>100000000){setError("Valor fora do limite permitido.");return;}
+    setBusy(true);setError("");setNotice("");
+    try{
+      await call("/admin/finance/config",{consultationEstimateCents:cents,expectedRevision:config.revision});
+      await load();setNotice("Estimativa interna salva. Nenhuma cobrança gerada.");
+    }catch(e){setError(e instanceof Error?e.message:"Não foi possível salvar.");}finally{setBusy(false);}
+  }
+  return <section className="space-y-4 rounded-2xl border border-white/10 bg-[#111111] p-5">
+    <div className="flex flex-wrap items-center justify-between gap-2"><h2 className="text-lg font-bold">Financeiro · configuração</h2><button className="rounded-lg border border-white/20 px-3 py-2 text-sm" disabled={busy} onClick={()=>void refresh()}>Atualizar</button></div>
+    {error&&<p role="alert" className="text-sm text-red-300">{error}</p>}
+    {config&&<>
+      <div className="space-y-1 rounded-xl border border-white/10 p-3"><p className="text-sm">Meio de pagamento configurado no H2: <strong>{names[config.provider]}</strong></p><p className="text-xs text-white/65">Configuração existente: {config.providerConfigurationReady?"requisitos de configuração detectados":"não confirmada"}. Consulta somente leitura; não verifica transações reais.</p></div>
+      <label className="block text-sm">Estimativa interna de atendimento autorizado (R$)<input className="mt-2 w-full rounded-xl border border-white/15 bg-[#191919] px-3 py-3 text-white" value={value} inputMode="decimal" maxLength={10} disabled={busy} placeholder="Sem valor definido" onChange={e=>setValue(e.target.value)}/></label>
+      <p className="text-xs text-white/65">Valor administrativo para consulta legítima, não é oferta nem preço de código. Não fica visível ao cliente e não gera Pix, pedido ou pagamento.</p>
+      <button className={button} disabled={busy} onClick={()=>void save()}>Salvar estimativa</button>
+    </>}
+    {notice&&<p role="status" className="text-sm text-green-300">{notice}</p>}
+    <p className="text-sm font-semibold text-amber-300">Checkout ChassiCore não conectado. Cobrança e entrega desabilitadas.</p>
+  </section>;
+}

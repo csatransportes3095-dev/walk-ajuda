@@ -4,6 +4,7 @@ import { Link } from "wouter";
 import { ChassiCoreAccount, ChassiCoreAdminAccounts, call } from "./ChassiCoreAccounts";
 import { ChassiCoreAdminCatalog } from "./ChassiCoreAdminCatalog";
 import { ChassiCoreReviewPanel, ChassiCoreMyRequests } from "./ChassiCoreReview";
+import { ChassiCoreFinancePanel } from "./ChassiCoreFinance";
 
 type CatalogItem = { code: string; name: string };
 
@@ -120,7 +121,7 @@ function Shell({ admin = false }: { admin?: boolean }) {
           <p className="mt-1 text-sm text-white/85">{admin ? "Administração exclusiva" : "Catálogo automotivo"}</p>
         </header>
         {admin && <Link href="/admin/codes" className="inline-block text-sm text-white/70 underline">Voltar ao painel ADM</Link>}
-        {admin ? <><ChassiCoreAdminCatalog /><ChassiCoreReviewPanel /><ChassiCoreAdminAccounts /><VehicleCatalog admin /></> : <ChassiCoreAccount><VehicleCatalog /><ChassiCoreMyRequests /></ChassiCoreAccount>}
+        {admin ? <><ChassiCoreAdminCatalog /><ChassiCoreFinancePanel /><ChassiCoreReviewPanel /><ChassiCoreAdminAccounts /><VehicleCatalog admin /></> : <ChassiCoreAccount><VehicleCatalog /><ChassiCoreMyRequests /></ChassiCoreAccount>}
         <section className="rounded-2xl border border-white/10 bg-[#111111] p-5">
           <h2 className="flex items-center gap-2 font-bold"><ShieldCheck className="h-5 w-5 text-red-400" /> {admin ? "Disponibilidade do módulo" : "ChassiCore"}</h2>
           <p className="mt-2 text-sm leading-relaxed text-white/70">{admin ? "Cadastro e gestão de clientes independentes. A contratação e a entrega de códigos permanecem desabilitadas." : "Crie sua conta para acessar o catálogo. A contratação de serviços ainda não está habilitada."}</p>
