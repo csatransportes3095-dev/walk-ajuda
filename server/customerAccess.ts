@@ -1,3 +1,4 @@
+import { normalizeIdentityPhone, identityConflictFields } from "../shared/customerLookup";
 import { sql } from "drizzle-orm";
 import { getDb } from "./db";
 import { isValidCPF, normalizeCpf } from "@shared/cpf";
@@ -32,9 +33,7 @@ let infrastructureReady = false;
 let infrastructurePromise: Promise<void> | null = null;
 
 export function normalizeCustomerPhone(value: unknown): string {
-  let digits = String(value ?? "").replace(/\D/g, "");
-  if ((digits.length === 12 || digits.length === 13) && digits.startsWith("55")) digits = digits.slice(2);
-  return /^\d{10,11}$/.test(digits) ? digits : "";
+  return normalizeIdentityPhone(value);
 }
 
 export function normalizeCustomerCpf(value: unknown): string {
@@ -48,13 +47,6 @@ export function normalizeCustomerEmail(value: unknown): string {
 }
 
 export const isValidBrazilianCpf = isValidCPF;
-
-function samePhone(a: unknown, b: unknown): boolean {
-  const left = normalizeCustomerPhone(a);
-  const right = normalizeCustomerPhone(b);
-  if (!left || !right) return false;
-  return left === right || (left.length === 11 && right.length === 10 && left.slice(1) === right) || (right.length === 11 && left.length === 10 && right.slice(1) === left);
-}
 
 async function rows(db: any, query: any): Promise<any[]> {
   const result = await db.execute(query);
@@ -80,9 +72,7 @@ export async function findMainCustomerByIdentity(identity: IdentityInput, dbArg?
     WHERE deletedAt IS NULL
   `);
   return candidates.find((customer: MainCustomer) =>
-    (phone && samePhone(customer.phone, phone)) ||
-    (cpf && normalizeCustomerCpf(customer.cpf) === cpf) ||
-    (email && normalizeCustomerEmail(customer.email) === email)
+    identityConflictFields(customer, { phone, cpf, email }).length > 0
   ) || null;
 }
 
