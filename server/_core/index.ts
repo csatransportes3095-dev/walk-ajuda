@@ -381,6 +381,7 @@ async function startServer() {
   // Configure body parser with larger size limit for file uploads
   // O piloto H2ADS Mobile recebe somente JPEG pequeno, nunca uploads gerais de 200 MB.
   app.use("/api/h2ads/worker/mobile", express.json({ limit: "525kb" }));
+  app.use("/api/chassicore", express.json({ limit: "8kb" }));
   app.use(express.json({ limit: "200mb" }));
   app.use(express.urlencoded({ limit: "200mb", extended: true }));
   // Ponte da sessão central para Gastos/Empréstimos/Cartões.
@@ -482,6 +483,20 @@ async function startServer() {
   registerRaffleIntegrityRoutes(app);
   registerH2AdsWorkerRoute(app);
   registerFipeCatalogRoutes(app);
+  // Lazy, isolated API: never initialize ChassiCore while booting the H2 app.
+  let chassiCoreApi: Promise<ReturnType<typeof express>> | undefined;
+  app.use((req, res, next) => {
+    if (!/^\/api\/chassicore(?:\/|$)/.test(req.path)) return next();
+    chassiCoreApi ??= import("../chassiCoreAccounts").then(({registerChassiCoreAccounts}) => {
+      const isolated = express();
+      registerChassiCoreAccounts(isolated);
+      isolated.use((_req, response) => response.status(404).json({error:"Rota indisponível."}));
+      return isolated;
+    }).catch(error => { chassiCoreApi = undefined; throw error; });
+    void chassiCoreApi.then(isolated => isolated(req,res,next)).catch(() => {
+      if (!res.headersSent) res.status(503).json({error:"ChassiCore temporariamente indisponível."});
+    });
+  });
   // Garantir charset UTF-8 em todas as respostas para evitar quebra de encoding
   app.use((_req, res, next) => {
     const origJson = res.json.bind(res);

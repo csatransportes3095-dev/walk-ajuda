@@ -251,7 +251,7 @@ function Router() {
         <AdminGuard><AdminSiteSecurity /></AdminGuard>
       </Route>
       <Route path={"/admin/codes"}>
-        <AdminGuard><AdminCodes /></AdminGuard>
+        <AdminGuard><div className="mx-auto max-w-4xl px-4 pt-4"><a href="/adm/chassicore" className="block rounded-xl border border-red-800 bg-[#240909] p-4 text-white"><strong>CHASSICORE</strong><span className="block text-xs text-white/70">Administração exclusiva</span></a></div><AdminCodes /></AdminGuard>
       </Route>
       <Route path={"/admin/promocao-geral"}>
         <AdminGuard><AdminGlobalPromotion /></AdminGuard>
