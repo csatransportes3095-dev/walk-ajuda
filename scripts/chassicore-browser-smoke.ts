@@ -7,59 +7,138 @@ import type { Server } from "node:http";
 import { registerChassiCoreDocument } from "../server/chassiCoreDocument";
 import { DEFAULT_MAINTENANCE_MANIFEST } from "../shared/maintenanceManifest";
 
-const requireBrowser=createRequire("/tmp/chassicore-browser/package.json");
+const requireBrowser=createRequire(path.resolve(process.env.CHASSICORE_BROWSER_PACKAGE||"node_modules/playwright/package.json"));
 const {chromium}=requireBrowser("playwright");
 const app=express();
 const dist=path.resolve("dist/public");
 app.use(express.json());
 let adminAuthorized=true,customerPhone:null|string=null,maintenance=false;
-let cents:number|null=null,revision=0;
-let serviceProducts:any[]=[];
-let serviceHistory:any[]=[];
-let serviceInterest=false;
-let capacityRemaining=0;
-let capacityEvents:any[]=[];
+let interestEnabled=true,supplierChannelUrl="https://supplier.example",settingsRevision=1;
+let professionalStatus:null|"pending"|"approved"|"rejected"=null;
+let vehicleCases:any[]=[];
+let references:any[]=[];
+let movements:any[]=[];
+let orders:any[]=[];
 const brand={code:"11111111-1111-4111-8111-111111111111",name:"Citroën"};
 const other={code:"22222222-2222-4222-8222-222222222222",name:"BYD"};
 const model={code:"33333333-3333-4333-8333-333333333333",name:"Song Pro GS Híbrido"};
+let nextProductId=2;
+function makeProduct(id:number,overrides:Record<string,unknown>={}){
+  return {
+    id,brand:other.code,model:model.code,brandName:other.name,modelName:model.name,year:2026,manufacture:2025,
+    version:"Versão protegida smoke",description:"Produto comercial sintético para teste visual.",
+    priceCents:2500,status:"active",supplierId:"Fornecedor de teste",supplierReference:"REF-PRINCIPAL",
+    protectedSupply:true,stockQuantity:3,reservedQuantity:0,availableQuantity:3,revision:1,stockRevision:1,
+    ...overrides,
+  };
+}
+let products:any[]=[makeProduct(1)];
+let productHistory:any[]=[{productId:1,revision:1,version:products[0].version,priceCents:2500,status:"active",changedAt:new Date().toISOString()}];
 app.get("/api/chassicore/access",(_req,res)=>res.json({maintenance,title:"Manutenção",message:"Teste isolado"}));
 app.get("/api/chassicore/admin/access",(_req,res)=>adminAuthorized?res.json({authorized:true}):res.status(403).json({error:"Acesso administrativo necessário."}));
 app.get("/api/chassicore/session",(_req,res)=>res.json({phone:customerPhone}));
 app.post("/api/chassicore/login",(req,res)=>{assert.equal(req.body.phone,"11900000000");customerPhone=req.body.phone;res.json({phone:customerPhone});});
 app.post("/api/chassicore/logout",(_req,res)=>{customerPhone=null;res.json({success:true});});
-app.get("/api/chassicore/catalog/config",(_req,res)=>res.json({interestEnabled:false,salesEnabled:false}));
-app.get("/api/chassicore/service/requests",(_req,res)=>res.json({requests:[]}));
+app.get("/api/chassicore/catalog/config",(_req,res)=>res.json({interestEnabled,salesEnabled:false}));
+app.post("/api/chassicore/catalog/interest",(_req,res)=>res.json({success:true,salesEnabled:false}));
 app.get("/api/fipe/catalog/brands",(_req,res)=>res.json([brand,other]));
 app.get("/api/fipe/catalog/brands/:brand/models",(req,res)=>{assert.equal(req.params.brand,other.code);assert.ok(req.query.year);res.json([model]);});
-app.get("/api/chassicore/catalog/product",(_req,res)=>res.json({product:null,appointment:null,chargesEnabled:false}));
-app.get("/api/chassicore/appointments",(_req,res)=>res.json({orders:[]}));
-app.get("/api/chassicore/admin/operations/capacity",(_req,res)=>res.json({items:serviceProducts.map(p=>({productId:p.id,brandName:p.brandName,modelName:p.modelName,year:p.year,manufacture:p.manufacture,availability:p.availability,remaining:capacityRemaining})),next:null}));
-app.get("/api/chassicore/admin/operations/movements",(_req,res)=>res.json({entries:capacityEvents}));
-app.post("/api/chassicore/admin/operations/replenish",(req,res)=>{assert.deepEqual(req.body,{items:[{productId:1,quantity:10}]});capacityRemaining+=10;capacityEvents=[{id:1,productId:1,brandName:other.name,modelName:model.name,delta:10,reason:"replenish",orderId:null,createdAt:new Date().toISOString()}];res.json({success:true,items:1});});
-app.get("/api/chassicore/admin/operations/orders",(_req,res)=>res.json({orders:[],next:null}));
-app.get("/api/chassicore/admin/operations/finance",(_req,res)=>res.json({summary:{completed:0,receivedCount:0,receivedCents:0,outstandingCents:0},receipts:[],automaticCharges:false}));
-app.get("/api/chassicore/admin/products/settings",(_req,res)=>res.json({interestEnabled:serviceInterest}));
-app.post("/api/chassicore/admin/products/settings",(req,res)=>{serviceInterest=req.body.interestEnabled;res.json({interestEnabled:serviceInterest});});
-app.get("/api/chassicore/admin/products",(_req,res)=>res.json({products:serviceProducts,next:null}));
-app.post("/api/chassicore/admin/products",(req,res)=>{
+app.get("/api/chassicore/catalog/commercial",(req,res)=>{
+  if(!customerPhone)return res.status(401).json({error:"Entre novamente na sua conta."});
+  res.json({products:products.filter(item=>item.status!=="inactive").map(({supplierId,supplierReference,...item})=>{
+    const vehicleAuthorization=vehicleCases.find(entry=>entry.productId===item.id)||null;
+    const supplierAccessAuthorized=!item.protectedSupply||
+      (professionalStatus==="approved"&&vehicleAuthorization?.status==="approved");
+    return {
+      ...item,professionalAuthorizationStatus:professionalStatus||"pending",
+      vehicleAuthorization,supplierChannelUrl:supplierAccessAuthorized?supplierChannelUrl||null:null,
+    };
+  }),chargesEnabled:false});
+});
+app.get("/api/chassicore/authorization/status",(_req,res)=>res.json({
+  professional:professionalStatus?{id:1,status:professionalStatus,revision:professionalStatus==="pending"?1:2}:null,
+  vehicles:vehicleCases,
+}));
+app.post("/api/chassicore/authorization/professional",(req,res)=>{
+  assert.ok(req.body.evidenceReference);professionalStatus="pending";
+  res.status(201).json({id:1,status:"pending",revision:1});
+});
+app.post("/api/chassicore/authorization/vehicle",(req,res)=>{
+  if(professionalStatus!=="approved")return res.status(409).json({error:"A autorização profissional precisa ser aprovada."});
+  const item={id:1,productId:req.body.productId,status:"pending",revision:1};vehicleCases=[item];
+  res.status(201).json(item);
+});
+app.get("/api/chassicore/orders",(_req,res)=>res.json({orders}));
+app.post("/api/chassicore/orders",(_req,res)=>res.status(503).json({error:"Checkout indisponível. Nenhuma cobrança ou pedido foi criado."}));
+app.get("/api/chassicore/admin/commerce/dashboard",(_req,res)=>res.json({
+  products:{total:products.length,active:products.length,available:products.length,replenishment:0},
+  orders:{total:orders.length,pending:0,approved:0,other:0},payments:{provider:"not_connected",chargesEnabled:false},
+}));
+app.get("/api/chassicore/admin/commerce/products",(req,res)=>{
+  const protectedOnly=req.query.protected==="true";
+  const search=String(req.query.search||"").toLowerCase();
+  const matches=products.filter(item=>(!protectedOnly||item.protectedSupply)&&
+    (!search||`${item.brandName} ${item.modelName} ${item.version} ${item.description}`.toLowerCase().includes(search)));
+  res.json({products:matches,next:null});
+});
+app.post("/api/chassicore/admin/commerce/products",(req,res)=>{
   const {vehicle,details}=req.body;
   assert.equal(vehicle.brand,other.code);assert.equal(vehicle.model,model.code);assert.equal(details.priceCents,2500);
-  const product={...vehicle,...details,id:1,brandName:other.name,modelName:model.name,revision:1,updatedAt:new Date().toISOString()};
-  serviceProducts=[product];serviceHistory=[{...details,revision:1,changedAt:product.updatedAt}];res.status(201).json({product});
+  const {initialStock=0,...commercial}=details;
+  const product=makeProduct(nextProductId++,{
+    ...vehicle,...commercial,stockQuantity:initialStock,reservedQuantity:0,availableQuantity:initialStock,
+    revision:1,stockRevision:1,
+  });
+  products.push(product);productHistory.push({productId:product.id,revision:1,version:product.version,priceCents:product.priceCents,status:product.status,changedAt:new Date().toISOString()});
+  res.status(201).json({product});
 });
-app.post("/api/chassicore/admin/products/:id",(req,res)=>{
-  assert.equal(req.body.expectedRevision,1);assert.equal(req.body.details.priceCents,3500);
-  const product={...serviceProducts[0],...req.body.details,revision:2,updatedAt:new Date().toISOString()};
-  serviceProducts=[product];serviceHistory.unshift({...req.body.details,revision:2,changedAt:product.updatedAt});res.json({product});
+app.post("/api/chassicore/admin/commerce/products/:id",(req,res)=>{
+  const id=Number(req.params.id),index=products.findIndex(item=>item.id===id);
+  if(index<0)return res.status(404).json({error:"Produto não encontrado."});
+  const product={...products[index],...req.body.details,revision:products[index].revision+1};
+  products[index]=product;productHistory.unshift({productId:id,revision:product.revision,version:product.version,priceCents:product.priceCents,status:product.status,changedAt:new Date().toISOString()});
+  res.json({product});
 });
-app.get("/api/chassicore/admin/products/:id/history",(_req,res)=>res.json({entries:serviceHistory}));
-app.get("/api/chassicore/admin/catalog/config",(_req,res)=>res.json({productId:null,interestEnabled:false,drafts:[],options:[],invalidReference:false}));
-app.get("/api/chassicore/admin/finance/config",(_req,res)=>res.json({consultationEstimateCents:cents,revision,provider:"manual",providerConfigurationReady:true,chargesEnabled:false,paymentIntegration:"not_connected"}));
-app.get("/api/chassicore/admin/finance/history",(_req,res)=>res.json({entries:[],chargesEnabled:false}));
-app.post("/api/chassicore/admin/finance/config",(req,res)=>{assert.equal(req.body.expectedRevision,revision);cents=req.body.consultationEstimateCents;revision++;res.json({chargesEnabled:false});});
-app.get("/api/chassicore/admin/accounts",(_req,res)=>res.json({accounts:[],next:null}));
-app.get("/api/chassicore/admin/service/requests",(_req,res)=>res.json({requests:[]}));
+app.get("/api/chassicore/admin/commerce/products/:id/history",(req,res)=>res.json({entries:productHistory.filter(item=>item.productId===Number(req.params.id))}));
+app.get("/api/chassicore/admin/commerce/availability",(_req,res)=>res.json({items:products.map(item=>({...item,availability:item.availableQuantity>0?"available":"replenishment"}))}));
+app.post("/api/chassicore/admin/commerce/products/:id/stock",(req,res)=>{
+  const product=products.find(item=>item.id===Number(req.params.id));
+  if(!product)return res.status(404).json({error:"Produto não encontrado."});
+  if(product.stockRevision!==req.body.expectedStockRevision)return res.status(409).json({error:"Estoque alterado."});
+  product.stockQuantity+=req.body.delta;product.availableQuantity=product.stockQuantity-product.reservedQuantity;product.stockRevision++;
+  movements.unshift({type:"stock",action:req.body.reason,brandName:product.brandName,modelName:product.modelName,delta:req.body.delta,stockQuantity:product.stockQuantity,reservedQuantity:product.reservedQuantity,createdAt:new Date().toISOString()});
+  res.json({stockQuantity:product.stockQuantity,stockRevision:product.stockRevision});
+});
+app.get("/api/chassicore/admin/commerce/references",(req,res)=>res.json({entries:references.filter(item=>!req.query.productId||item.productId===Number(req.query.productId))}));
+app.post("/api/chassicore/admin/commerce/references/import",(req,res)=>{
+  const incoming=req.body.rows as Array<{productId:number;referenceCode:string;status:string}>;
+  const seen=new Set<string>();
+  for(const item of incoming){if(seen.has(item.referenceCode)||references.some(saved=>saved.referenceCode===item.referenceCode))return res.status(409).json({error:"Referência duplicada."});seen.add(item.referenceCode);}
+  for(const item of incoming)references.unshift({...item,id:references.length+1,createdAt:new Date().toISOString()});
+  res.status(201).json({batchId:"92a26e9e-4e84-4b6f-8db9-f21dfdc64f7e",imported:incoming.length});
+});
+app.get("/api/chassicore/admin/commerce/orders",(_req,res)=>res.json({orders,next:null,chargesEnabled:false}));
+app.get("/api/chassicore/admin/commerce/authorizations",(_req,res)=>res.json({professionals:[],vehicles:[]}));
+app.get("/api/chassicore/admin/commerce/finance",(_req,res)=>res.json({
+  dailyCents:0,weeklyCents:0,monthlyCents:0,totalCents:0,approvedCount:0,pendingCount:0,
+  refusedCount:0,expiredCount:0,cancelledCount:0,refundedCount:0,popular:[],bestSelling:[],chargesEnabled:false,
+}));
+app.get("/api/chassicore/admin/commerce/movements",(_req,res)=>res.json({entries:movements}));
+app.get("/api/chassicore/admin/commerce/settings",(_req,res)=>res.json({
+  supplierChannelUrl:supplierChannelUrl||"",revision:settingsRevision,
+  checkoutMessage:"Checkout desativado até a aprovação de um sandbox.",
+}));
+app.post("/api/chassicore/admin/commerce/settings",(req,res)=>{
+  supplierChannelUrl=req.body.supplierChannelUrl;settingsRevision++;
+  res.json({revision:settingsRevision});
+});
+app.get("/api/chassicore/admin/catalog/interest-settings",(_req,res)=>res.json({interestEnabled}));
+app.post("/api/chassicore/admin/catalog/interest-settings",(req,res)=>{interestEnabled=req.body.interestEnabled;res.json({interestEnabled});});
 app.get("/api/chassicore/admin/catalog/demand",(_req,res)=>res.json({demand:[]}));
+app.post("/api/chassicore/admin/commerce/authorizations/professional/:id",(req,res)=>{
+  professionalStatus=req.body.status;res.json({status:professionalStatus});
+});
+app.get("/api/chassicore/admin/accounts",(_req,res)=>res.json({accounts:[],next:null}));
 app.get("/api/site-access/session",(_req,res)=>res.json({required:false,authorized:true}));
 // Minimal H2 startup fixtures, not business-operation tests.
 app.all("/api/trpc/:procedures",(req,res)=>{
@@ -140,6 +219,11 @@ try{
   await page.getByRole("combobox",{name:"Modelo / versão",exact:true}).fill("gs hibrido");
   await page.getByRole("option",{name:model.name,exact:true}).click();
   await page.getByText("Veículo selecionado:",{exact:false}).waitFor();
+  await page.getByText("Checkout temporariamente desativado",{exact:false}).waitFor();
+  assert.equal(await page.getByRole("link",{name:"Abrir canal autorizado do fornecedor"}).count(),0);
+  await page.getByLabel("Referência opaca do caso de autorização profissional").fill("SMOKE-PROFESSIONAL-CASE");
+  await page.getByRole("button",{name:"Solicitar autorização profissional",exact:true}).click();
+  await page.getByText("Solicitação profissional enviada para conferência externa.",{exact:true}).waitFor();
   await page.reload({waitUntil:"domcontentloaded"});
   await core();
   assert.equal(new URL(page.url()).pathname,"/chassicore");
@@ -154,54 +238,75 @@ try{
   console.log("PASS standalone maintenance gate");
   await open("/adm/chassicore");
   await core();
-  for(const name of ["Produtos e valores","Capacidade e lote","Pedidos presenciais","Catálogo FIPE","Gerenciar clientes","Atendimentos","Modelos procurados","Financeiro"]){
+  const menus=[
+    ["Dashboard","Dashboard"],["Cadastrar produtos","Cadastrar produto"],["Gerenciar produtos","Gerenciar produtos"],
+    ["Fornecimento protegido","Fornecimento protegido"],["Importação em lote","Importar referências comerciais"],
+    ["Disponibilidade","Disponibilidade de produtos"],["Pedidos e vendas","Pedidos e vendas"],
+    ["Gerenciar clientes","Gerenciar clientes"],["Autorizações profissionais","Autorizações profissionais"],
+    ["Financeiro","Financeiro"],["Modelos procurados","Demanda por veículo"],
+    ["Histórico de movimentações","Histórico de movimentações"],["Configurações gerais","Configurações gerais"],
+  ];
+  for(const [name,heading] of menus){
     stage="admin menu "+name;
-    await page.getByRole("button",{name:new RegExp(name)}).click();
-    if(name==="Produtos e valores"){
-      await page.getByRole("heading",{name:"Cadastrar produto",exact:true}).waitFor();
+    await page.getByRole("button",{name:new RegExp("^"+name,"i")}).click();
+    await page.getByRole("heading",{name:new RegExp(heading,"i")}).first().waitFor();
+    if(name==="Cadastrar produtos"){
       await page.getByRole("combobox",{name:"Marca",exact:true}).fill("byd");
       await page.getByRole("option",{name:"BYD",exact:true}).click();
       await page.getByRole("combobox",{name:"Modelo / versão",exact:true}).fill("song");
       await page.getByRole("option",{name:model.name,exact:true}).click();
-      await page.getByLabel("Descrição do atendimento",{exact:true}).fill("Atendimento autorizado de teste");
-      await page.getByLabel("Preço do atendimento (R$)",{exact:true}).fill("25,00");
-      await page.getByLabel("Disponibilidade",{exact:true}).selectOption("available");
+      await page.getByLabel("Versão comercial",{exact:true}).fill("Versão smoke do painel");
+      await page.getByLabel("Descrição comercial",{exact:true}).fill("Produto comercial sintético para validação.");
+      await page.getByLabel("Preço unitário (R$)",{exact:true}).fill("25,00");
+      await page.getByLabel("Fornecedor autorizado",{exact:true}).fill("Fornecedor smoke");
+      await page.getByLabel("Referência comercial principal",{exact:true}).fill("SMOKE-PRIMARY-REF");
+      await page.getByLabel("Estoque inicial",{exact:true}).fill("3");
+      await page.getByRole("checkbox").check();
       await page.getByRole("button",{name:"Cadastrar produto",exact:true}).click();
       await page.getByText("Produto cadastrado.",{exact:true}).waitFor();
-      await page.getByRole("button",{name:"Editar produto",exact:true}).click();
-      await page.getByLabel("Preço do atendimento (R$)",{exact:true}).fill("35,00");
-      await page.getByLabel("Disponibilidade",{exact:true}).selectOption("unavailable");
+      assert.equal(products.length,2);
+      console.log("PASS FIPE product creation with protected supply and initial stock");
+    }
+    if(name==="Gerenciar produtos"){
+      await page.getByLabel("Pesquisar marca, modelo ou versão",{exact:true}).fill("Versão smoke do painel");
+      await page.getByRole("button",{name:"Buscar",exact:true}).click();
+      await page.getByText("Versão smoke do painel").waitFor();
+      const productRow=page.locator("article").filter({hasText:"Versão smoke do painel"}).first();
+      await productRow.getByRole("button",{name:"Editar",exact:true}).click();
+      await page.getByLabel("Preço unitário (R$)",{exact:true}).fill("35,00");
       await page.getByRole("button",{name:"Salvar alterações",exact:true}).click();
-      await page.getByText("Produto atualizado.",{exact:true}).waitFor();
-      await page.getByRole("button",{name:"Ver histórico",exact:true}).click();
-      await page.getByRole("heading",{name:"Histórico do produto",exact:true}).waitFor();
-      assert.equal(serviceProducts[0].priceCents,3500);
-      assert.equal(serviceHistory.length,2);
-      console.log("PASS independent product create, edit, availability, history");
+      await page.getByText(/R\$\s*35,00/).waitFor();
+      assert.equal(products.find(item=>item.version==="Versão smoke do painel")?.priceCents,3500);
     }
-    if(name==="Capacidade e lote"){
-      await page.getByRole("heading",{name:"Adicionar vagas de atendimento"}).waitFor();
-      await page.getByLabel("Produto 1",{exact:true}).selectOption("1");
-      await page.getByRole("button",{name:"Salvar lote de vagas"}).click();
-      await page.getByText("Vagas adicionadas.",{exact:true}).waitFor();
-      await page.getByText("10 vagas restantes",{exact:true}).waitFor();
-      console.log("PASS bulk appointment capacity UI and movement history");
+    if(name==="Fornecimento protegido"){
+      await page.getByLabel("Referência",{exact:true}).fill("SMOKE-PROTECTED-REF");
+      await page.getByRole("button",{name:"Adicionar referência",exact:true}).click();
+      await page.getByText("1 referência cadastrada.",{exact:true}).waitFor();
     }
-    if(name==="Pedidos presenciais")await page.getByRole("heading",{name:"Pedidos e conferência presencial"}).waitFor();
-    if(name==="Financeiro")await page.getByRole("heading",{name:"Financeiro dos atendimentos"}).waitFor();
-    if(name==="Catálogo FIPE"){
-      await page.getByRole("combobox",{name:"Marca",exact:true}).fill("citroen");
-      await page.getByRole("option",{name:"Citroën",exact:true}).waitFor();
-      await page.getByRole("combobox",{name:"Marca",exact:true}).fill("byd");
-      await page.getByRole("option",{name:"BYD",exact:true}).click();
-      await page.getByRole("combobox",{name:"Modelo / versão",exact:true}).fill("song");
-      await page.getByRole("option",{name:model.name,exact:true}).click();
+    if(name==="Importação em lote"){
+      await page.locator("textarea").fill(`${products[1].id};SMOKE-BULK-REF;available`);
+      await page.getByRole("button",{name:"Validar e importar",exact:true}).click();
+      await page.getByText(/1 referência\(s\) importada/).waitFor();
+    }
+    if(name==="Disponibilidade"){
+      await page.getByLabel("Ajuste de estoque",{exact:true}).first().fill("1");
+      await page.getByRole("button",{name:"Registrar",exact:true}).first().click();
+      await page.getByText("Estoque atualizado e movimentação registrada.",{exact:true}).waitFor();
+    }
+    if(name==="Pedidos e vendas")await page.getByText("Nenhum pedido comercial registrado no banco.",{exact:true}).waitFor();
+    if(name==="Configurações gerais"){
+      await page.getByLabel("URL HTTPS do canal autorizado do fornecedor",{exact:true}).fill("https://supplier.example");
+      await page.getByRole("button",{name:"Salvar configuração",exact:true}).click();
+      await page.getByText("Canal autorizado atualizado e auditado.",{exact:true}).waitFor();
+      await page.getByLabel("Permitir que clientes registrem interesse em modelos indisponíveis").uncheck();
+      await page.getByRole("button",{name:"Salvar configuração de interesse",exact:true}).click();
+      await page.getByText("Recebimento de interesse atualizado.",{exact:true}).waitFor();
     }
     await page.getByRole("button",{name:"Voltar aos menus",exact:true}).click();
   }
   assert.deepEqual(errors,[],"Browser runtime errors in standalone ChassiCore");
   assert.deepEqual(external,[],"Standalone module should not request external resources");
-  console.log("PASS admin menus, product registration and mobile FIPE search");
+  console.log("PASS 13 commercial admin menus, product workflow, bulk references, availability and mobile layout");
   adminAuthorized=false;
   await open("/adm/chassicore/");
   await page.waitForURL(origin+"/admin/login",{timeout:15000});

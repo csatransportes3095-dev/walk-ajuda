@@ -1,12 +1,12 @@
 import React, { useEffect, useState, useId } from "react";
-import { ArrowLeft, ArrowRight, Car, KeyRound, Search, Package, Users, ClipboardList, BarChart3, Wallet } from "lucide-react";
+import {
+  ArrowLeft, ArrowRight, Boxes, Car, FileSpreadsheet, History, KeyRound, LayoutDashboard,
+  Package, PackagePlus, Search, SearchCheck, Settings, ShieldCheck, ShoppingCart, UserCheck, Users, Wallet,
+} from "lucide-react";
 import { filterChassiCoreCatalog } from "@shared/chassiCoreSearch";
-import { ChassiCoreAccount, ChassiCoreAdminAccounts, call } from "./ChassiCoreAccounts";
-import { ChassiCoreAdminCatalog } from "./ChassiCoreAdminCatalog";
-import { ChassiCoreReviewPanel, ChassiCoreMyRequests } from "./ChassiCoreReview";
-import { ChassiCoreFinancePanel } from "./ChassiCoreFinance";
-import { ChassiCoreProducts, ChassiCoreProductAvailability, type VehiclePickerProps } from "./ChassiCoreProducts";
-import { ChassiCoreCapacity, ChassiCoreAdminOrders, ChassiCoreMyAppointments, ChassiCoreOperationsFinance } from "./ChassiCoreOperations";
+import { ChassiCoreAccount, call } from "./ChassiCoreAccounts";
+import { ChassiCoreCommercialAvailability, ChassiCoreMyOrders, ChassiCoreAdminCommerce } from "./ChassiCoreCommerce";
+import type { VehiclePickerProps } from "./ChassiCoreProducts";
 
 type CatalogItem = { code: string; name: string };
 
@@ -102,7 +102,7 @@ function VehicleCatalog({ admin = false }: { admin?: boolean }) {
     if(admin)return;
     let cancelled=false;
     setEnabled(false);
-    call<{interestEnabled:boolean}>("/catalog/config").then(data=>{if(!cancelled){setEnabled(data.interestEnabled);setConfigError("");}}).catch(()=>{if(!cancelled)setConfigError("Configuração de atendimento indisponível.");});
+    call<{interestEnabled:boolean}>("/catalog/config").then(data=>{if(!cancelled){setEnabled(data.interestEnabled);setConfigError("");}}).catch(()=>{if(!cancelled)setConfigError("Configuração de interesse indisponível.");});
     return ()=>{cancelled=true;};
   },[admin,retry]);
   useEffect(()=>{setNotice("");},[brand,model,year,manufacture]);
@@ -134,9 +134,10 @@ function VehicleCatalog({ admin = false }: { admin?: boolean }) {
       {brand && !models.loading && !models.error && models.items.length === 0 && <p className="text-sm text-white/65">Nenhum modelo retornado para o ano selecionado.</p>}
       {model && <p role="status" className="rounded-xl border border-white/10 bg-black/30 p-3 text-sm">Veículo selecionado: {brands.items.find(item => item.code === brand)?.name} · {missing ? "Modelo não localizado" : models.items.find(item => item.code === model)?.name} · {manufacture}/{year}</p>}
       {!admin && <>
-        {model&&<ChassiCoreProductAvailability vehicle={{brand,model,year:Number(year),manufacture:Number(manufacture)}}/>}
+        {model&&missing&&<p className="rounded-xl border border-white/10 p-3 text-sm">PRODUTO EM ABASTECIMENTO. Registre seu interesse para acompanharmos este modelo.</p>}
+        {model&&!missing&&<ChassiCoreCommercialAvailability vehicle={{brand,model,year:Number(year),manufacture:Number(manufacture)}}/>}
         {configError && <p role="alert" className="text-sm text-red-300">{configError} <button className="underline" onClick={()=>setRetry(value=>value+1)}>Tentar novamente</button></p>}
-        {enabled && <button className="w-full rounded-xl bg-[#8B0000] px-4 py-3 font-bold text-white disabled:opacity-50" disabled={busy||!brand||!model||models.loading||Boolean(error)} onClick={()=>void interest()}>Registrar interesse em atendimento autorizado</button>}
+        {enabled && <button className="w-full rounded-xl bg-[#8B0000] px-4 py-3 font-bold text-white disabled:opacity-50" disabled={busy||!brand||!model||models.loading||Boolean(error)} onClick={()=>void interest()}>Registrar interesse neste modelo</button>}
         {notice && <p role="status" className="text-sm text-white/80">{notice}</p>}
       </>}
     </section>
@@ -161,14 +162,19 @@ function ServiceVehiclePicker({value,onChange,disabled=false}:VehiclePickerProps
 }
 
 const adminMenus=[
-  {id:"products",title:"Produtos e valores",description:"Cadastrar, editar, preços e disponibilidade",Icon:Package},
-  {id:"capacity",title:"Capacidade e lote",description:"Vagas de atendimento e movimentações",Icon:Package},
-  {id:"orders",title:"Pedidos presenciais",description:"Conferência do titular e agendamento",Icon:ClipboardList},
-  {id:"fipe",title:"Catálogo FIPE",description:"Buscar marca, modelo e ano",Icon:Car},
+  {id:"dashboard",title:"Dashboard",description:"Indicadores reais do catálogo e dos pedidos",Icon:LayoutDashboard},
+  {id:"createProduct",title:"Cadastrar produtos",description:"FIPE, fornecedor, referência, preço e estoque",Icon:PackagePlus},
+  {id:"manageProducts",title:"Gerenciar produtos",description:"Pesquisar, editar e consultar histórico",Icon:Package},
+  {id:"protectedSupply",title:"Fornecimento protegido",description:"Referências não sensíveis e acesso autorizado",Icon:ShieldCheck},
+  {id:"bulkReferences",title:"Importação em lote",description:"Importar referências comerciais com validação",Icon:FileSpreadsheet},
+  {id:"availability",title:"Disponibilidade",description:"Estoque, abastecimento e movimentações",Icon:Boxes},
+  {id:"orders",title:"Pedidos e vendas",description:"Pedidos, pagamentos e fornecimento",Icon:ShoppingCart},
   {id:"customers",title:"Gerenciar clientes",description:"Buscar, bloquear e redefinir senha",Icon:Users},
-  {id:"requests",title:"Atendimentos",description:"Solicitações e histórico",Icon:ClipboardList},
-  {id:"demand",title:"Modelos procurados",description:"Ranking de procura",Icon:BarChart3},
-  {id:"finance",title:"Financeiro",description:"Recebimentos externos e valores a receber",Icon:Wallet},
+  {id:"authorizations",title:"Autorizações profissionais",description:"Revisar profissionais e acesso a veículos",Icon:UserCheck},
+  {id:"finance",title:"Financeiro",description:"Indicadores calculados dos registros comerciais",Icon:Wallet},
+  {id:"demand",title:"Modelos procurados",description:"Demanda registrada no catálogo FIPE",Icon:SearchCheck},
+  {id:"movements",title:"Histórico de movimentações",description:"Auditoria de estoque, pedidos e autorizações",Icon:History},
+  {id:"settings",title:"Configurações gerais",description:"Canal do fornecedor e disponibilidade de checkout",Icon:Settings},
 ] as const;
 type AdminMenu=typeof adminMenus[number]["id"];
 function Shell({ admin = false }: { admin?: boolean }) {
@@ -186,19 +192,12 @@ function Shell({ admin = false }: { admin?: boolean }) {
           {menu===null?<><a href="/admin/codes" className="inline-flex items-center gap-2 text-sm text-white/75"><ArrowLeft className="h-4 w-4"/>Voltar ao painel ADM</a>
           <div className="grid grid-cols-2 gap-3">{adminMenus.map(({id,title,description,Icon})=><button type="button" key={id} onClick={()=>navigate(id)} className="flex min-h-32 flex-col items-start gap-2 rounded-xl border border-white/10 bg-[#151515] p-4 text-left hover:border-red-700 focus-visible:ring-2 focus-visible:ring-red-500">
             <Icon className="h-6 w-6 text-red-400" aria-hidden="true"/><span className="text-sm font-bold leading-tight">{title}</span><span className="text-xs leading-relaxed text-white/60">{description}</span>
-          </button>)}</div><p className="rounded-xl border border-white/10 px-3 py-2 text-xs text-white/60">Atendimento presencial autorizado. Sem cobrança online ou entrega digital de códigos.</p></>:<>
+          </button>)}</div><p className="rounded-xl border border-white/10 px-3 py-2 text-xs text-white/60">Módulo comercial independente. Checkout desativado até a validação de um ambiente sandbox.</p></>:<>
             <button type="button" onClick={()=>navigate(null)} className="flex items-center gap-2 text-sm text-white/75"><ArrowLeft className="h-4 w-4"/>Voltar aos menus</button>
             <p className="text-sm font-semibold text-white/70">{current?.title}</p>
-            {menu==="products"&&<ChassiCoreProducts Picker={ServiceVehiclePicker}/> }
-            {menu==="capacity"&&<ChassiCoreCapacity/>}
-            {menu==="orders"&&<ChassiCoreAdminOrders/>}
-            {menu==="fipe"&&<VehicleCatalog admin/>}
-            {menu==="customers"&&<ChassiCoreAdminAccounts/>}
-            {menu==="requests"&&<ChassiCoreReviewPanel/>}
-            {menu==="demand"&&<ChassiCoreAdminCatalog view="demand"/>}
-            {menu==="finance"&&<><ChassiCoreOperationsFinance/><ChassiCoreFinancePanel view="history"/></>}
+            <ChassiCoreAdminCommerce menu={menu} Picker={ServiceVehiclePicker}/>
           </>}
-        </>:<ChassiCoreAccount><VehicleCatalog/><ChassiCoreMyAppointments/><ChassiCoreMyRequests/></ChassiCoreAccount>}
+        </>:<ChassiCoreAccount><VehicleCatalog/><ChassiCoreMyOrders/></ChassiCoreAccount>}
       </div>
     </main>
   );

@@ -50,6 +50,13 @@ export function registerChassiCoreProducts(routes:Router,deps:Deps){
   const {dbReady,accountForSession,adminOnly,handle}=deps;
   async function storage(){const db=await dbReady();await ensure(db);return db;}
   registerChassiCoreOperations(routes,{dbReady:storage,accountForSession,adminOnly,handle});
+  const legacyCatalogDisabled:RequestHandler=(_req,res)=>reject(res,410,"O catálogo de atendimentos foi desativado. Os registros históricos foram preservados.");
+  routes.get("/admin/products/settings",adminOnly,legacyCatalogDisabled);
+  routes.post("/admin/products/settings",adminOnly,legacyCatalogDisabled);
+  routes.get("/admin/products",adminOnly,legacyCatalogDisabled);
+  routes.post("/admin/products",adminOnly,legacyCatalogDisabled);
+  routes.post("/admin/products/:id",adminOnly,legacyCatalogDisabled);
+  routes.get("/catalog/product",legacyCatalogDisabled);
   routes.get("/admin/products/settings",adminOnly,handle(async(_req,res)=>{
     const db=await dbReady();
     const result=rows<{interest_enabled:number}>(await db.execute(sql`SELECT interest_enabled FROM chassicore_catalog_config WHERE id=1`))[0];

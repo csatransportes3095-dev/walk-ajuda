@@ -72,6 +72,12 @@ const failure=(res:Response,result:string)=>{
 };
 export function registerChassiCoreOperations(routes:Router,deps:Deps){
   const {dbReady,accountForSession,adminOnly,handle}=deps;
+  const legacyFlowDisabled:RequestHandler=(_req,res)=>reject(res,410,"O fluxo presencial foi desativado. Os registros históricos foram preservados.");
+  routes.post("/admin/operations/replenish",adminOnly,legacyFlowDisabled);
+  routes.post("/appointments",legacyFlowDisabled);
+  routes.post("/appointments/:id/cancel",legacyFlowDisabled);
+  routes.post("/admin/operations/orders/:id",adminOnly,legacyFlowDisabled);
+  routes.get("/admin/operations/finance",adminOnly,(_req,res)=>reject(res,410,"O financeiro de atendimentos foi desativado. Consulte o painel comercial."));
   async function storage(){const db=await dbReady();await ensure(db);return db;}
   routes.get("/admin/operations/capacity",adminOnly,handle(async(req,res)=>{
     const parsed=z.coerce.number().int().min(0).max(2147483647).safeParse(req.query.after??0);
