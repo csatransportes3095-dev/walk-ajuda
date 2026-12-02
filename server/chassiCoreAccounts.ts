@@ -10,6 +10,7 @@ import { parseMaintenanceManifest, isMaintenanceManifestActiveForPath } from "..
 import { isAdminJwtValid } from "./_core/trpc";
 import { isSystemRestoreLocked } from "./backupRestoreService";
 import { registerChassiCoreCatalog } from "./chassiCoreCatalog";
+import type { ChassiCorePaymentRuntime } from "./chassiCorePayments";
 
 const SESSION = "chassicore_session";
 const API_PATH = "/api/chassicore";
@@ -129,7 +130,7 @@ const adminOnly: RequestHandler = (req, res, next) => {
   next();
 };
 
-export function registerChassiCoreAccounts(app: Express) {
+export function registerChassiCoreAccounts(app: Express, paymentRuntime?: ChassiCorePaymentRuntime) {
   const routes = Router();
   routes.use((req, res, next) => {
     res.set("Cache-Control", "private, no-store, max-age=0");
@@ -244,6 +245,6 @@ export function registerChassiCoreAccounts(app: Express) {
     if (affected(result) !== 1) return fail(res, 404, "Cliente não encontrado.");
     res.json({ success: true });
   }));
-  registerChassiCoreCatalog(routes, { storage, accountForSession, adminOnly, handle });
+  registerChassiCoreCatalog(routes, { storage, accountForSession, adminOnly, handle, paymentRuntime });
   app.use(API_PATH, routes);
 }

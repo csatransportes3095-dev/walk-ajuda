@@ -144,7 +144,7 @@ describe("ChassiCore independent non-commercial routes",()=>{
     expect(await (await request("/admin/catalog/interest-settings",{cookie:admin})).json()).toEqual({interestEnabled:true});
     expect(queryLog.some(q=>q.startsWith("UPDATE chassicore_catalog_config SET interest_enabled="))).toBe(true);
   });
-  it("disables appointment finance and refuses checkout until a sandbox is approved",async()=>{
+  it("disables appointment finance and refuses checkout while real charges are disabled",async()=>{
     const admin="synthetic_admin=1";
     expect((await request("/admin/finance/config",{cookie:admin})).status).toBe(410);
     expect((await request("/admin/finance/history",{cookie:admin})).status).toBe(410);
@@ -157,7 +157,7 @@ describe("ChassiCore independent non-commercial routes",()=>{
     expect(cookie).toContain("chassicore_session=");
     const response=await request("/orders",{cookie,body:checkout});
     expect(response.status).toBe(503);
-    expect(await response.json()).toMatchObject({error:expect.stringContaining("Nenhuma cobrança ou pedido foi criado")});
+    expect(await response.json()).toMatchObject({error:expect.stringContaining("Cobranças reais estão desativadas")});
     expect(queryLog.some(q=>q.startsWith("INSERT INTO chassicore_commercial_orders"))).toBe(false);
     expect(queryLog.some(q=>q.startsWith("INSERT INTO chassicore_payment_attempts"))).toBe(false);
   });

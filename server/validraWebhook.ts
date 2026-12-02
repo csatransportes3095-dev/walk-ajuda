@@ -2,6 +2,7 @@ import express, { type Express } from "express";
 import { sql } from "drizzle-orm";
 import { getDb } from "./db";
 import { parseValidraWebhook, validraWebhookSignatureValid } from "./validraPay";
+import { enqueueChassiCoreValidraEvent } from "./chassiCorePayments";
 
 /** Durable signed event inbox. A stored event never creates an order by itself. */
 export function registerValidraWebhook(app: Express) {
@@ -21,6 +22,11 @@ export function registerValidraWebhook(app: Express) {
       await db.execute(sql`INSERT INTO validra_webhook_events (event_id, event_type, charge_id, external_id, occurred_at)
         VALUES (${event.id}, ${event.type}, ${event.data.charge?.id || null}, ${event.data.charge?.external_id || null}, ${event.created_at})
         ON DUPLICATE KEY UPDATE event_id = event_id`);
+      await enqueueChassiCoreValidraEvent(db, {
+        eventId: event.id,
+        eventType: event.type,
+        externalId: event.data.charge?.external_id ?? null,
+      });
       return res.sendStatus(204);
     } catch {
       // No acknowledgement if the inbox could not persist the event.
