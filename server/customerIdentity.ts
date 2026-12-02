@@ -1,7 +1,7 @@
 import { sameIdentityPhone } from "../shared/customerLookup";
 import { sql } from 'drizzle-orm';
 import { getDb, validateMainCustomerProfile } from './db';
-import { findMainCustomerByIdentity } from './customerAccess';
+import { findMainCustomerByIdentity, ensureCustomerIdentityInfrastructure } from './customerAccess';
 
 type IdentityRow = {
   id: number;
@@ -44,30 +44,12 @@ async function rows(db: any, query: any): Promise<any[]> {
   return (result[0] || result || []) as any[];
 }
 
-let customerPhoneIndexChecked = false;
 let automaticCustomerRepairChecked = false;
 
-/**
- * O cadastro usa exclusão lógica (lixeira). O índice UNIQUE antigo em phone
- * bloqueava reutilizar um telefone preso num registro excluído. A validação
- * do sistema já impede duplicidade entre clientes ativos; por isso removemos
- * somente esse índice legado e preservamos todos os dados da lixeira.
- */
+// A proteção dos índices fica centralizada na infraestrutura de identidade.
+// Nunca remova o índice legado antes de confirmar a unicidade ativa.
 async function allowPhoneReuseFromDeletedCustomers(db: any): Promise<void> {
-  if (customerPhoneIndexChecked) return;
-  try {
-    const indexes = await rows(db, sql`SHOW INDEX FROM customers WHERE Column_name = 'phone' AND Non_unique = 0`);
-    for (const index of indexes) {
-      const keyName = String(index.Key_name || '');
-      if (keyName && keyName !== 'PRIMARY' && /^[A-Za-z0-9_]+$/.test(keyName)) {
-        await db.execute(sql.raw(`ALTER TABLE customers DROP INDEX \`${keyName}\``));
-      }
-    }
-  } catch (error: any) {
-    console.warn('[customerIdentity] não foi possível ajustar índice legado de telefone:', error?.message);
-  } finally {
-    customerPhoneIndexChecked = true;
-  }
+  await ensureCustomerIdentityInfrastructure(db);
 }
 
 /**
