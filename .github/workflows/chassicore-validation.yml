@@ -24,7 +24,7 @@ permissions:
 jobs:
   validate:
     if: github.ref == 'refs/heads/feat/chassicore-base-20261202'
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 25
     services:
       mysql:
@@ -115,6 +115,6 @@ jobs:
       - name: Install isolated browser test runner
         run: |
           npm install --prefix /tmp/chassicore-browser --no-save --ignore-scripts playwright@1.57.0
-          /tmp/chassicore-browser/node_modules/.bin/playwright install chromium
+          /tmp/chassicore-browser/node_modules/.bin/playwright install --with-deps chromium
       - name: ChassiCore mobile Chromium smoke and H2 startup
         run: pnpm exec tsx scripts/chassicore-browser-smoke.ts
