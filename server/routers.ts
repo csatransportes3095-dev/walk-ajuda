@@ -1,3 +1,4 @@
+import { identityConflictFields } from "../shared/customerLookup";
 import { reserveValidraRecovery,loadOwnedValidraRecovery,completeValidraRecovery,type ValidraRecoverySnapshot,type ValidraPricing } from "./validraPaymentRecovery";
 import { getStatusVisibilityRule, listStatusVisibilityRules, saveStatusVisibilityRule, getOrderStatusVisibilityForClient } from "./orderStatusVisibility";
 import { siteSecurityRouter } from "./siteSecurityRouter";
@@ -175,7 +176,7 @@ import {
   getQuestionAudioDraftsByIds, deleteQuestionAudioDrafts, createOrderQuestionAudioAnswers, getOrderQuestionAudioAnswers,
   listOptionDocuments, createOptionDocument, updateOptionDocument, deleteOptionDocument, deleteOptionDocumentsByOptionId,
   getAllSettings, upsertSettings, upsertSetting, getSetting, getSettings,
-  getCustomerByPhone, getCustomerByPhoneNormalized, getCustomerByCpf, createCustomer, listCustomers, updateCustomer, deleteCustomer, updateCustomerLastAccess, validateMainCustomerProfile,
+  getCustomerByPhone, getCustomerByPhoneNormalized, getActiveCustomerByIdentityPhone, getCustomerByCpf, createCustomer, listCustomers, updateCustomer, deleteCustomer, updateCustomerLastAccess, validateMainCustomerProfile,
   createRaffle, getAllRaffles, getRaffleById, updateRaffle, deleteRaffle, deleteRaffleEntry, updateRaffleEntryPayment,
   getRaffleEntries, createRaffleEntry, checkNumberTaken, getActiveRaffle, getLatestDrawnRaffle,
   getAdminCredential, updateAdminPassword,
@@ -2808,7 +2809,7 @@ export const appRouter = router({
         const clientIp = (ctx.req.headers['x-forwarded-for'] as string || '').split(',')[0].trim() || ctx.req.socket?.remoteAddress || 'unknown';
         const blockResult = await checkPhoneBlockedAndBlockIp(input.phone, clientIp, 'verificar_cadastro');
         if (blockResult.blocked) return { exists: false, customer: null, blocked: true, customerBlocked: false };
-        const customer = await getCustomerByPhone(input.phone);
+        const customer = await getActiveCustomerByIdentityPhone(input.phone);
         // Verificar bloqueio de cadastro
         if (customer && (customer as any).blocked === 1) {
           return { exists: true, customer: null, blocked: false, customerBlocked: true, blockReason: (customer as any).blockReason || 'Acesso bloqueado' };
@@ -2832,7 +2833,7 @@ export const appRouter = router({
         const clientIp = (ctx.req.headers['x-forwarded-for'] as string || '').split(',')[0].trim() || ctx.req.socket?.remoteAddress || 'unknown';
         const blockResult = await checkPhoneBlockedAndBlockIp(input.phone, clientIp, 'verificar_cadastro');
         if (blockResult.blocked) return { exists: false, customer: null, blocked: true, customerBlocked: false };
-        const customer = await getCustomerByPhone(input.phone.replace(/\D/g, ''));
+        const customer = await getActiveCustomerByIdentityPhone(input.phone);
         // Verificar bloqueio de cadastro
         if (customer && (customer as any).blocked === 1) {
           return { exists: true, customer: null, blocked: false, customerBlocked: true, blockReason: (customer as any).blockReason || 'Acesso bloqueado' };
@@ -2934,12 +2935,17 @@ export const appRouter = router({
         // Pesquisa global antes do INSERT: telefone, CPF e e-mail identificam o mesmo cliente.
         const existing = await findMainCustomerByIdentity(normalizedInput);
         if (existing) {
+          const conflict = identityConflictFields(existing, normalizedInput);
+          // Não exponha nome, telefone, e-mail nem número do cadastro de terceiros.
           return {
             success: false,
             blocked: false,
             alreadyExists: true,
-            existingCustomerNumber: existing.customerNumber || null,
-            message: 'Você já possui cadastro no sistema. Entre na sua conta para continuar.',
+            message: conflict.includes("cpf")
+              ? "CPF já vinculado a um cadastro. Entre na sua conta ou procure o atendimento."
+              : conflict.includes("phone")
+                ? "Telefone já vinculado a um cadastro. Entre na sua conta ou procure o atendimento."
+                : "E-mail já vinculado a um cadastro. Entre na sua conta ou procure o atendimento.",
           };
         }
         // SISTEMA RESTRITO: o primeiro cadastro só pode ser concluído com telefone

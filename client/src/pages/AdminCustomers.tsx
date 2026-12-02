@@ -1,3 +1,4 @@
+import { matchesAdminCustomerSearch } from "@shared/customerLookup";
 import { createCustomerSaveGate, reconcileConfirmedProfilePhoto, replaceConfirmedProfilePhoto } from "@/lib/confirmedProfilePhotoSave";
 import { ProfilePhotoRecovery } from "@/components/ProfilePhotoRecovery";
 import CustomerLoginHistory from "@/components/CustomerLoginHistory";
@@ -832,51 +833,7 @@ export default function AdminCustomers() {
     return new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime(); // newest
   }), [customersQuery.data, sortOrder]);
   const filtered = useMemo(() => sortedCustomers.filter((c) => {
-    const rawTerm = searchTerm.trim();
-    const term = rawTerm.toLowerCase();
-    const isEmailSearch = rawTerm.includes("@");
-    const emailSearch = rawTerm.toLowerCase().replace(/\s+/g, "");
-    const isOrderSearch = !isEmailSearch && rawTerm.startsWith("#");
-    const isCadastroSearch = rawTerm.startsWith("*");
-    const orderSearchNum = isOrderSearch ? rawTerm.slice(1) : "";
-    const cadastroSearchNum = isCadastroSearch ? rawTerm.slice(1) : "";
-    // Normalizar número de telefone: remover parênteses, espaços, hífens e +
-    const termDigitsOnly = rawTerm.replace(/[^\d]/g, "");
-    const isPureNumber = !isOrderSearch && !isCadastroSearch && /^\d+$/.test(term);
-    const isFormattedPhone = !isOrderSearch && !isCadastroSearch && termDigitsOnly.length >= 8 && termDigitsOnly !== term;
-
-    let matchSearch: boolean;
-    if (!rawTerm) {
-      matchSearch = true;
-    } else if (isEmailSearch) {
-      // Priorizar e-mail: números e pontuação do endereço não são telefone.
-      // Também cobre cadastros antigos que ainda possuem normalizedEmail.
-      matchSearch = [c.email, (c as Customer & { normalizedEmail?: string | null }).normalizedEmail]
-        .some(value => String(value || "").toLowerCase().replace(/\s+/g, "").includes(emailSearch));
-    } else if (isOrderSearch) {
-      matchSearch = c.orderNumber != null && String(c.orderNumber) === orderSearchNum;
-    } else if (isCadastroSearch) {
-      matchSearch = c.customerNumber != null && String(c.customerNumber) === cadastroSearchNum;
-    } else if (isPureNumber) {
-      const exactMatch = c.customerNumber != null && String(c.customerNumber) === term;
-      const fallback = !exactMatch && (
-        (c.orderNumber != null && String(c.orderNumber) === term) ||
-        c.phone.includes(term)
-      );
-      matchSearch = exactMatch || fallback;
-    } else if (isFormattedPhone) {
-      // Busca por telefone formatado: comparar apenas dígitos
-      const phoneDigits = (c.phone || "").replace(/[^\d]/g, "");
-      matchSearch = phoneDigits.includes(termDigitsOnly) || termDigitsOnly.includes(phoneDigits);
-    } else {
-      matchSearch = c.name.toLowerCase().includes(term) ||
-        c.phone.includes(term) ||
-        (termDigitsOnly.length > 0 && (c.phone || "").replace(/[^\d]/g, "").includes(termDigitsOnly)) ||
-        (c.email || "").toLowerCase().includes(term) ||
-        (c.city || "").toLowerCase().includes(term) ||
-        (c.referredBy || "").toLowerCase().includes(term) ||
-        (c.referredByPhone || "").includes(term);
-    }
+    const matchSearch = matchesAdminCustomerSearch(c, searchTerm);
     if (showOnlyWithoutCpf) return matchSearch && !String((c as any).cpf || "").replace(/\D/g, "");
     if (showOnlyVip) return matchSearch && !!c.vipActive;
     if (showOnlyOrders) return matchSearch && !!c.hasOrder;
@@ -1229,7 +1186,7 @@ export default function AdminCustomers() {
             type="text"
             value={searchTerm}
             onChange={(e) => setSearchTerm(e.target.value)}
-            placeholder="Buscar por nome, telefone, email, cidade, indicação, #nº pedido, *nº cadastro..."
+            placeholder="Buscar por nome, CPF, telefone, email, cidade, indicação, #nº pedido, *nº cadastro..."
             className="w-full pl-10 pr-9 py-3.5 bg-slate-900/80 border border-cyan-400/20 rounded-xl text-sm text-foreground placeholder:text-muted-foreground focus:outline-none focus:ring-2 focus:ring-cyan-400/50"
           />
           {searchTerm && (

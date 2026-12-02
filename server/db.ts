@@ -1,3 +1,4 @@
+import { phoneIdentityVariants } from "../shared/customerLookup";
 import { emailBelongsToAnotherCustomer, CUSTOMER_EMAIL_IN_USE_MESSAGE } from "./customerEmailOwnership";
 import { couponAppliesToProductIds, couponAppliesToOptionIds } from "../shared/couponProductScope";
 import { couponOwnerAllows, type AutomaticCoupon } from "../shared/automaticCouponPolicy";
@@ -1114,7 +1115,7 @@ export async function upsertSettings(settings: Record<string, string>): Promise<
 export async function getCustomerByPhone(phone: string): Promise<Customer | null> {
   const db = await getDb();
   if (!db) return null;
-  const result = await db.select().from(customers).where(eq(customers.phone, phone)).limit(1);
+  const result = await db.select().from(customers).where(and(eq(customers.phone, phone), sql`${customers.deletedAt} IS NULL`)).limit(1);
   return result.length > 0 ? result[0] : null;
 }
 
@@ -1124,28 +1125,37 @@ export async function getCustomerByPhoneNormalized(phone: string): Promise<Custo
   const digits = String(phone || "").replace(/\D/g, "").slice(-11);
   if (!digits) return null;
   const rows = await db.select().from(customers)
-    .where(sql`RIGHT(REGEXP_REPLACE(${customers.phone}, '[^0-9]', ''), 11) = ${digits}`)
+    .where(and(sql`${customers.deletedAt} IS NULL`, sql`RIGHT(REGEXP_REPLACE(${customers.phone}, '[^0-9]', ''), 11) = ${digits}`))
     .limit(1);
   return rows[0] || null;
 }
 
+/** Cadastro ativo: a consulta e a validação de duplicidade usam as mesmas variantes. */
+export async function getActiveCustomerByIdentityPhone(phone: string): Promise<Customer | null> {
+  const db = await getDb();
+  if (!db) throw new Error("Banco indisponível.");
+  const variants = phoneIdentityVariants(phone);
+  if (!variants.length) return null;
+  const storedDigits = sql<string>`REGEXP_REPLACE(${customers.phone}, '[^0-9]', '')`;
+  const accepted = variants.flatMap(value => [value, "55" + value]);
+  const rows = await db.select().from(customers)
+    .where(and(sql`${customers.deletedAt} IS NULL`, inArray(storedDigits, accepted)));
+  // Priorize o número completo quando houver registros legados distintos.
+  return rows.find(row => {
+    const digits = String(row.phone || "").replace(/\D/g, "");
+    return digits === variants[0] || digits === "55" + variants[0];
+  }) || rows[0] || null;
+}
+
 export async function getCustomerByCpf(cpf: string): Promise<Customer | null> {
   const db = await getDb();
-  if (!db) return null;
-  // Buscar por CPF exato
-  let result = await db.select().from(customers).where(eq(customers.cpf, cpf)).limit(1);
-  if (result.length > 0) return result[0];
-  // Buscar por CPF normalizado (só dígitos)
-  const digits = cpf.replace(/\D/g, '');
-  if (digits !== cpf && digits.length === 11) {
-    result = await db.select().from(customers).where(eq(customers.cpf, digits)).limit(1);
-    if (result.length > 0) return result[0];
-    // Buscar por CPF formatado (000.000.000-00)
-    const formatted = `${digits.slice(0,3)}.${digits.slice(3,6)}.${digits.slice(6,9)}-${digits.slice(9)}`;
-    result = await db.select().from(customers).where(eq(customers.cpf, formatted)).limit(1);
-    if (result.length > 0) return result[0];
-  }
-  return null;
+  if (!db) throw new Error("Banco indisponível.");
+  const digits = cpf.replace(/\D/g, "");
+  if (!/^\d{11}$/.test(digits)) return null;
+  const result = await db.select().from(customers)
+    .where(and(sql`${customers.deletedAt} IS NULL`, sql`REGEXP_REPLACE(${customers.cpf}, '[^0-9]', '') = ${digits}`))
+    .limit(1);
+  return result[0] || null;
 }
 
 export type MainCustomerProfileInput = {
@@ -1226,10 +1236,8 @@ export async function createCustomer(data: MainCustomerProfileInput): Promise<Cu
     referredByPhone: data.referredByPhone ? normalizeMainCustomerPhone(data.referredByPhone) : null,
     profilePhotoUrl: required.photoUrl,
   }).$returningId();
-  // Colunas de identidade foram adicionadas de modo compatível para proteger novas criações.
-  try {
-    await tx.execute(sql`UPDATE customers SET normalizedPhone=${required.phone}, normalizedCpf=${required.cpf}, normalizedEmail=${required.email} WHERE id=${created.id}`);
-  } catch { /* infraestrutura ainda será inicializada no startup */ }
+  // Não ignore conflitos de unicidade: qualquer erro reverte a criação inteira.
+  await tx.execute(sql`UPDATE customers SET normalizedPhone=${required.phone}, normalizedCpf=${required.cpf}, normalizedEmail=${required.email} WHERE id=${created.id}`);
   const result = await tx.select().from(customers).where(eq(customers.id, created.id)).limit(1);
   if (!result[0]) throw new Error('Cadastro não encontrado após gravação.');
   return result[0];
@@ -1372,8 +1380,9 @@ export async function listDeletedCustomers(): Promise<Customer[]> {
 
 export async function permanentlyDeleteCustomer(id: number): Promise<void> {
   const db = await getDb();
-  if (!db) return;
-  await db.delete(customers).where(eq(customers.id, id));
+  if (!db) throw new Error("Banco indisponível.");
+  // A exclusão definitiva é exclusiva da lixeira; nunca remova um cadastro ativo.
+  await db.delete(customers).where(and(eq(customers.id, id), sql`${customers.deletedAt} IS NOT NULL`));
 }
 
 // ===== SORTEIOS =====

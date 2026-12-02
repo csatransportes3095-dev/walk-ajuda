@@ -1,3 +1,4 @@
+import { matchesAdminCustomerSearch } from "@shared/customerLookup";
 import { useState } from "react";
 import { useLocation } from "wouter";
 import { trpc } from "@/lib/trpc";
@@ -10,6 +11,7 @@ type Tab = "customers" | "orders";
 export default function AdminTrash() {
   const [, navigate] = useLocation();
   const [activeTab, setActiveTab] = useState<Tab>("customers");
+  const [customerSearch, setCustomerSearch] = useState("");
   const [confirmDelete, setConfirmDelete] = useState<{ type: "customer" | "order"; id: number; registrationId?: number; name: string } | null>(null);
   const [confirmBulkDelete, setConfirmBulkDelete] = useState<{ type: "customer" | "order"; count: number } | null>(null);
   const [selectedOrders, setSelectedOrders] = useState<Set<number>>(new Set());
@@ -64,7 +66,8 @@ export default function AdminTrash() {
     return new Date(dateStr).toLocaleString("pt-BR");
   }
 
-  const customerCount = deletedCustomers.data?.length ?? 0;
+  const filteredCustomers = (deletedCustomers.data || []).filter(c => matchesAdminCustomerSearch(c, customerSearch));
+  const customerCount = filteredCustomers.length;
   const orderCount = deletedOrders.data?.length ?? 0;
 
   // Toggle seleção de cliente
@@ -160,6 +163,7 @@ export default function AdminTrash() {
         {/* ── Clientes excluídos ── */}
         {activeTab === "customers" && (
           <div className="space-y-3">
+            <input value={customerSearch} onChange={e => { setCustomerSearch(e.target.value); setSelectedCustomers(new Set()); }} placeholder="Buscar cliente excluído por CPF, telefone ou nome" className="w-full rounded-xl border border-white/20 bg-white/5 p-3 text-white" />
             {/* Barra de ação em massa */}
             {customerCount > 0 && (
               <div className="flex items-center gap-2 mb-2 flex-wrap">
@@ -171,7 +175,7 @@ export default function AdminTrash() {
                     if (selectedCustomers.size === customerCount) {
                       setSelectedCustomers(new Set());
                     } else {
-                      setSelectedCustomers(new Set(deletedCustomers.data?.map(c => c.id) || []));
+                      setSelectedCustomers(new Set(filteredCustomers.map(c => c.id)));
                     }
                   }}
                 >
@@ -204,10 +208,10 @@ export default function AdminTrash() {
             {!deletedCustomers.isLoading && customerCount === 0 && (
               <div className="flex flex-col items-center justify-center py-16 text-white/30">
                 <Trash2 size={40} className="mb-3 opacity-30" />
-                <p className="text-sm">Nenhum cliente na lixeira</p>
+                <p className="text-sm">Nenhum cliente encontrado na lixeira</p>
               </div>
             )}
-            {deletedCustomers.data?.map((customer) => {
+            {filteredCustomers.map((customer) => {
               const isSelected = selectedCustomers.has(customer.id);
               return (
                 <div
@@ -241,6 +245,7 @@ export default function AdminTrash() {
                       )}
                     </div>
                     <div className="text-sm text-white/50 mt-0.5">{customer.phone}</div>
+                    {customer.cpf && <div className="text-xs text-white/50">CPF: {customer.cpf}</div>}
                     {customer.city && <div className="text-xs text-white/30">{customer.city}{customer.uf ? ` - ${customer.uf}` : ""}</div>}
                     <div className="text-xs text-red-400/70 mt-1">
                       Excluído em {formatDate(customer.deletedAt)}
