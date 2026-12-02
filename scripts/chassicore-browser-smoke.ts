@@ -1,6 +1,7 @@
 import express from "express";
 import { createRequire } from "node:module";
 import path from "node:path";
+import fs from "node:fs/promises";
 import assert from "node:assert/strict";
 import type { Server } from "node:http";
 import { registerChassiCoreDocument } from "../server/chassiCoreDocument";
@@ -51,12 +52,19 @@ const address=server!.address();
 if(!address||typeof address==="string")throw Error("Local browser fixture failed");
 const origin="http://127.0.0.1:"+address.port;
 let browser:any;
+let diagnosticPage:any;
+let stage="startup";
 try{
   browser=await chromium.launch({headless:true});
   const context=await browser.newContext({viewport:{width:390,height:844},isMobile:true,hasTouch:true,serviceWorkers:"block"});
   const page=await context.newPage();
+  diagnosticPage=page;
+  page.setDefaultTimeout(15000);
   const errors:string[]=[];
-  page.on("pageerror",(error:Error)=>errors.push(error.message));
+  page.on("pageerror",(error:Error)=>{errors.push(error.message);console.error("[browser pageerror]",error.stack||error.message);});
+  page.on("console",(message:any)=>{if(message.type()==="error"||message.type()==="warning")console.log("[browser "+message.type()+"]",message.text());});
+  page.on("requestfailed",(request:any)=>{console.error("[browser requestfailed]",new URL(request.url()).pathname,request.failure()?.errorText);});
+  page.on("response",(response:any)=>{const url=new URL(response.url());if(url.origin===origin&&(url.pathname.startsWith("/api/chassicore")||url.pathname.startsWith("/assets/chassicore")||response.status()>=400)){console.log("[browser HTTP]",response.status(),url.pathname,response.headers()["content-type"]||"");}});
   const external:string[]=[];
   await context.route("**/*",async(route:any)=>{
     const url=new URL(route.request().url());
@@ -64,10 +72,28 @@ try{
     await route.continue();
   });
   async function open(pathname:string){
+    stage="document "+pathname;
+    const document=await fetch(origin+pathname);
+    const html=await document.text();
+    assert.equal(document.status,200,"HTTP document error");
+    assert.ok(html.includes('id="chassicore-app"'),"Wrong HTML served at "+pathname);
+    assert.ok(!html.includes("route-fallback-guard"),"H2 route script loaded in ChassiCore HTML");
+    const scripts=[...html.matchAll(/<script[^>]+src="([^"]+)"[^>]*>/g)].map(m=>m[1]);
+    assert.ok(scripts.some(src=>src.startsWith("/assets/chassicore-")),"Compiled ChassiCore JS missing");
+    for(const src of scripts){
+      const asset=await fetch(new URL(src,origin));
+      assert.equal(asset.status,200,"Missing JS "+src);
+      assert.match(asset.headers.get("content-type")||"",/javascript/,"Wrong JS MIME "+src);
+    }
     const response=await page.goto(origin+pathname,{waitUntil:"domcontentloaded"});
     assert.ok(response?.ok(),"HTTP error on "+pathname);
+    console.log("[document]",pathname,await page.title(),scripts.join(","));
   }
   async function core(){
+    stage="React mount "+new URL(page.url()).pathname;
+    await page.locator('[data-chassicore-root], [data-chassicore-boot="error"], [data-chassicore-boot="render-error"], [data-chassicore-boot="invalid-route"]').first().waitFor({state:"visible",timeout:15000});
+    assert.equal(await page.locator("[data-chassicore-root]").count(),1,"React did not reach ready state");
+    assert.deepEqual(errors,[],"JavaScript initialization errors");
     await page.locator("[data-chassicore-root]").waitFor({state:"visible",timeout:15000});
     assert.equal(await page.title(),"ChassiCore");
     assert.equal(await page.locator("#root").count(),0);
@@ -75,11 +101,13 @@ try{
   }
   await open("/chassicore");
   await core();
+  stage="customer login";
   await page.getByRole("heading",{name:"Entrar",exact:true}).waitFor();
   assert.equal(new URL(page.url()).pathname,"/chassicore");
   await page.getByLabel("Telefone",{exact:true}).fill("11900000000");
   await page.getByLabel("Senha",{exact:true}).fill("Synthetic-password-only");
   await page.getByRole("button",{name:"ENTRAR",exact:true}).click();
+  stage="customer FIPE search";
   await page.getByRole("combobox",{name:"Marca",exact:true}).fill("by");
   await page.getByRole("option",{name:"BYD",exact:true}).click();
   await page.getByRole("combobox",{name:"Modelo / versão",exact:true}).fill("gs hibrido");
@@ -100,6 +128,7 @@ try{
   await open("/adm/chassicore");
   await core();
   for(const name of ["Produtos e valores","Catálogo FIPE","Gerenciar clientes","Atendimentos","Modelos procurados","Financeiro"]){
+    stage="admin menu "+name;
     await page.getByRole("button",{name:new RegExp(name)}).click();
     if(name==="Produtos e valores"){
       await page.getByLabel("Valor de referência do atendimento (R$)",{exact:true}).fill("25,00");
@@ -125,15 +154,27 @@ try{
   await page.waitForURL(origin+"/admin/login",{timeout:15000});
   console.log("PASS denied standalone admin redirects to existing login");
   // Separate page with fresh browser state, only the existing H2 landing boot.
+  stage="H2 home boot";
   const home=await context.newPage();
+  diagnosticPage=home;
   const homeErrors:string[]=[];
-  home.on("pageerror",(e:Error)=>homeErrors.push(e.message));
+  home.on("pageerror",(e:Error)=>{homeErrors.push(e.message);console.error("[H2 pageerror]",e.stack||e.message);});
   await home.goto(origin+"/",{waitUntil:"domcontentloaded"});
   await home.locator('nav[aria-label="Rotas do H2 Colombiano"]').waitFor({state:"attached",timeout:20000});
   assert.equal(await home.locator("#chassicore-app").count(),0);
   assert.equal(new URL(home.url()).pathname,"/");
   assert.deepEqual(homeErrors,[],"H2 startup JavaScript errors");
   console.log("PASS H2 home boot and route separation");
+}catch(error){
+  console.error("[smoke failure stage]",stage,error);
+  if(diagnosticPage){
+    console.error("[smoke URL]",diagnosticPage.url());
+    console.error("[smoke body]",(await diagnosticPage.locator("body").innerText({timeout:2000}).catch(()=>"(unavailable)")).slice(0,1500));
+    console.error("[smoke state]",await diagnosticPage.locator("[data-chassicore-boot]").first().getAttribute("data-chassicore-boot",{timeout:1000}).catch(()=>null));
+    await fs.mkdir("chassicore-test-output",{recursive:true});
+    await diagnosticPage.screenshot({path:"chassicore-test-output/failure.png",timeout:3000}).catch(()=>undefined);
+  }
+  throw error;
 }finally{
   if(browser)await browser.close();
   server!.closeAllConnections();

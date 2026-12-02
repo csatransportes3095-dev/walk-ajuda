@@ -5,7 +5,8 @@ import { defineConfig } from "vite";
 export default defineConfig({
   root:path.resolve(import.meta.dirname,"client"),
   publicDir:false,
-  plugins:[react(),tailwindcss()],
+  plugins:[react({jsxRuntime:"automatic"}),tailwindcss()],
+  esbuild:{jsx:"automatic",jsxImportSource:"react"},
   resolve:{alias:{"@":path.resolve(import.meta.dirname,"client/src"),"@shared":path.resolve(import.meta.dirname,"shared")}},
   build:{
     outDir:path.resolve(import.meta.dirname,"dist/public"),

@@ -1,4 +1,4 @@
-import { useEffect, useState, useId } from "react";
+import React, { useEffect, useState, useId } from "react";
 import { ArrowLeft, ArrowRight, Car, KeyRound, Search, Package, Users, ClipboardList, BarChart3, Wallet } from "lucide-react";
 import { filterChassiCoreCatalog } from "@shared/chassiCoreSearch";
 import { ChassiCoreAccount, ChassiCoreAdminAccounts, call } from "./ChassiCoreAccounts";

@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import React, { useEffect, useState } from "react";
 import { call } from "./ChassiCoreAccounts";
 type Status="pending"|"contact"|"closed";
 type Item={account_id:number;brand_code:string;model_code:string;brand_name:string;model_name:string;model_year:number;manufacture_year:number;interest_day:string;status:Status;revision:number;phone?:string;blocked?:number};
