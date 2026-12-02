@@ -6,6 +6,7 @@ import path from "path";
 import { createServer as createViteServer } from "vite";
 import viteConfig from "../../vite.config";
 import { getSettings } from "../db";
+import { registerChassiCoreDocument } from "../chassiCoreDocument";
 import { getSharePreviewProfile, isSharePreviewProfileId, sharePreviewProfileForPath, sharePreviewProxyPath } from "../sharePreviewProfiles";
 import { ENV } from "./env";
 import { publicSiteUrl } from "../../shared/publicLinks";
@@ -349,11 +350,7 @@ export async function serveStatic(app: Express) {
     });
   });
 
-  // Serve the separate HTML document only on the two ChassiCore paths.
-  app.get(/^\/(?:adm\/)?chassicore\/?$/i, (_req, res) => {
-    res.set({ "Cache-Control": "private, no-store, max-age=0", "CDN-Cache-Control": "no-store" });
-    res.sendFile(path.resolve(distPath, "chassicore.html"));
-  });
+  registerChassiCoreDocument(app, distPath);
 
   app.use(express.static(distPath, {
     // A raiz precisa chegar ao fallback abaixo para receber og:title/og:image dinâmicos.

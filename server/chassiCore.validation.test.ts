@@ -4,8 +4,8 @@ import { createHash } from "node:crypto";
 import { MySqlDialect } from "drizzle-orm/mysql-core";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 
-const mocks=vi.hoisted(()=>({getDb:vi.fn(),execute:vi.fn(),isAdmin:vi.fn(),restore:vi.fn(),provider:vi.fn(),ready:vi.fn()}));
-vi.mock("./db",()=>({getDb:mocks.getDb}));
+const mocks=vi.hoisted(()=>({getDb:vi.fn(),execute:vi.fn(),isAdmin:vi.fn(),restore:vi.fn(),setting:vi.fn(),provider:vi.fn(),ready:vi.fn()}));
+vi.mock("./db",()=>({getDb:mocks.getDb,getSetting:mocks.setting}));
 vi.mock("./_core/trpc",()=>({isAdminJwtValid:mocks.isAdmin}));
 vi.mock("./backupRestoreService",()=>({isSystemRestoreLocked:mocks.restore}));
 vi.mock("./validraCommercial",()=>({commercialCheckoutMode:mocks.provider}));
@@ -43,6 +43,7 @@ beforeEach(()=>{
   vi.clearAllMocks();
   mocks.isAdmin.mockImplementation((req)=>req.headers.cookie==="synthetic_admin=1");
   mocks.restore.mockReturnValue(false);
+  mocks.setting.mockResolvedValue(null);
   mocks.getDb.mockResolvedValue({execute:mocks.execute});
   mocks.provider.mockResolvedValue("validrapay");
   mocks.ready.mockReturnValue(true);
@@ -85,6 +86,13 @@ function request(path:string,options:{body?:object;cookie?:string;origin?:string
 }
 const sha=(value:string)=>createHash("sha256").update(value).digest("hex");
 describe("ChassiCore independent non-commercial routes",()=>{
+  it("checks the original maintenance configuration and protects standalone admin entry",async()=>{
+    expect(await (await request("/access")).json()).toMatchObject({maintenance:false});
+    mocks.setting.mockResolvedValueOnce(JSON.stringify({enabled:true,title:"Manutenção",message:"Teste"}));
+    expect(await (await request("/access")).json()).toMatchObject({maintenance:true,title:"Manutenção"});
+    expect((await request("/admin/access")).status).toBe(403);
+    expect(await (await request("/admin/access",{cookie:"synthetic_admin=1"})).json()).toEqual({authorized:true});
+  });
   it("rejects administrative access without an admin session",async()=>{
     for(const path of ["/admin/accounts","/admin/catalog/config","/admin/catalog/demand","/admin/service/requests","/admin/service/history","/admin/finance/config","/admin/finance/history"]){
       expect((await request(path)).status).toBe(403);

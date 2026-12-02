@@ -9,6 +9,12 @@ on:
       - 'client/src/pages/ChassiCore*.tsx'
       - 'client/src/App.tsx'
       - 'client/src/main.tsx'
+      - 'client/chassicore.html'
+      - 'client/src/chassicore*'
+      - 'vite.chassicore.config.ts'
+      - 'server/_core/vite.ts'
+      - 'scripts/chassicore-browser-smoke.ts'
+      - 'package.json'
       - 'shared/customerRouteAudit.ts'
       - 'server/_core/index.ts'
       - '.github/workflows/chassicore-validation.yml'
@@ -75,6 +81,19 @@ jobs:
         env:
           CHASSICORE_ISOLATED_DB: '1'
         run: pnpm exec vitest run server/chassiCore.mysql.test.ts
+      - name: Apply the same build-time patches as Render Dockerfile
+        run: |
+          node --input-type=module <<'NODE'
+          import fs from 'node:fs';
+          import {spawnSync} from 'node:child_process';
+          const dockerfile=fs.readFileSync('Dockerfile','utf8');
+          const scripts=[...dockerfile.matchAll(/&& node (scripts\/[a-zA-Z0-9_-]+\.mjs)/g)].map(m=>m[1]);
+          if(!scripts.length)throw Error('Render build patch list missing');
+          for(const script of scripts){
+            const result=spawnSync(process.execPath,[script],{stdio:'inherit'});
+            if(result.status!==0)throw Error('Build patch failed: '+script);
+          }
+          NODE
       - name: Compile production frontend and backend (no deploy)
         env:
           NODE_ENV: production
@@ -83,6 +102,7 @@ jobs:
         run: |
           test -s dist/index.js
           test -s dist/public/index.html
+          test -s dist/public/chassicore.html
           node --check dist/index.js
           node --input-type=module <<'NODE'
           import fs from 'node:fs';
@@ -92,3 +112,9 @@ jobs:
           for(const asset of assets)if(!fs.statSync('dist/public'+asset).size)throw Error('Empty frontend asset: '+asset);
           console.log('Production frontend and backend build outputs verified');
           NODE
+      - name: Install isolated browser test runner
+        run: |
+          npm install --prefix /tmp/chassicore-browser --no-save --ignore-scripts playwright@1.57.0
+          /tmp/chassicore-browser/node_modules/.bin/playwright install chromium
+      - name: ChassiCore mobile Chromium smoke and H2 startup
+        run: pnpm exec tsx scripts/chassicore-browser-smoke.ts
