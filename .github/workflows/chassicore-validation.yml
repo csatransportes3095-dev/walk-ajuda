@@ -5,6 +5,7 @@ on:
       - feat/chassicore-base-20261202
     paths:
       - 'server/chassiCore*.ts'
+      - 'shared/chassiCore*.ts'
       - 'client/src/pages/ChassiCore*.tsx'
       - 'client/src/App.tsx'
       - 'server/_core/index.ts'
@@ -67,7 +68,7 @@ jobs:
           if(errors)process.exitCode=1;
           NODE
       - name: ChassiCore only - mocked database
-        run: pnpm exec vitest run server/chassiCore.validation.test.ts
+        run: pnpm exec vitest run server/chassiCore.validation.test.ts server/chassiCore.search.test.ts
       - name: ChassiCore only - disposable MySQL integration
         env:
           CHASSICORE_ISOLATED_DB: '1'

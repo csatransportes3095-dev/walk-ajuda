@@ -1,5 +1,6 @@
-import { useEffect, useState } from "react";
-import { ArrowRight, Car, KeyRound, ShieldCheck } from "lucide-react";
+import { useEffect, useState, useId } from "react";
+import { ArrowLeft, ArrowRight, Car, KeyRound, Search, Package, Users, ClipboardList, ChartNoAxesColumnIncreasing, Wallet } from "lucide-react";
+import { filterChassiCoreCatalog } from "@shared/chassiCoreSearch";
 import { Link } from "wouter";
 import { ChassiCoreAccount, ChassiCoreAdminAccounts, call } from "./ChassiCoreAccounts";
 import { ChassiCoreAdminCatalog } from "./ChassiCoreAdminCatalog";
@@ -20,16 +21,18 @@ async function getCatalog(path: string, signal: AbortSignal): Promise<CatalogIte
 
 function useCatalog(path: string | null, retry: number) {
   const [items, setItems] = useState<CatalogItem[]>([]);
+  const [loadedPath, setLoadedPath] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
   useEffect(() => {
     const controller = new AbortController();
     setItems([]);
+    setLoadedPath(null);
     setError("");
     setLoading(Boolean(path));
     if (path) {
       getCatalog(path, controller.signal).then(data => {
-        if (!controller.signal.aborted) setItems(data);
+        if (!controller.signal.aborted) { setItems(data); setLoadedPath(path); }
       }).catch(() => {
         if (!controller.signal.aborted) setError("Catálogo FIPE temporariamente indisponível.");
       }).finally(() => {
@@ -38,10 +41,48 @@ function useCatalog(path: string | null, retry: number) {
     }
     return () => controller.abort();
   }, [path, retry]);
-  return { items, loading, error };
+  return { items: loadedPath === path ? items : [], loading: Boolean(path) && (loading || (loadedPath !== path && !error)), error };
 }
 
 const field = "mt-2 w-full rounded-xl border border-white/15 bg-[#191919] px-3 py-3 text-white disabled:opacity-50";
+
+function CatalogSearch({label,placeholder,items,value,onChange,disabled=false,missingOption=false}:{
+  label:string;placeholder:string;items:CatalogItem[];value:string;onChange:(code:string)=>void;disabled?:boolean;missingOption?:boolean;
+}){
+  const id=useId();
+  const [query,setQuery]=useState("");
+  const [open,setOpen]=useState(false);
+  const [active,setActive]=useState(-1);
+  const selected=value==="__missing__"?"Não encontrei o modelo":items.find(item=>item.code===value)?.name||"";
+  const filtered=filterChassiCoreCatalog(items,query).slice(0,80);
+  const options=missingOption?[...filtered,{code:"__missing__",name:"Não encontrei o modelo"}]:filtered;
+  useEffect(()=>{if(value){setQuery(selected);setOpen(false);setActive(-1);}},[value,selected]);
+  useEffect(()=>{if(disabled){setOpen(false);setActive(-1);}},[disabled]);
+  function choose(code:string){onChange(code);setQuery(options.find(item=>item.code===code)?.name||"");setOpen(false);setActive(-1);}
+  return <div className="relative" onBlur={event=>{if(!event.currentTarget.contains(event.relatedTarget as Node|null)){setOpen(false);setActive(-1);setQuery(selected);}}}>
+    <label htmlFor={id} className="block text-sm font-medium">{label}</label>
+    <div className="relative mt-2">
+      <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-white/50" aria-hidden="true"/>
+      <input id={id} className={field+" !mt-0 !pl-10"} type="search" autoComplete="off" placeholder={placeholder}
+        role="combobox" aria-autocomplete="list" aria-expanded={open&&!disabled} aria-controls={id+"-options"}
+        aria-activedescendant={open&&active>=0?id+"-option-"+active:undefined}
+        value={query} disabled={disabled}
+        onFocus={()=>{setQuery("");setOpen(true);setActive(-1);}}
+        onChange={event=>{if(value)onChange("");setQuery(event.target.value);setOpen(true);setActive(-1);}}
+        onKeyDown={event=>{
+          if(event.key==="Escape"){setOpen(false);setActive(-1);setQuery(selected);}
+          else if(event.key==="ArrowDown"){event.preventDefault();setOpen(true);setActive(index=>Math.min(index+1,options.length-1));}
+          else if(event.key==="ArrowUp"){event.preventDefault();setActive(index=>Math.max(index-1,0));}
+          else if(event.key==="Enter"&&open&&options[active]){event.preventDefault();choose(options[active].code);}
+        }}/>
+    </div>
+    {open&&!disabled&&<div id={id+"-options"} role="listbox" aria-label={label} className="mt-2 max-h-56 overflow-y-auto rounded-xl border border-white/15 bg-[#191919]">
+      {options.length===0?<p className="p-3 text-sm text-white/60">Nenhum resultado encontrado.</p>:options.map((item,index)=><button key={item.code} id={id+"-option-"+index} role="option" aria-selected={active===index||value===item.code} type="button" className={"block w-full border-b border-white/5 px-3 py-3 text-left text-sm last:border-0 "+(active===index?"bg-[#5e1313]":"hover:bg-white/10")} onMouseDown={event=>event.preventDefault()} onClick={()=>choose(item.code)}>{item.name}</button>)}
+    </div>}
+    {selected&&!open&&<p className="mt-1 text-xs text-white/55">Selecionado: {selected}</p>}
+  </div>;
+}
+
 function VehicleCatalog({ admin = false }: { admin?: boolean }) {
   const [brand, setBrand] = useState("");
   const [year, setYear] = useState(String(new Date().getFullYear()));
@@ -74,31 +115,20 @@ function VehicleCatalog({ admin = false }: { admin?: boolean }) {
   return (
     <section className="space-y-4 rounded-2xl border border-white/10 bg-[#111111] p-5 sm:p-6" aria-label="Catálogo FIPE">
       <h2 className="flex items-center gap-2 text-lg font-bold"><Car className="h-5 w-5 text-red-400" /> Catálogo FIPE</h2>
-      <label className="block text-sm font-medium">Marca
-        <select className={field} value={brand} disabled={brands.loading || Boolean(brands.error)} onChange={event => { setBrand(event.target.value); setModel(""); }}>
-          <option value="">{brands.loading ? "Carregando marcas..." : "Selecione a marca"}</option>
-          {brands.items.map(item => <option key={item.code} value={item.code}>{item.name}</option>)}
-        </select>
-      </label>
+      <CatalogSearch label="Marca" placeholder={brands.loading?"Carregando marcas...":"Digite ou selecione a marca"} items={brands.items} value={brand} disabled={busy||brands.loading||Boolean(brands.error)} onChange={code=>{setBrand(code);setModel("");}}/>
       <div className="grid grid-cols-2 gap-3">
         <label className="block text-sm font-medium">Ano fabricação
-          <select className={field} value={manufacture} onChange={event => setManufacture(event.target.value)}>
+          <select className={field} value={manufacture} disabled={busy} onChange={event => setManufacture(event.target.value)}>
             {years.filter(value => Number(value) <= Number(year)).map(value => <option key={value}>{value}</option>)}
           </select>
         </label>
         <label className="block text-sm font-medium">Ano modelo
-          <select className={field} value={year} onChange={event => { const next = event.target.value; setYear(next); if (Number(manufacture) > Number(next)) setManufacture(next); setModel(""); }}>
+          <select className={field} value={year} disabled={busy} onChange={event => { const next = event.target.value; setYear(next); if (Number(manufacture) > Number(next)) setManufacture(next); setModel(""); }}>
             {years.map(value => <option key={value}>{value}</option>)}
           </select>
         </label>
       </div>
-      <label className="block text-sm font-medium">Modelo / versão
-        <select className={field} value={model} disabled={!brand || models.loading || Boolean(models.error)} onChange={event => setModel(event.target.value)}>
-          <option value="">{models.loading ? "Carregando modelos..." : "Selecione o modelo"}</option>
-          {models.items.map(item => <option key={item.code} value={item.code}>{item.name}</option>)}
-          {!admin && brand && !models.loading && !models.error && <option value="__missing__">Não encontrei o modelo</option>}
-        </select>
-      </label>
+      <CatalogSearch key={brand+":"+year} label="Modelo / versão" placeholder={!brand?"Selecione a marca primeiro":models.loading?"Carregando modelos...":"Digite ou selecione o modelo"} items={models.items} value={model} disabled={busy||!brand||models.loading||Boolean(models.error)} missingOption={!admin} onChange={setModel}/>
       {error && <div role="alert" className="rounded-xl border border-red-900 bg-red-950/30 p-3 text-sm">{error} <button type="button" className="underline" onClick={() => setRetry(value => value + 1)}>Tentar novamente</button></div>}
       {brand && !models.loading && !models.error && models.items.length === 0 && <p className="text-sm text-white/65">Nenhum modelo retornado para o ano selecionado.</p>}
       {model && <p role="status" className="rounded-xl border border-white/10 bg-black/30 p-3 text-sm">Veículo selecionado: {brands.items.find(item => item.code === brand)?.name} · {missing ? "Modelo não localizado" : models.items.find(item => item.code === model)?.name} · {manufacture}/{year}</p>}
@@ -111,21 +141,41 @@ function VehicleCatalog({ admin = false }: { admin?: boolean }) {
   );
 }
 
+const adminMenus=[
+  {id:"products",title:"Produtos e valores",description:"Vincular produto e definir valor interno",Icon:Package},
+  {id:"fipe",title:"Catálogo FIPE",description:"Buscar marca, modelo e ano",Icon:Car},
+  {id:"customers",title:"Gerenciar clientes",description:"Buscar, bloquear e redefinir senha",Icon:Users},
+  {id:"requests",title:"Atendimentos",description:"Solicitações e histórico",Icon:ClipboardList},
+  {id:"demand",title:"Modelos procurados",description:"Ranking de procura",Icon:ChartNoAxesColumnIncreasing},
+  {id:"finance",title:"Financeiro",description:"Configuração e histórico de valores",Icon:Wallet},
+] as const;
+type AdminMenu=typeof adminMenus[number]["id"];
 function Shell({ admin = false }: { admin?: boolean }) {
+  const [menu,setMenu]=useState<AdminMenu|null>(null);
+  function navigate(next:AdminMenu|null){setMenu(next);window.scrollTo({top:0,behavior:"auto"});}
+  const current=adminMenus.find(item=>item.id===menu);
   return (
-    <main className="min-h-screen bg-[#090909] px-4 py-6 text-white">
-      <div className="mx-auto max-w-2xl space-y-5">
-        <header className="rounded-2xl bg-[#8B0000] p-6">
-          <KeyRound className="mb-3 h-8 w-8" aria-hidden="true" />
-          <h1 className="text-3xl font-black tracking-tight">CHASSICORE</h1>
-          <p className="mt-1 text-sm text-white/85">{admin ? "Administração exclusiva" : "Catálogo automotivo"}</p>
+    <main className="min-h-screen bg-[#090909] px-4 py-5 text-white">
+      <div className="mx-auto max-w-2xl space-y-4">
+        <header className="flex items-center gap-3 rounded-2xl bg-[#8B0000] px-4 py-4">
+          <KeyRound className="h-7 w-7 shrink-0" aria-hidden="true"/>
+          <div><h1 className="!text-2xl !leading-tight font-black tracking-tight">CHASSICORE</h1><p className="text-xs text-white/80">{admin?"Painel administrativo":"Catálogo automotivo"}</p></div>
         </header>
-        {admin && <Link href="/admin/codes" className="inline-block text-sm text-white/70 underline">Voltar ao painel ADM</Link>}
-        {admin ? <><ChassiCoreAdminCatalog /><ChassiCoreFinancePanel /><ChassiCoreReviewPanel /><ChassiCoreAdminAccounts /><VehicleCatalog admin /></> : <ChassiCoreAccount><VehicleCatalog /><ChassiCoreMyRequests /></ChassiCoreAccount>}
-        <section className="rounded-2xl border border-white/10 bg-[#111111] p-5">
-          <h2 className="flex items-center gap-2 font-bold"><ShieldCheck className="h-5 w-5 text-red-400" /> {admin ? "Disponibilidade do módulo" : "ChassiCore"}</h2>
-          <p className="mt-2 text-sm leading-relaxed text-white/70">{admin ? "Cadastro e gestão de clientes independentes. A contratação e a entrega de códigos permanecem desabilitadas." : "Crie sua conta para acessar o catálogo. A contratação de serviços ainda não está habilitada."}</p>
-        </section>
+        {admin ? <>
+          {menu===null?<><Link href="/admin/codes" className="inline-flex items-center gap-2 text-sm text-white/75"><ArrowLeft className="h-4 w-4"/>Voltar ao painel ADM</Link>
+          <div className="grid grid-cols-2 gap-3">{adminMenus.map(({id,title,description,Icon})=><button type="button" key={id} onClick={()=>navigate(id)} className="flex min-h-32 flex-col items-start gap-2 rounded-xl border border-white/10 bg-[#151515] p-4 text-left hover:border-red-700 focus-visible:ring-2 focus-visible:ring-red-500">
+            <Icon className="h-6 w-6 text-red-400" aria-hidden="true"/><span className="text-sm font-bold leading-tight">{title}</span><span className="text-xs leading-relaxed text-white/60">{description}</span>
+          </button>)}</div><p className="rounded-xl border border-white/10 px-3 py-2 text-xs text-white/60">Modo de atendimento: cobrança e entrega de códigos desabilitadas.</p></>:<>
+            <button type="button" onClick={()=>navigate(null)} className="flex items-center gap-2 text-sm text-white/75"><ArrowLeft className="h-4 w-4"/>Voltar aos menus</button>
+            <p className="text-sm font-semibold text-white/70">{current?.title}</p>
+            {menu==="products"&&<><ChassiCoreAdminCatalog view="config"/><ChassiCoreFinancePanel view="value"/></>}
+            {menu==="fipe"&&<VehicleCatalog admin/>}
+            {menu==="customers"&&<ChassiCoreAdminAccounts/>}
+            {menu==="requests"&&<ChassiCoreReviewPanel/>}
+            {menu==="demand"&&<ChassiCoreAdminCatalog view="demand"/>}
+            {menu==="finance"&&<ChassiCoreFinancePanel view="history"/>}
+          </>}
+        </>:<ChassiCoreAccount><VehicleCatalog/><ChassiCoreMyRequests/></ChassiCoreAccount>}
       </div>
     </main>
   );
