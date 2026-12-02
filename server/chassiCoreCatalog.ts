@@ -3,6 +3,7 @@ import { sql } from "drizzle-orm";
 import { z } from "zod";
 import { getDb } from "./db";
 import { createFipeCatalogService } from "./fipeCatalogProxy";
+import { registerChassiCoreServiceReview } from "./chassiCoreServiceReview";
 
 type Db = NonNullable<Awaited<ReturnType<typeof getDb>>>;
 type Dependencies = {
@@ -70,6 +71,7 @@ function allowInterest(id: number) {
 export function registerChassiCoreCatalog(routes: Router, deps: Dependencies) {
   const { storage, accountForSession, adminOnly, handle } = deps;
   async function dbReady() { const db = await storage(); await setup(db); return db; }
+  registerChassiCoreServiceReview(routes, { dbReady, accountForSession, adminOnly, handle });
   routes.get("/catalog/config", handle(async (req,res) => {
     const db = await dbReady();
     if (!await accountForSession(db,req)) return reject(res,401,"Entre novamente na sua conta.");
