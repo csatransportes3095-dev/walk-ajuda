@@ -105,7 +105,7 @@ async function getCustomerByCleanPhone(cleanPhone: string) {
   const rows = await db
     .select()
     .from(customers)
-    .where(eq(customers.phone, cleanPhone))
+    .where(and(eq(customers.phone, cleanPhone), sql`${customers.deletedAt} IS NULL`))
     .limit(1);
   if (rows?.[0]) return rows[0];
   // Cadastros antigos podem ter DDI 55 ou telefone formatado.
@@ -123,7 +123,7 @@ async function authenticateVerifiedCustomer(db: any, phone: string, password: st
   return db.transaction(async (tx: any) => {
     const proof = assertLoginEmailProof(phone, verificationToken);
     const custRows = await tx.select().from(customers)
-      .where(eq(customers.phone, phone)).limit(1).for("update");
+      .where(and(eq(customers.phone, phone), sql`${customers.deletedAt} IS NULL`)).limit(1).for("update");
     const customer = custRows?.[0];
     if (!customer || customer.deletedAt) return { success: false, error: "no_password" as const };
     if (String(customer.email || "").trim().toLowerCase() !== proof.email) {
@@ -166,7 +166,7 @@ async function getCustomerByPhoneOrCpf(input: string, isCpf = false) {
   const byPhone = await db
     .select()
     .from(customers)
-    .where(eq(customers.phone, clean))
+    .where(and(eq(customers.phone, clean), sql`${customers.deletedAt} IS NULL`))
     .limit(1);
   if (byPhone?.[0]) return { customer: byPhone[0], resolvedPhone: clean };
   // Tenta por CPF (11 dígitos)
@@ -174,7 +174,7 @@ async function getCustomerByPhoneOrCpf(input: string, isCpf = false) {
     const byCpf = await db
       .select()
       .from(customers)
-      .where(eq(customers.cpf, clean))
+      .where(and(eq(customers.cpf, clean), sql`${customers.deletedAt} IS NULL`))
       .limit(1);
     if (byCpf?.[0]) return { customer: byCpf[0], resolvedPhone: byCpf[0].phone as string };
     // Tenta CPF formatado (000.000.000-00)
@@ -182,7 +182,7 @@ async function getCustomerByPhoneOrCpf(input: string, isCpf = false) {
     const byCpfFormatted = await db
       .select()
       .from(customers)
-      .where(eq(customers.cpf, formatted))
+      .where(and(eq(customers.cpf, formatted), sql`${customers.deletedAt} IS NULL`))
       .limit(1);
     if (byCpfFormatted?.[0]) return { customer: byCpfFormatted[0], resolvedPhone: byCpfFormatted[0].phone as string };
   }
@@ -758,7 +758,7 @@ export const customerPasswordRouter = router({
       // Entrega e INSERT estão na mesma transação: falha de SMTP faz rollback.
       return db.transaction(async (tx: any) => {
         const custRows = await tx.select().from(customers)
-          .where(eq(customers.phone, phone)).limit(1).for("update");
+          .where(and(eq(customers.phone, phone), sql`${customers.deletedAt} IS NULL`)).limit(1).for("update");
         const modeRows = await tx.select().from(appSettings)
           .where(eq(appSettings.key, "senha_cadastro_ativa")).limit(1);
         const pwRows = await tx.select().from(customerPasswords)
@@ -798,7 +798,7 @@ export const customerPasswordRouter = router({
         const modeRows = await tx.select().from(appSettings)
           .where(eq(appSettings.key, "senha_cadastro_ativa")).limit(1).for("update");
         if (modeRows?.[0]?.value !== "false") throw new TRPCError({code:"FORBIDDEN",message:"Recuperacao disponivel somente no modo automatico."});
-        const customersRows = await tx.select().from(customers).where(eq(customers.phone,phone)).limit(1).for("update");
+        const customersRows = await tx.select().from(customers).where(and(eq(customers.phone,phone), sql`${customers.deletedAt} IS NULL`)).limit(1).for("update");
         const customer=customersRows?.[0];
         const pwRows=await tx.select().from(customerPasswords)
           .where(and(eq(customerPasswords.phone,phone),eq(customerPasswords.isActive,1))).limit(1).for("update");
