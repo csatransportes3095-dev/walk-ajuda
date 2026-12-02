@@ -16,9 +16,26 @@ jobs:
   validate:
     if: github.ref == 'refs/heads/feat/chassicore-base-20261202'
     runs-on: ubuntu-latest
-    timeout-minutes: 12
+    timeout-minutes: 25
+    services:
+      mysql:
+        image: mysql:8.0
+        env:
+          MYSQL_ROOT_PASSWORD: isolated_ci_root_only
+          MYSQL_DATABASE: chassicore_test
+          MYSQL_USER: chassicore_test
+          MYSQL_PASSWORD: isolated_ci_only
+        ports:
+          - 3306:3306
+        options: >-
+          --health-cmd="mysqladmin ping -h 127.0.0.1 --silent"
+          --health-interval=10s
+          --health-timeout=5s
+          --health-retries=12
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - uses: pnpm/action-setup@v4
       - uses: actions/setup-node@v4
         with:
@@ -51,3 +68,24 @@ jobs:
           NODE
       - name: ChassiCore only - mocked database
         run: pnpm exec vitest run server/chassiCore.validation.test.ts
+      - name: ChassiCore only - disposable MySQL integration
+        env:
+          CHASSICORE_ISOLATED_DB: '1'
+        run: pnpm exec vitest run server/chassiCore.mysql.test.ts
+      - name: Compile production frontend and backend (no deploy)
+        env:
+          NODE_ENV: production
+        run: pnpm run build
+      - name: Verify generated build outputs
+        run: |
+          test -s dist/index.js
+          test -s dist/public/index.html
+          node --check dist/index.js
+          node --input-type=module <<'NODE'
+          import fs from 'node:fs';
+          const html=fs.readFileSync('dist/public/index.html','utf8');
+          const assets=[...html.matchAll(/(?:src|href)="(\/assets\/[^"]+)"/g)].map(m=>m[1]);
+          if(!assets.length)throw Error('No compiled frontend assets referenced');
+          for(const asset of assets)if(!fs.statSync('dist/public'+asset).size)throw Error('Empty frontend asset: '+asset);
+          console.log('Production frontend and backend build outputs verified');
+          NODE
