@@ -1,3 +1,4 @@
+import { sameIdentityPhone } from "../shared/customerLookup";
 import { sql } from 'drizzle-orm';
 import { getDb, validateMainCustomerProfile } from './db';
 import { findMainCustomerByIdentity } from './customerAccess';
@@ -19,10 +20,8 @@ export function isSameCustomerIdentity(a: Pick<IdentityRow, 'phone' | 'cpf'>, b:
   const cpfB = digits(b.cpf);
   if (cpfA.length === 11 && cpfA === cpfB) return true;
 
-  const phoneA = digits(a.phone);
-  const phoneB = digits(b.phone);
-  if (!phoneA || !phoneB) return false;
-  return phoneA === phoneB || phoneA.endsWith(phoneB) || phoneB.endsWith(phoneA);
+  // Never link records through an arbitrary suffix or a different DDD.
+  return sameIdentityPhone(a.phone, b.phone);
 }
 
 /**
