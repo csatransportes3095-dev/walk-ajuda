@@ -1,5 +1,4 @@
 import { isChassisAdminPath } from "./chassisRoute";
-import { isChassiCorePath } from "./chassiCoreRoute";
 
 export type CustomerRouteAuditTarget = {
   tracked: boolean;
@@ -41,7 +40,6 @@ export function getCustomerRouteAuditTarget(pathname: string): CustomerRouteAudi
     path.startsWith("/admin/") ||
     path === "/adm" || path.startsWith("/adm/") ||
     isChassisAdminPath(path) ||
-    isChassiCorePath(path) ||
     path.startsWith("/h2ads") ||
     path === "/similaridade" ||
     path === "/revendedor" ||

@@ -5,7 +5,8 @@ import { Router } from "express";
 import { parse } from "cookie";
 import { sql } from "drizzle-orm";
 import { z } from "zod";
-import { getDb } from "./db";
+import { getDb, getSetting } from "./db";
+import { parseMaintenanceManifest, isMaintenanceManifestActiveForPath } from "../shared/maintenanceManifest";
 import { isAdminJwtValid } from "./_core/trpc";
 import { isSystemRestoreLocked } from "./backupRestoreService";
 import { registerChassiCoreCatalog } from "./chassiCoreCatalog";
@@ -144,6 +145,15 @@ export function registerChassiCoreAccounts(app: Express) {
     }
     next();
   });
+  // The same site gateway still runs before this router. The standalone page
+  // checks the existing maintenance manifest and admin session independently.
+  routes.get("/access", handle(async (req, res) => {
+    if (!await getDb()) return fail(res, 503, "Serviço temporariamente indisponível.");
+    const config = parseMaintenanceManifest(await getSetting("maintenance_manifest"));
+    const maintenance = isMaintenanceManifestActiveForPath(config, "/chassicore");
+    res.json({ maintenance, title: config.title, message: config.message });
+  }));
+  routes.get("/admin/access", adminOnly, (_req, res) => { res.json({ authorized: true }); });
   routes.post("/register", handle(async (req, res) => {
     const input = credentials.safeParse(req.body);
     if (!input.success) return fail(res, 400, "Informe telefone válido e senha de no mínimo 8 caracteres.");

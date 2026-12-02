@@ -1,7 +1,6 @@
 import { useEffect, useState, useId } from "react";
 import { ArrowLeft, ArrowRight, Car, KeyRound, Search, Package, Users, ClipboardList, BarChart3, Wallet } from "lucide-react";
 import { filterChassiCoreCatalog } from "@shared/chassiCoreSearch";
-import { Link } from "wouter";
 import { ChassiCoreAccount, ChassiCoreAdminAccounts, call } from "./ChassiCoreAccounts";
 import { ChassiCoreAdminCatalog } from "./ChassiCoreAdminCatalog";
 import { ChassiCoreReviewPanel, ChassiCoreMyRequests } from "./ChassiCoreReview";
@@ -162,7 +161,7 @@ function Shell({ admin = false }: { admin?: boolean }) {
           <div><h1 className="!text-2xl !leading-tight font-black tracking-tight">CHASSICORE</h1><p className="text-xs text-white/80">{admin?"Painel administrativo":"Catálogo automotivo"}</p></div>
         </header>
         {admin ? <>
-          {menu===null?<><Link href="/admin/codes" className="inline-flex items-center gap-2 text-sm text-white/75"><ArrowLeft className="h-4 w-4"/>Voltar ao painel ADM</Link>
+          {menu===null?<><a href="/admin/codes" className="inline-flex items-center gap-2 text-sm text-white/75"><ArrowLeft className="h-4 w-4"/>Voltar ao painel ADM</a>
           <div className="grid grid-cols-2 gap-3">{adminMenus.map(({id,title,description,Icon})=><button type="button" key={id} onClick={()=>navigate(id)} className="flex min-h-32 flex-col items-start gap-2 rounded-xl border border-white/10 bg-[#151515] p-4 text-left hover:border-red-700 focus-visible:ring-2 focus-visible:ring-red-500">
             <Icon className="h-6 w-6 text-red-400" aria-hidden="true"/><span className="text-sm font-bold leading-tight">{title}</span><span className="text-xs leading-relaxed text-white/60">{description}</span>
           </button>)}</div><p className="rounded-xl border border-white/10 px-3 py-2 text-xs text-white/60">Modo de atendimento: cobrança e entrega de códigos desabilitadas.</p></>:<>
@@ -187,11 +186,11 @@ export function AdminChassiCorePage() { return <Shell admin />; }
 export function ChassiCoreAdminCard() {
   return (
     <div className="mx-auto max-w-4xl px-4 pt-4">
-      <Link href="/adm/chassicore" className="flex items-center gap-3 rounded-2xl border border-red-800/70 bg-[#240909] p-4 text-white hover:bg-[#340d0d]">
+      <a href="/adm/chassicore" className="flex items-center gap-3 rounded-2xl border border-red-800/70 bg-[#240909] p-4 text-white hover:bg-[#340d0d]">
         <KeyRound className="h-6 w-6 shrink-0 text-red-300" aria-hidden="true" />
         <span className="min-w-0 flex-1"><strong className="block">CHASSICORE</strong><span className="text-xs text-white/70">Administração exclusiva</span></span>
         <ArrowRight className="h-5 w-5 shrink-0" aria-hidden="true" />
-      </Link>
+      </a>
     </div>
   );
 }
