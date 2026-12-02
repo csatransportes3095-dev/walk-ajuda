@@ -17,6 +17,8 @@ let cents:number|null=null,revision=0;
 let serviceProducts:any[]=[];
 let serviceHistory:any[]=[];
 let serviceInterest=false;
+let capacityRemaining=0;
+let capacityEvents:any[]=[];
 const brand={code:"11111111-1111-4111-8111-111111111111",name:"Citroën"};
 const other={code:"22222222-2222-4222-8222-222222222222",name:"BYD"};
 const model={code:"33333333-3333-4333-8333-333333333333",name:"Song Pro GS Híbrido"};
@@ -29,7 +31,13 @@ app.get("/api/chassicore/catalog/config",(_req,res)=>res.json({interestEnabled:f
 app.get("/api/chassicore/service/requests",(_req,res)=>res.json({requests:[]}));
 app.get("/api/fipe/catalog/brands",(_req,res)=>res.json([brand,other]));
 app.get("/api/fipe/catalog/brands/:brand/models",(req,res)=>{assert.equal(req.params.brand,other.code);assert.ok(req.query.year);res.json([model]);});
-app.get("/api/chassicore/catalog/product",(_req,res)=>res.json({product:null,chargesEnabled:false}));
+app.get("/api/chassicore/catalog/product",(_req,res)=>res.json({product:null,appointment:null,chargesEnabled:false}));
+app.get("/api/chassicore/appointments",(_req,res)=>res.json({orders:[]}));
+app.get("/api/chassicore/admin/operations/capacity",(_req,res)=>res.json({items:serviceProducts.map(p=>({productId:p.id,brandName:p.brandName,modelName:p.modelName,year:p.year,manufacture:p.manufacture,availability:p.availability,remaining:capacityRemaining})),next:null}));
+app.get("/api/chassicore/admin/operations/movements",(_req,res)=>res.json({entries:capacityEvents}));
+app.post("/api/chassicore/admin/operations/replenish",(req,res)=>{assert.deepEqual(req.body,{items:[{productId:1,quantity:10}]});capacityRemaining+=10;capacityEvents=[{id:1,productId:1,brandName:other.name,modelName:model.name,delta:10,reason:"replenish",orderId:null,createdAt:new Date().toISOString()}];res.json({success:true,items:1});});
+app.get("/api/chassicore/admin/operations/orders",(_req,res)=>res.json({orders:[],next:null}));
+app.get("/api/chassicore/admin/operations/finance",(_req,res)=>res.json({summary:{completed:0,receivedCount:0,receivedCents:0,outstandingCents:0},receipts:[],automaticCharges:false}));
 app.get("/api/chassicore/admin/products/settings",(_req,res)=>res.json({interestEnabled:serviceInterest}));
 app.post("/api/chassicore/admin/products/settings",(req,res)=>{serviceInterest=req.body.interestEnabled;res.json({interestEnabled:serviceInterest});});
 app.get("/api/chassicore/admin/products",(_req,res)=>res.json({products:serviceProducts,next:null}));
@@ -146,7 +154,7 @@ try{
   console.log("PASS standalone maintenance gate");
   await open("/adm/chassicore");
   await core();
-  for(const name of ["Produtos e valores","Catálogo FIPE","Gerenciar clientes","Atendimentos","Modelos procurados","Financeiro"]){
+  for(const name of ["Produtos e valores","Capacidade e lote","Pedidos presenciais","Catálogo FIPE","Gerenciar clientes","Atendimentos","Modelos procurados","Financeiro"]){
     stage="admin menu "+name;
     await page.getByRole("button",{name:new RegExp(name)}).click();
     if(name==="Produtos e valores"){
@@ -171,6 +179,16 @@ try{
       assert.equal(serviceHistory.length,2);
       console.log("PASS independent product create, edit, availability, history");
     }
+    if(name==="Capacidade e lote"){
+      await page.getByRole("heading",{name:"Adicionar vagas de atendimento"}).waitFor();
+      await page.getByLabel("Produto 1",{exact:true}).selectOption("1");
+      await page.getByRole("button",{name:"Salvar lote de vagas"}).click();
+      await page.getByText("Vagas adicionadas.",{exact:true}).waitFor();
+      await page.getByText("10 vagas restantes",{exact:true}).waitFor();
+      console.log("PASS bulk appointment capacity UI and movement history");
+    }
+    if(name==="Pedidos presenciais")await page.getByRole("heading",{name:"Pedidos e conferência presencial"}).waitFor();
+    if(name==="Financeiro")await page.getByRole("heading",{name:"Financeiro dos atendimentos"}).waitFor();
     if(name==="Catálogo FIPE"){
       await page.getByRole("combobox",{name:"Marca",exact:true}).fill("citroen");
       await page.getByRole("option",{name:"Citroën",exact:true}).waitFor();

@@ -94,7 +94,7 @@ describe("ChassiCore independent non-commercial routes",()=>{
     expect(await (await request("/admin/access",{cookie:"synthetic_admin=1"})).json()).toEqual({authorized:true});
   });
   it("rejects administrative access without an admin session",async()=>{
-    for(const path of ["/admin/accounts","/admin/catalog/config","/admin/catalog/demand","/admin/service/requests","/admin/service/history","/admin/finance/config","/admin/finance/history"]){
+    for(const path of ["/admin/accounts","/admin/catalog/config","/admin/catalog/demand","/admin/service/requests","/admin/service/history","/admin/finance/config","/admin/finance/history","/admin/operations/capacity","/admin/operations/orders","/admin/operations/finance","/admin/operations/movements"]){
       expect((await request(path)).status).toBe(403);
     }
     expect(mocks.getDb).not.toHaveBeenCalled();

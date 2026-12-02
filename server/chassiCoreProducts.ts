@@ -4,6 +4,7 @@ import { z } from "zod";
 import type { getDb } from "./db";
 import { createFipeCatalogService } from "./fipeCatalogProxy";
 import type { ServiceProduct,ServiceProductHistory } from "../shared/chassiCoreProducts";
+import { registerChassiCoreOperations, chassiCoreAppointmentAvailability } from "./chassiCoreOperations";
 
 type Db=NonNullable<Awaited<ReturnType<typeof getDb>>>;
 type Deps={dbReady:()=>Promise<Db>;accountForSession:(db:Db,req:Request)=>Promise<{id:number;phone:string}|undefined>;adminOnly:RequestHandler;handle:(fn:(req:Request,res:Response)=>Promise<void>)=>RequestHandler};
@@ -48,6 +49,7 @@ function duplicate(error:unknown){const e=error as {code?:string;cause?:{code?:s
 export function registerChassiCoreProducts(routes:Router,deps:Deps){
   const {dbReady,accountForSession,adminOnly,handle}=deps;
   async function storage(){const db=await dbReady();await ensure(db);return db;}
+  registerChassiCoreOperations(routes,{dbReady:storage,accountForSession,adminOnly,handle});
   routes.get("/admin/products/settings",adminOnly,handle(async(_req,res)=>{
     const db=await dbReady();
     const result=rows<{interest_enabled:number}>(await db.execute(sql`SELECT interest_enabled FROM chassicore_catalog_config WHERE id=1`))[0];
@@ -128,8 +130,9 @@ export function registerChassiCoreProducts(routes:Router,deps:Deps){
     const db=await storage();
     if(!await accountForSession(db,req))return reject(res,401,"Entre novamente na sua conta.");
     const v=query.data;
-    const row=rows<Pick<ServiceProduct,"description"|"priceCents"|"availability">>(await db.execute(sql`SELECT description,price_cents AS priceCents,availability FROM chassicore_service_products
+    const row=rows<Pick<ServiceProduct,"id"|"description"|"priceCents"|"availability">>(await db.execute(sql`SELECT id,description,price_cents AS priceCents,availability FROM chassicore_service_products
       WHERE brand_code=${v.brand} AND model_code=${v.model} AND model_year=${v.year} AND manufacture_year=${v.manufacture} AND availability<>'inactive' LIMIT 1`))[0];
-    res.json({product:row?{...row,priceCents:Number(row.priceCents)}:null,chargesEnabled:false});
+    const open=Boolean(row&&row.availability==="available"&&await chassiCoreAppointmentAvailability(db,row.id));
+    res.json({product:row?{description:row.description,priceCents:Number(row.priceCents),availability:row.availability}:null,appointment:open?{productId:row!.id}:null,chargesEnabled:false});
   }));
 }
