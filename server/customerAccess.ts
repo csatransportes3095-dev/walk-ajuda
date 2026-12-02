@@ -556,6 +556,29 @@ export async function ensureCustomerIdentityInfrastructure(dbArg?: any): Promise
       if (!indexNames.has("customers_normalized_email_index")) {
         await db.execute(sql.raw("CREATE INDEX customers_normalized_email_index ON customers (normalizedEmail)"));
       }
+      // Só retire a unicidade legada do telefone bruto quando a proteção
+      // normalizada estiver instalada e todos os telefones ativos estiverem cobertos.
+      const currentIndexes = await rows(db, sql`SHOW INDEX FROM customers`);
+      const uniqueKeys = new Map<string, any[]>();
+      for (const index of currentIndexes) {
+        if (Number(index.Non_unique) !== 0) continue;
+        const key = String(index.Key_name || "");
+        const entries = uniqueKeys.get(key) || [];
+        entries.push(index);
+        uniqueKeys.set(key, entries);
+      }
+      const normalizedUnique = [...uniqueKeys.values()].some(entries =>
+        entries.length === 1 && String(entries[0].Column_name).toLowerCase() === "normalizedphone" && entries[0].Sub_part == null);
+      const uncovered = await rows(db, sql`SELECT id FROM customers WHERE deletedAt IS NULL
+        AND (normalizedPhone IS NULL OR normalizedPhone = '') LIMIT 1`);
+      if (normalizedUnique && !uncovered.length && !duplicatePhone.length) {
+        for (const [key, entries] of uniqueKeys) {
+          if (key === "PRIMARY" || !/^[A-Za-z0-9_]+$/.test(key)) continue;
+          if (entries.length === 1 && String(entries[0].Column_name).toLowerCase() === "phone") {
+            await db.execute(sql.raw("ALTER TABLE customers DROP INDEX \`" + key + "\`"));
+          }
+        }
+      }
       infrastructureReady = true;
     } catch (error) {
       infrastructurePromise = null;
