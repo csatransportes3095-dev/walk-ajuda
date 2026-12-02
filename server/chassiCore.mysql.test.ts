@@ -1,4 +1,5 @@
 import express from "express";
+import { randomUUID } from "node:crypto";
 import type { Server } from "node:http";
 import { createPool, type Pool } from "mysql2/promise";
 import { drizzle } from "drizzle-orm/mysql2";
@@ -21,6 +22,9 @@ describe.skipIf(!enabled)("ChassiCore - disposable MySQL, synthetic data only",(
   let pool:Pool,server:Server,url:string;
   const adminCookie="synthetic_admin=1";
   const pass="Synthetic-password-2026";
+  let sequence=0;
+  const phone=()=>`119${10_000_000+((Date.now()+sequence++)%90_000_000)}`;
+  const suffix=()=>`${Date.now()}-${sequence++}`;
   beforeAll(async()=>{
     // Fixed loopback target. Never read DATABASE_URL or production credentials.
     pool=createPool({host:"127.0.0.1",port:3306,user:"chassicore_test",password:"isolated_ci_only",database:"chassicore_test",connectionLimit:4,timezone:"Z"});
@@ -28,8 +32,8 @@ describe.skipIf(!enabled)("ChassiCore - disposable MySQL, synthetic data only",(
     expect(result).toEqual([{db:"chassicore_test"}]);
     await pool.query("CREATE TABLE IF NOT EXISTS products(id INT PRIMARY KEY,name VARCHAR(128),isActive INT)");
     await pool.query("CREATE TABLE IF NOT EXISTS productOptions(id INT PRIMARY KEY,productId INT,label VARCHAR(128),price VARCHAR(64),isActive INT,sortOrder INT)");
-    await pool.query("INSERT INTO products(id,name,isActive) VALUES(1,'ChassiCore',0),(2,'Outro',1)");
-    await pool.query("INSERT INTO productOptions(id,productId,label,price,isActive,sortOrder) VALUES(1,1,'Consulta fictícia','R$ 10,00',0,0)");
+    await pool.query("INSERT IGNORE INTO products(id,name,isActive) VALUES(1,'ChassiCore',0),(2,'Outro',1)");
+    await pool.query("INSERT IGNORE INTO productOptions(id,productId,label,price,isActive,sortOrder) VALUES(1,1,'Consulta fictícia','R$ 10,00',0,0)");
     mocks.getDb.mockResolvedValue(drizzle(pool));
     mocks.isAdmin.mockImplementation(req=>req.headers.cookie===adminCookie);
     const app=express();
@@ -62,39 +66,62 @@ describe.skipIf(!enabled)("ChassiCore - disposable MySQL, synthetic data only",(
     expect(cookie).toMatch(/^chassicore_session=/);
     return cookie!;
   }
+  async function createCommercialProduct(protectedSupply:boolean,initialStock=3){
+    const unique=suffix();
+    const response=await expectStatus(await req("/admin/commerce/products",{
+      vehicle:{brand:"11111111-1111-4111-8111-111111111111",model:"22222222-2222-4222-8222-222222222222",year:2026,manufacture:2025},
+      details:{
+        version:"Versão de teste "+unique,description:"Produto comercial sintético para integração.",
+        priceCents:2500,status:"active",supplierId:"Fornecedor de teste "+unique,
+        supplierReference:"PRINCIPAL-"+unique,protectedSupply,initialStock,
+      },
+    },adminCookie),201);
+    return response.product as {
+      id:number;brand:string;model:string;brandName:string;modelName:string;year:number;manufacture:number;
+      version:string;description:string;priceCents:number;status:string;supplierId:string;supplierReference:string;
+      protectedSupply:boolean;stockQuantity:number;reservedQuantity:number;availableQuantity:number;revision:number;stockRevision:number;
+    };
+  }
   it("persists accounts, revokes sessions, and accepts a reset token only once",async()=>{
-    const phone="11900000001";
-    await expectStatus(await req("/register",{phone,password:pass}),201);
-    await expectStatus(await req("/register",{phone,password:pass}),409);
-    const cookie=await login(phone);
-    expect(await expectStatus(await req("/session",undefined,cookie),200)).toEqual({phone});
-    const list=await expectStatus(await req("/admin/accounts?phone="+phone,undefined,adminCookie),200);
+    const customerPhone=phone();
+    await expectStatus(await req("/register",{phone:customerPhone,password:pass}),201);
+    await expectStatus(await req("/register",{phone:customerPhone,password:pass}),409);
+    const cookie=await login(customerPhone);
+    expect(await expectStatus(await req("/session",undefined,cookie),200)).toEqual({phone:customerPhone});
+    const list=await expectStatus(await req("/admin/accounts?phone="+customerPhone,undefined,adminCookie),200);
     const id=list.accounts[0].id;
     await expectStatus(await req("/admin/accounts/"+id+"/block",{blocked:true},adminCookie),200);
     expect(await expectStatus(await req("/session",undefined,cookie),200)).toEqual({phone:null});
-    await expectStatus(await req("/login",{phone,password:pass}),401);
+    await expectStatus(await req("/login",{phone:customerPhone,password:pass}),401);
     await expectStatus(await req("/admin/accounts/"+id+"/block",{blocked:false},adminCookie),200);
-    const nextCookie=await login(phone);
+    const nextCookie=await login(customerPhone);
     const reset=await expectStatus(await req("/admin/accounts/"+id+"/reset",{},adminCookie),200);
     expect(reset.expiresMinutes).toBe(30);
     expect(await expectStatus(await req("/session",undefined,nextCookie),200)).toEqual({phone:null});
     const nextPassword="Another-synthetic-password";
-    await expectStatus(await req("/reset",{phone,token:reset.token,password:nextPassword}),200);
-    await expectStatus(await req("/reset",{phone,token:reset.token,password:nextPassword}),400);
-    expect(await login(phone,nextPassword)).toMatch(/^chassicore_session=/);
+    await expectStatus(await req("/reset",{phone:customerPhone,token:reset.token,password:nextPassword}),200);
+    await expectStatus(await req("/reset",{phone:customerPhone,token:reset.token,password:nextPassword}),400);
+    expect(await login(customerPhone,nextPassword)).toMatch(/^chassicore_session=/);
   },15000);
   it("deduplicates catalog interest, isolates customer histories and audits review changes",async()=>{
-    const phone="11900000002",other="11900000003";
-    for(const p of [phone,other])await expectStatus(await req("/register",{phone:p,password:pass}),201);
-    const cookie=await login(phone),otherCookie=await login(other);
+    const customerPhone=phone(),otherPhone=phone();
+    for(const p of [customerPhone,otherPhone])await expectStatus(await req("/register",{phone:p,password:pass}),201);
+    const cookie=await login(customerPhone),otherCookie=await login(otherPhone);
     await expectStatus(await req("/admin/catalog/config",{productId:2,interestEnabled:true},adminCookie),409);
     await expectStatus(await req("/admin/catalog/config",{productId:1,interestEnabled:true},adminCookie),200);
-    const selection={brand:"11111111-1111-4111-8111-111111111111",model:"22222222-2222-4222-8222-222222222222",year:2026,manufacture:2025};
+    const modelYear=1980+Math.floor(Math.random()*121);
+    const manufactureYear=1980+Math.floor(Math.random()*(modelYear-1979));
+    const selection={brand:"11111111-1111-4111-8111-111111111111",model:"22222222-2222-4222-8222-222222222222",year:modelYear,manufacture:manufactureYear};
     for(let i=0;i<2;i++)await expectStatus(await req("/catalog/interest",selection,cookie),200);
     const demand=await expectStatus(await req("/admin/catalog/demand",undefined,adminCookie),200);
-    expect(demand.demand).toEqual([expect.objectContaining({requests:1,customers:1})]);
+    expect(demand.demand.filter((item:{model_year:number;manufacture_year:number})=>
+      Number(item.model_year)===modelYear&&Number(item.manufacture_year)===manufactureYear,
+    )).toEqual([expect.objectContaining({requests:1,customers:1})]);
     const list=await expectStatus(await req("/admin/service/requests?status=pending",undefined,adminCookie),200);
-    const item=list.requests[0];
+    const item=list.requests.find((entry:{model_year:number;manufacture_year:number})=>
+      Number(entry.model_year)===modelYear&&Number(entry.manufacture_year)===manufactureYear,
+    );
+    expect(item).toBeDefined();
     expect(item.status).toBe("pending");
     const key={accountId:item.account_id,brand:item.brand_code,model:item.model_code,year:item.model_year,manufacture:item.manufacture_year,day:item.interest_day};
     await expectStatus(await req("/admin/service/review",{key,status:"contact",expectedRevision:0},adminCookie),200);
@@ -109,92 +136,184 @@ describe.skipIf(!enabled)("ChassiCore - disposable MySQL, synthetic data only",(
     await expectStatus(await req("/admin/catalog/config",{productId:1,interestEnabled:false},adminCookie),200);
     await expectStatus(await req("/catalog/interest",selection,cookie),409);
   },15000);
-  it("creates and edits an independent service product, audits availability and isolates customer access",async()=>{
-    const vehicle={brand:"11111111-1111-4111-8111-111111111111",model:"22222222-2222-4222-8222-222222222222",year:2026,manufacture:2025};
-    const details={description:"Atendimento autorizado de teste",priceCents:2500,availability:"inactive"};
-    const query=new URLSearchParams(Object.fromEntries(Object.entries(vehicle).map(([k,v])=>[k,String(v)]))).toString();
-    const phone="11900000004";
-    await expectStatus(await req("/register",{phone,password:pass}),201);
-    const cookie=await login(phone);
-    await expectStatus(await req("/admin/products",{vehicle,details},cookie),403);
-    await expectStatus(await req("/admin/products",{vehicle,details:{...details,priceCents:0}},adminCookie),400);
-    await expectStatus(await req("/admin/products",{vehicle,details,securityCode:"not-supported"},adminCookie),400);
-    const {product}=await expectStatus(await req("/admin/products",{vehicle,details},adminCookie),201);
-    expect(product).toMatchObject({revision:1,priceCents:2500,brandName:"Marca fictícia"});
-    await expectStatus(await req("/admin/products",{vehicle,details},adminCookie),409);
-    const list=await expectStatus(await req("/admin/products",undefined,adminCookie),200);
-    expect(list.products).toEqual([expect.objectContaining({id:product.id})]);
-    await expectStatus(await req("/catalog/product?"+query),401);
-    expect((await expectStatus(await req("/catalog/product?"+query,undefined,cookie),200)).product).toBeNull();
-    const updated=await expectStatus(await req("/admin/products/"+product.id,{details:{...details,priceCents:3500,availability:"available"},expectedRevision:1},adminCookie),200);
-    expect(updated.product.revision).toBe(2);
-    expect((await expectStatus(await req("/catalog/product?"+query,undefined,cookie),200)).product).toEqual({description:details.description,priceCents:3500,availability:"available"});
-    await expectStatus(await req("/admin/products/"+product.id,{details,expectedRevision:1},adminCookie),409);
-    await expectStatus(await req("/admin/products/"+product.id,{details:{...details,availability:"unavailable"},expectedRevision:2},adminCookie),200);
-    const history=await expectStatus(await req("/admin/products/"+product.id+"/history",undefined,adminCookie),200);
-    expect(history.entries.map((x:{revision:number})=>x.revision)).toEqual([3,2,1]);
-    await expectStatus(await req("/admin/products/"+product.id+"/history",undefined,cookie),403);
-    const [rows]=await pool.query("SELECT id,name,isActive FROM products ORDER BY id");
-    expect(rows).toEqual([{id:1,name:"ChassiCore",isActive:0},{id:2,name:"Outro",isActive:1}]);
-  },15000);
-  it("tracks appointment capacity, authorization attestations, cancellations and external receipts",async()=>{
-    const list=await expectStatus(await req("/admin/products",undefined,adminCookie),200);
-    const product=list.products[0],productId=product.id;
-    const details={description:"Atendimento presencial fictício",priceCents:3500,availability:"available"};
-    await expectStatus(await req("/admin/products/"+productId,{details,expectedRevision:product.revision},adminCookie),200);
-    await expectStatus(await req("/admin/products/settings",{interestEnabled:true},adminCookie),200);
-    const phone="11900000005",other="11900000006";
-    for(const p of [phone,other])await expectStatus(await req("/register",{phone:p,password:pass}),201);
-    const cookie=await login(phone),otherCookie=await login(other);
-    const requestBody={productId,inPersonService:true};
-    await expectStatus(await req("/appointments",requestBody,cookie),409);
-    await expectStatus(await req("/admin/operations/replenish",{items:[{productId,quantity:1}]},cookie),403);
-    await expectStatus(await req("/admin/operations/replenish",{items:[{productId,quantity:1},{productId:2147483646,quantity:1}]},adminCookie),404);
-    const before=await expectStatus(await req("/admin/operations/capacity",undefined,adminCookie),200);
-    expect(before.items[0].remaining).toBe(0);
-    await expectStatus(await req("/admin/operations/replenish",{items:[{productId,quantity:1}]},adminCookie),200);
-    const order=await expectStatus(await req("/appointments",requestBody,cookie),201);
-    const second=await expectStatus(await req("/appointments",requestBody,otherCookie),201);
-    await expectStatus(await req("/appointments",requestBody,cookie),409);
-    await expectStatus(await req("/appointments/"+order.id+"/history",undefined,otherCookie),404);
-    const actionPath="/admin/operations/orders/"+order.id;
-    const schedule={action:"schedule",expectedRevision:1,method:"owner_in_person",identityChecked:true,vehicleDocumentsChecked:true,authorityChecked:true,day:"2026-12-05"};
-    await expectStatus(await req(actionPath,{...schedule,authorityChecked:false},adminCookie),400);
-    await expectStatus(await req(actionPath,{action:"receive",expectedRevision:1,method:"pix",fundsConfirmed:true},adminCookie),409);
-    await expectStatus(await req(actionPath,schedule,cookie),403);
-    await expectStatus(await req(actionPath,schedule,adminCookie),200);
-    await expectStatus(await req("/admin/operations/orders/"+second.id,schedule,adminCookie),409);
-    let capacity=await expectStatus(await req("/admin/operations/capacity",undefined,adminCookie),200);
-    expect(capacity.items[0].remaining).toBe(0);
-    await expectStatus(await req(actionPath,{action:"cancel",expectedRevision:2},adminCookie),200);
-    capacity=await expectStatus(await req("/admin/operations/capacity",undefined,adminCookie),200);
-    expect(capacity.items[0].remaining).toBe(1);
-    const secondPath="/admin/operations/orders/"+second.id;
-    await expectStatus(await req(secondPath,schedule,adminCookie),200);
-    await expectStatus(await req(secondPath,{action:"complete",expectedRevision:2,performedInPerson:true},adminCookie),200);
-    await expectStatus(await req(secondPath,{action:"receive",expectedRevision:3,method:"pix",fundsConfirmed:true},adminCookie),200);
-    const finance=await expectStatus(await req("/admin/operations/finance",undefined,adminCookie),200);
-    expect(finance.summary).toEqual({completed:1,receivedCount:1,receivedCents:3500,outstandingCents:0});
-    expect(finance.automaticCharges).toBe(false);
-    await expectStatus(await req(secondPath,{action:"receive",expectedRevision:4,method:"pix",fundsConfirmed:true},adminCookie),409);
-    await expectStatus(await req(secondPath,{action:"void_receipt",expectedRevision:4,correctionConfirmed:true},adminCookie),200);
-    expect((await expectStatus(await req("/admin/operations/finance",undefined,adminCookie),200)).summary.outstandingCents).toBe(3500);
-    const history=await expectStatus(await req("/admin/operations/orders/"+second.id+"/history",undefined,adminCookie),200);
-    expect(history.entries.map((e:{action:string})=>e.action)).toEqual(["receipt_voided","received","completed","scheduled","requested"]);
-    const movements=await expectStatus(await req("/admin/operations/movements",undefined,adminCookie),200);
-    expect(movements.entries.map((e:{delta:number})=>e.delta)).toEqual([-1,1,-1,1]);
-    await expectStatus(await req("/admin/products/settings",{interestEnabled:false},adminCookie),200);
+  it("creates FIPE products, audits revisions, stock and atomic reference imports",async()=>{
+    const product=await createCommercialProduct(false,3);
+    expect(product).toMatchObject({revision:1,stockRevision:1,stockQuantity:3,availableQuantity:3,priceCents:2500,status:"active"});
+    const details={
+      version:product.version+" atualizada",description:"Descrição comercial atualizada.",
+      priceCents:3500,status:"active",supplierId:product.supplierId,
+      supplierReference:product.supplierReference,protectedSupply:false,
+    };
+    const updated=await expectStatus(await req("/admin/commerce/products/"+product.id,{details,expectedRevision:1},adminCookie),200);
+    expect(updated.product).toMatchObject({revision:2,priceCents:3500,version:details.version});
+    expect((await req("/admin/commerce/products/"+product.id,{details,expectedRevision:1},adminCookie)).status).toBe(409);
+    const history=await expectStatus(await req("/admin/commerce/products/"+product.id+"/history",undefined,adminCookie),200);
+    expect(history.entries.map((entry:{revision:number})=>Number(entry.revision))).toEqual([2,1]);
+    const stock=await expectStatus(await req("/admin/commerce/products/"+product.id+"/stock",{
+      delta:2,reason:"restock",expectedStockRevision:1,
+    },adminCookie),200);
+    expect(stock).toMatchObject({stockQuantity:5,stockRevision:2});
+    expect((await req("/admin/commerce/products/"+product.id+"/stock",{
+      delta:-10,reason:"adjustment",expectedStockRevision:2,
+    },adminCookie)).status).toBe(409);
+    expect((await req("/admin/commerce/products/"+product.id+"/stock",{
+      delta:1,reason:"restock",expectedStockRevision:1,
+    },adminCookie)).status).toBe(409);
+    const availability=await expectStatus(await req("/admin/commerce/availability",undefined,adminCookie),200);
+    expect(availability.items.find((item:{id:number})=>Number(item.id)===product.id)).toMatchObject({
+      availableQuantity:5,availability:"available",stockRevision:2,
+    });
+
+    const duplicateCode="DUP-"+product.id+"-"+suffix();
+    const duplicateBatch=await req("/admin/commerce/references/import",{rows:[
+      {productId:product.id,referenceCode:duplicateCode,status:"available"},
+      {productId:product.id,referenceCode:duplicateCode,status:"replenishment"},
+    ]},adminCookie);
+    expect(duplicateBatch.status).toBe(409);
+    const [emptyRows]=await pool.query("SELECT COUNT(*) AS count FROM chassicore_commercial_references WHERE product_id=?",[product.id]);
+    expect(Number((emptyRows as Array<{count:number}>)[0].count)).toBe(0);
+    const imported=await expectStatus(await req("/admin/commerce/references/import",{rows:[
+      {productId:product.id,referenceCode:"REF-"+product.id+"-A",status:"available"},
+      {productId:product.id,referenceCode:"REF-"+product.id+"-B",status:"replenishment"},
+    ]},adminCookie),201);
+    expect(imported.imported).toBe(2);
+    expect((await req("/admin/commerce/references/import",{rows:[
+      {productId:product.id,referenceCode:"REF-"+product.id+"-A",status:"available"},
+    ]},adminCookie)).status).toBe(409);
+    const references=await expectStatus(await req("/admin/commerce/references?productId="+product.id,undefined,adminCookie),200);
+    expect(references.entries).toHaveLength(2);
   },20000);
-  it("persists finance estimates and revision history without charging",async()=>{
-    const current=await expectStatus(await req("/admin/finance/config",undefined,adminCookie),200);
-    expect(current).toMatchObject({provider:"manual",chargesEnabled:false,paymentIntegration:"not_connected"});
-    await expectStatus(await req("/admin/finance/config",{consultationEstimateCents:1000,expectedRevision:current.revision},adminCookie),200);
-    await expectStatus(await req("/admin/finance/config",{consultationEstimateCents:2000,expectedRevision:current.revision},adminCookie),409);
-    const next=await expectStatus(await req("/admin/finance/config",undefined,adminCookie),200);
-    expect(next.consultationEstimateCents).toBe(1000);
-    const history=await expectStatus(await req("/admin/finance/history",undefined,adminCookie),200);
-    expect(history.entries).toEqual([expect.objectContaining({new_estimate_cents:1000,previous_estimate_cents:null})]);
-    expect(history.chargesEnabled).toBe(false);
-    expect((await req("/checkout",{})).status).toBe(404);
+
+  it("isolates commercial histories and blocks protected supply without current external authorization",async()=>{
+    const product=await createCommercialProduct(true,2);
+    const customerPhone=phone(),otherPhone=phone();
+    for(const p of [customerPhone,otherPhone])await expectStatus(await req("/register",{phone:p,password:pass}),201);
+    const cookie=await login(customerPhone),otherCookie=await login(otherPhone);
+    const currentSettings=await expectStatus(await req("/admin/commerce/settings",undefined,adminCookie),200);
+    await expectStatus(await req("/admin/commerce/settings",{
+      supplierChannelUrl:"https://supplier.example",expectedRevision:currentSettings.revision,
+    },adminCookie),200);
+    const query=new URLSearchParams({
+      brand:product.brand,model:product.model,year:String(product.year),manufacture:String(product.manufacture),
+    }).toString();
+    expect((await req("/catalog/commercial?"+query)).status).toBe(401);
+    const catalog=await expectStatus(await req("/catalog/commercial?"+query,undefined,cookie),200);
+    const listed=catalog.products.find((item:{id:number})=>Number(item.id)===product.id);
+    expect(listed).toMatchObject({availability:"available",priceCents:2500,professionalAuthorizationStatus:"pending"});
+    expect(listed).not.toHaveProperty("supplierId");
+    expect(listed).not.toHaveProperty("supplierReference");
+    expect(listed.supplierChannelUrl).toBeNull();
+    expect((await req("/orders",undefined)).status).toBe(401);
+
+    expect((await req("/authorization/vehicle",{
+      productId:product.id,evidenceReference:"VEHICLE-CASE-BEFORE-PRO",
+    },cookie)).status).toBe(409);
+    const professional=await expectStatus(await req("/authorization/professional",{
+      evidenceReference:"PRO-CASE-"+customerPhone,
+    },cookie),201);
+    expect((await expectStatus(await req("/authorization/status",undefined,otherCookie),200))).toMatchObject({
+      professional:null,vehicles:[],
+    });
+    const professionalPath="/admin/commerce/authorizations/professional/"+professional.id;
+    expect((await req(professionalPath,{status:"approved",expectedRevision:1},adminCookie)).status).toBe(400);
+    await expectStatus(await req(professionalPath,{
+      status:"approved",expectedRevision:1,evidenceReviewedExternally:true,
+    },adminCookie),200);
+    expect((await expectStatus(await req("/authorization/status",undefined,cookie),200)).professional.status).toBe("approved");
+    const professionalOnly=await expectStatus(await req("/catalog/commercial?"+query,undefined,cookie),200);
+    expect(professionalOnly.products.find((item:{id:number})=>Number(item.id)===product.id).supplierChannelUrl).toBeNull();
+
+    const vehicleCase=await expectStatus(await req("/authorization/vehicle",{
+      productId:product.id,evidenceReference:"VEHICLE-CASE-"+customerPhone,
+    },cookie),201);
+    await expectStatus(await req("/admin/commerce/authorizations/vehicle/"+vehicleCase.id,{
+      status:"approved",expectedRevision:1,evidenceReviewedExternally:true,
+    },adminCookie),200);
+    const authorized=await expectStatus(await req("/catalog/commercial?"+query,undefined,cookie),200);
+    expect(authorized.products.find((item:{id:number})=>Number(item.id)===product.id)).toMatchObject({
+      vehicleAuthorization:{status:"approved"},supplierChannelUrl:"https://supplier.example",
+    });
+
+    const idempotencyKey=randomUUID();
+    const refused=await req("/orders",{
+      productId:product.id,quantity:1,idempotencyKey,vehicleAuthorizationId:vehicleCase.id,
+    },cookie);
+    expect(refused.status).toBe(503);
+    expect(await refused.json()).toMatchObject({error:expect.stringContaining("Nenhuma cobrança ou pedido foi criado")});
+    const [emptyOrders]=await pool.query("SELECT COUNT(*) AS count FROM chassicore_commercial_orders WHERE product_id=? AND idempotency_key=?",[product.id,idempotencyKey]);
+    expect(Number((emptyOrders as Array<{count:number}>)[0].count)).toBe(0);
+
+    const [customerRows]=await pool.query("SELECT id FROM chassicore_accounts WHERE phone=?",[customerPhone]);
+    const [otherRows]=await pool.query("SELECT id FROM chassicore_accounts WHERE phone=?",[otherPhone]);
+    const customerId=Number((customerRows as Array<{id:number}>)[0].id);
+    const otherId=Number((otherRows as Array<{id:number}>)[0].id);
+    await pool.execute("INSERT INTO chassicore_professional_authorizations(account_id,status,evidence_reference) VALUES(?,'approved',?)",[
+      otherId,"SYNTHETIC-PRO-"+suffix(),
+    ]);
+    const [pendingVehicleResult]=await pool.execute("INSERT INTO chassicore_vehicle_access_authorizations(account_id,product_id,status,evidence_reference) VALUES(?,?,'pending',?)",[
+      otherId,product.id,"SYNTHETIC-VEHICLE-"+suffix(),
+    ]);
+    const pendingVehicleId=Number((pendingVehicleResult as {insertId:number}).insertId);
+    const beforeFinance=await expectStatus(await req("/admin/commerce/finance",undefined,adminCookie),200);
+    async function seedOrder(accountId:number,authorizationId:number,paymentStatus:"pending"|"approved",authorizationStatus:"approved"|"pending"){
+      const orderNumber=randomUUID();
+      const [inserted]=await pool.execute(`INSERT INTO chassicore_commercial_orders
+        (order_number,idempotency_key,account_id,product_id,vehicle_authorization_id,brand_name,model_name,
+         model_year,manufacture_year,commercial_version,quantity,unit_price_cents,total_cents,
+         payment_status,authorization_status,paid_at)
+        VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,[
+        orderNumber,randomUUID(),accountId,product.id,authorizationId,product.brandName,product.modelName,
+        product.year,product.manufacture,product.version,1,product.priceCents,product.priceCents,
+        paymentStatus,authorizationStatus,paymentStatus==="approved"?new Date():null,
+      ]);
+      const orderId=Number((inserted as {insertId:number}).insertId);
+      await pool.execute(`INSERT INTO chassicore_commercial_order_history
+        (order_id,revision,action,actor_role,payment_status,authorization_status,supply_status)
+        VALUES(?,1,'created','system',?,?,'pending')`,[orderId,paymentStatus,authorizationStatus]);
+      return {id:orderId,orderNumber};
+    }
+    const ownOrder=await seedOrder(customerId,vehicleCase.id,"pending","approved");
+    const otherOrder=await seedOrder(otherId,pendingVehicleId,"approved","approved");
+    const ownHistory=await expectStatus(await req("/orders",undefined,cookie),200);
+    const otherHistory=await expectStatus(await req("/orders",undefined,otherCookie),200);
+    expect(ownHistory.orders.map((order:{orderNumber:string})=>order.orderNumber)).toEqual([ownOrder.orderNumber]);
+    expect(otherHistory.orders.map((order:{orderNumber:string})=>order.orderNumber)).toEqual([otherOrder.orderNumber]);
+    const adminOrders=await expectStatus(await req("/admin/commerce/orders?status=all",undefined,adminCookie),200);
+    expect(adminOrders.orders.map((order:{orderNumber:string})=>order.orderNumber)).toEqual(expect.arrayContaining([ownOrder.orderNumber,otherOrder.orderNumber]));
+    const blockedSupply=await req("/admin/commerce/orders/"+otherOrder.id+"/supply",{
+      action:"fulfilled",expectedRevision:1,
+    },adminCookie);
+    expect(blockedSupply.status).toBe(409);
+    const [unchangedRows]=await pool.query("SELECT supply_status FROM chassicore_commercial_orders WHERE id=?",[otherOrder.id]);
+    expect((unchangedRows as Array<{supply_status:string}>)[0].supply_status).toBe("pending");
+    const afterFinance=await expectStatus(await req("/admin/commerce/finance",undefined,adminCookie),200);
+    expect(afterFinance.chargesEnabled).toBe(false);
+    expect(afterFinance.approvedCount).toBe(Number(beforeFinance.approvedCount)+1);
+    expect(afterFinance.pendingCount).toBe(Number(beforeFinance.pendingCount)+1);
+    expect(afterFinance.totalCents).toBe(Number(beforeFinance.totalCents)+product.priceCents);
+    const [attemptRows]=await pool.query("SELECT COUNT(*) AS count FROM chassicore_payment_attempts WHERE order_id IN (?,?)",[ownOrder.id,otherOrder.id]);
+    expect(Number((attemptRows as Array<{count:number}>)[0].count)).toBe(0);
+  },20000);
+
+  it("keeps appointment-era writes disabled without changing legacy catalogue records",async()=>{
+    const customerPhone=phone();
+    await expectStatus(await req("/register",{phone:customerPhone,password:pass}),201);
+    const cookie=await login(customerPhone);
+    const [productsBefore]=await pool.query("SELECT id,name,isActive FROM products WHERE id IN (1,2) ORDER BY id");
+    const [optionsBefore]=await pool.query("SELECT id,productId,label,price,isActive,sortOrder FROM productOptions WHERE id=1");
+    expect((await req("/appointments",{inPersonService:true},cookie)).status).toBe(410);
+    expect((await req("/appointments/1/cancel",{},cookie)).status).toBe(410);
+    expect((await req("/admin/operations/replenish",{items:[{productId:1,quantity:1}]},adminCookie)).status).toBe(410);
+    expect((await req("/admin/operations/orders/1",{action:"schedule"},adminCookie)).status).toBe(410);
+    expect((await req("/admin/operations/finance",undefined,adminCookie)).status).toBe(410);
+    expect((await req("/admin/finance/config",undefined,adminCookie)).status).toBe(410);
+    expect((await req("/admin/products",undefined,adminCookie)).status).toBe(410);
+    expect((await req("/admin/products",{vehicle:{},details:{}},adminCookie)).status).toBe(410);
+    expect((await req("/admin/products/1",{details:{}},adminCookie)).status).toBe(410);
+    expect((await req("/catalog/product",undefined,cookie)).status).toBe(410);
+    const [productsAfter]=await pool.query("SELECT id,name,isActive FROM products WHERE id IN (1,2) ORDER BY id");
+    const [optionsAfter]=await pool.query("SELECT id,productId,label,price,isActive,sortOrder FROM productOptions WHERE id=1");
+    expect(productsAfter).toEqual(productsBefore);
+    expect(optionsAfter).toEqual(optionsBefore);
   },15000);
 });

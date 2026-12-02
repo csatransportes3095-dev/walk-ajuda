@@ -22,6 +22,8 @@ let sessionVersion=0;
 let blocked=false;
 let resetHash:string|undefined;
 let expiry=0;
+let interestEnabled=false;
+let queryLog:string[]=[];
 const okay=()=>[{affectedRows:1},[]];
 const missing=()=>[{affectedRows:0},[]];
 const result=(rows:unknown[])=>[rows,[]];
@@ -47,11 +49,12 @@ beforeEach(()=>{
   mocks.getDb.mockResolvedValue({execute:mocks.execute});
   mocks.provider.mockResolvedValue("validrapay");
   mocks.ready.mockReturnValue(true);
-  savedHash=undefined;storedTokenHash=undefined;version=1;sessionVersion=0;blocked=false;resetHash=undefined;expiry=0;
+  savedHash=undefined;storedTokenHash=undefined;version=1;sessionVersion=0;blocked=false;resetHash=undefined;expiry=0;interestEnabled=false;queryLog=[];
   mocks.execute.mockImplementation(async statement=>{
     const {sql,params}=dialect.sqlToQuery(statement);
     const q=sql.replace(/\s+/g," ").trim();
-    if(q.startsWith("CREATE TABLE IF NOT EXISTS")||q.startsWith("INSERT IGNORE INTO chassicore_catalog_config")||q.startsWith("INSERT IGNORE INTO chassicore_finance_settings"))return okay();
+    queryLog.push(q);
+    if(q.startsWith("CREATE TABLE IF NOT EXISTS")||q.startsWith("INSERT IGNORE INTO chassicore_catalog_config")||q.startsWith("INSERT IGNORE INTO chassicore_finance_settings")||q.startsWith("INSERT IGNORE INTO chassicore_commercial_settings"))return okay();
     if(q.startsWith("INSERT INTO chassicore_accounts(")){
       if(savedHash)throw Object.assign(new Error("duplicate"),{code:"ER_DUP_ENTRY"});
       expect(params[0]).toBe(phone);savedHash=String(params[1]);return okay();
@@ -73,7 +76,8 @@ beforeEach(()=>{
     }
     if(q.startsWith("UPDATE chassicore_accounts SET blocked=")){blocked=Boolean(params[0]);version++;resetHash=undefined;return okay();}
     if(q.startsWith("SELECT consultation_estimate_cents,revision FROM chassicore_finance_settings"))return result([{consultation_estimate_cents:null,revision:0}]);
-    if(q.startsWith("SELECT product_id,interest_enabled FROM chassicore_catalog_config"))return result([{product_id:null,interest_enabled:0}]);
+    if(q.startsWith("SELECT product_id,interest_enabled FROM chassicore_catalog_config"))return result([{product_id:null,interest_enabled:interestEnabled?1:0}]);
+    if(q.startsWith("UPDATE chassicore_catalog_config SET interest_enabled=")){interestEnabled=Boolean(params[0]);return okay();}
     throw Error("Unexpected SQL in isolated test: "+q);
   });
 });
@@ -94,7 +98,7 @@ describe("ChassiCore independent non-commercial routes",()=>{
     expect(await (await request("/admin/access",{cookie:"synthetic_admin=1"})).json()).toEqual({authorized:true});
   });
   it("rejects administrative access without an admin session",async()=>{
-    for(const path of ["/admin/accounts","/admin/catalog/config","/admin/catalog/demand","/admin/service/requests","/admin/service/history","/admin/finance/config","/admin/finance/history","/admin/operations/capacity","/admin/operations/orders","/admin/operations/finance","/admin/operations/movements"]){
+    for(const path of ["/admin/accounts","/admin/catalog/config","/admin/catalog/interest-settings","/admin/catalog/demand","/admin/service/requests","/admin/service/history","/admin/finance/config","/admin/finance/history","/admin/operations/capacity","/admin/operations/orders","/admin/operations/finance","/admin/operations/movements","/admin/commerce/dashboard","/admin/commerce/products","/admin/commerce/settings","/admin/commerce/finance","/admin/commerce/authorizations"]){
       expect((await request(path)).status).toBe(403);
     }
     expect(mocks.getDb).not.toHaveBeenCalled();
@@ -132,13 +136,29 @@ describe("ChassiCore independent non-commercial routes",()=>{
     expect((await request("/logout",{cookie:raw,body:{}})).status).toBe(200);
     expect(await (await request("/session",{cookie:raw})).json()).toEqual({phone:null});
   });
-  it("keeps finance read-only with no actual charge path",async()=>{
-    const response=await request("/admin/finance/config",{cookie:"synthetic_admin=1"});
-    expect(response.status).toBe(200);
-    expect(await response.json()).toMatchObject({provider:"validrapay",providerConfigurationReady:true,chargesEnabled:false,paymentIntegration:"not_connected"});
-    mocks.provider.mockRejectedValueOnce(new Error("invalid"));
-    expect(await (await request("/admin/finance/config",{cookie:"synthetic_admin=1"})).json()).toMatchObject({provider:"unavailable",chargesEnabled:false});
-    expect((await request("/checkout",{body:{}})).status).toBe(404);
-    expect((await request("/payment",{body:{}})).status).toBe(404);
+  it("updates model-interest collection without changing legacy product settings",async()=>{
+    const admin="synthetic_admin=1";
+    expect((await request("/admin/catalog/interest-settings")).status).toBe(403);
+    expect(await (await request("/admin/catalog/interest-settings",{cookie:admin})).json()).toEqual({interestEnabled:false});
+    expect((await request("/admin/catalog/interest-settings",{cookie:admin,body:{interestEnabled:true}})).status).toBe(200);
+    expect(await (await request("/admin/catalog/interest-settings",{cookie:admin})).json()).toEqual({interestEnabled:true});
+    expect(queryLog.some(q=>q.startsWith("UPDATE chassicore_catalog_config SET interest_enabled="))).toBe(true);
+  });
+  it("disables appointment finance and refuses checkout until a sandbox is approved",async()=>{
+    const admin="synthetic_admin=1";
+    expect((await request("/admin/finance/config",{cookie:admin})).status).toBe(410);
+    expect((await request("/admin/finance/history",{cookie:admin})).status).toBe(410);
+    const checkout={productId:1,quantity:1,idempotencyKey:"f4ab65fb-1d68-47c6-90a0-9721ec6267ae"};
+    expect((await request("/orders",{body:{}})).status).toBe(400);
+    expect((await request("/orders",{body:checkout})).status).toBe(401);
+    expect((await request("/register",{body:{phone,password}})).status).toBe(201);
+    const login=await request("/login",{body:{phone,password}});
+    const cookie=(login.headers.get("set-cookie")||"").split(";")[0];
+    expect(cookie).toContain("chassicore_session=");
+    const response=await request("/orders",{cookie,body:checkout});
+    expect(response.status).toBe(503);
+    expect(await response.json()).toMatchObject({error:expect.stringContaining("Nenhuma cobrança ou pedido foi criado")});
+    expect(queryLog.some(q=>q.startsWith("INSERT INTO chassicore_commercial_orders"))).toBe(false);
+    expect(queryLog.some(q=>q.startsWith("INSERT INTO chassicore_payment_attempts"))).toBe(false);
   });
 });

@@ -6,6 +6,7 @@ import { createFipeCatalogService } from "./fipeCatalogProxy";
 import { registerChassiCoreServiceReview } from "./chassiCoreServiceReview";
 import { registerChassiCoreFinance } from "./chassiCoreFinance";
 import { registerChassiCoreProducts } from "./chassiCoreProducts";
+import { registerChassiCoreCommerce } from "./chassiCoreCommerce";
 
 type Db = NonNullable<Awaited<ReturnType<typeof getDb>>>;
 type Dependencies = {
@@ -74,8 +75,13 @@ export function registerChassiCoreCatalog(routes: Router, deps: Dependencies) {
   const { storage, accountForSession, adminOnly, handle } = deps;
   async function dbReady() { const db = await storage(); await setup(db); return db; }
   registerChassiCoreServiceReview(routes, { dbReady, accountForSession, adminOnly, handle });
+  const legacyFinanceDisabled: RequestHandler = (_req, res) => reject(res, 410, "A estimativa financeira de atendimentos foi desativada. Consulte o financeiro comercial.");
+  routes.get("/admin/finance/config", adminOnly, legacyFinanceDisabled);
+  routes.post("/admin/finance/config", adminOnly, legacyFinanceDisabled);
+  routes.get("/admin/finance/history", adminOnly, legacyFinanceDisabled);
   registerChassiCoreFinance(routes, { dbReady, adminOnly, handle });
   registerChassiCoreProducts(routes, { dbReady, accountForSession, adminOnly, handle });
+  registerChassiCoreCommerce(routes, { storage: dbReady, accountForSession, adminOnly, handle });
   routes.get("/catalog/config", handle(async (req,res) => {
     const db = await dbReady();
     if (!await accountForSession(db,req)) return reject(res,401,"Entre novamente na sua conta.");
@@ -122,6 +128,18 @@ export function registerChassiCoreCatalog(routes: Router, deps: Dependencies) {
     if (productId !== null && !(await drafts(db)).some(item => item.id === productId)) return reject(res,409,"Escolha apenas um produto ChassiCore inativo.");
     await db.execute(sql`UPDATE chassicore_catalog_config SET product_id=${productId},interest_enabled=${interestEnabled ? 1 : 0} WHERE id=1`);
     res.json({ success: true, salesEnabled: false });
+  }));
+  routes.get("/admin/catalog/interest-settings", adminOnly, handle(async (_req,res) => {
+    const db = await dbReady(), current = await config(db);
+    res.json({ interestEnabled: Boolean(current?.interest_enabled) });
+  }));
+  routes.post("/admin/catalog/interest-settings", adminOnly, handle(async (req,res) => {
+    const parsed = z.object({ interestEnabled: z.boolean() }).strict().safeParse(req.body);
+    if (!parsed.success) return reject(res,400,"Configuração de interesse inválida.");
+    const db = await dbReady();
+    await db.execute(sql`UPDATE chassicore_catalog_config
+      SET interest_enabled=${parsed.data.interestEnabled ? 1 : 0} WHERE id=1`);
+    res.json({ interestEnabled: parsed.data.interestEnabled });
   }));
   routes.get("/admin/catalog/demand", adminOnly, handle(async (_req,res) => {
     const db = await dbReady();

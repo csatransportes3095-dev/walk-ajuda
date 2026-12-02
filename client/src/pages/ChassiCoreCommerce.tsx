@@ -1,0 +1,723 @@
+import React, { useEffect, useState, type ComponentType, type FormEvent } from "react";
+import { call } from "./ChassiCoreAccounts";
+import type { VehiclePickerProps } from "./ChassiCoreProducts";
+import { ChassiCoreAdminAccounts } from "./ChassiCoreAccounts";
+import { ChassiCoreAdminCatalog } from "./ChassiCoreAdminCatalog";
+
+type Vehicle = { brand: string; model: string; year: number; manufacture: number };
+type ProductStatus = "active" | "inactive" | "unavailable";
+type ReferenceStatus = "available" | "unavailable" | "replenishment";
+type Product = Vehicle & {
+  id: number;
+  brandName: string;
+  modelName: string;
+  version: string;
+  description: string;
+  priceCents: number;
+  status: ProductStatus;
+  supplierId: string;
+  supplierReference: string;
+  protectedSupply: boolean;
+  stockQuantity: number;
+  reservedQuantity: number;
+  availableQuantity: number;
+  revision: number;
+  stockRevision: number;
+};
+type PublicProduct = Vehicle & Pick<Product, "id" | "brandName" | "modelName" | "version" | "description" | "priceCents" | "status" | "protectedSupply" | "availableQuantity"> & {
+  availability: "available" | "replenishment" | "inactive";
+  professionalAuthorizationStatus: "pending" | "approved" | "rejected";
+  vehicleAuthorization: { id: number; status: "pending" | "approved" | "rejected" } | null;
+  supplierChannelUrl: string | null;
+};
+type Order = {
+  id: number;
+  orderNumber: string;
+  phone?: string;
+  brandName: string;
+  modelName: string;
+  version: string;
+  year: number;
+  manufacture: number;
+  quantity: number;
+  unitPriceCents: number;
+  totalCents: number;
+  paymentStatus: "pending" | "approved" | "refused" | "expired" | "cancelled" | "refunded";
+  authorizationStatus: "not_required" | "pending" | "approved" | "rejected";
+  supplyStatus: "pending" | "ready" | "replenishment" | "fulfilled" | "cancelled";
+  revision: number;
+  createdAt: string;
+  paidAt: string | null;
+  protectedSupply?: boolean;
+};
+type AuthorizationEntry = {
+  id: number;
+  accountId: number;
+  phone: string;
+  productId?: number;
+  brandName?: string;
+  modelName?: string;
+  version?: string;
+  status: "pending" | "approved" | "rejected";
+  revision: number;
+  evidenceReference: string;
+  createdAt: string;
+  reviewedAt: string | null;
+};
+type AdminMenu =
+  | "dashboard" | "createProduct" | "manageProducts" | "protectedSupply" | "bulkReferences"
+  | "availability" | "orders" | "customers" | "authorizations" | "finance" | "demand" | "movements" | "settings";
+
+const panel = "space-y-4 rounded-2xl border border-white/10 bg-[#111111] p-5";
+const field = "mt-2 w-full rounded-xl border border-white/15 bg-[#191919] px-3 py-3 text-white disabled:opacity-50";
+const button = "rounded-xl bg-[#8B0000] px-4 py-3 font-bold text-white disabled:opacity-50";
+const secondary = "rounded-lg border border-white/20 px-3 py-2 text-sm disabled:opacity-50";
+const errorText = (error: unknown) => error instanceof Error ? error.message : "Não foi possível concluir.";
+const money = (cents: number) => (cents / 100).toLocaleString("pt-BR", { style: "currency", currency: "BRL" });
+const productStatusLabel: Record<ProductStatus, string> = { active: "Ativo", inactive: "Inativo", unavailable: "Indisponível" };
+const availabilityLabel = { available: "Disponível", replenishment: "PRODUTO EM ABASTECIMENTO", inactive: "Inativo" } as const;
+const paymentLabel = { pending: "Pendente", approved: "Aprovado", refused: "Recusado", expired: "Expirado", cancelled: "Cancelado", refunded: "Reembolsado" } as const;
+const authorizationLabel = { not_required: "Não exigida", pending: "Pendente", approved: "Aprovada", rejected: "Reprovada" } as const;
+const supplyLabel = { pending: "Pendente", ready: "Pronto", replenishment: "Em abastecimento", fulfilled: "Fornecido", cancelled: "Cancelado" } as const;
+
+export function ChassiCoreCommercialAvailability({ vehicle }: { vehicle: Vehicle }) {
+  const [products, setProducts] = useState<PublicProduct[]>([]);
+  const [loading, setLoading] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const [notice, setNotice] = useState("");
+  const [professionalReference, setProfessionalReference] = useState("");
+  const [vehicleReferences, setVehicleReferences] = useState<Record<number, string>>({});
+  const key = new URLSearchParams({
+    brand: vehicle.brand, model: vehicle.model, year: String(vehicle.year), manufacture: String(vehicle.manufacture),
+  }).toString();
+
+  async function refresh() {
+    setLoading(true);
+    setError("");
+    try {
+      const data = await call<{ products: PublicProduct[] }>("/catalog/commercial?" + key);
+      setProducts(data.products);
+    } catch (cause) {
+      setError(errorText(cause));
+    } finally {
+      setLoading(false);
+    }
+  }
+  useEffect(() => { void refresh(); }, [key]);
+
+  async function submitProfessional(event: FormEvent) {
+    event.preventDefault();
+    setBusy(true); setError(""); setNotice("");
+    try {
+      await call("/authorization/professional", { evidenceReference: professionalReference.trim() });
+      setProfessionalReference("");
+      setNotice("Solicitação profissional enviada para conferência externa.");
+      await refresh();
+    } catch (cause) { setError(errorText(cause)); }
+    finally { setBusy(false); }
+  }
+  async function submitVehicle(productId: number) {
+    const evidenceReference = vehicleReferences[productId]?.trim() || "";
+    setBusy(true); setError(""); setNotice("");
+    try {
+      await call("/authorization/vehicle", { productId, evidenceReference });
+      setVehicleReferences(current => ({ ...current, [productId]: "" }));
+      setNotice("Comprovação enviada para análise do fornecedor.");
+      await refresh();
+    } catch (cause) { setError(errorText(cause)); }
+    finally { setBusy(false); }
+  }
+  if (loading) return <p className="text-sm text-white/65">Consultando produtos comerciais...</p>;
+  if (error && !products.length) return <p role="alert" className="text-sm text-red-300">{error} <button type="button" className="underline" onClick={() => void refresh()}>Tentar novamente</button></p>;
+  if (!products.length) return <p className="rounded-xl border border-white/10 p-3 text-sm">PRODUTO EM ABASTECIMENTO. Registre seu interesse para acompanharmos a disponibilidade.</p>;
+
+  return <section className="space-y-3" aria-label="Produtos comerciais">
+    {products.map(product => {
+      const protectedReady = !product.protectedSupply ||
+        (product.professionalAuthorizationStatus === "approved" && product.vehicleAuthorization?.status === "approved");
+      return <article key={product.id} className="space-y-3 rounded-xl border border-white/15 bg-black/20 p-4">
+        <div className="flex flex-wrap items-start justify-between gap-2">
+          <div><h3 className="font-bold">{product.brandName} · {product.modelName}</h3><p className="text-sm text-white/65">{product.version} · {product.manufacture}/{product.year}</p></div>
+          <span className="rounded-lg border border-white/15 px-2 py-1 text-xs">{availabilityLabel[product.availability]}</span>
+        </div>
+        <p className="break-words text-sm">{product.description}</p>
+        <p className="text-lg font-bold text-amber-300">{money(product.priceCents)}</p>
+        {product.protectedSupply && <div className="space-y-3 rounded-lg border border-amber-500/30 p-3">
+          <p className="text-sm font-bold text-amber-200">Fornecimento protegido</p>
+          <p className="text-xs text-white/70">A aprovação do pagamento não libera o fornecimento. A autorização profissional e a comprovação de acesso ao veículo são verificadas separadamente pelo fornecedor.</p>
+          {product.supplierChannelUrl && <a className="inline-block text-sm underline" href={product.supplierChannelUrl} target="_blank" rel="noopener noreferrer">Abrir canal autorizado do fornecedor</a>}
+          {product.professionalAuthorizationStatus !== "approved"
+            ? <form className="space-y-2" onSubmit={submitProfessional}>
+              <label className="block text-xs">Referência opaca do caso de autorização profissional
+                <input className={field} required minLength={3} maxLength={120} value={professionalReference} disabled={busy} onChange={event => setProfessionalReference(event.target.value)} />
+              </label>
+              <p className="text-xs text-white/55">Não envie documentos, credenciais ou códigos de segurança. A referência será verificada no canal do fornecedor.</p>
+              <button className={secondary} disabled={busy}>Solicitar autorização profissional</button>
+            </form>
+            : product.vehicleAuthorization?.status !== "approved"
+              ? product.vehicleAuthorization?.status === "pending"
+                ? <p className="text-sm text-amber-200">Comprovação de acesso ao veículo em análise.</p>
+                : <div className="space-y-2">
+                  <label className="block text-xs">Referência opaca do caso de acesso ao veículo
+                    <input className={field} required minLength={3} maxLength={120} value={vehicleReferences[product.id] || ""} disabled={busy} onChange={event => setVehicleReferences(current => ({ ...current, [product.id]: event.target.value }))} />
+                  </label>
+                  <button className={secondary} disabled={busy || !(vehicleReferences[product.id] || "").trim()} onClick={() => void submitVehicle(product.id)}>Enviar comprovação para análise</button>
+                </div>
+              : <p className="text-sm text-green-300">Autorização profissional e acesso ao veículo aprovados.</p>}
+        </div>}
+        <button type="button" className={button + " w-full"} disabled>
+          {product.availability !== "available" ? "Produto em abastecimento" : !protectedReady ? "Aguardando autorização" : "Checkout indisponível"}
+        </button>
+        <p className="text-xs text-white/55">Checkout temporariamente desativado: não há sandbox de pagamento aprovado. Nenhuma cobrança será iniciada.</p>
+      </article>;
+    })}
+    {notice && <p role="status" className="text-sm text-green-300">{notice}</p>}
+    {error && <p role="alert" className="text-sm text-red-300">{error}</p>}
+  </section>;
+}
+
+export function ChassiCoreMyOrders() {
+  const [orders, setOrders] = useState<Order[]>([]);
+  const [error, setError] = useState("");
+  const [loading, setLoading] = useState(true);
+  async function refresh() {
+    setLoading(true); setError("");
+    try { setOrders((await call<{ orders: Order[] }>("/orders")).orders); }
+    catch (cause) { setError(errorText(cause)); }
+    finally { setLoading(false); }
+  }
+  useEffect(() => { void refresh(); }, []);
+  return <section className={panel}>
+    <div className="flex items-center justify-between gap-3"><h2 className="text-lg font-bold">Meus pedidos</h2><button className={secondary} disabled={loading} onClick={() => void refresh()}>Atualizar</button></div>
+    {error && <p role="alert" className="text-sm text-red-300">{error}</p>}
+    {loading ? <p className="text-sm text-white/60">Carregando pedidos...</p> : orders.length === 0
+      ? <p className="text-sm text-white/60">Nenhum pedido comercial registrado.</p>
+      : orders.map(order => <article key={order.id} className="rounded-xl border border-white/10 p-3 text-sm">
+        <p className="font-bold">Pedido {order.orderNumber}</p>
+        <p>{order.brandName} · {order.modelName} · {order.version} · {order.manufacture}/{order.year}</p>
+        <p>{order.quantity} un. · {money(order.totalCents)}</p>
+        <p>Pagamento: {paymentLabel[order.paymentStatus]} · Autorização: {authorizationLabel[order.authorizationStatus]} · Fornecimento: {supplyLabel[order.supplyStatus]}</p>
+        <p className="text-xs text-white/55">{new Date(order.createdAt).toLocaleString("pt-BR")}</p>
+      </article>)}
+  </section>;
+}
+
+function ProductEditor({ Picker, product, onSaved }: {
+  Picker: ComponentType<VehiclePickerProps>;
+  product?: Product;
+  onSaved: () => void;
+}) {
+  const freshVehicle = (): Vehicle => product
+    ? { brand: product.brand, model: product.model, year: product.year, manufacture: product.manufacture }
+    : { brand: "", model: "", year: new Date().getFullYear(), manufacture: new Date().getFullYear() };
+  const [vehicle, setVehicle] = useState<Vehicle>(freshVehicle);
+  const [version, setVersion] = useState(product?.version || "");
+  const [description, setDescription] = useState(product?.description || "");
+  const [price, setPrice] = useState(product ? (product.priceCents / 100).toFixed(2).replace(".", ",") : "");
+  const [status, setStatus] = useState<ProductStatus>(product?.status || "active");
+  const [supplier, setSupplier] = useState(product?.supplierId || "");
+  const [reference, setReference] = useState(product?.supplierReference || "");
+  const [protectedSupply, setProtectedSupply] = useState(product?.protectedSupply || false);
+  const [initialStock, setInitialStock] = useState("0");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const [notice, setNotice] = useState("");
+
+  async function save(event: FormEvent) {
+    event.preventDefault(); setBusy(true); setError(""); setNotice("");
+    const centsInput = price.trim();
+    if (!/^\d{1,7}([,.]\d{1,2})?$/.test(centsInput)) {
+      setBusy(false); setError("Informe o preço em reais com até duas casas decimais."); return;
+    }
+    const [whole, fraction = ""] = centsInput.replace(",", ".").split(".");
+    const priceCents = Number(whole) * 100 + Number(fraction.padEnd(2, "0"));
+    if (!Number.isSafeInteger(priceCents) || priceCents < 1 || priceCents > 100000000) {
+      setBusy(false); setError("Preço fora do limite permitido."); return;
+    }
+    const details = {
+      version: version.trim(), description: description.trim(), priceCents, status,
+      supplierId: supplier.trim(), supplierReference: reference.trim(), protectedSupply,
+    };
+    try {
+      if (product) {
+        await call("/admin/commerce/products/" + product.id, { details, expectedRevision: product.revision });
+        setNotice("Produto atualizado e auditado.");
+      } else {
+        await call("/admin/commerce/products", {
+          vehicle, details: { ...details, initialStock: Number(initialStock) },
+        });
+        setNotice("Produto cadastrado.");
+      }
+      onSaved();
+    } catch (cause) { setError(errorText(cause)); }
+    finally { setBusy(false); }
+  }
+  return <form className={panel} onSubmit={event => void save(event)}>
+    <h2 className="text-xl font-bold">{product ? "Editar produto" : "Cadastrar produto"}</h2>
+    {!product && <Picker value={vehicle} onChange={setVehicle} disabled={busy} />}
+    {product && <p className="rounded-lg border border-white/10 p-3 text-sm">{product.brandName} · {product.modelName} · {product.manufacture}/{product.year}</p>}
+    <label className="block text-sm">Versão comercial<input className={field} required maxLength={160} value={version} disabled={busy} onChange={event => setVersion(event.target.value)} /></label>
+    <label className="block text-sm">Descrição comercial<textarea className={field} required minLength={3} maxLength={500} rows={3} value={description} disabled={busy} onChange={event => setDescription(event.target.value)} /></label>
+    <label className="block text-sm">Preço unitário (R$)<input className={field} required inputMode="decimal" maxLength={10} value={price} disabled={busy} onChange={event => setPrice(event.target.value)} /></label>
+    <label className="block text-sm">Fornecedor autorizado<input className={field} required minLength={2} maxLength={120} value={supplier} disabled={busy} onChange={event => setSupplier(event.target.value)} /></label>
+    <label className="block text-sm">Referência comercial principal<input className={field} required minLength={2} maxLength={120} value={reference} disabled={busy} onChange={event => setReference(event.target.value)} /></label>
+    <label className="block text-sm">Situação<select className={field} value={status} disabled={busy} onChange={event => setStatus(event.target.value as ProductStatus)}>{Object.entries(productStatusLabel).map(([key, label]) => <option key={key} value={key}>{label}</option>)}</select></label>
+    {!product && <label className="block text-sm">Estoque inicial<input className={field} type="number" min={0} max={100000} step={1} value={initialStock} disabled={busy} onChange={event => setInitialStock(event.target.value)} /></label>}
+    <label className="flex items-start gap-2 text-sm"><input type="checkbox" checked={protectedSupply} disabled={busy} onChange={event => setProtectedSupply(event.target.checked)} /><span>Fornecimento protegido (exige aprovação profissional e comprovação externa do veículo)</span></label>
+    <p className="text-xs text-white/60">Use somente dados FIPE e referências comerciais não sensíveis. Não armazene credenciais automotivas neste cadastro.</p>
+    <div className="flex flex-wrap gap-2"><button className={button} disabled={busy}>{busy ? "Salvando..." : product ? "Salvar alterações" : "Cadastrar produto"}</button>{product && <button className={secondary} type="button" disabled={busy} onClick={onSaved}>Cancelar</button>}</div>
+    {error && <p role="alert" className="text-sm text-red-300">{error}</p>}
+    {notice && <p role="status" className="text-sm text-green-300">{notice}</p>}
+  </form>;
+}
+
+function ProductList({ Picker, protectedOnly = false }: { Picker: ComponentType<VehiclePickerProps>; protectedOnly?: boolean }) {
+  const [products, setProducts] = useState<Product[]>([]);
+  const [editing, setEditing] = useState<Product>();
+  const [history, setHistory] = useState<{ id: number; entries: Record<string, unknown>[] }>();
+  const [search, setSearch] = useState("");
+  const [next, setNext] = useState<number | null>(null);
+  const [error, setError] = useState("");
+  const [busy, setBusy] = useState(false);
+  async function refresh(after = 0, append = false) {
+    setBusy(true); setError("");
+    try {
+      const params = new URLSearchParams({
+        protected: protectedOnly ? "true" : "all", search: search.trim(), after: String(after),
+      });
+      const data = await call<{ products: Product[]; next: number | null }>("/admin/commerce/products?" + params);
+      setProducts(current => append ? [...current, ...data.products] : data.products);
+      setNext(data.next);
+    } catch (cause) { setError(errorText(cause)); }
+    finally { setBusy(false); }
+  }
+  useEffect(() => { void refresh(); }, [protectedOnly]);
+  return <div className="space-y-4">
+    {editing && <ProductEditor key={editing.id} Picker={Picker} product={editing} onSaved={() => { setEditing(undefined); void refresh(); }} />}
+    <section className={panel}>
+      <div className="flex items-center justify-between gap-3"><h2 className="text-lg font-bold">{protectedOnly ? "Produtos protegidos" : "Gerenciar produtos"}</h2><button className={secondary} disabled={busy} onClick={() => void refresh()}>Atualizar</button></div>
+      <form className="flex items-end gap-2" onSubmit={event => { event.preventDefault(); void refresh(); }}>
+        <label className="min-w-0 flex-1 text-sm">Pesquisar marca, modelo ou versão<input className={field} maxLength={120} value={search} disabled={busy} onChange={event => setSearch(event.target.value)} /></label>
+        <button className={secondary} disabled={busy}>Buscar</button>
+      </form>
+      {error && <p role="alert" className="text-sm text-red-300">{error}</p>}
+      {!products.length && !busy && <p className="text-sm text-white/60">Nenhum produto cadastrado.</p>}
+      {products.map(product => <article key={product.id} className="space-y-2 rounded-xl border border-white/10 p-3">
+        <p className="font-bold">{product.brandName} · {product.modelName} · {product.version}</p>
+        <p className="text-sm text-white/70">{product.manufacture}/{product.year} · {productStatusLabel[product.status]} · {product.protectedSupply ? "Protegido" : "Comercial"}</p>
+        <p className="text-sm">{product.description}</p>
+        <p className="text-sm">{money(product.priceCents)} · estoque {product.stockQuantity} · reservado {product.reservedQuantity}</p>
+        <p className="break-all text-xs text-white/55">Fornecedor {product.supplierId} · Ref. {product.supplierReference}</p>
+        <div className="flex flex-wrap gap-2">
+          <button className={secondary} disabled={busy} onClick={() => setEditing(product)}>Editar</button>
+          <button className={secondary} disabled={busy} onClick={async () => {
+            setError("");
+            try {
+              const data = await call<{ entries: Record<string, unknown>[] }>("/admin/commerce/products/" + product.id + "/history");
+              setHistory(history?.id === product.id ? undefined : { id: product.id, entries: data.entries });
+            } catch (cause) { setError(errorText(cause)); }
+          }}>{history?.id === product.id ? "Ocultar histórico" : "Histórico"}</button>
+        </div>
+        {history?.id === product.id && <div className="space-y-2 border-t border-white/10 pt-2 text-xs">
+          {history.entries.map((entry, index) => <p key={index}>Rev. {String(entry.revision)} · {String(entry.version)} · {money(Number(entry.priceCents))} · {productStatusLabel[entry.status as ProductStatus]} · {new Date(String(entry.changedAt)).toLocaleString("pt-BR")}</p>)}
+        </div>}
+      </article>)}
+      {next !== null && <button className={secondary} disabled={busy} onClick={() => void refresh(next, true)}>Carregar mais</button>}
+    </section>
+  </div>;
+}
+
+function Dashboard() {
+  const [data, setData] = useState<{ products: Record<string, number>; orders: Record<string, number>; payments: { provider: string; chargesEnabled: boolean } }>();
+  const [error, setError] = useState("");
+  async function refresh() {
+    setError("");
+    try { setData(await call<typeof data>("/admin/commerce/dashboard")); }
+    catch (cause) { setError(errorText(cause)); }
+  }
+  useEffect(() => { void refresh(); }, []);
+  if (!data) return <section className={panel}>{error ? <p role="alert">{error}</p> : "Carregando indicadores reais..."}</section>;
+  const cards = [
+    ["Produtos", data.products.total], ["Disponíveis", data.products.available], ["Em abastecimento", data.products.replenishment],
+    ["Pedidos", data.orders.total], ["Pagamentos pendentes", data.orders.pending], ["Pagamentos aprovados", data.orders.approved],
+  ];
+  return <section className={panel}>
+    <div className="flex items-center justify-between"><h2 className="text-xl font-bold">Dashboard</h2><button className={secondary} onClick={() => void refresh()}>Atualizar</button></div>
+    <div className="grid grid-cols-2 gap-3 sm:grid-cols-3">{cards.map(([label, value]) => <div key={String(label)} className="rounded-xl border border-white/10 p-3"><p className="text-xs text-white/60">{label}</p><p className="text-2xl font-bold">{value}</p></div>)}</div>
+    <p className="rounded-lg border border-amber-500/20 p-3 text-sm text-amber-200">Checkout: {data.payments.chargesEnabled ? "habilitado" : "desativado — nenhum sandbox aprovado"}. Indicadores consultados no banco; não há valores simulados.</p>
+    {error && <p role="alert" className="text-sm text-red-300">{error}</p>}
+  </section>;
+}
+
+function BulkReferences() {
+  const [text, setText] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const [notice, setNotice] = useState("");
+  async function submit(event: FormEvent) {
+    event.preventDefault(); setBusy(true); setError(""); setNotice("");
+    try {
+      const lines = text.split(/\r?\n/).map(line => line.trim()).filter(Boolean);
+      const content = lines[0]?.toLowerCase().startsWith("productid;") ? lines.slice(1) : lines;
+      const parsed = content.map((line, index) => {
+        const fields = line.split(";").map(value => value.trim());
+        if (fields.length !== 3 || !/^[1-9]\d*$/.test(fields[0])) throw new Error(`Linha ${index + 1}: use id_produto;referência;status.`);
+        const status = fields[2].toLowerCase();
+        if (!["available", "unavailable", "replenishment"].includes(status)) throw new Error(`Linha ${index + 1}: status deve ser available, unavailable ou replenishment.`);
+        return { productId: Number(fields[0]), referenceCode: fields[1], status: status as ReferenceStatus };
+      });
+      const result = await call<{ imported: number; batchId: string }>("/admin/commerce/references/import", { rows: parsed });
+      setNotice(`${result.imported} referência(s) importada(s) no lote ${result.batchId}.`);
+      setText("");
+    } catch (cause) { setError(errorText(cause)); }
+    finally { setBusy(false); }
+  }
+  return <form className={panel} onSubmit={event => void submit(event)}>
+    <h2 className="text-xl font-bold">Importar referências comerciais</h2>
+    <p className="text-sm text-white/65">Uma linha por referência: <code>id_produto;referência;status</code>. Status: available, unavailable ou replenishment. Até 200 linhas; o lote inteiro é rejeitado se houver duplicidade. Não importe credenciais ou códigos de segurança.</p>
+    <textarea className={field} rows={8} required value={text} disabled={busy} placeholder={"12;REF-COMERCIAL-001;available\n12;REF-COMERCIAL-002;replenishment"} onChange={event => setText(event.target.value)} />
+    <button className={button} disabled={busy}>{busy ? "Validando lote..." : "Validar e importar"}</button>
+    {error && <p role="alert" className="text-sm text-red-300">{error}</p>}
+    {notice && <p role="status" className="text-sm text-green-300">{notice}</p>}
+  </form>;
+}
+
+function ProtectedSupply() {
+  const [products, setProducts] = useState<Product[]>([]);
+  const [selectedId, setSelectedId] = useState("");
+  const [entries, setEntries] = useState<Record<string, unknown>[]>([]);
+  const [referenceCode, setReferenceCode] = useState("");
+  const [status, setStatus] = useState<ReferenceStatus>("available");
+  const [error, setError] = useState("");
+  const [notice, setNotice] = useState("");
+  const [busy, setBusy] = useState(false);
+  async function refresh() {
+    setBusy(true); setError("");
+    try {
+      const data = await call<{ products: Product[] }>("/admin/commerce/products?protected=true");
+      setProducts(data.products);
+      if (!selectedId && data.products[0]) setSelectedId(String(data.products[0].id));
+    } catch (cause) { setError(errorText(cause)); }
+    finally { setBusy(false); }
+  }
+  async function loadReferences(id: string) {
+    if (!id) { setEntries([]); return; }
+    try { setEntries((await call<{ entries: Record<string, unknown>[] }>("/admin/commerce/references?productId=" + id)).entries); }
+    catch (cause) { setError(errorText(cause)); }
+  }
+  useEffect(() => { void refresh(); }, []);
+  useEffect(() => { void loadReferences(selectedId); }, [selectedId]);
+  async function add(event: FormEvent) {
+    event.preventDefault(); setBusy(true); setError(""); setNotice("");
+    try {
+      const data = await call<{ imported: number }>("/admin/commerce/references/import", {
+        rows: [{ productId: Number(selectedId), referenceCode: referenceCode.trim(), status }],
+      });
+      setNotice(`${data.imported} referência cadastrada.`); setReferenceCode(""); await loadReferences(selectedId);
+    } catch (cause) { setError(errorText(cause)); }
+    finally { setBusy(false); }
+  }
+  const selected = products.find(product => String(product.id) === selectedId);
+  return <section className={panel}>
+    <h2 className="text-xl font-bold">Fornecimento protegido</h2>
+    <p className="text-sm text-white/65">Somente referências comerciais não sensíveis. O fornecimento exige análise profissional e de acesso ao veículo no canal externo autorizado. Nenhuma credencial automotiva é armazenada ou exibida aqui.</p>
+    {!products.length && !busy && <p className="text-sm text-white/60">Nenhum produto protegido cadastrado.</p>}
+    {products.length > 0 && <>
+      <label className="block text-sm">Produto protegido<select className={field} value={selectedId} disabled={busy} onChange={event => setSelectedId(event.target.value)}>{products.map(product => <option key={product.id} value={product.id}>{product.brandName} · {product.modelName} · {product.version}</option>)}</select></label>
+      {selected && <p className="text-xs text-white/60">Fornecedor: {selected.supplierId} · Referência principal: {selected.supplierReference}</p>}
+      <form className="space-y-3 rounded-lg border border-white/10 p-3" onSubmit={event => void add(event)}>
+        <h3 className="font-bold">Adicionar referência comercial</h3>
+        <label className="block text-sm">Referência<input className={field} required minLength={2} maxLength={120} value={referenceCode} disabled={busy} onChange={event => setReferenceCode(event.target.value)} /></label>
+        <label className="block text-sm">Disponibilidade<select className={field} value={status} disabled={busy} onChange={event => setStatus(event.target.value as ReferenceStatus)}><option value="available">Disponível</option><option value="unavailable">Indisponível</option><option value="replenishment">Em abastecimento</option></select></label>
+        <button className={button} disabled={busy || !selectedId}>Adicionar referência</button>
+      </form>
+      <div className="space-y-2">{entries.map(entry => <p key={String(entry.id)} className="rounded-lg border border-white/10 p-3 text-sm">{String(entry.referenceCode)} · {String(entry.status)} · {new Date(String(entry.createdAt)).toLocaleString("pt-BR")}</p>)}</div>
+    </>}
+    {error && <p role="alert" className="text-sm text-red-300">{error}</p>}
+    {notice && <p role="status" className="text-sm text-green-300">{notice}</p>}
+  </section>;
+}
+
+function Availability() {
+  const [items, setItems] = useState<Product[]>([]);
+  const [deltas, setDeltas] = useState<Record<number, string>>({});
+  const [busyId, setBusyId] = useState<number>();
+  const [error, setError] = useState("");
+  const [notice, setNotice] = useState("");
+  async function refresh() {
+    setError("");
+    try { setItems((await call<{ items: Product[] }>("/admin/commerce/availability")).items); }
+    catch (cause) { setError(errorText(cause)); }
+  }
+  useEffect(() => { void refresh(); }, []);
+  async function adjust(product: Product) {
+    const delta = Number(deltas[product.id]);
+    if (!Number.isSafeInteger(delta) || delta === 0) { setError("Informe um ajuste inteiro diferente de zero."); return; }
+    setBusyId(product.id); setError(""); setNotice("");
+    try {
+      await call("/admin/commerce/products/" + product.id + "/stock", {
+        delta, reason: delta > 0 ? "restock" : "adjustment", expectedStockRevision: product.stockRevision,
+      });
+      setNotice("Estoque atualizado e movimentação registrada."); setDeltas(current => ({ ...current, [product.id]: "" })); await refresh();
+    } catch (cause) { setError(errorText(cause)); }
+    finally { setBusyId(undefined); }
+  }
+  return <section className={panel}>
+    <div className="flex items-center justify-between"><h2 className="text-xl font-bold">Disponibilidade de produtos</h2><button className={secondary} onClick={() => void refresh()}>Atualizar</button></div>
+    {items.map(product => <article key={product.id} className="space-y-2 rounded-xl border border-white/10 p-3">
+      <p className="font-bold">{product.brandName} · {product.modelName} · {product.version}</p>
+      <p className="text-sm">{productStatusLabel[product.status]} · estoque {product.stockQuantity} · reservado {product.reservedQuantity} · disponível {product.availableQuantity}</p>
+      {product.availableQuantity <= 0 && <p className="text-sm font-bold text-amber-200">PRODUTO EM ABASTECIMENTO</p>}
+      <div className="flex items-end gap-2"><label className="min-w-0 flex-1 text-sm">Ajuste de estoque<input className={field} type="number" step={1} value={deltas[product.id] || ""} onChange={event => setDeltas(current => ({ ...current, [product.id]: event.target.value }))} /></label><button className={button} disabled={busyId === product.id} onClick={() => void adjust(product)}>{busyId === product.id ? "Salvando..." : "Registrar"}</button></div>
+    </article>)}
+    {error && <p role="alert" className="text-sm text-red-300">{error}</p>}
+    {notice && <p role="status" className="text-sm text-green-300">{notice}</p>}
+  </section>;
+}
+
+function Orders() {
+  const [orders, setOrders] = useState<Order[]>([]);
+  const [error, setError] = useState("");
+  const [busy, setBusy] = useState(false);
+  async function refresh() {
+    setBusy(true); setError("");
+    try { setOrders((await call<{ orders: Order[] }>("/admin/commerce/orders?status=all")).orders); }
+    catch (cause) { setError(errorText(cause)); }
+    finally { setBusy(false); }
+  }
+  useEffect(() => { void refresh(); }, []);
+  async function cancel(order: Order) {
+    if (!window.confirm("Cancelar apenas este pedido ainda não pago?")) return;
+    setBusy(true); setError("");
+    try { await call("/admin/commerce/orders/" + order.id + "/cancel", { expectedRevision: order.revision }); await refresh(); }
+    catch (cause) { setError(errorText(cause)); }
+    finally { setBusy(false); }
+  }
+  async function changeSupply(order: Order, action: "ready" | "replenishment" | "fulfilled") {
+    setBusy(true); setError("");
+    try { await call("/admin/commerce/orders/" + order.id + "/supply", { action, expectedRevision: order.revision }); await refresh(); }
+    catch (cause) { setError(errorText(cause)); }
+    finally { setBusy(false); }
+  }
+  return <section className={panel}>
+    <div className="flex items-center justify-between"><h2 className="text-xl font-bold">Pedidos e vendas</h2><button className={secondary} disabled={busy} onClick={() => void refresh()}>Atualizar</button></div>
+    <p className="rounded-lg border border-amber-500/20 p-3 text-sm text-amber-200">Pagamentos permanecem pendentes de integração sandbox. A aprovação do pagamento não libera produtos protegidos sem autorização externa confirmada.</p>
+    {error && <p role="alert" className="text-sm text-red-300">{error}</p>}
+    {!orders.length && !busy && <p className="text-sm text-white/60">Nenhum pedido comercial registrado no banco.</p>}
+    {orders.map(order => <article key={order.id} className="space-y-2 rounded-xl border border-white/10 p-3 text-sm">
+      <p className="font-bold">Pedido {order.orderNumber} · {order.phone}</p>
+      <p>{order.brandName} · {order.modelName} · {order.version} · {order.manufacture}/{order.year}</p>
+      <p>{order.quantity} un. · {money(order.totalCents)} · Pagamento: {paymentLabel[order.paymentStatus]}</p>
+      <p>Autorização: {authorizationLabel[order.authorizationStatus]} · Fornecimento: {supplyLabel[order.supplyStatus]}</p>
+      <div className="flex flex-wrap gap-2">
+        {order.paymentStatus === "pending" && <button className={secondary} disabled={busy} onClick={() => void cancel(order)}>Cancelar pedido não pago</button>}
+        {order.paymentStatus === "approved" && ["approved", "not_required"].includes(order.authorizationStatus) && <>
+          <button className={secondary} disabled={busy} onClick={() => void changeSupply(order, "ready")}>Marcar pronto</button>
+          <button className={secondary} disabled={busy} onClick={() => void changeSupply(order, "replenishment")}>Em abastecimento</button>
+          <button className={secondary} disabled={busy} onClick={() => void changeSupply(order, "fulfilled")}>Registrar fornecimento</button>
+        </>}
+      </div>
+    </article>)}
+  </section>;
+}
+
+function Authorizations() {
+  const [professionals, setProfessionals] = useState<AuthorizationEntry[]>([]);
+  const [vehicles, setVehicles] = useState<AuthorizationEntry[]>([]);
+  const [error, setError] = useState("");
+  const [busy, setBusy] = useState(false);
+  async function refresh() {
+    setError("");
+    try {
+      const data = await call<{ professionals: AuthorizationEntry[]; vehicles: AuthorizationEntry[] }>("/admin/commerce/authorizations");
+      setProfessionals(data.professionals); setVehicles(data.vehicles);
+    } catch (cause) { setError(errorText(cause)); }
+  }
+  useEffect(() => { void refresh(); }, []);
+  async function review(item: AuthorizationEntry, kind: "professional" | "vehicle", status: "approved" | "rejected") {
+    const message = status === "approved"
+      ? "Confirma que conferiu a referência no portal do fornecedor e validou a autorização?"
+      : "Confirma que conferiu a referência e está reprovando esta autorização?";
+    if (!window.confirm(message)) return;
+    setBusy(true); setError("");
+    try {
+      await call(`/admin/commerce/authorizations/${kind}/${item.id}`, {
+        status, expectedRevision: item.revision, evidenceReviewedExternally: true,
+      });
+      await refresh();
+    } catch (cause) { setError(errorText(cause)); }
+    finally { setBusy(false); }
+  }
+  function renderItem(item: AuthorizationEntry, kind: "professional" | "vehicle") {
+    return <article key={item.id} className="space-y-2 rounded-xl border border-white/10 p-3 text-sm">
+      <p className="font-bold">{item.phone}{item.brandName ? ` · ${item.brandName} ${item.modelName} ${item.version || ""}` : ""}</p>
+      <p>Referência externa: <code>{item.evidenceReference}</code></p>
+      <p>Status: {item.status} · revisão {item.revision}</p>
+      <div className="flex flex-wrap gap-2">
+        <button className={secondary} disabled={busy} onClick={() => void review(item, kind, "approved")}>Aprovar após conferência externa</button>
+        <button className={secondary} disabled={busy} onClick={() => void review(item, kind, "rejected")}>Reprovar</button>
+      </div>
+    </article>;
+  }
+  return <section className={panel}>
+    <div className="flex items-center justify-between"><h2 className="text-xl font-bold">Autorizações profissionais</h2><button className={secondary} disabled={busy} onClick={() => void refresh()}>Atualizar</button></div>
+    <p className="text-sm text-white/65">A aprovação exige conferência real da referência no canal externo. O ChassiCore guarda apenas a referência opaca e o resultado da revisão; não armazena documentos nem credenciais automotivas.</p>
+    {error && <p role="alert" className="text-sm text-red-300">{error}</p>}
+    <h3 className="font-bold">Profissionais</h3>
+    {!professionals.length && <p className="text-sm text-white/60">Nenhuma solicitação profissional.</p>}
+    {professionals.map(item => renderItem(item, "professional"))}
+    <h3 className="border-t border-white/10 pt-3 font-bold">Acesso a veículos</h3>
+    {!vehicles.length && <p className="text-sm text-white/60">Nenhuma comprovação de veículo.</p>}
+    {vehicles.map(item => renderItem(item, "vehicle"))}
+  </section>;
+}
+
+function Finance() {
+  const [data, setData] = useState<Record<string, unknown>>();
+  const [error, setError] = useState("");
+  async function refresh() {
+    setError("");
+    try { setData(await call<Record<string, unknown>>("/admin/commerce/finance")); }
+    catch (cause) { setError(errorText(cause)); }
+  }
+  useEffect(() => { void refresh(); }, []);
+  if (!data) return <section className={panel}>{error ? <p role="alert">{error}</p> : "Carregando financeiro do banco..."}</section>;
+  const cards = [
+    ["Faturamento diário", Number(data.dailyCents)], ["Faturamento semanal", Number(data.weeklyCents)],
+    ["Faturamento mensal", Number(data.monthlyCents)], ["Faturamento total", Number(data.totalCents)],
+  ];
+  return <section className={panel}>
+    <div className="flex items-center justify-between"><h2 className="text-xl font-bold">Financeiro</h2><button className={secondary} onClick={() => void refresh()}>Atualizar</button></div>
+    <div className="grid grid-cols-2 gap-3">{cards.map(([label, cents]) => <div key={String(label)} className="rounded-xl border border-white/10 p-3"><p className="text-xs text-white/60">{label}</p><p className="text-lg font-bold">{money(Number(cents))}</p></div>)}</div>
+    <div className="grid grid-cols-2 gap-3 text-sm">
+      {(["approvedCount", "pendingCount", "refusedCount", "expiredCount", "cancelledCount", "refundedCount"] as const).map(key => <p key={key} className="rounded-lg border border-white/10 p-3">{paymentLabel[key.replace("Count", "") as keyof typeof paymentLabel]}: {String(data[key])}</p>)}
+    </div>
+    <p className="text-xs text-white/60">Valores calculados dos pedidos e pagamentos registrados. A integração e as cobranças estão desativadas enquanto não houver sandbox aprovado.</p>
+    {Array.isArray(data.popular) && <div className="space-y-2">
+      <h3 className="font-bold">Modelos mais procurados · últimos 30 dias</h3>
+      {!data.popular.length && <p className="text-sm text-white/60">Nenhum interesse registrado.</p>}
+      {data.popular.map((item, index) => {
+        const model = item as { brandName: string; modelName: string; year: number; manufacture: number; requests: number; customers: number };
+        return <p key={index} className="rounded-lg border border-white/10 p-3 text-sm">{model.brandName} · {model.modelName} · {model.manufacture}/{model.year} · {model.requests} registros · {model.customers} clientes</p>;
+      })}
+    </div>}
+    {Array.isArray(data.bestSelling) && <div className="space-y-2">
+      <h3 className="font-bold">Produtos mais vendidos</h3>
+      {!data.bestSelling.length && <p className="text-sm text-white/60">Nenhuma venda aprovada.</p>}
+      {data.bestSelling.map((item, index) => {
+        const product = item as { brandName: string; modelName: string; version: string; orders: number; sold: number };
+        return <p key={index} className="rounded-lg border border-white/10 p-3 text-sm">{product.brandName} · {product.modelName} · {product.version} · {product.orders} pedidos aprovados · {product.sold} vendidos</p>;
+      })}
+    </div>}
+  </section>;
+}
+
+function Movements() {
+  const [entries, setEntries] = useState<Record<string, unknown>[]>([]);
+  const [error, setError] = useState("");
+  async function refresh() {
+    setError("");
+    try { setEntries((await call<{ entries: Record<string, unknown>[] }>("/admin/commerce/movements")).entries); }
+    catch (cause) { setError(errorText(cause)); }
+  }
+  useEffect(() => { void refresh(); }, []);
+  return <section className={panel}>
+    <div className="flex items-center justify-between"><h2 className="text-xl font-bold">Histórico de movimentações</h2><button className={secondary} onClick={() => void refresh()}>Atualizar</button></div>
+    {error && <p role="alert" className="text-sm text-red-300">{error}</p>}
+    {!entries.length && !error && <p className="text-sm text-white/60">Nenhuma movimentação comercial registrada.</p>}
+    {entries.map((entry, index) => <article key={index} className="rounded-lg border border-white/10 p-3 text-sm">
+      <p className="font-bold">{String(entry.type)} · {String(entry.action)}</p>
+      {typeof entry.brandName === "string" && <p>{entry.brandName} · {String(entry.modelName)}</p>}
+      {entry.delta !== undefined && <p>Variação {String(entry.delta)} · estoque {String(entry.stockQuantity)} · reservado {String(entry.reservedQuantity)}</p>}
+      {entry.count !== undefined && <p>{String(entry.count)} referência(s) importada(s)</p>}
+      <p className="text-xs text-white/55">{new Date(String(entry.createdAt)).toLocaleString("pt-BR")}</p>
+    </article>)}
+  </section>;
+}
+
+function Settings() {
+  const [url, setUrl] = useState("");
+  const [revision, setRevision] = useState(1);
+  const [paymentMessage, setPaymentMessage] = useState("");
+  const [error, setError] = useState("");
+  const [notice, setNotice] = useState("");
+  const [busy, setBusy] = useState(false);
+  async function refresh() {
+    setError("");
+    try {
+      const data = await call<{ supplierChannelUrl: string; revision: number; checkoutMessage: string }>("/admin/commerce/settings");
+      setUrl(data.supplierChannelUrl); setRevision(data.revision); setPaymentMessage(data.checkoutMessage);
+    } catch (cause) { setError(errorText(cause)); }
+  }
+  useEffect(() => { void refresh(); }, []);
+  async function save(event: FormEvent) {
+    event.preventDefault(); setBusy(true); setError(""); setNotice("");
+    try {
+      const data = await call<{ revision: number }>("/admin/commerce/settings", { supplierChannelUrl: url.trim(), expectedRevision: revision });
+      setRevision(data.revision); setNotice("Canal autorizado atualizado e auditado.");
+    } catch (cause) { setError(errorText(cause)); }
+    finally { setBusy(false); }
+  }
+  return <>
+    <form className={panel} onSubmit={event => void save(event)}>
+      <h2 className="text-xl font-bold">Configurações gerais</h2>
+      <label className="block text-sm">URL HTTPS do canal autorizado do fornecedor<input className={field} type="url" maxLength={2048} value={url} disabled={busy} onChange={event => setUrl(event.target.value)} placeholder="https://fornecedor.example" /></label>
+      <p className="text-xs text-white/60">Não inclua usuário, senha, token ou informação de veículo na URL.</p>
+      <button className={button} disabled={busy}>Salvar configuração</button>
+      <p className="rounded-lg border border-amber-500/20 p-3 text-sm text-amber-200">Pagamentos: desativados. {paymentMessage}</p>
+      {error && <p role="alert" className="text-sm text-red-300">{error}</p>}
+      {notice && <p role="status" className="text-sm text-green-300">{notice}</p>}
+    </form>
+    <InterestSettings />
+  </>;
+}
+
+function InterestSettings() {
+  const [enabled, setEnabled] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const [notice, setNotice] = useState("");
+  async function refresh() {
+    setError("");
+    try {
+      const data = await call<{ interestEnabled: boolean }>("/admin/catalog/interest-settings");
+      setEnabled(data.interestEnabled);
+    } catch (cause) { setError(errorText(cause)); }
+  }
+  useEffect(() => { void refresh(); }, []);
+  async function save() {
+    setBusy(true); setError(""); setNotice("");
+    try {
+      const data = await call<{ interestEnabled: boolean }>("/admin/catalog/interest-settings", { interestEnabled: enabled });
+      setEnabled(data.interestEnabled); setNotice("Recebimento de interesse atualizado.");
+    } catch (cause) { setError(errorText(cause)); }
+    finally { setBusy(false); }
+  }
+  return <section className={panel}>
+    <h3 className="text-lg font-bold">Modelos procurados</h3>
+    <label className="flex items-center gap-3 text-sm">
+      <input type="checkbox" checked={enabled} disabled={busy} onChange={event => setEnabled(event.target.checked)} />
+      Permitir que clientes registrem interesse em modelos indisponíveis
+    </label>
+    <button type="button" className={secondary} disabled={busy} onClick={() => void save()}>Salvar configuração de interesse</button>
+    {error && <p role="alert" className="text-sm text-red-300">{error}</p>}
+    {notice && <p role="status" className="text-sm text-green-300">{notice}</p>}
+  </section>;
+}
+
+export function ChassiCoreAdminCommerce({ menu, Picker }: { menu: AdminMenu; Picker: ComponentType<VehiclePickerProps> }) {
+  if (menu === "dashboard") return <Dashboard />;
+  if (menu === "createProduct") return <ProductEditor Picker={Picker} onSaved={() => undefined} />;
+  if (menu === "manageProducts") return <ProductList Picker={Picker} />;
+  if (menu === "protectedSupply") return <ProtectedSupply />;
+  if (menu === "bulkReferences") return <BulkReferences />;
+  if (menu === "availability") return <Availability />;
+  if (menu === "orders") return <Orders />;
+  if (menu === "customers") return <ChassiCoreAdminAccounts />;
+  if (menu === "authorizations") return <Authorizations />;
+  if (menu === "finance") return <Finance />;
+  if (menu === "demand") return <ChassiCoreAdminCatalog view="demand" />;
+  if (menu === "movements") return <Movements />;
+  return <Settings />;
+}

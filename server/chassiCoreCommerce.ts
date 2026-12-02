@@ -1,0 +1,1033 @@
+import { randomUUID } from "node:crypto";
+import type { Request, Response, RequestHandler, Router } from "express";
+import { sql } from "drizzle-orm";
+import { z } from "zod";
+import type { getDb } from "./db";
+import { createFipeCatalogService } from "./fipeCatalogProxy";
+
+type Db = NonNullable<Awaited<ReturnType<typeof getDb>>>;
+type Dependencies = {
+  storage: () => Promise<Db>;
+  accountForSession: (db: Db, req: Request) => Promise<{ id: number; phone: string } | undefined>;
+  adminOnly: RequestHandler;
+  handle: (fn: (req: Request, res: Response) => Promise<void>) => RequestHandler;
+};
+type ProductStatus = "active" | "inactive" | "unavailable";
+type ReferenceStatus = "available" | "unavailable" | "replenishment";
+type AuthorizationStatus = "pending" | "approved" | "rejected";
+type PaymentStatus = "pending" | "approved" | "refused" | "expired" | "cancelled" | "refunded";
+type Transaction = Parameters<Parameters<Db["transaction"]>[0]>[0];
+
+const id = z.number().int().min(1).max(2147483647);
+const routeId = z.string().regex(/^[1-9]\d{0,9}$/).transform(Number).pipe(id);
+const uuid = z.string().uuid();
+const brandCode = z.string().regex(/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i);
+const modelCode = z.string().max(64).regex(/^(?:[0-9]+(?:-[0-9]+)?|[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12})$/i);
+const year = z.number().int().min(1980).max(2100);
+const vehicle = z.object({
+  brand: brandCode,
+  model: modelCode,
+  year,
+  manufacture: year,
+}).strict().refine(value => value.manufacture <= value.year);
+const referenceCode = z.string().trim().min(2).max(120).refine(value => !/[\r\n,;]/.test(value));
+const supplierId = z.string().trim().min(2).max(120).refine(value => !/[\r\n]/.test(value));
+const evidenceReference = z.string().trim().regex(/^[A-Za-z0-9][A-Za-z0-9._/-]{2,119}$/);
+const productDetails = z.object({
+  version: z.string().trim().min(1).max(160),
+  description: z.string().trim().min(3).max(500),
+  priceCents: z.number().int().min(1).max(100000000),
+  status: z.enum(["active", "inactive", "unavailable"]),
+  supplierId,
+  supplierReference: referenceCode,
+  protectedSupply: z.boolean(),
+}).strict();
+const createProduct = z.object({
+  vehicle,
+  details: productDetails.extend({ initialStock: z.number().int().min(0).max(100000) }),
+}).strict();
+const editProduct = z.object({
+  details: productDetails,
+  expectedRevision: z.number().int().min(1).max(2147483646),
+}).strict();
+const productIdQuery = z.object({ productId: z.coerce.number().int().min(1).max(2147483647).optional() }).strict();
+const importReferences = z.object({
+  rows: z.array(z.object({
+    productId: id,
+    referenceCode,
+    status: z.enum(["available", "unavailable", "replenishment"]),
+  }).strict()).min(1).max(200),
+}).strict();
+const fipe = createFipeCatalogService();
+
+function rows<T>(result: unknown): T[] {
+  return (result as [T[]])[0];
+}
+function reject(res: Response, status: number, error: string) {
+  res.status(status).json({ error });
+}
+function duplicate(error: unknown) {
+  const value = error as { code?: string; cause?: { code?: string } };
+  return value?.code === "ER_DUP_ENTRY" || value?.cause?.code === "ER_DUP_ENTRY";
+}
+function first<T>(result: unknown): T | undefined {
+  return rows<T>(result)[0];
+}
+function normalizeProduct<T extends {
+  id: number | string;
+  year: number | string;
+  manufacture: number | string;
+  priceCents: number | string;
+  status: ProductStatus;
+  stockQuantity: number | string;
+  reservedQuantity: number | string;
+  revision: number | string;
+  stockRevision: number | string;
+  protectedSupply: number | boolean;
+}>(product: T) {
+  return {
+    ...product,
+    id: Number(product.id),
+    year: Number(product.year),
+    manufacture: Number(product.manufacture),
+    priceCents: Number(product.priceCents),
+    stockQuantity: Number(product.stockQuantity),
+    reservedQuantity: Number(product.reservedQuantity),
+    availableQuantity: Number(product.stockQuantity) - Number(product.reservedQuantity),
+    revision: Number(product.revision),
+    stockRevision: Number(product.stockRevision),
+    protectedSupply: Boolean(Number(product.protectedSupply)),
+  };
+}
+function publicAvailability(product: { status: ProductStatus; stockQuantity: number; reservedQuantity: number }) {
+  if (product.status === "inactive") return "inactive" as const;
+  if (product.status === "unavailable" || product.stockQuantity - product.reservedQuantity <= 0) return "replenishment" as const;
+  return "available" as const;
+}
+
+const productFields = sql.raw(`id,brand_code AS brand,model_code AS model,brand_name AS brandName,model_name AS modelName,
+  model_year AS year,manufacture_year AS manufacture,commercial_version AS version,description,
+  price_cents AS priceCents,status,supplier_id AS supplierId,supplier_reference AS supplierReference,
+  protected_supply AS protectedSupply,stock_quantity AS stockQuantity,reserved_quantity AS reservedQuantity,
+  revision,stock_revision AS stockRevision,created_at AS createdAt,updated_at AS updatedAt`);
+const orderFields = sql.raw(`o.id,o.order_number AS orderNumber,o.account_id AS accountId,o.product_id AS productId,
+  o.brand_name AS brandName,o.model_name AS modelName,o.model_year AS year,o.manufacture_year AS manufacture,
+  o.commercial_version AS version,o.quantity,o.unit_price_cents AS unitPriceCents,o.total_cents AS totalCents,
+  o.payment_status AS paymentStatus,o.authorization_status AS authorizationStatus,o.supply_status AS supplyStatus,
+  o.revision,o.created_at AS createdAt,o.paid_at AS paidAt`);
+
+let ready: Promise<void> | undefined;
+async function ensure(db: Db) {
+  if (!ready) ready = (async () => {
+    await db.execute(sql`CREATE TABLE IF NOT EXISTS chassicore_commercial_products(
+      id INT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
+      brand_code VARCHAR(64) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+      model_code VARCHAR(64) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+      brand_name VARCHAR(500) NOT NULL,model_name VARCHAR(500) NOT NULL,
+      model_year SMALLINT UNSIGNED NOT NULL,manufacture_year SMALLINT UNSIGNED NOT NULL,
+      commercial_version VARCHAR(160) NOT NULL,description VARCHAR(500) NOT NULL,
+      price_cents INT UNSIGNED NOT NULL,
+      status ENUM('active','inactive','unavailable') NOT NULL DEFAULT 'inactive',
+      supplier_id VARCHAR(120) NOT NULL,supplier_reference VARCHAR(120) NOT NULL,
+      protected_supply TINYINT UNSIGNED NOT NULL DEFAULT 0,
+      stock_quantity INT UNSIGNED NOT NULL DEFAULT 0,reserved_quantity INT UNSIGNED NOT NULL DEFAULT 0,
+      revision INT UNSIGNED NOT NULL DEFAULT 1,stock_revision INT UNSIGNED NOT NULL DEFAULT 1,
+      created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+      UNIQUE KEY uniq_chassicore_commercial_vehicle_version(brand_code,model_code,model_year,manufacture_year,commercial_version),
+      UNIQUE KEY uniq_chassicore_commercial_supplier_ref(supplier_id,supplier_reference),
+      INDEX idx_chassicore_commercial_status(status,id),
+      INDEX idx_chassicore_commercial_vehicle(brand_code,model_code,model_year,manufacture_year)
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`);
+    await db.execute(sql`CREATE TABLE IF NOT EXISTS chassicore_commercial_product_history(
+      product_id INT UNSIGNED NOT NULL,revision INT UNSIGNED NOT NULL,
+      commercial_version VARCHAR(160) NOT NULL,description VARCHAR(500) NOT NULL,
+      price_cents INT UNSIGNED NOT NULL,status ENUM('active','inactive','unavailable') NOT NULL,
+      supplier_id VARCHAR(120) NOT NULL,supplier_reference VARCHAR(120) NOT NULL,
+      protected_supply TINYINT UNSIGNED NOT NULL,
+      changed_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      PRIMARY KEY(product_id,revision),
+      FOREIGN KEY(product_id) REFERENCES chassicore_commercial_products(id) ON DELETE RESTRICT
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`);
+    await db.execute(sql`CREATE TABLE IF NOT EXISTS chassicore_reference_import_batches(
+      id CHAR(36) CHARACTER SET ascii COLLATE ascii_bin PRIMARY KEY,
+      imported_rows SMALLINT UNSIGNED NOT NULL,created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
+    ) ENGINE=InnoDB`);
+    await db.execute(sql`CREATE TABLE IF NOT EXISTS chassicore_commercial_references(
+      id INT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
+      product_id INT UNSIGNED NOT NULL,supplier_id VARCHAR(120) NOT NULL,
+      reference_code VARCHAR(120) NOT NULL,
+      status ENUM('available','unavailable','replenishment') NOT NULL,
+      import_batch_id CHAR(36) CHARACTER SET ascii COLLATE ascii_bin NULL,
+      created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+      UNIQUE KEY uniq_chassicore_reference_supplier_code(supplier_id,reference_code),
+      INDEX idx_chassicore_reference_product(product_id,id),
+      FOREIGN KEY(product_id) REFERENCES chassicore_commercial_products(id) ON DELETE RESTRICT,
+      FOREIGN KEY(import_batch_id) REFERENCES chassicore_reference_import_batches(id) ON DELETE RESTRICT
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`);
+    await db.execute(sql`CREATE TABLE IF NOT EXISTS chassicore_stock_movements(
+      id BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,product_id INT UNSIGNED NOT NULL,
+      quantity_delta INT NOT NULL,stock_quantity_after INT UNSIGNED NOT NULL,
+      reserved_quantity_after INT UNSIGNED NOT NULL,
+      reason ENUM('initial','restock','adjustment','reservation','release','sale','refund_return') NOT NULL,
+      order_id INT UNSIGNED NULL,created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      INDEX idx_chassicore_stock_product(product_id,id),
+      FOREIGN KEY(product_id) REFERENCES chassicore_commercial_products(id) ON DELETE RESTRICT
+    ) ENGINE=InnoDB`);
+    await db.execute(sql`CREATE TABLE IF NOT EXISTS chassicore_professional_authorizations(
+      id INT UNSIGNED AUTO_INCREMENT PRIMARY KEY,account_id INT UNSIGNED NOT NULL UNIQUE,
+      status ENUM('pending','approved','rejected') NOT NULL DEFAULT 'pending',
+      evidence_reference VARCHAR(120) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+      revision INT UNSIGNED NOT NULL DEFAULT 1,reviewed_at TIMESTAMP NULL,
+      created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+      FOREIGN KEY(account_id) REFERENCES chassicore_accounts(id) ON DELETE RESTRICT
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`);
+    await db.execute(sql`CREATE TABLE IF NOT EXISTS chassicore_vehicle_access_authorizations(
+      id INT UNSIGNED AUTO_INCREMENT PRIMARY KEY,account_id INT UNSIGNED NOT NULL,
+      product_id INT UNSIGNED NOT NULL,
+      status ENUM('pending','approved','rejected') NOT NULL DEFAULT 'pending',
+      evidence_reference VARCHAR(120) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+      revision INT UNSIGNED NOT NULL DEFAULT 1,reviewed_at TIMESTAMP NULL,
+      created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+      UNIQUE KEY uniq_chassicore_vehicle_case(account_id,product_id,evidence_reference),
+      INDEX idx_chassicore_vehicle_auth_account(account_id,product_id,id),
+      INDEX idx_chassicore_vehicle_auth_status(status,id),
+      FOREIGN KEY(account_id) REFERENCES chassicore_accounts(id) ON DELETE RESTRICT,
+      FOREIGN KEY(product_id) REFERENCES chassicore_commercial_products(id) ON DELETE RESTRICT
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`);
+    await db.execute(sql`CREATE TABLE IF NOT EXISTS chassicore_authorization_events(
+      id BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
+      authorization_type ENUM('professional','vehicle') NOT NULL,
+      authorization_id INT UNSIGNED NOT NULL,account_id INT UNSIGNED NOT NULL,
+      status ENUM('pending','approved','rejected') NOT NULL,
+      actor_role ENUM('customer','admin') NOT NULL,
+      created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      INDEX idx_chassicore_auth_events_account(account_id,id)
+    ) ENGINE=InnoDB`);
+    await db.execute(sql`CREATE TABLE IF NOT EXISTS chassicore_commercial_orders(
+      id INT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
+      order_number CHAR(36) CHARACTER SET ascii COLLATE ascii_bin NOT NULL UNIQUE,
+      idempotency_key CHAR(36) CHARACTER SET ascii COLLATE ascii_bin NOT NULL UNIQUE,
+      account_id INT UNSIGNED NOT NULL,product_id INT UNSIGNED NOT NULL,
+      vehicle_authorization_id INT UNSIGNED NULL,
+      brand_name VARCHAR(500) NOT NULL,model_name VARCHAR(500) NOT NULL,
+      model_year SMALLINT UNSIGNED NOT NULL,manufacture_year SMALLINT UNSIGNED NOT NULL,
+      commercial_version VARCHAR(160) NOT NULL,quantity SMALLINT UNSIGNED NOT NULL,
+      unit_price_cents INT UNSIGNED NOT NULL,total_cents INT UNSIGNED NOT NULL,
+      payment_status ENUM('pending','approved','refused','expired','cancelled','refunded') NOT NULL DEFAULT 'pending',
+      authorization_status ENUM('not_required','pending','approved','rejected') NOT NULL,
+      supply_status ENUM('pending','ready','replenishment','fulfilled','cancelled') NOT NULL DEFAULT 'pending',
+      revision INT UNSIGNED NOT NULL DEFAULT 1,paid_at DATETIME(3) NULL,
+      created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+      INDEX idx_chassicore_orders_account(account_id,id),
+      INDEX idx_chassicore_orders_payment(payment_status,created_at),
+      INDEX idx_chassicore_orders_product(product_id,payment_status),
+      FOREIGN KEY(account_id) REFERENCES chassicore_accounts(id) ON DELETE RESTRICT,
+      FOREIGN KEY(product_id) REFERENCES chassicore_commercial_products(id) ON DELETE RESTRICT,
+      FOREIGN KEY(vehicle_authorization_id) REFERENCES chassicore_vehicle_access_authorizations(id) ON DELETE RESTRICT
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`);
+    await db.execute(sql`CREATE TABLE IF NOT EXISTS chassicore_payment_attempts(
+      id BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
+      order_id INT UNSIGNED NOT NULL,provider VARCHAR(32) NOT NULL,
+      external_id CHAR(36) CHARACTER SET ascii COLLATE ascii_bin NOT NULL UNIQUE,
+      provider_charge_id VARCHAR(64) CHARACTER SET ascii COLLATE ascii_bin NULL UNIQUE,
+      amount_cents INT UNSIGNED NOT NULL,
+      status ENUM('pending','approved','refused','expired','cancelled','refunded') NOT NULL,
+      created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+      INDEX idx_chassicore_payment_order(order_id,id),
+      FOREIGN KEY(order_id) REFERENCES chassicore_commercial_orders(id) ON DELETE RESTRICT
+    ) ENGINE=InnoDB`);
+    await db.execute(sql`CREATE TABLE IF NOT EXISTS chassicore_commercial_order_history(
+      order_id INT UNSIGNED NOT NULL,revision INT UNSIGNED NOT NULL,
+      action VARCHAR(40) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+      actor_role ENUM('customer','admin','provider','system') NOT NULL,
+      payment_status ENUM('pending','approved','refused','expired','cancelled','refunded') NOT NULL,
+      authorization_status ENUM('not_required','pending','approved','rejected') NOT NULL,
+      supply_status ENUM('pending','ready','replenishment','fulfilled','cancelled') NOT NULL,
+      created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      PRIMARY KEY(order_id,revision),
+      FOREIGN KEY(order_id) REFERENCES chassicore_commercial_orders(id) ON DELETE RESTRICT
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`);
+    await db.execute(sql`CREATE TABLE IF NOT EXISTS chassicore_commercial_settings(
+      id TINYINT UNSIGNED PRIMARY KEY,supplier_channel_url VARCHAR(2048) NULL,
+      revision INT UNSIGNED NOT NULL DEFAULT 1,
+      updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`);
+    await db.execute(sql`INSERT IGNORE INTO chassicore_commercial_settings(id) VALUES(1)`);
+    await db.execute(sql`CREATE TABLE IF NOT EXISTS chassicore_commercial_settings_history(
+      revision INT UNSIGNED PRIMARY KEY,supplier_channel_url VARCHAR(2048) NULL,
+      changed_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`);
+  })().catch(error => { ready = undefined; throw error; });
+  await ready;
+}
+
+function recordAuthorizationEvent(
+  tx: Transaction,
+  type: "professional" | "vehicle",
+  authorizationId: number,
+  accountId: number,
+  status: AuthorizationStatus,
+  actor: "customer" | "admin",
+) {
+  return tx.execute(sql`INSERT INTO chassicore_authorization_events
+    (authorization_type,authorization_id,account_id,status,actor_role)
+    VALUES(${type},${authorizationId},${accountId},${status},${actor})`);
+}
+
+export function registerChassiCoreCommerce(routes: Router, deps: Dependencies) {
+  const { storage, accountForSession, adminOnly, handle } = deps;
+  async function dbReady() {
+    const db = await storage();
+    await ensure(db);
+    return db;
+  }
+  const productSelect = (where: ReturnType<typeof sql>) =>
+    sql`SELECT ${productFields} FROM chassicore_commercial_products WHERE ${where}`;
+  const validateFipeVehicle = async (value: z.infer<typeof vehicle>) => {
+    const brands = await fipe.load({ kind: "brands" });
+    const brand = brands.data.find(item => item.code.toLowerCase() === value.brand.toLowerCase());
+    if (!brand) return { error: "Marca não localizada na FIPE." } as const;
+    const models = await fipe.load({ kind: "brandModels", brand: brand.code, year: value.year });
+    const model = models.data.find(item => item.code.toLowerCase() === value.model.toLowerCase());
+    if (!model) return { error: "Modelo não localizado para o ano escolhido." } as const;
+    return { brand, model } as const;
+  };
+
+  routes.get("/admin/commerce/dashboard", adminOnly, handle(async (_req, res) => {
+    const db = await dbReady();
+    const productStats = first<{ total: number; active: number; available: number; replenishment: number }>(
+      await db.execute(sql`SELECT COUNT(*) AS total,
+        SUM(status='active') AS active,
+        SUM(status='active' AND stock_quantity>reserved_quantity) AS available,
+        SUM(status='unavailable' OR (status='active' AND stock_quantity<=reserved_quantity)) AS replenishment
+        FROM chassicore_commercial_products`),
+    );
+    const orderStats = first<{ total: number; pending: number; approved: number; other: number }>(
+      await db.execute(sql`SELECT COUNT(*) AS total,
+        SUM(payment_status='pending') AS pending,SUM(payment_status='approved') AS approved,
+        SUM(payment_status IN ('refused','expired','cancelled','refunded')) AS other
+        FROM chassicore_commercial_orders`),
+    );
+    res.json({
+      products: {
+        total: Number(productStats?.total || 0),
+        active: Number(productStats?.active || 0),
+        available: Number(productStats?.available || 0),
+        replenishment: Number(productStats?.replenishment || 0),
+      },
+      orders: {
+        total: Number(orderStats?.total || 0),
+        pending: Number(orderStats?.pending || 0),
+        approved: Number(orderStats?.approved || 0),
+        other: Number(orderStats?.other || 0),
+      },
+      payments: { provider: "not_connected", chargesEnabled: false },
+    });
+  }));
+
+  routes.get("/admin/commerce/products", adminOnly, handle(async (req, res) => {
+    const parsed = z.object({
+      after: z.coerce.number().int().min(0).max(2147483647).default(0),
+      status: z.enum(["all", "active", "inactive", "unavailable"]).default("all"),
+      protected: z.enum(["all", "true", "false"]).default("all"),
+      search: z.string().trim().max(120).default(""),
+    }).strict().safeParse(req.query);
+    if (!parsed.success) return reject(res, 400, "Filtro de produtos inválido.");
+    const db = await dbReady();
+    const conditions = [
+      parsed.data.status === "all" ? sql`1=1` : sql`status=${parsed.data.status}`,
+      parsed.data.protected === "all" ? sql`1=1` : sql`protected_supply=${parsed.data.protected === "true" ? 1 : 0}`,
+      parsed.data.search ? sql`INSTR(LOWER(CONCAT_WS(' ',brand_name,model_name,commercial_version,description)),
+        LOWER(${parsed.data.search}))>0` : sql`1=1`,
+    ];
+    const result = rows<Record<string, unknown>>(await db.execute(sql`SELECT ${productFields}
+      FROM chassicore_commercial_products WHERE id>${parsed.data.after}
+      AND ${conditions[0]} AND ${conditions[1]} AND ${conditions[2]} ORDER BY id LIMIT 51`));
+    const page = result.slice(0, 50).map(row => normalizeProduct(row as Parameters<typeof normalizeProduct>[0]));
+    res.json({ products: page, next: result.length > 50 ? Number(page[49].id) : null });
+  }));
+
+  routes.post("/admin/commerce/products", adminOnly, handle(async (req, res) => {
+    const parsed = createProduct.safeParse(req.body);
+    if (!parsed.success) return reject(res, 400, "Informe veículo FIPE, versão, descrição, preço, fornecedor, referência e estoque válidos.");
+    const resolved = await validateFipeVehicle(parsed.data.vehicle);
+    if ("error" in resolved) return reject(res, 400, resolved.error ?? "Não foi possível validar o veículo na FIPE.");
+    const db = await dbReady();
+    const { vehicle: v, details: d } = parsed.data;
+    try {
+      const saved = await db.transaction(async tx => {
+        const [result] = await tx.execute(sql`INSERT INTO chassicore_commercial_products
+          (brand_code,model_code,brand_name,model_name,model_year,manufacture_year,commercial_version,
+           description,price_cents,status,supplier_id,supplier_reference,protected_supply,stock_quantity)
+          VALUES(${v.brand.toLowerCase()},${v.model.toLowerCase()},${resolved.brand.name},${resolved.model.name},
+           ${v.year},${v.manufacture},${d.version},${d.description},${d.priceCents},${d.status},
+           ${d.supplierId},${d.supplierReference},${d.protectedSupply ? 1 : 0},${d.initialStock})`);
+        const productId = Number((result as { insertId?: number }).insertId);
+        if (!Number.isSafeInteger(productId) || productId <= 0) throw new Error("commercial_product_insert_failed");
+        await tx.execute(sql`INSERT INTO chassicore_commercial_product_history
+          (product_id,revision,commercial_version,description,price_cents,status,supplier_id,supplier_reference,protected_supply)
+          VALUES(${productId},1,${d.version},${d.description},${d.priceCents},${d.status},${d.supplierId},${d.supplierReference},${d.protectedSupply ? 1 : 0})`);
+        if (d.initialStock > 0) {
+          await tx.execute(sql`INSERT INTO chassicore_stock_movements
+            (product_id,quantity_delta,stock_quantity_after,reserved_quantity_after,reason)
+            VALUES(${productId},${d.initialStock},${d.initialStock},0,'initial')`);
+        }
+        return first<Record<string, unknown>>(await tx.execute(productSelect(sql`id=${productId}`)));
+      });
+      if (!saved) throw new Error("commercial_product_not_confirmed");
+      res.status(201).json({ product: normalizeProduct(saved as Parameters<typeof normalizeProduct>[0]) });
+    } catch (error) {
+      if (duplicate(error)) return reject(res, 409, "Já existe um produto ou referência comercial com estes dados.");
+      throw error;
+    }
+  }));
+
+  routes.post("/admin/commerce/products/:id", adminOnly, handle(async (req, res) => {
+    const productId = routeId.safeParse(req.params.id);
+    const parsed = editProduct.safeParse(req.body);
+    if (!productId.success || !parsed.success) return reject(res, 400, "Produto ou revisão inválidos.");
+    const db = await dbReady();
+    const { details: d, expectedRevision } = parsed.data;
+    try {
+      const result = await db.transaction(async tx => {
+        const current = first<Record<string, unknown>>(await tx.execute(sql`SELECT ${productFields}
+          FROM chassicore_commercial_products WHERE id=${productId.data} FOR UPDATE`));
+        if (!current) return { kind: "missing" as const };
+        if (Number(current.revision) !== expectedRevision) return { kind: "conflict" as const };
+        const revision = expectedRevision + 1;
+        await tx.execute(sql`UPDATE chassicore_commercial_products SET
+          commercial_version=${d.version},description=${d.description},price_cents=${d.priceCents},
+          status=${d.status},supplier_id=${d.supplierId},supplier_reference=${d.supplierReference},
+          protected_supply=${d.protectedSupply ? 1 : 0},revision=${revision}
+          WHERE id=${productId.data}`);
+        await tx.execute(sql`INSERT INTO chassicore_commercial_product_history
+          (product_id,revision,commercial_version,description,price_cents,status,supplier_id,supplier_reference,protected_supply)
+          VALUES(${productId.data},${revision},${d.version},${d.description},${d.priceCents},${d.status},
+          ${d.supplierId},${d.supplierReference},${d.protectedSupply ? 1 : 0})`);
+        return {
+          kind: "saved" as const,
+          product: first<Record<string, unknown>>(await tx.execute(productSelect(sql`id=${productId.data}`))),
+        };
+      });
+      if (result.kind === "missing") return reject(res, 404, "Produto não encontrado.");
+      if (result.kind === "conflict") return reject(res, 409, "Produto alterado por outra sessão. Atualize antes de editar.");
+      if (!result.product) throw new Error("commercial_product_not_confirmed");
+      res.json({ product: normalizeProduct(result.product as Parameters<typeof normalizeProduct>[0]) });
+    } catch (error) {
+      if (duplicate(error)) return reject(res, 409, "Já existe um produto ou referência comercial com estes dados.");
+      throw error;
+    }
+  }));
+
+  routes.get("/admin/commerce/products/:id/history", adminOnly, handle(async (req, res) => {
+    const productId = routeId.safeParse(req.params.id);
+    if (!productId.success) return reject(res, 400, "Produto inválido.");
+    const db = await dbReady();
+    const product = first<{ id: number }>(await db.execute(sql`SELECT id FROM chassicore_commercial_products WHERE id=${productId.data}`));
+    if (!product) return reject(res, 404, "Produto não encontrado.");
+    const entries = rows<Record<string, unknown>>(await db.execute(sql`SELECT revision,commercial_version AS version,
+      description,price_cents AS priceCents,status,supplier_id AS supplierId,
+      supplier_reference AS supplierReference,protected_supply AS protectedSupply,changed_at AS changedAt
+      FROM chassicore_commercial_product_history WHERE product_id=${productId.data}
+      ORDER BY revision DESC LIMIT 100`));
+    res.json({ entries: entries.map(entry => ({ ...entry, revision: Number(entry.revision), priceCents: Number(entry.priceCents), protectedSupply: Boolean(Number(entry.protectedSupply)) })) });
+  }));
+
+  routes.post("/admin/commerce/products/:id/stock", adminOnly, handle(async (req, res) => {
+    const productId = routeId.safeParse(req.params.id);
+    const parsed = z.object({
+      delta: z.number().int().min(-100000).max(100000).refine(value => value !== 0),
+      reason: z.enum(["restock", "adjustment"]),
+      expectedStockRevision: z.number().int().min(1).max(2147483646),
+    }).strict().safeParse(req.body);
+    if (!productId.success || !parsed.success) return reject(res, 400, "Movimentação de estoque inválida.");
+    const db = await dbReady();
+    const result = await db.transaction(async tx => {
+      const product = first<{ stock_quantity: number; reserved_quantity: number; stock_revision: number }>(
+        await tx.execute(sql`SELECT stock_quantity,reserved_quantity,stock_revision
+          FROM chassicore_commercial_products WHERE id=${productId.data} FOR UPDATE`),
+      );
+      if (!product) return { kind: "missing" as const };
+      if (Number(product.stock_revision) !== parsed.data.expectedStockRevision) return { kind: "conflict" as const };
+      const next = Number(product.stock_quantity) + parsed.data.delta;
+      if (next < Number(product.reserved_quantity) || next > 1000000) return { kind: "invalid" as const };
+      const nextRevision = parsed.data.expectedStockRevision + 1;
+      await tx.execute(sql`UPDATE chassicore_commercial_products
+        SET stock_quantity=${next},stock_revision=${nextRevision} WHERE id=${productId.data}`);
+      await tx.execute(sql`INSERT INTO chassicore_stock_movements
+        (product_id,quantity_delta,stock_quantity_after,reserved_quantity_after,reason)
+        VALUES(${productId.data},${parsed.data.delta},${next},${Number(product.reserved_quantity)},${parsed.data.reason})`);
+      return { kind: "saved" as const, stockQuantity: next, stockRevision: nextRevision };
+    });
+    if (result.kind === "missing") return reject(res, 404, "Produto não encontrado.");
+    if (result.kind === "conflict") return reject(res, 409, "Estoque alterado por outra sessão. Atualize antes de movimentar.");
+    if (result.kind === "invalid") return reject(res, 409, "A quantidade não pode ficar abaixo do estoque reservado.");
+    res.json(result);
+  }));
+
+  routes.get("/admin/commerce/references", adminOnly, handle(async (req, res) => {
+    const parsed = productIdQuery.safeParse(req.query);
+    if (!parsed.success) return reject(res, 400, "Filtro de produto inválido.");
+    const db = await dbReady();
+    const entries = parsed.data.productId
+      ? rows<Record<string, unknown>>(await db.execute(sql`SELECT r.id,r.product_id AS productId,p.brand_name AS brandName,
+          p.model_name AS modelName,p.commercial_version AS version,r.supplier_id AS supplierId,
+          r.reference_code AS referenceCode,r.status,r.import_batch_id AS importBatchId,r.created_at AS createdAt
+          FROM chassicore_commercial_references r JOIN chassicore_commercial_products p ON p.id=r.product_id
+          WHERE r.product_id=${parsed.data.productId} ORDER BY r.id DESC LIMIT 300`))
+      : rows<Record<string, unknown>>(await db.execute(sql`SELECT r.id,r.product_id AS productId,p.brand_name AS brandName,
+          p.model_name AS modelName,p.commercial_version AS version,r.supplier_id AS supplierId,
+          r.reference_code AS referenceCode,r.status,r.import_batch_id AS importBatchId,r.created_at AS createdAt
+          FROM chassicore_commercial_references r JOIN chassicore_commercial_products p ON p.id=r.product_id
+          ORDER BY r.id DESC LIMIT 300`));
+    res.json({ entries });
+  }));
+
+  routes.post("/admin/commerce/references/import", adminOnly, handle(async (req, res) => {
+    const parsed = importReferences.safeParse(req.body);
+    if (!parsed.success) return reject(res, 400, "Importação inválida. Use até 200 referências comerciais por lote.");
+    const db = await dbReady();
+    const batchId = randomUUID();
+    try {
+      const result = await db.transaction(async tx => {
+        const uniqueIds = [...new Set(parsed.data.rows.map(item => item.productId))].sort((a, b) => a - b);
+        const productRows = rows<{ id: number; supplier_id: string; supplier_reference: string }>(
+          await tx.execute(sql`SELECT id,supplier_id,supplier_reference FROM chassicore_commercial_products
+            WHERE id IN (${sql.join(uniqueIds.map(productId => sql`${productId}`), sql`,`)}) FOR UPDATE`),
+        );
+        const byId = new Map(productRows.map(product => [Number(product.id), product]));
+        if (byId.size !== uniqueIds.length) return { kind: "missing" as const };
+        const seen = new Set<string>();
+        const toInsert: Array<{ productId: number; supplier: string; reference: string; status: ReferenceStatus }> = [];
+        for (const [index, item] of parsed.data.rows.entries()) {
+          const product = byId.get(item.productId)!;
+          const key = product.supplier_id.toLowerCase() + "\u0000" + item.referenceCode.toLowerCase();
+          if (seen.has(key) || product.supplier_reference.toLowerCase() === item.referenceCode.toLowerCase()) {
+            return { kind: "duplicate" as const, line: index + 1 };
+          }
+          seen.add(key);
+          toInsert.push({ productId: item.productId, supplier: product.supplier_id, reference: item.referenceCode, status: item.status });
+        }
+        const existing = rows<{ supplier_id: string; reference_code: string }>(
+          await tx.execute(sql`SELECT supplier_id,reference_code FROM chassicore_commercial_references
+            WHERE (${sql.join(toInsert.map(item => sql`(supplier_id=${item.supplier} AND reference_code=${item.reference})`), sql` OR `)})`),
+        );
+        const existingKeys = new Set(existing.map(item => item.supplier_id.toLowerCase() + "\u0000" + item.reference_code.toLowerCase()));
+        for (const [index, item] of toInsert.entries()) {
+          if (existingKeys.has(item.supplier.toLowerCase() + "\u0000" + item.reference.toLowerCase())) {
+            return { kind: "duplicate" as const, line: index + 1 };
+          }
+        }
+        await tx.execute(sql`INSERT INTO chassicore_reference_import_batches(id,imported_rows)
+          VALUES(${batchId},${toInsert.length})`);
+        await tx.execute(sql`INSERT INTO chassicore_commercial_references(product_id,supplier_id,reference_code,status,import_batch_id)
+          VALUES ${sql.join(toInsert.map(item => sql`(${item.productId},${item.supplier},${item.reference},${item.status},${batchId})`), sql`,`)}`);
+        return { kind: "saved" as const, imported: toInsert.length };
+      });
+      if (result.kind === "missing") return reject(res, 404, "Um ou mais produtos não existem; nenhum dado foi importado.");
+      if (result.kind === "duplicate") return reject(res, 409, `Referência duplicada na linha ${result.line}; nenhum dado foi importado.`);
+      res.status(201).json({ batchId, imported: result.imported });
+    } catch (error) {
+      if (duplicate(error)) return reject(res, 409, "Referência já cadastrada; nenhum dado foi importado.");
+      throw error;
+    }
+  }));
+
+  routes.get("/catalog/commercial", handle(async (req, res) => {
+    const parsed = z.object({
+      brand: brandCode.optional(), model: modelCode.optional(),
+      year: z.coerce.number().int().min(1980).max(2100).optional(),
+      manufacture: z.coerce.number().int().min(1980).max(2100).optional(),
+    }).strict().refine(value => {
+      const count = [value.brand, value.model, value.year, value.manufacture].filter(item => item !== undefined).length;
+      return count === 0 || count === 4;
+    }).safeParse(req.query);
+    if (!parsed.success) return reject(res, 400, "Filtro de catálogo inválido.");
+    const db = await dbReady();
+    const account = await accountForSession(db, req);
+    if (!account) return reject(res, 401, "Entre novamente na sua conta.");
+    const v = parsed.data;
+    const where = v.brand
+      ? sql`status<>'inactive' AND brand_code=${v.brand.toLowerCase()} AND model_code=${v.model!.toLowerCase()}
+        AND model_year=${v.year} AND manufacture_year=${v.manufacture}`
+      : sql`status<>'inactive'`;
+    const items = rows<Parameters<typeof normalizeProduct>[0] & {
+      brand: string;
+      model: string;
+      brandName: string;
+      modelName: string;
+      version: string;
+      description: string;
+    }>(await db.execute(sql`SELECT ${productFields}
+      FROM chassicore_commercial_products WHERE ${where} ORDER BY brand_name,model_name,commercial_version,id LIMIT 100`));
+    const professional = first<{ status: AuthorizationStatus }>(await db.execute(sql`SELECT status
+      FROM chassicore_professional_authorizations WHERE account_id=${account.id}`));
+    const vehicleAuthorizations = rows<{ id: number; product_id: number; status: AuthorizationStatus }>(
+      await db.execute(sql`SELECT id,product_id,status FROM chassicore_vehicle_access_authorizations
+        WHERE account_id=${account.id} ORDER BY id DESC`),
+    );
+    const latestVehicle = new Map<number, { id: number; status: AuthorizationStatus }>();
+    for (const entry of vehicleAuthorizations) {
+      if (!latestVehicle.has(Number(entry.product_id))) latestVehicle.set(Number(entry.product_id), { id: Number(entry.id), status: entry.status });
+    }
+    const settings = first<{ supplier_channel_url: string | null }>(await db.execute(sql`SELECT supplier_channel_url
+      FROM chassicore_commercial_settings WHERE id=1`));
+    const professionalStatus = professional?.status ?? "pending";
+    res.json({
+      products: items.map(item => {
+        const product = normalizeProduct(item);
+        const caseStatus = latestVehicle.get(product.id);
+        const supplierAccessAuthorized = !product.protectedSupply ||
+          (professionalStatus === "approved" && caseStatus?.status === "approved");
+        return {
+          id: product.id, brand: product.brand, model: product.model, brandName: product.brandName,
+          modelName: product.modelName, year: product.year, manufacture: product.manufacture,
+          version: product.version, description: product.description, priceCents: product.priceCents,
+          status: product.status, availability: publicAvailability(product), availableQuantity: product.availableQuantity,
+          protectedSupply: product.protectedSupply, professionalAuthorizationStatus: professionalStatus,
+          vehicleAuthorization: caseStatus ?? null,
+          supplierChannelUrl: supplierAccessAuthorized ? settings?.supplier_channel_url ?? null : null,
+        };
+      }),
+      chargesEnabled: false,
+    });
+  }));
+
+  routes.get("/authorization/status", handle(async (req, res) => {
+    const db = await dbReady();
+    const account = await accountForSession(db, req);
+    if (!account) return reject(res, 401, "Entre novamente na sua conta.");
+    const professional = first<{ id: number; status: AuthorizationStatus; revision: number; updated_at: unknown }>(
+      await db.execute(sql`SELECT id,status,revision,updated_at FROM chassicore_professional_authorizations
+        WHERE account_id=${account.id}`),
+    );
+    const vehicles = rows<Record<string, unknown>>(await db.execute(sql`SELECT v.id,v.product_id AS productId,
+      p.brand_name AS brandName,p.model_name AS modelName,p.commercial_version AS version,
+      v.status,v.revision,v.created_at AS createdAt,v.reviewed_at AS reviewedAt
+      FROM chassicore_vehicle_access_authorizations v
+      JOIN chassicore_commercial_products p ON p.id=v.product_id
+      WHERE v.account_id=${account.id} ORDER BY v.id DESC LIMIT 100`));
+    res.json({
+      professional: professional ? { id: Number(professional.id), status: professional.status, revision: Number(professional.revision), updatedAt: professional.updated_at } : null,
+      vehicles: vehicles.map(item => ({ ...item, id: Number(item.id), productId: Number(item.productId), revision: Number(item.revision) })),
+    });
+  }));
+
+  routes.post("/authorization/professional", handle(async (req, res) => {
+    const parsed = z.object({ evidenceReference }).strict().safeParse(req.body);
+    if (!parsed.success) return reject(res, 400, "Informe a referência do caso validado no canal do fornecedor; não envie documentos ou códigos de segurança.");
+    const db = await dbReady();
+    const account = await accountForSession(db, req);
+    if (!account) return reject(res, 401, "Entre novamente na sua conta.");
+    const result = await db.transaction(async tx => {
+      const current = first<{ id: number; status: AuthorizationStatus; revision: number }>(
+        await tx.execute(sql`SELECT id,status,revision FROM chassicore_professional_authorizations
+          WHERE account_id=${account.id} FOR UPDATE`),
+      );
+      if (current?.status === "approved") return { kind: "approved" as const };
+      if (current) {
+        const nextRevision = Number(current.revision) + 1;
+        await tx.execute(sql`UPDATE chassicore_professional_authorizations
+          SET status='pending',evidence_reference=${parsed.data.evidenceReference},revision=${nextRevision},reviewed_at=NULL
+          WHERE id=${current.id}`);
+        await recordAuthorizationEvent(tx, "professional", Number(current.id), account.id, "pending", "customer");
+        return { kind: "saved" as const, id: Number(current.id), revision: nextRevision };
+      }
+      const [inserted] = await tx.execute(sql`INSERT INTO chassicore_professional_authorizations(account_id,status,evidence_reference)
+        VALUES(${account.id},'pending',${parsed.data.evidenceReference})`);
+      const authorizationId = Number((inserted as { insertId?: number }).insertId);
+      if (!Number.isSafeInteger(authorizationId) || authorizationId <= 0) throw new Error("professional_authorization_insert_failed");
+      await recordAuthorizationEvent(tx, "professional", authorizationId, account.id, "pending", "customer");
+      return { kind: "saved" as const, id: authorizationId, revision: 1 };
+    });
+    if (result.kind === "approved") return reject(res, 409, "A autorização já está aprovada. Fale com o fornecedor se precisar atualizá-la.");
+    res.status(201).json({ id: result.id, status: "pending", revision: result.revision });
+  }));
+
+  routes.post("/authorization/vehicle", handle(async (req, res) => {
+    const parsed = z.object({ productId: id, evidenceReference }).strict().safeParse(req.body);
+    if (!parsed.success) return reject(res, 400, "Informe produto protegido e referência do caso de acesso ao veículo.");
+    const db = await dbReady();
+    const account = await accountForSession(db, req);
+    if (!account) return reject(res, 401, "Entre novamente na sua conta.");
+    const result = await db.transaction(async tx => {
+      const product = first<{ id: number; protected_supply: number }>(await tx.execute(sql`SELECT id,protected_supply
+        FROM chassicore_commercial_products WHERE id=${parsed.data.productId} FOR UPDATE`));
+      if (!product) return { kind: "missing" as const };
+      if (!Number(product.protected_supply)) return { kind: "not_protected" as const };
+      const professional = first<{ status: string }>(await tx.execute(sql`SELECT status
+        FROM chassicore_professional_authorizations WHERE account_id=${account.id} FOR UPDATE`));
+      if (professional?.status !== "approved") return { kind: "professional_pending" as const };
+      try {
+        const [inserted] = await tx.execute(sql`INSERT INTO chassicore_vehicle_access_authorizations
+          (account_id,product_id,status,evidence_reference)
+          VALUES(${account.id},${parsed.data.productId},'pending',${parsed.data.evidenceReference})`);
+        const authorizationId = Number((inserted as { insertId?: number }).insertId);
+        if (!Number.isSafeInteger(authorizationId) || authorizationId <= 0) throw new Error("vehicle_authorization_insert_failed");
+        await recordAuthorizationEvent(tx, "vehicle", authorizationId, account.id, "pending", "customer");
+        return { kind: "saved" as const, id: authorizationId };
+      } catch (error) {
+        if (duplicate(error)) return { kind: "duplicate" as const };
+        throw error;
+      }
+    });
+    if (result.kind === "missing") return reject(res, 404, "Produto não encontrado.");
+    if (result.kind === "not_protected") return reject(res, 409, "O produto não exige autorização de acesso.");
+    if (result.kind === "professional_pending") return reject(res, 409, "A autorização profissional precisa ser aprovada antes da análise do veículo.");
+    if (result.kind === "duplicate") return reject(res, 409, "Esta referência de verificação já foi enviada.");
+    res.status(201).json({ id: result.id, status: "pending" });
+  }));
+
+  routes.get("/admin/commerce/authorizations", adminOnly, handle(async (_req, res) => {
+    const db = await dbReady();
+    const professionals = rows<Record<string, unknown>>(await db.execute(sql`SELECT a.id,a.account_id AS accountId,
+      c.phone,a.status,a.revision,a.evidence_reference AS evidenceReference,a.created_at AS createdAt,a.reviewed_at AS reviewedAt
+      FROM chassicore_professional_authorizations a JOIN chassicore_accounts c ON c.id=a.account_id
+      ORDER BY FIELD(a.status,'pending','approved','rejected'),a.id DESC LIMIT 300`));
+    const vehicles = rows<Record<string, unknown>>(await db.execute(sql`SELECT v.id,v.account_id AS accountId,c.phone,
+      v.product_id AS productId,p.brand_name AS brandName,p.model_name AS modelName,p.commercial_version AS version,
+      v.status,v.revision,v.evidence_reference AS evidenceReference,v.created_at AS createdAt,v.reviewed_at AS reviewedAt
+      FROM chassicore_vehicle_access_authorizations v JOIN chassicore_accounts c ON c.id=v.account_id
+      JOIN chassicore_commercial_products p ON p.id=v.product_id
+      ORDER BY FIELD(v.status,'pending','approved','rejected'),v.id DESC LIMIT 300`));
+    res.json({ professionals, vehicles });
+  }));
+
+  routes.post("/admin/commerce/authorizations/professional/:id", adminOnly, handle(async (req, res) => {
+    const authorizationId = routeId.safeParse(req.params.id);
+    const parsed = z.object({
+      status: z.enum(["approved", "rejected"]),
+      expectedRevision: z.number().int().min(1).max(2147483646),
+      evidenceReviewedExternally: z.literal(true),
+    }).strict().safeParse(req.body);
+    if (!authorizationId.success || !parsed.success) return reject(res, 400, "Confirme a conferência da referência no canal do fornecedor.");
+    const db = await dbReady();
+    const result = await db.transaction(async tx => {
+      const current = first<{ account_id: number; revision: number }>(await tx.execute(sql`SELECT account_id,revision
+        FROM chassicore_professional_authorizations WHERE id=${authorizationId.data} FOR UPDATE`));
+      if (!current) return "missing" as const;
+      if (Number(current.revision) !== parsed.data.expectedRevision) return "conflict" as const;
+      const revision = parsed.data.expectedRevision + 1;
+      await tx.execute(sql`UPDATE chassicore_professional_authorizations
+        SET status=${parsed.data.status},revision=${revision},reviewed_at=CURRENT_TIMESTAMP
+        WHERE id=${authorizationId.data}`);
+      await recordAuthorizationEvent(tx, "professional", authorizationId.data, Number(current.account_id), parsed.data.status, "admin");
+      return "saved" as const;
+    });
+    if (result === "missing") return reject(res, 404, "Autorização não encontrada.");
+    if (result === "conflict") return reject(res, 409, "Autorização alterada por outra sessão. Atualize a lista.");
+    res.json({ status: parsed.data.status });
+  }));
+
+  routes.post("/admin/commerce/authorizations/vehicle/:id", adminOnly, handle(async (req, res) => {
+    const authorizationId = routeId.safeParse(req.params.id);
+    const parsed = z.object({
+      status: z.enum(["approved", "rejected"]),
+      expectedRevision: z.number().int().min(1).max(2147483646),
+      evidenceReviewedExternally: z.literal(true),
+    }).strict().safeParse(req.body);
+    if (!authorizationId.success || !parsed.success) return reject(res, 400, "Confirme a conferência da referência no canal do fornecedor.");
+    const db = await dbReady();
+    const result = await db.transaction(async tx => {
+      const current = first<{ account_id: number; revision: number; product_id: number }>(
+        await tx.execute(sql`SELECT account_id,product_id,revision
+          FROM chassicore_vehicle_access_authorizations WHERE id=${authorizationId.data} FOR UPDATE`),
+      );
+      if (!current) return "missing" as const;
+      if (Number(current.revision) !== parsed.data.expectedRevision) return "conflict" as const;
+      if (parsed.data.status === "approved") {
+        const professional = first<{ status: string }>(await tx.execute(sql`SELECT status
+          FROM chassicore_professional_authorizations WHERE account_id=${current.account_id} FOR UPDATE`));
+        if (professional?.status !== "approved") return "professional_pending" as const;
+      }
+      const revision = parsed.data.expectedRevision + 1;
+      await tx.execute(sql`UPDATE chassicore_vehicle_access_authorizations
+        SET status=${parsed.data.status},revision=${revision},reviewed_at=CURRENT_TIMESTAMP
+        WHERE id=${authorizationId.data}`);
+      await recordAuthorizationEvent(tx, "vehicle", authorizationId.data, Number(current.account_id), parsed.data.status, "admin");
+      return "saved" as const;
+    });
+    if (result === "missing") return reject(res, 404, "Comprovação não encontrada.");
+    if (result === "conflict") return reject(res, 409, "Comprovação alterada por outra sessão. Atualize a lista.");
+    if (result === "professional_pending") return reject(res, 409, "A autorização profissional deixou de estar aprovada.");
+    res.json({ status: parsed.data.status });
+  }));
+
+  routes.get("/admin/commerce/availability", adminOnly, handle(async (_req, res) => {
+    const db = await dbReady();
+    const items = rows<Record<string, unknown>>(await db.execute(sql`SELECT ${productFields}
+      FROM chassicore_commercial_products WHERE status<>'inactive'
+      ORDER BY (stock_quantity<=reserved_quantity) DESC,brand_name,model_name,commercial_version LIMIT 300`));
+    res.json({ items: items.map(item => {
+      const product = normalizeProduct(item as Parameters<typeof normalizeProduct>[0]);
+      return { ...product, availability: publicAvailability(product) };
+    }) });
+  }));
+
+  routes.get("/orders", handle(async (req, res) => {
+    const db = await dbReady();
+    const account = await accountForSession(db, req);
+    if (!account) return reject(res, 401, "Entre novamente na sua conta.");
+    const orders = rows<Record<string, unknown>>(await db.execute(sql`SELECT ${orderFields}
+      FROM chassicore_commercial_orders o WHERE o.account_id=${account.id} ORDER BY o.id DESC LIMIT 100`));
+    res.json({ orders: orders.map(order => ({ ...order, id: Number(order.id), quantity: Number(order.quantity), unitPriceCents: Number(order.unitPriceCents), totalCents: Number(order.totalCents), revision: Number(order.revision) })) });
+  }));
+
+  routes.post("/orders", handle(async (req, res) => {
+    const parsed = z.object({
+      productId: id,
+      quantity: z.number().int().min(1).max(20),
+      idempotencyKey: uuid,
+      vehicleAuthorizationId: id.optional(),
+    }).strict().safeParse(req.body);
+    if (!parsed.success) return reject(res, 400, "Dados do pedido inválidos.");
+    const db = await dbReady();
+    if (!await accountForSession(db, req)) return reject(res, 401, "Entre novamente na sua conta.");
+    return reject(res, 503, "Checkout indisponível: não há sandbox de pagamento aprovado. Nenhuma cobrança ou pedido foi criado.");
+  }));
+
+  routes.get("/admin/commerce/orders", adminOnly, handle(async (req, res) => {
+    const parsed = z.object({
+      status: z.enum(["all", "pending", "approved", "refused", "expired", "cancelled", "refunded"]).default("all"),
+      before: z.coerce.number().int().min(1).max(2147483647).default(2147483647),
+    }).strict().safeParse(req.query);
+    if (!parsed.success) return reject(res, 400, "Filtro de pedidos inválido.");
+    const db = await dbReady();
+    const statusFilter = parsed.data.status === "all" ? sql`1=1` : sql`o.payment_status=${parsed.data.status}`;
+    const items = rows<Record<string, unknown>>(await db.execute(sql`SELECT ${orderFields},a.phone,
+      p.protected_supply AS protectedSupply
+      FROM chassicore_commercial_orders o JOIN chassicore_accounts a ON a.id=o.account_id
+      JOIN chassicore_commercial_products p ON p.id=o.product_id
+      WHERE ${statusFilter} AND o.id<${parsed.data.before} ORDER BY o.id DESC LIMIT 51`));
+    const page = items.slice(0, 50);
+    res.json({ orders: page.map(order => ({ ...order, id: Number(order.id), quantity: Number(order.quantity), unitPriceCents: Number(order.unitPriceCents), totalCents: Number(order.totalCents), revision: Number(order.revision), protectedSupply: Boolean(Number(order.protectedSupply)) })), next: items.length > 50 ? Number(page[49].id) : null, chargesEnabled: false });
+  }));
+
+  routes.get("/admin/commerce/orders/:id/history", adminOnly, handle(async (req, res) => {
+    const orderId = routeId.safeParse(req.params.id);
+    if (!orderId.success) return reject(res, 400, "Pedido inválido.");
+    const db = await dbReady();
+    const order = first<{ id: number }>(await db.execute(sql`SELECT id FROM chassicore_commercial_orders WHERE id=${orderId.data}`));
+    if (!order) return reject(res, 404, "Pedido não encontrado.");
+    const entries = rows<Record<string, unknown>>(await db.execute(sql`SELECT revision,action,actor_role AS actorRole,
+      payment_status AS paymentStatus,authorization_status AS authorizationStatus,supply_status AS supplyStatus,
+      created_at AS createdAt FROM chassicore_commercial_order_history WHERE order_id=${orderId.data}
+      ORDER BY revision DESC LIMIT 100`));
+    res.json({ entries });
+  }));
+
+  routes.post("/admin/commerce/orders/:id/cancel", adminOnly, handle(async (req, res) => {
+    const orderId = routeId.safeParse(req.params.id);
+    const parsed = z.object({ expectedRevision: z.number().int().min(1).max(2147483646) }).strict().safeParse(req.body);
+    if (!orderId.success || !parsed.success) return reject(res, 400, "Pedido ou revisão inválidos.");
+    const db = await dbReady();
+    const result = await db.transaction(async tx => {
+      const order = first<{ product_id: number; quantity: number; payment_status: PaymentStatus; authorization_status: string; supply_status: string; revision: number }>(
+        await tx.execute(sql`SELECT product_id,quantity,payment_status,authorization_status,supply_status,revision
+          FROM chassicore_commercial_orders WHERE id=${orderId.data} FOR UPDATE`),
+      );
+      if (!order) return "missing" as const;
+      if (Number(order.revision) !== parsed.data.expectedRevision) return "conflict" as const;
+      if (order.payment_status === "approved" || order.payment_status === "refunded") return "refund_required" as const;
+      if (["cancelled", "expired", "refused"].includes(order.payment_status)) return "invalid" as const;
+      const product = first<{ stock_quantity: number; reserved_quantity: number; stock_revision: number }>(
+        await tx.execute(sql`SELECT stock_quantity,reserved_quantity,stock_revision FROM chassicore_commercial_products
+          WHERE id=${order.product_id} FOR UPDATE`),
+      );
+      if (!product || Number(product.reserved_quantity) < Number(order.quantity)) return "inventory_conflict" as const;
+      const next = Number(product.reserved_quantity) - Number(order.quantity);
+      const nextRevision = Number(order.revision) + 1;
+      await tx.execute(sql`UPDATE chassicore_commercial_products
+        SET reserved_quantity=${next},stock_revision=stock_revision+1 WHERE id=${order.product_id}`);
+      await tx.execute(sql`INSERT INTO chassicore_stock_movements
+        (product_id,quantity_delta,stock_quantity_after,reserved_quantity_after,reason,order_id)
+        VALUES(${order.product_id},${Number(order.quantity)},${Number(product.stock_quantity)},${next},'release',${orderId.data})`);
+      await tx.execute(sql`UPDATE chassicore_commercial_orders SET payment_status='cancelled',
+        supply_status='cancelled',revision=${nextRevision} WHERE id=${orderId.data}`);
+      await tx.execute(sql`INSERT INTO chassicore_commercial_order_history
+        (order_id,revision,action,actor_role,payment_status,authorization_status,supply_status)
+        VALUES(${orderId.data},${nextRevision},'cancelled','admin','cancelled',${order.authorization_status},'cancelled')`);
+      return "saved" as const;
+    });
+    if (result === "missing") return reject(res, 404, "Pedido não encontrado.");
+    if (result === "conflict") return reject(res, 409, "Pedido alterado por outra sessão. Atualize a lista.");
+    if (result === "refund_required") return reject(res, 409, "Pedido pago: não é possível cancelar sem integração de reembolso.");
+    if (result === "inventory_conflict") return reject(res, 409, "Reserva de estoque inconsistente; solicite conciliação administrativa.");
+    if (result === "invalid") return reject(res, 409, "O pedido já está encerrado.");
+    res.json({ success: true });
+  }));
+
+  routes.post("/admin/commerce/orders/:id/supply", adminOnly, handle(async (req, res) => {
+    const orderId = routeId.safeParse(req.params.id);
+    const parsed = z.object({
+      action: z.enum(["ready", "replenishment", "fulfilled"]),
+      expectedRevision: z.number().int().min(1).max(2147483646),
+    }).strict().safeParse(req.body);
+    if (!orderId.success || !parsed.success) return reject(res, 400, "Ação de fornecimento inválida.");
+    const db = await dbReady();
+    const result = await db.transaction(async tx => {
+      const order = first<{
+        payment_status: PaymentStatus;
+        authorization_status: string;
+        revision: number;
+        account_id: number;
+        product_id: number;
+        vehicle_authorization_id: number | null;
+        protected_supply: number;
+      }>(
+        await tx.execute(sql`SELECT o.payment_status,o.authorization_status,o.revision,o.account_id,o.product_id,
+            o.vehicle_authorization_id,p.protected_supply
+          FROM chassicore_commercial_orders o
+          JOIN chassicore_commercial_products p ON p.id=o.product_id
+          WHERE o.id=${orderId.data} FOR UPDATE`),
+      );
+      if (!order) return "missing" as const;
+      if (Number(order.revision) !== parsed.data.expectedRevision) return "conflict" as const;
+      if (order.payment_status !== "approved") return "payment_pending" as const;
+      if (!["not_required", "approved"].includes(order.authorization_status)) return "authorization_pending" as const;
+      if (Number(order.protected_supply)) {
+        if (order.authorization_status !== "approved" || order.vehicle_authorization_id === null) return "authorization_pending" as const;
+        const professional = first<{ status: string }>(await tx.execute(sql`SELECT status
+          FROM chassicore_professional_authorizations WHERE account_id=${order.account_id} FOR UPDATE`));
+        const vehicleAuthorization = first<{ status: string }>(await tx.execute(sql`SELECT status
+          FROM chassicore_vehicle_access_authorizations WHERE id=${order.vehicle_authorization_id}
+            AND account_id=${order.account_id} AND product_id=${order.product_id} FOR UPDATE`));
+        if (professional?.status !== "approved" || vehicleAuthorization?.status !== "approved") return "authorization_pending" as const;
+      }
+      const revision = Number(order.revision) + 1;
+      await tx.execute(sql`UPDATE chassicore_commercial_orders SET supply_status=${parsed.data.action},
+        revision=${revision} WHERE id=${orderId.data}`);
+      await tx.execute(sql`INSERT INTO chassicore_commercial_order_history
+        (order_id,revision,action,actor_role,payment_status,authorization_status,supply_status)
+        VALUES(${orderId.data},${revision},${parsed.data.action},'admin',${order.payment_status},
+        ${order.authorization_status},${parsed.data.action})`);
+      return "saved" as const;
+    });
+    if (result === "missing") return reject(res, 404, "Pedido não encontrado.");
+    if (result === "conflict") return reject(res, 409, "Pedido alterado por outra sessão. Atualize a lista.");
+    if (result === "payment_pending") return reject(res, 409, "A aprovação financeira precisa ser confirmada pelo provedor.");
+    if (result === "authorization_pending") return reject(res, 409, "A autorização profissional e do veículo ainda não está aprovada.");
+    res.json({ success: true });
+  }));
+
+  routes.get("/admin/commerce/finance", adminOnly, handle(async (_req, res) => {
+    const db = await dbReady();
+    const values = first<Record<string, number | string>>(await db.execute(sql`SELECT
+      COALESCE(SUM(CASE WHEN payment_status='approved' AND paid_at>=UTC_DATE() THEN total_cents ELSE 0 END),0) AS dailyCents,
+      COALESCE(SUM(CASE WHEN payment_status='approved' AND paid_at>=DATE_SUB(UTC_DATE(),INTERVAL 6 DAY) THEN total_cents ELSE 0 END),0) AS weeklyCents,
+      COALESCE(SUM(CASE WHEN payment_status='approved' AND paid_at>=DATE_FORMAT(UTC_DATE(),'%Y-%m-01') THEN total_cents ELSE 0 END),0) AS monthlyCents,
+      COALESCE(SUM(CASE WHEN payment_status='approved' THEN total_cents ELSE 0 END),0) AS totalCents,
+      COALESCE(SUM(payment_status='approved'),0) AS approvedCount,
+      COALESCE(SUM(payment_status='pending'),0) AS pendingCount,
+      COALESCE(SUM(payment_status='refused'),0) AS refusedCount,
+      COALESCE(SUM(payment_status='expired'),0) AS expiredCount,
+      COALESCE(SUM(payment_status='cancelled'),0) AS cancelledCount,
+      COALESCE(SUM(payment_status='refunded'),0) AS refundedCount
+      FROM chassicore_commercial_orders`));
+    const [popularRows, bestSellingRows] = await Promise.all([
+      db.execute(sql`SELECT MAX(brand_name) AS brandName,MAX(model_name) AS modelName,
+        model_year AS year,manufacture_year AS manufacture,COUNT(*) AS requests,
+        COUNT(DISTINCT account_id) AS customers
+        FROM chassicore_model_interest
+        WHERE interest_day>=DATE_SUB(UTC_DATE(),INTERVAL 29 DAY)
+        GROUP BY brand_code,model_code,model_year,manufacture_year
+        ORDER BY requests DESC LIMIT 10`),
+      db.execute(sql`SELECT product_id AS productId,MAX(brand_name) AS brandName,MAX(model_name) AS modelName,
+        MAX(commercial_version) AS version,COUNT(*) AS orders,SUM(quantity) AS sold
+        FROM chassicore_commercial_orders WHERE payment_status='approved'
+        GROUP BY product_id ORDER BY sold DESC LIMIT 10`),
+    ]);
+    res.json({
+      dailyCents: Number(values?.dailyCents || 0), weeklyCents: Number(values?.weeklyCents || 0),
+      monthlyCents: Number(values?.monthlyCents || 0), totalCents: Number(values?.totalCents || 0),
+      approvedCount: Number(values?.approvedCount || 0), pendingCount: Number(values?.pendingCount || 0),
+      refusedCount: Number(values?.refusedCount || 0), expiredCount: Number(values?.expiredCount || 0),
+      cancelledCount: Number(values?.cancelledCount || 0), refundedCount: Number(values?.refundedCount || 0),
+      popular: rows<Record<string, unknown>>(popularRows).map(item => ({
+        ...item, year: Number(item.year), manufacture: Number(item.manufacture),
+        requests: Number(item.requests), customers: Number(item.customers),
+      })),
+      bestSelling: rows<Record<string, unknown>>(bestSellingRows).map(item => ({
+        ...item, productId: Number(item.productId), orders: Number(item.orders), sold: Number(item.sold),
+      })),
+      chargesEnabled: false,
+    });
+  }));
+
+  routes.get("/admin/commerce/movements", adminOnly, handle(async (_req, res) => {
+    const db = await dbReady();
+    const [stock, references, authorizations, orders] = await Promise.all([
+      db.execute(sql`SELECT m.id,m.product_id AS entityId,p.brand_name AS brandName,p.model_name AS modelName,
+        m.reason AS action,m.quantity_delta AS delta,m.stock_quantity_after AS stockQuantity,
+        m.reserved_quantity_after AS reservedQuantity,m.created_at AS createdAt
+        FROM chassicore_stock_movements m JOIN chassicore_commercial_products p ON p.id=m.product_id
+        ORDER BY m.id DESC LIMIT 100`),
+      db.execute(sql`SELECT id,imported_rows AS count,created_at AS createdAt
+        FROM chassicore_reference_import_batches ORDER BY created_at DESC LIMIT 100`),
+      db.execute(sql`SELECT id,authorization_type AS type,status,actor_role AS actorRole,created_at AS createdAt
+        FROM chassicore_authorization_events ORDER BY id DESC LIMIT 100`),
+      db.execute(sql`SELECT h.order_id AS entityId,h.action,h.actor_role AS actorRole,
+        h.payment_status AS paymentStatus,h.authorization_status AS authorizationStatus,
+        h.supply_status AS supplyStatus,h.created_at AS createdAt
+        FROM chassicore_commercial_order_history h ORDER BY h.order_id DESC,h.revision DESC LIMIT 100`),
+    ]);
+    const entries: Record<string, unknown>[] = [
+      ...rows<Record<string, unknown>>(stock).map(item => ({ ...item, type: "stock" })),
+      ...rows<Record<string, unknown>>(references).map(item => ({ ...item, type: "reference_import", action: "imported" })),
+      ...rows<Record<string, unknown>>(authorizations).map(item => ({ ...item, type: "authorization", entityId: item.id, action: item.status })),
+      ...rows<Record<string, unknown>>(orders).map(item => ({ ...item, type: "order" })),
+    ];
+    entries.sort((a, b) => new Date(String(b["createdAt"])).getTime() - new Date(String(a["createdAt"])).getTime());
+    res.json({ entries: entries.slice(0, 100) });
+  }));
+
+  routes.get("/admin/commerce/settings", adminOnly, handle(async (_req, res) => {
+    const db = await dbReady();
+    const settings = first<{ supplier_channel_url: string | null; revision: number; updated_at: unknown }>(
+      await db.execute(sql`SELECT supplier_channel_url,revision,updated_at FROM chassicore_commercial_settings WHERE id=1`),
+    );
+    res.json({
+      supplierChannelUrl: settings?.supplier_channel_url ?? "",
+      revision: Number(settings?.revision || 1),
+      updatedAt: settings?.updated_at ?? null,
+      paymentProvider: "not_connected",
+      chargesEnabled: false,
+      checkoutMessage: "Checkout permanece desativado até a validação de um ambiente sandbox.",
+    });
+  }));
+
+  routes.post("/admin/commerce/settings", adminOnly, handle(async (req, res) => {
+    const parsed = z.object({
+      supplierChannelUrl: z.union([z.literal(""), z.string().trim().url().max(2048)]),
+      expectedRevision: z.number().int().min(1).max(2147483646),
+    }).strict().safeParse(req.body);
+    if (!parsed.success) return reject(res, 400, "Configuração inválida.");
+    if (parsed.data.supplierChannelUrl) {
+      const url = new URL(parsed.data.supplierChannelUrl);
+      if (url.protocol !== "https:" || url.username || url.password) return reject(res, 400, "O canal do fornecedor deve usar HTTPS e não pode incluir credenciais na URL.");
+    }
+    const db = await dbReady();
+    const result = await db.transaction(async tx => {
+      const current = first<{ revision: number; supplier_channel_url: string | null }>(
+        await tx.execute(sql`SELECT revision,supplier_channel_url FROM chassicore_commercial_settings WHERE id=1 FOR UPDATE`),
+      );
+      if (!current) return "missing" as const;
+      if (Number(current.revision) !== parsed.data.expectedRevision) return "conflict" as const;
+      const revision = parsed.data.expectedRevision + 1;
+      const channel = parsed.data.supplierChannelUrl || null;
+      await tx.execute(sql`UPDATE chassicore_commercial_settings SET supplier_channel_url=${channel},revision=${revision} WHERE id=1`);
+      await tx.execute(sql`INSERT INTO chassicore_commercial_settings_history(revision,supplier_channel_url)
+        VALUES(${revision},${channel})`);
+      return { revision, supplierChannelUrl: channel } as const;
+    });
+    if (result === "missing") return reject(res, 503, "Configuração ainda não inicializada.");
+    if (result === "conflict") return reject(res, 409, "Configuração alterada por outra sessão. Atualize antes de salvar.");
+    res.json({ ...result, chargesEnabled: false });
+  }));
+}
