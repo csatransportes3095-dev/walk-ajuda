@@ -111,6 +111,15 @@ describe.skipIf(!dbUrl)("ValidraPay cart with isolated MySQL and simulated provi
    expect(await runValidraCartCheckout(f.externalId,f.snapshot,false,f.client,true)).toMatchObject({kind:"persisted"});
    expect(await count("financialSales")).toBe(1);
  });
+ it("rejects a different owner before charging even when the private coupon is unused",async()=>{
+   await pool.execute("UPDATE coupons SET assignedCustomerId=21 WHERE id=1");
+   const other=makeCart(true,[2500,3490],22,"11999990001");
+   await expect(runValidraCartCheckout(other.externalId,other.snapshot,true,other.client,true)).rejects.toThrow("validra_coupon_unavailable");
+   expect(other.transport).not.toHaveBeenCalled();
+   expect(Number((await queryRows("SELECT currentUses FROM coupons WHERE id=1"))[0].currentUses)).toBe(0);
+   const owner=makeCart();
+   expect(await runValidraCartCheckout(owner.externalId,owner.snapshot,true,owner.client,true)).toMatchObject({kind:"payment",payment:{amount:"49.90"}});
+ });
  it("does not charge a second customer using an already reserved one-use coupon",async()=>{
    const f=makeCart();await runValidraCartCheckout(f.externalId,f.snapshot,true,f.client,true);
    const other=makeCart(true,[2500,3490],22,"11999990001");

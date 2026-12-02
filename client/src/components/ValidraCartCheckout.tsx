@@ -1,4 +1,6 @@
 import {useEffect,useRef,useState} from "react";
+import {pickAutomaticCoupon,type AutomaticCoupon} from "@shared/automaticCouponPolicy";
+import {giftDiscount} from "./AssignedCouponsPanel";
 import {trpc} from "@/lib/trpc";
 import {resolveValidraQuestionFlow,type ValidraItemRequirements} from "@shared/validraCartForms";
 import {buildValidraCartForms,makeValidraCartDrafts,isValidraCartAttemptId,validraAttemptStorageKey,type ValidraCartDraft,type ValidraCartSelection} from "@shared/validraCartCheckoutFlow";
@@ -6,7 +8,7 @@ import {buildValidraCartForms,makeValidraCartDrafts,isValidraCartAttemptId,valid
 type Summary={amountCents:number;items:{service:string;nameOption:string;amountCents:number}[];clientName:string;phone:string};
 type Quote={amountCents:number;subtotalCents:number;couponCents:number;resellerCents:number;items:{service:string;option:string;amountCents:number}[];requirements:ValidraItemRequirements[]};
 type Payment={externalId:string;status:string;amount:string;pixCopyPaste:string|null;qrCodePngBase64:string|null;expiresAt:string|null};
-type Props={cpToken:string;phone:string;items:ValidraCartSelection[];initialCoupon?:string;allowNew:boolean;onClose:()=>void;onComplete:(summary:Summary,orders:number[])=>void};
+type Props={cpToken:string;phone:string;items:ValidraCartSelection[];initialCoupon?:string;automaticCoupons?:readonly AutomaticCoupon[];couponsReady?:boolean;couponsFailed?:boolean;retryCoupons?:()=>void;allowNew:boolean;onClose:()=>void;onComplete:(summary:Summary,orders:number[])=>void};
 const money=(cents:number)=>new Intl.NumberFormat("pt-BR",{style:"currency",currency:"BRL"}).format(cents/100);
 const errorText=(e:unknown)=>e instanceof Error?e.message:"Não foi possível concluir a operação.";
 const btn="rounded-lg bg-blue-600 px-4 py-2 font-bold text-white disabled:opacity-50";
@@ -75,7 +77,7 @@ function CartAudio({disabled,min,max,allowFileUpload,allowRerecord,attached,onUp
     {error&&<p role="alert" className="text-red-300">{error}</p>}
   </div>;
 }
-export default function ValidraCartCheckout({cpToken,phone,items,initialCoupon="",allowNew,onClose,onComplete}:Props){
+export default function ValidraCartCheckout({cpToken,phone,items,initialCoupon="",automaticCoupons=[],couponsReady=true,couponsFailed=false,retryCoupons,allowNew,onClose,onComplete}:Props){
   const prepare=trpc.pix.validraCartPrepare.useMutation({retry:false});
   const submit=trpc.pix.validraCartSubmit.useMutation({retry:false});
   const uploadDoc=trpc.pix.validraCartUploadDocument.useMutation({retry:false});
@@ -84,6 +86,9 @@ export default function ValidraCartCheckout({cpToken,phone,items,initialCoupon="
   const [flowId,setFlowId]=useState(()=>crypto.randomUUID());
   const [coupon,setCoupon]=useState(initialCoupon);
   const [quote,setQuote]=useState<Quote|null>(null),[drafts,setDrafts]=useState<ValidraCartDraft[]>([]);
+  const [quotedCoupon,setQuotedCoupon]=useState("");
+  const gift=pickAutomaticCoupon(automaticCoupons,items);
+  const effectiveCoupon=gift?.code||coupon.trim();
   const [payment,setPayment]=useState<Payment|null>(null);
   const [busy,setBusy]=useState(false),[error,setError]=useState(""),[notStarted,setNotStarted]=useState(false);
   const [completed,setCompleted]=useState<{summary:Summary;orders:number[]}|null>(null);
@@ -99,14 +104,14 @@ export default function ValidraCartCheckout({cpToken,phone,items,initialCoupon="
     setDrafts(previous=>previous.map((draft,i)=>i===index?fn(draft):draft));
   }
   async function getQuote(){
-    if(!allowNew||attempt||!items.length)return;
+    if(!allowNew||attempt||!items.length||!couponsReady)return;
     await run(async()=>{
       const existing=readPendingValidraCart(phone);
       if(existing){setAttempt(existing);throw new Error("Há uma tentativa anterior. Consulte antes de gerar outro Pix.");}
-      const result=await prepare.mutateAsync({...identity,items,...(coupon.trim()?{couponCode:coupon.trim()}: {})});
+      const result=await prepare.mutateAsync({...identity,items,...(effectiveCoupon?{couponCode:effectiveCoupon}: {})});
       if(result.requirements.length!==items.length||result.requirements.some((s,i)=>s.productId!==items[i].productId||s.optionId!==items[i].optionId))
         throw new Error("O catálogo mudou. Volte ao carrinho.");
-      setQuote(result);setDrafts(makeValidraCartDrafts(result.requirements));setFlowId(crypto.randomUUID());
+      setQuotedCoupon(effectiveCoupon);setQuote(result);setDrafts(makeValidraCartDrafts(result.requirements));setFlowId(crypto.randomUUID());
     });
   }
   async function acceptResult(result:Awaited<ReturnType<typeof submit.mutateAsync>>){
@@ -151,7 +156,7 @@ export default function ValidraCartCheckout({cpToken,phone,items,initialCoupon="
       if(readPendingValidraCart(phone)!==id)throw new Error("Não foi possível salvar a tentativa neste navegador.");
       setAttempt(id);
       await acceptResult(await submit.mutateAsync({...identity,action:"start",externalId:id,items,
-        ...(coupon.trim()?{couponCode:coupon.trim()}:{}),forms,expectedAmountCents:quote.amountCents}));
+        ...(quotedCoupon?{couponCode:quotedCoupon}:{}),forms,expectedAmountCents:quote.amountCents}));
     });
   }
   async function addDocument(index:number,fieldId:string,file:File){
@@ -196,8 +201,9 @@ export default function ValidraCartCheckout({cpToken,phone,items,initialCoupon="
         {notStarted&&<p className="text-sm text-amber-300">O servidor ainda não encontrou esta tentativa. Não gere outro Pix; consulte novamente ou procure o suporte.</p>}
         <button type="button" className={btn} disabled={working} onClick={()=>void resume()}>Consultar pagamento</button>
       </section>:!allowNew?<p>Novas cobranças indisponíveis. Consulte uma tentativa existente ou fale com o suporte.</p>:<>
-        <label className="block text-sm">Cupom (opcional)<input className={field} value={coupon} maxLength={100} disabled={working||!!quote} onChange={e=>setCoupon(e.target.value)}/></label>
-        {!quote?<button className={btn} disabled={working||!items.length} onClick={()=>void getQuote()}>Consultar valor e formulários</button>:<>
+        {gift&&!quote?<p className="rounded border border-emerald-400/40 p-2 text-emerald-200 font-bold">🎁 Presente automático: {giftDiscount(gift)}</p>:<label className="block text-sm">Cupom (opcional)<input className={field} value={quote&&quotedCoupon&&quotedCoupon!==coupon.trim()?"PRESENTE AUTOMÁTICO":coupon} maxLength={100} disabled={working||!!quote} onChange={e=>setCoupon(e.target.value)}/></label>}
+        {!couponsReady&&!quote&&<p className="text-amber-200 text-sm">{couponsFailed?"Não foi possível consultar seus presentes.":"Consultando presentes..."} {couponsFailed&&<button type="button" className="underline" onClick={retryCoupons}>Tentar novamente</button>}</p>}
+        {!quote?<button className={btn} disabled={working||!items.length||!couponsReady} onClick={()=>void getQuote()}>Consultar valor e formulários</button>:<>
           <div className="rounded bg-blue-950/60 p-3 space-y-1">
             {quote.items.map((item,i)=><p key={i}>{i+1}. {item.service} — {item.option}: {money(item.amountCents)}</p>)}
             <p>Subtotal: {money(quote.subtotalCents)}</p><p>Cupom: -{money(quote.couponCents)}</p>

@@ -1,4 +1,7 @@
 import { extractFlowRules, applyQuestionFlow } from "@/lib/conditionalQuestionFlow";
+import { useAssignedCoupons } from "@/hooks/useAssignedCoupons";
+import { AssignedCouponsPanel,giftDiscount } from "@/components/AssignedCouponsPanel";
+import { pickAutomaticCoupon } from "@shared/automaticCouponPolicy";
 import { encodeWhatsappMessage } from "@shared/whatsappMessageText";
 import { useAuth } from "@/_core/hooks/useAuth";
 import { useRoute } from "wouter";
@@ -392,6 +395,7 @@ export default function Home() {
   const [bypassCode, setBypassCode] = useState("");
   const [referrerValidationStatus, setReferrerValidationStatus] = useState<{ valid: boolean; name?: string } | null>(null);
   const [couponCode, setCouponCode] = useState("");
+  const automaticCouponRef=useRef<string|null>(null);
   const [couponValid, setCouponValid] = useState<boolean | null>(null);
   const [couponDiscount, setCouponDiscount] = useState<{ type: string; value: number; productId?: number | null; optionId?: number | null } | null>(null);
   const [thirdPartyName, setThirdPartyName] = useState(""); // nome do cliente final (revendedor)
@@ -1035,6 +1039,7 @@ export default function Home() {
   // Carregar dados do cliente a partir da sessão (já cadastrado no PasswordGate)
   const clientPhoneFromSession = typeof window !== 'undefined' ? localStorage.getItem('walk_client_phone') || '' : '';
   const customerSessionToken = typeof window !== 'undefined' ? localStorage.getItem('cp_token') || '' : '';
+  const assigned=useAssignedCoupons(customerSessionToken,clientPhoneFromSession);
   const [showMyData, setShowMyData] = useState(false);
   const myActiveScheduleQuery = trpc.schedule.getMyActive.useQuery(
     { cpToken: customerSessionToken, phone: clientPhoneFromSession },
@@ -1586,6 +1591,25 @@ export default function Home() {
 
   const validraStorageKey = "h2_validra_attempt:" + [clientPhone.replace(/\D/g, ""), selectedProduct?.id || 0, selectedOption?.id || 0, selectedPriceModel?.id || 0, selectedTier?.id || 0].join(":");
   const savedValidraAttempt = (() => { try { return localStorage.getItem(validraStorageKey); } catch { return null; } })();
+  // Private coupons are selected in the summary, before creating any payment grant.
+  // Never mutate a frozen or already-submitted checkout.
+  const giftsEnabled=checkoutProvider.data?.provider==="validrapay"&&!checkoutProvider.isError&&!sitePromoOverrides&&!activeResellerSlug&&!resellerInfo?.isReseller;
+  const chosenGift=giftsEnabled&&selectedProduct&&selectedOption&&cart.length===0&&vipInstallmentSelection.mode!=="vip_installment"&&!thirdPartyName.trim()&&!thirdPartyPhone.trim()
+    ?pickAutomaticCoupon(assigned.coupons,[{productId:selectedProduct.id,optionId:selectedOption.id}]):undefined;
+  const giftLookupRequired=Boolean(giftsEnabled&&customerSessionToken.length>=32&&clientPhoneFromSession&&selectedProduct&&selectedOption&&cart.length===0&&vipInstallmentSelection.mode!=="vip_installment");
+  const giftLookupBlocked=Boolean(!savedValidraAttempt&&giftLookupRequired&&(!assigned.ready||(chosenGift&&automaticCouponRef.current!==chosenGift.code)));
+  useEffect(()=>{
+    if(savedValidraAttempt||isSubmitting||step!=="cadastro"||cadastroSubStep==="dados")return;
+    if(chosenGift){
+      automaticCouponRef.current=chosenGift.code;
+      setCouponCode(chosenGift.code);
+      setCouponValid(true);
+      setCouponDiscount({type:chosenGift.discountType,value:chosenGift.discountValue,productId:chosenGift.productId,optionId:chosenGift.optionId});
+      setCouponMessage("🎁 Presente aplicado automaticamente: "+giftDiscount(chosenGift));
+    }else if(automaticCouponRef.current){
+      automaticCouponRef.current=null;setCouponCode("");setCouponValid(null);setCouponDiscount(null);setCouponMessage("");
+    }
+  },[chosenGift?.code,chosenGift?.discountValue,chosenGift?.discountType,chosenGift?.productId,chosenGift?.optionId,savedValidraAttempt,isSubmitting,step,cadastroSubStep]);
   // Check eligibility once on entering payment. The token is sent only in a
   // POST body; neither a phone nor a token from an anonymous lookup grants access.
   const {mutateAsync:checkPilotEligibility}=trpc.pix.validraCheckoutSelection.useMutation();
@@ -1596,7 +1620,7 @@ export default function Home() {
     (!validraCouponCode || checkoutProvider.data?.provider === "validrapay") && !activeResellerSlug && !resellerInfo?.isReseller && !thirdPartyName.trim() && !thirdPartyPhone.trim() &&
     !getResellerDiscountAmount() && vipInstallmentSelection.mode!=="vip_installment" &&
     !restoredFileUrls.paymentProof && paymentProofUploadState!=="uploading" && paymentProofUploadState!=="preparing");
-  const pilotKey=canCheckPilot&&step==="cadastro"&&cadastroSubStep==="pagamento"&&!savedValidraAttempt
+  const pilotKey=canCheckPilot&&!giftLookupBlocked&&step==="cadastro"&&cadastroSubStep==="pagamento"&&!savedValidraAttempt
     ? validraStorageKey+":"+customerSessionToken+":"+(checkoutProvider.data?.provider??"loading")+":"+Boolean(checkoutProvider.data?.pilotEnabled)+":"+(validraCouponCode??"") : "";
   useEffect(()=>{
     if(!pilotKey){setPilotDecision(null);return;}
@@ -1613,7 +1637,7 @@ export default function Home() {
   const pilotEligible=Boolean(pilotKey&&pilotDecision?.key===pilotKey&&pilotDecision.eligible);
   const usingValidraCheckout = Boolean(savedValidraAttempt || pilotEligible);
   const pendingCartAttempt=customerSessionToken.length>=32&&Boolean(readPendingValidraCart(clientPhoneFromSession));
-  const checkoutBlocked=pendingCartAttempt||Boolean(pilotKey&&pilotDecision?.key===pilotKey&&pilotDecision.blocked)||(!usingValidraCheckout&&!pilotChecking&&!manualCheckoutEnabled);
+  const checkoutBlocked=giftLookupBlocked||pendingCartAttempt||Boolean(pilotKey&&pilotDecision?.key===pilotKey&&pilotDecision.blocked)||(!usingValidraCheckout&&!pilotChecking&&!manualCheckoutEnabled);
   const currentValidraPayment = validraPayment?.externalId === savedValidraAttempt ? validraPayment : null;
 
   const handleFinalSubmit = async () => {
@@ -2358,6 +2382,7 @@ export default function Home() {
     setDocFiles({});
     setClientName(''); setClientPhone(''); setClientCity('');
     setReferrerName(''); setReferrerPhone('');
+    automaticCouponRef.current=null;
     setSuccessMessage(''); setAutomaticScheduleLinks([]); setPostOrderScheduleDecision('completed'); setCouponCode(''); setCouponValid(null);
     try { sessionStorage.removeItem(POST_ORDER_FLOW_KEY); } catch {}
     try { sessionStorage.removeItem(POST_ORDER_CONFIRMATION_KEY); } catch {}
@@ -4501,10 +4526,10 @@ export default function Home() {
                     <Ticket className="w-4 h-4" /> Cupom de Desconto (opcional)
                   </Label>
                   <div className="flex gap-2">
-                    <Input type="text" placeholder="Digite o código" value={couponCode}
+                    <Input type="text" placeholder="Digite o código" value={chosenGift?"PRESENTE AUTOMÁTICO":couponCode} readOnly={Boolean(chosenGift)}
                       onChange={(e) => { setCouponCode(e.target.value.toUpperCase()); setCouponValid(null); setCouponDiscount(null); setCouponMessage(''); }}
                       className="border-2 text-center placeholder-black/50 flex-1" style={{ backgroundColor: '#ffffff', color: '#000000', fontSize: '16px', borderStyle: 'double', borderColor: '#000' }} />
-                    <button onClick={handleValidateCoupon} disabled={isValidatingCoupon || !couponCode.trim()}
+                    <button onClick={handleValidateCoupon} disabled={Boolean(chosenGift)||isValidatingCoupon || !couponCode.trim()}
                       className="px-4 py-2 bg-green-600 hover:bg-green-700 disabled:bg-gray-600 text-white font-semibold rounded-lg transition-all text-sm whitespace-nowrap">
                       {isValidatingCoupon ? '...' : 'Aplicar'}
                     </button>
@@ -4577,7 +4602,9 @@ export default function Home() {
               {/* BOTÃO AVANÇAR PARA PAGAMENTO - só aparece no resumo */}
               {cadastroSubStep === 'resumo' && (
                 <>
+                {giftLookupBlocked&&<p className="text-amber-200 text-sm">Consultando seus presentes antes de avançar. {assigned.failed&&<button type="button" className="underline" onClick={assigned.refresh}>Tentar novamente</button>}</p>}
                 <button onClick={async () => {
+                  if (giftLookupBlocked) return;
                   if (vipInstallmentSelection.mode !== 'vip_installment') { setCadastroSubStep('pagamento'); return; }
                   if (!vipInstallmentSelection.quote || !selectedProduct || !selectedOption) { toast.error('Aguarde a simulação do Parcelamento VIP.'); return; }
                   const cpToken = localStorage.getItem('cp_token') || '';
@@ -4601,7 +4628,7 @@ export default function Home() {
                     vipCheckoutTokenRef.current = '';
                     toast.error(error?.message || 'Não foi possível reservar o Parcelamento VIP.');
                   }
-                }} disabled={prepareVipInstallmentCheckoutMutation.isPending}
+                }} disabled={giftLookupBlocked||prepareVipInstallmentCheckoutMutation.isPending}
                   className="w-full px-4 py-4 bg-gradient-to-r from-green-600 to-green-500 hover:from-green-500 hover:to-green-400 text-white font-black rounded-xl transition-all duration-300 transform hover:scale-105 text-lg tracking-wider shadow-[0_0_20px_rgba(34,197,94,0.4)] disabled:opacity-50">
                   AVANÇAR PARA PAGAMENTO
                 </button>
@@ -5124,11 +5151,12 @@ export default function Home() {
       )}
 
       {validraCartModal!==null&&customerSessionToken.length>=32&&clientPhoneFromSession&&<ValidraCartCheckout
-        key={clientPhoneFromSession} cpToken={customerSessionToken} phone={clientPhoneFromSession} items={validraCartModal} initialCoupon={validraInitialCoupon}
+        key={customerSessionToken+":"+clientPhoneFromSession} cpToken={customerSessionToken} phone={clientPhoneFromSession} items={validraCartModal} initialCoupon={validraInitialCoupon}
+        automaticCoupons={sitePromoOverrides?[]:assigned.coupons} couponsReady={assigned.ready} couponsFailed={assigned.failed} retryCoupons={assigned.refresh}
         allowNew={Boolean(checkoutProvider.data?.cartReady&&checkoutProvider.data.provider==="validrapay"&&!checkoutProvider.isError)}
         onClose={()=>{const pending=readPendingValidraCart(clientPhoneFromSession);setValidraCartModal(null);setValidraInitialCoupon("");if(pending){setCart([]);setShowCart(false);resetAllStates();}else setShowCart(true);}}
         onComplete={(summary,orders)=>{
-          setValidraCartModal(null);setShowCart(false);setCart([]);setShowResumeModal(false);
+          assigned.refresh();setValidraCartModal(null);setShowCart(false);setCart([]);setShowResumeModal(false);
           try{localStorage.removeItem(PROGRESS_KEY);localStorage.removeItem(UPLOADED_FILES_KEY);}catch{}
           setSubmittedOrderData({cartItems:summary.items.map(item=>({service:item.service,nameOption:item.nameOption,price:formatBrazilMoney(item.amountCents/100)})),
             answers:[],docs:[],totalValue:formatBrazilMoney(summary.amountCents/100),referrerName:"",referrerPhone:"",
@@ -5285,6 +5313,7 @@ export default function Home() {
           </div>
         </div>
 
+        {step==="home"&&customerSessionToken.length>=32&&<div className="container pb-3"><AssignedCouponsPanel coupons={assigned.coupons} suspended={!giftsEnabled} failed={assigned.failed} onRetry={assigned.refresh}/></div>}
         <div data-testid="storefront-quick-services" className="h2-storefront-quick-services container pb-2 sm:pb-4">
           <p className="mb-1.5 text-[11px] font-bold uppercase tracking-wide text-slate-400 sm:hidden">Meus serviços</p>
           <div className="grid grid-cols-2 gap-1.5 sm:gap-3">
@@ -5627,6 +5656,7 @@ export default function Home() {
                         key={`${item.product.id}-${item.option.id}`}
                         item={item as StorefrontCatalogItem}
                         globalPromotion={globalPromotion}
+                        automaticGift={giftsEnabled?pickAutomaticCoupon(assigned.coupons,[{productId:item.product.id,optionId:item.option.id}]):undefined}
                         onBuy={(tier, priceModel) => startDirectOptionCheckout(item.product, item.option, tier as unknown as WarrantyTier | null, priceModel as OptionPriceModel | null)}
                         onAddToCart={(tier, priceModel) => addToCart(item.product, item.option, priceModel as OptionPriceModel | null, tier as WarrantyTier | null)}
                       />

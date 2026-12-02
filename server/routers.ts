@@ -723,6 +723,13 @@ export const appRouter = router({
         }
       }),
 
+    findGiftRecipient: adminProcedure
+      .input(z.object({phone:z.string().regex(/^\d{10,13}$/)}))
+      .mutation(async ({input})=>{
+        const c=await getCustomerByPhone(input.phone);
+        return c&&!c.blocked&&!c.deletedAt?{id:c.id,name:c.name,phone:c.phone}:null;
+      }),
+
     products: adminProcedure.query(async () => {
       const active = await listActiveProducts();
       return await Promise.all(active.map(async product => ({
