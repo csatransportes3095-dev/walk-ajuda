@@ -3,26 +3,6 @@ on:
   push:
     branches:
       - feat/chassicore-base-20261202
-    paths:
-      - 'server/chassiCore*.ts'
-      - 'server/chassiCoreCommerce.ts'
-      - 'server/chassiCore.mysql.test.ts'
-      - 'server/chassiCore.validation.test.ts'
-      - 'shared/chassiCore*.ts'
-      - 'client/src/pages/ChassiCore*.tsx'
-      - 'client/src/pages/ChassiCoreCommerce.tsx'
-      - 'client/src/App.tsx'
-      - 'client/src/main.tsx'
-      - 'client/chassicore.html'
-      - 'client/src/chassicore*'
-      - 'vite.chassicore.config.ts'
-      - 'tsconfig.chassicore.json'
-      - 'server/_core/vite.ts'
-      - 'scripts/chassicore-browser-smoke.ts'
-      - 'package.json'
-      - 'shared/customerRouteAudit.ts'
-      - 'server/_core/index.ts'
-      - '.github/workflows/chassicore-validation.yml'
   workflow_dispatch:
 permissions:
   contents: read
