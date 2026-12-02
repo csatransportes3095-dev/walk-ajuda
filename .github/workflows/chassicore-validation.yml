@@ -1,0 +1,53 @@
+name: ChassiCore isolated validation
+on:
+  push:
+    branches:
+      - feat/chassicore-base-20261202
+    paths:
+      - 'server/chassiCore*.ts'
+      - 'client/src/pages/ChassiCore*.tsx'
+      - 'client/src/App.tsx'
+      - 'server/_core/index.ts'
+      - '.github/workflows/chassicore-validation.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  validate:
+    if: github.ref == 'refs/heads/feat/chassicore-base-20261202'
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile --ignore-scripts
+      - name: Check changed TypeScript syntax
+        run: |
+          node --input-type=module <<'NODE'
+          import ts from 'typescript';
+          import fs from 'node:fs';
+          const paths = [
+            ...fs.readdirSync('server').filter(f => /^chassiCore.*\.ts$/.test(f)).map(f=>'server/'+f),
+            ...fs.readdirSync('client/src/pages').filter(f=>/^ChassiCore.*\.tsx$/.test(f)).map(f=>'client/src/pages/'+f),
+            'client/src/App.tsx','server/_core/index.ts'
+          ];
+          let errors=0;
+          for(const fileName of paths){
+            const result=ts.transpileModule(fs.readFileSync(fileName,'utf8'),{
+              fileName,reportDiagnostics:true,compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.ESNext,jsx:ts.JsxEmit.ReactJSX}
+            });
+            for(const diagnostic of result.diagnostics||[]){
+              if(diagnostic.category===ts.DiagnosticCategory.Error){
+                errors++;console.error(fileName,ts.flattenDiagnosticMessageText(diagnostic.messageText,' '));
+              }
+            }
+          }
+          console.log('Checked '+paths.length+' files; '+errors+' syntax diagnostics');
+          if(errors)process.exitCode=1;
+          NODE
+      - name: ChassiCore only - mocked database
+        run: pnpm exec vitest run server/chassiCore.validation.test.ts
