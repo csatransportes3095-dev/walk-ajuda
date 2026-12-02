@@ -38,8 +38,6 @@ import ErrorBoundary from "./components/ErrorBoundary";
 import { ThemeProvider } from "./contexts/ThemeContext";
 import Home from "./pages/Home";
 import HomeRouteCards from "./pages/HomeRouteCards";
-import { ChassiCorePage, AdminChassiCorePage, ChassiCoreAdminCard } from "./pages/ChassiCore";
-import { isChassiCoreCustomerPath, isChassiCoreAdminPath, isChassiCorePath } from "@shared/chassiCoreRoute";
 import AdminCodes from "./pages/AdminCodes";
 import AdminSiteSecurity from "./pages/AdminSiteSecurity";
 import SiteAccess from "./pages/SiteAccess";
@@ -223,8 +221,6 @@ function Router() {
     <Switch>
       <Route path={"/site-access"} component={SiteAccess} />
       <Route path={"/admin/login"} component={AdminLogin} />
-      <Route path={"/chassicore"} component={ChassiCorePage} />
-      <Route path={"/adm/chassicore"}><AdminGuard><AdminChassiCorePage /></AdminGuard></Route>
       <Route path={"/adm/transportes"}><AdminGuard><AdminTransportes /></AdminGuard></Route>
       <Route path={"/transpostes"}><Redirect to="/adm/transportes" /></Route>
       <Route path={"/admin/transportes"}><Redirect to="/adm/transportes" /></Route>
@@ -255,7 +251,7 @@ function Router() {
         <AdminGuard><AdminSiteSecurity /></AdminGuard>
       </Route>
       <Route path={"/admin/codes"}>
-        <AdminGuard><ChassiCoreAdminCard /><AdminCodes /></AdminGuard>
+        <AdminGuard><AdminCodes /></AdminGuard>
       </Route>
       <Route path={"/admin/promocao-geral"}>
         <AdminGuard><AdminGlobalPromotion /></AdminGuard>
@@ -486,7 +482,6 @@ function AppContent() {
   const isConsultarCadastroRoute = location === "/consultar-cadastro";
   const isAtualizarCadastroRoute = location === "/atualizarcadastro";
   const isLocadoraRoute = location === "/locadora" || location === "/locadora/";
-  const isChassiCoreRoute = isChassiCoreCustomerPath(location);
   const isJacareRoute = (() => { try { return /^\/jacar[ée]\/?$/i.test(decodeURIComponent(location)); } catch { return false; } })();
   const isLocadoraBrandRoute = location === "/locadora" || location.startsWith("/locadora/") || location.startsWith("/admin/locadora");
   const maintenanceManifestQuery = trpc.maintenanceManifest.get.useQuery(undefined, {
@@ -538,11 +533,6 @@ function AppContent() {
     const h2AppleIcon = "/h2-brand-180.png";
     const h2Favicon16 = "/h2-brand-16.png";
     const h2Favicon32 = "/h2-brand-32.png";
-    if (isChassiCorePath(location)) {
-      if (theme) theme.content = "#8B0000";
-      document.title = "ChassiCore";
-      return;
-    }
     if (isH2AdsRoute) {
       if (manifest) manifest.href = "/manifest-admin.json";
       if (theme) theme.content = "#06070A";
@@ -570,7 +560,7 @@ function AppContent() {
     appleIcons.forEach((link) => { link.href = h2AppleIcon; });
     favicons.forEach((link) => { link.href = link.sizes.value === "16x16" ? h2Favicon16 : h2Favicon32; });
     document.title = "H2 COLOMBIANO";
-  }, [isAdminRoute, isCartoesRoute, isH2AdsRoute, isLocadoraBrandRoute, isSimilarityRoute, location]);
+  }, [isAdminRoute, isCartoesRoute, isH2AdsRoute, isLocadoraBrandRoute, isSimilarityRoute]);
 
   // Endereço administrativo canônico; links antigos preservam query e hash.
   if (isGeradorChassiRoute && location !== CHASSIS_ADMIN_PATH) {
@@ -582,8 +572,6 @@ function AppContent() {
   if (location !== location.toLowerCase() && !isAdminRoute && !isJacareRoute) {
     return <Redirect to={location.toLowerCase()} />;
   }
-
-  if (isChassiCoreAdminPath(location)) return <AdminGuard><AdminChassiCorePage /></AdminGuard>;
 
   if (isAdminRoute || isH2AdsRoute || isSimilarityRoute) {
     return (
@@ -626,9 +614,6 @@ function AppContent() {
   if (location === "/") {
     return <Router />;
   }
-
-  // ChassiCore has its own customer area; the global site maintenance gates remain in force.
-  if (isChassiCoreRoute) return <ChassiCorePage />;
 
   // Rota /vip é pública — vitrine e contratação do plano H2 VIP
   if (isVipRoute) {
@@ -736,13 +721,12 @@ function AppContent() {
 }
 
 function App() {
-  const [location] = useLocation();
   return (
     <ErrorBoundary>
       <ThemeProvider defaultTheme="dark">
         <TooltipProvider>
           <Toaster />
-          {!isChassiCorePath(location) && <CustomerRouteSecurityMonitor />}
+          <CustomerRouteSecurityMonitor />
           <AppContent />
         </TooltipProvider>
       </ThemeProvider>

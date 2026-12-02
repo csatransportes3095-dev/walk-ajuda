@@ -6,8 +6,6 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { httpBatchLink, splitLink, TRPCClientError } from "@trpc/client";
 import { createRoot } from "react-dom/client";
 import { useEffect } from "react";
-import { useLocation } from "wouter";
-import { isChassiCorePath } from "@shared/chassiCoreRoute";
 import superjson from "superjson";
 import App from "./App";
 import SiteAccess from "./pages/SiteAccess";
@@ -95,9 +93,6 @@ function fetchWithTimeout(timeoutMs: number) {
 const trpcClient = trpc.createClient({ links: [splitLink({ condition(op) { return op.type === "mutation"; }, true: httpBatchLink({ url: "/api/trpc", transformer: superjson, fetch: fetchWithTimeout(150000) }), false: httpBatchLink({ url: "/api/trpc", transformer: superjson, fetch: fetchWithTimeout(30000) }) })] });
 
 function RuntimeTree() {
-  const [location] = useLocation();
-  // Keep global security protection and App guards, but no H2 storefront injectors.
-  if (isChassiCorePath(location)) return <><GlobalDevToolsProtection /><App /></>;
   return (
     <>
       <GlobalDevToolsProtection /><AdminDevToolsTargetSelector /><AdminHomeTopSettingsEnhancer />

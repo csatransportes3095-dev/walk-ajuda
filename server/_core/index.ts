@@ -37,7 +37,6 @@ import { registerRaffleIntegrityRoutes } from "../raffleIntegrityRoutes";
 import { registerH2AdsWorkerRoute } from "../h2adsWorkerRoute";
 import { registerH2AndroidAgentRoutes } from "../h2AndroidAgentRoute";
 import { registerFipeCatalogRoutes } from "../fipeCatalogProxy";
-import { registerChassiCoreAccounts } from "../chassiCoreAccounts";
 import { registerH2FaceRoutes } from "../h2FaceRoute";
 import { registerH2BicoPhotoRoutes } from "../h2bicoPhotoRoute";
 import { sendMail } from "./mailer";
@@ -382,7 +381,6 @@ async function startServer() {
   // Configure body parser with larger size limit for file uploads
   // O piloto H2ADS Mobile recebe somente JPEG pequeno, nunca uploads gerais de 200 MB.
   app.use("/api/h2ads/worker/mobile", express.json({ limit: "525kb" }));
-  app.use("/api/chassicore", express.json({ limit: "8kb" }));
   app.use(express.json({ limit: "200mb" }));
   app.use(express.urlencoded({ limit: "200mb", extended: true }));
   // Ponte da sessão central para Gastos/Empréstimos/Cartões.
@@ -526,8 +524,6 @@ async function startServer() {
     }
     next();
   });
-
-  registerChassiCoreAccounts(app);
 
   // Preview público da foto do cadastro para WhatsApp.
   // A URL original nunca é exposta em metadados sem validação e passa por proxy do domínio H2.
