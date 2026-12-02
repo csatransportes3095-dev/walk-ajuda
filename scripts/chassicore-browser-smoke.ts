@@ -14,6 +14,9 @@ const dist=path.resolve("dist/public");
 app.use(express.json());
 let adminAuthorized=true,customerPhone:null|string=null,maintenance=false;
 let cents:number|null=null,revision=0;
+let serviceProducts:any[]=[];
+let serviceHistory:any[]=[];
+let serviceInterest=false;
 const brand={code:"11111111-1111-4111-8111-111111111111",name:"Citroën"};
 const other={code:"22222222-2222-4222-8222-222222222222",name:"BYD"};
 const model={code:"33333333-3333-4333-8333-333333333333",name:"Song Pro GS Híbrido"};
@@ -26,6 +29,22 @@ app.get("/api/chassicore/catalog/config",(_req,res)=>res.json({interestEnabled:f
 app.get("/api/chassicore/service/requests",(_req,res)=>res.json({requests:[]}));
 app.get("/api/fipe/catalog/brands",(_req,res)=>res.json([brand,other]));
 app.get("/api/fipe/catalog/brands/:brand/models",(req,res)=>{assert.equal(req.params.brand,other.code);assert.ok(req.query.year);res.json([model]);});
+app.get("/api/chassicore/catalog/product",(_req,res)=>res.json({product:null,chargesEnabled:false}));
+app.get("/api/chassicore/admin/products/settings",(_req,res)=>res.json({interestEnabled:serviceInterest}));
+app.post("/api/chassicore/admin/products/settings",(req,res)=>{serviceInterest=req.body.interestEnabled;res.json({interestEnabled:serviceInterest});});
+app.get("/api/chassicore/admin/products",(_req,res)=>res.json({products:serviceProducts,next:null}));
+app.post("/api/chassicore/admin/products",(req,res)=>{
+  const {vehicle,details}=req.body;
+  assert.equal(vehicle.brand,other.code);assert.equal(vehicle.model,model.code);assert.equal(details.priceCents,2500);
+  const product={...vehicle,...details,id:1,brandName:other.name,modelName:model.name,revision:1,updatedAt:new Date().toISOString()};
+  serviceProducts=[product];serviceHistory=[{...details,revision:1,changedAt:product.updatedAt}];res.status(201).json({product});
+});
+app.post("/api/chassicore/admin/products/:id",(req,res)=>{
+  assert.equal(req.body.expectedRevision,1);assert.equal(req.body.details.priceCents,3500);
+  const product={...serviceProducts[0],...req.body.details,revision:2,updatedAt:new Date().toISOString()};
+  serviceProducts=[product];serviceHistory.unshift({...req.body.details,revision:2,changedAt:product.updatedAt});res.json({product});
+});
+app.get("/api/chassicore/admin/products/:id/history",(_req,res)=>res.json({entries:serviceHistory}));
 app.get("/api/chassicore/admin/catalog/config",(_req,res)=>res.json({productId:null,interestEnabled:false,drafts:[],options:[],invalidReference:false}));
 app.get("/api/chassicore/admin/finance/config",(_req,res)=>res.json({consultationEstimateCents:cents,revision,provider:"manual",providerConfigurationReady:true,chargesEnabled:false,paymentIntegration:"not_connected"}));
 app.get("/api/chassicore/admin/finance/history",(_req,res)=>res.json({entries:[],chargesEnabled:false}));
@@ -131,10 +150,26 @@ try{
     stage="admin menu "+name;
     await page.getByRole("button",{name:new RegExp(name)}).click();
     if(name==="Produtos e valores"){
-      await page.getByLabel("Valor de referência do atendimento (R$)",{exact:true}).fill("25,00");
-      await page.getByRole("button",{name:"Salvar valor",exact:true}).click();
-      await page.getByText("Valor salvo. Nenhuma cobrança gerada.").waitFor();
-      assert.equal(cents,2500);
+      await page.getByRole("heading",{name:"Cadastrar produto",exact:true}).waitFor();
+      await page.getByRole("combobox",{name:"Marca",exact:true}).fill("byd");
+      await page.getByRole("option",{name:"BYD",exact:true}).click();
+      await page.getByRole("combobox",{name:"Modelo / versão",exact:true}).fill("song");
+      await page.getByRole("option",{name:model.name,exact:true}).click();
+      await page.getByLabel("Descrição do atendimento",{exact:true}).fill("Atendimento autorizado de teste");
+      await page.getByLabel("Preço do atendimento (R$)",{exact:true}).fill("25,00");
+      await page.getByLabel("Disponibilidade",{exact:true}).selectOption("available");
+      await page.getByRole("button",{name:"Cadastrar produto",exact:true}).click();
+      await page.getByText("Produto cadastrado.",{exact:true}).waitFor();
+      await page.getByRole("button",{name:"Editar produto",exact:true}).click();
+      await page.getByLabel("Preço do atendimento (R$)",{exact:true}).fill("35,00");
+      await page.getByLabel("Disponibilidade",{exact:true}).selectOption("unavailable");
+      await page.getByRole("button",{name:"Salvar alterações",exact:true}).click();
+      await page.getByText("Produto atualizado.",{exact:true}).waitFor();
+      await page.getByRole("button",{name:"Ver histórico",exact:true}).click();
+      await page.getByRole("heading",{name:"Histórico do produto",exact:true}).waitFor();
+      assert.equal(serviceProducts[0].priceCents,3500);
+      assert.equal(serviceHistory.length,2);
+      console.log("PASS independent product create, edit, availability, history");
     }
     if(name==="Catálogo FIPE"){
       await page.getByRole("combobox",{name:"Marca",exact:true}).fill("citroen");
@@ -148,7 +183,7 @@ try{
   }
   assert.deepEqual(errors,[],"Browser runtime errors in standalone ChassiCore");
   assert.deepEqual(external,[],"Standalone module should not request external resources");
-  console.log("PASS admin menus and internal value, mobile FIPE search");
+  console.log("PASS admin menus, product registration and mobile FIPE search");
   adminAuthorized=false;
   await open("/adm/chassicore/");
   await page.waitForURL(origin+"/admin/login",{timeout:15000});

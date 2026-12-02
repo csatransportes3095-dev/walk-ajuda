@@ -109,6 +109,34 @@ describe.skipIf(!enabled)("ChassiCore - disposable MySQL, synthetic data only",(
     await expectStatus(await req("/admin/catalog/config",{productId:1,interestEnabled:false},adminCookie),200);
     await expectStatus(await req("/catalog/interest",selection,cookie),409);
   },15000);
+  it("creates and edits an independent service product, audits availability and isolates customer access",async()=>{
+    const vehicle={brand:"11111111-1111-4111-8111-111111111111",model:"22222222-2222-4222-8222-222222222222",year:2026,manufacture:2025};
+    const details={description:"Atendimento autorizado de teste",priceCents:2500,availability:"inactive"};
+    const query=new URLSearchParams(Object.fromEntries(Object.entries(vehicle).map(([k,v])=>[k,String(v)]))).toString();
+    const phone="11900000004";
+    await expectStatus(await req("/register",{phone,password:pass}),201);
+    const cookie=await login(phone);
+    await expectStatus(await req("/admin/products",{vehicle,details},cookie),403);
+    await expectStatus(await req("/admin/products",{vehicle,details:{...details,priceCents:0}},adminCookie),400);
+    await expectStatus(await req("/admin/products",{vehicle,details,securityCode:"not-supported"},adminCookie),400);
+    const {product}=await expectStatus(await req("/admin/products",{vehicle,details},adminCookie),201);
+    expect(product).toMatchObject({revision:1,priceCents:2500,brandName:"Marca fictícia"});
+    await expectStatus(await req("/admin/products",{vehicle,details},adminCookie),409);
+    const list=await expectStatus(await req("/admin/products",undefined,adminCookie),200);
+    expect(list.products).toEqual([expect.objectContaining({id:product.id})]);
+    await expectStatus(await req("/catalog/product?"+query),401);
+    expect((await expectStatus(await req("/catalog/product?"+query,undefined,cookie),200)).product).toBeNull();
+    const updated=await expectStatus(await req("/admin/products/"+product.id,{details:{...details,priceCents:3500,availability:"available"},expectedRevision:1},adminCookie),200);
+    expect(updated.product.revision).toBe(2);
+    expect((await expectStatus(await req("/catalog/product?"+query,undefined,cookie),200)).product).toEqual({description:details.description,priceCents:3500,availability:"available"});
+    await expectStatus(await req("/admin/products/"+product.id,{details,expectedRevision:1},adminCookie),409);
+    await expectStatus(await req("/admin/products/"+product.id,{details:{...details,availability:"unavailable"},expectedRevision:2},adminCookie),200);
+    const history=await expectStatus(await req("/admin/products/"+product.id+"/history",undefined,adminCookie),200);
+    expect(history.entries.map((x:{revision:number})=>x.revision)).toEqual([3,2,1]);
+    await expectStatus(await req("/admin/products/"+product.id+"/history",undefined,cookie),403);
+    const [rows]=await pool.query("SELECT id,name,isActive FROM products ORDER BY id");
+    expect(rows).toEqual([{id:1,name:"ChassiCore",isActive:0},{id:2,name:"Outro",isActive:1}]);
+  },15000);
   it("persists finance estimates and revision history without charging",async()=>{
     const current=await expectStatus(await req("/admin/finance/config",undefined,adminCookie),200);
     expect(current).toMatchObject({provider:"manual",chargesEnabled:false,paymentIntegration:"not_connected"});

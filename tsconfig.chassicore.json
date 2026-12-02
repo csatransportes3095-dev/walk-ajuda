@@ -1,0 +1,17 @@
+{
+  "extends": "./tsconfig.json",
+  "compilerOptions": {
+    "incremental": false,
+    "jsx": "react-jsx",
+    "noEmit": true
+  },
+  "include": [
+    "client/src/chassicore-main.tsx",
+    "client/src/pages/ChassiCore*.tsx",
+    "shared/chassiCore*.ts"
+  ],
+  "exclude": [
+    "node_modules",
+    "dist"
+  ]
+}

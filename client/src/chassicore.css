@@ -4,6 +4,7 @@
 @source "./pages/ChassiCoreAdminCatalog.tsx";
 @source "./pages/ChassiCoreFinance.tsx";
 @source "./pages/ChassiCoreReview.tsx";
+@source "./pages/ChassiCoreProducts.tsx";
 @source "./chassicore-main.tsx";
 :root { color-scheme: dark; background: #090909; color: white; font-family: system-ui, sans-serif; }
 body { margin: 0; min-width: 320px; }
