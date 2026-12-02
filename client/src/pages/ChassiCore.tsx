@@ -145,7 +145,7 @@ const adminMenus=[
   {id:"fipe",title:"Catálogo FIPE",description:"Buscar marca, modelo e ano",Icon:Car},
   {id:"customers",title:"Gerenciar clientes",description:"Buscar, bloquear e redefinir senha",Icon:Users},
   {id:"requests",title:"Atendimentos",description:"Solicitações e histórico",Icon:ClipboardList},
-  {id:"demand",title:"Modelos procurados",description:"Ranking de procura",Icon:ChartNoAxesColumnIncreasing},
+  {id:"demand",title:"Modelos procurados",description:"Ranking de procura",Icon:BarChart3},
   {id:"finance",title:"Financeiro",description:"Configuração e histórico de valores",Icon:Wallet},
 ] as const;
 type AdminMenu=typeof adminMenus[number]["id"];
