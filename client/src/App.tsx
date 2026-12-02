@@ -38,6 +38,7 @@ import ErrorBoundary from "./components/ErrorBoundary";
 import { ThemeProvider } from "./contexts/ThemeContext";
 import Home from "./pages/Home";
 import HomeRouteCards from "./pages/HomeRouteCards";
+import { ChassiCorePage, AdminChassiCorePage, ChassiCoreAdminCard } from "./pages/ChassiCore";
 import AdminCodes from "./pages/AdminCodes";
 import AdminSiteSecurity from "./pages/AdminSiteSecurity";
 import SiteAccess from "./pages/SiteAccess";
@@ -221,6 +222,8 @@ function Router() {
     <Switch>
       <Route path={"/site-access"} component={SiteAccess} />
       <Route path={"/admin/login"} component={AdminLogin} />
+      <Route path={"/chassicore"} component={ChassiCorePage} />
+      <Route path={"/adm/chassicore"}><AdminGuard><AdminChassiCorePage /></AdminGuard></Route>
       <Route path={"/adm/transportes"}><AdminGuard><AdminTransportes /></AdminGuard></Route>
       <Route path={"/transpostes"}><Redirect to="/adm/transportes" /></Route>
       <Route path={"/admin/transportes"}><Redirect to="/adm/transportes" /></Route>
@@ -251,7 +254,7 @@ function Router() {
         <AdminGuard><AdminSiteSecurity /></AdminGuard>
       </Route>
       <Route path={"/admin/codes"}>
-        <AdminGuard><AdminCodes /></AdminGuard>
+        <AdminGuard><ChassiCoreAdminCard /><AdminCodes /></AdminGuard>
       </Route>
       <Route path={"/admin/promocao-geral"}>
         <AdminGuard><AdminGlobalPromotion /></AdminGuard>
@@ -482,6 +485,7 @@ function AppContent() {
   const isConsultarCadastroRoute = location === "/consultar-cadastro";
   const isAtualizarCadastroRoute = location === "/atualizarcadastro";
   const isLocadoraRoute = location === "/locadora" || location === "/locadora/";
+  const isChassiCoreRoute = /^\/chassicore\/?$/i.test(location);
   const isJacareRoute = (() => { try { return /^\/jacar[ée]\/?$/i.test(decodeURIComponent(location)); } catch { return false; } })();
   const isLocadoraBrandRoute = location === "/locadora" || location.startsWith("/locadora/") || location.startsWith("/admin/locadora");
   const maintenanceManifestQuery = trpc.maintenanceManifest.get.useQuery(undefined, {
@@ -614,6 +618,9 @@ function AppContent() {
   if (location === "/") {
     return <Router />;
   }
+
+  // ChassiCore has its own customer area; the global site maintenance gates remain in force.
+  if (isChassiCoreRoute) return <Router />;
 
   // Rota /vip é pública — vitrine e contratação do plano H2 VIP
   if (isVipRoute) {
