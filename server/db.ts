@@ -1,3 +1,4 @@
+import { phoneIdentityVariants } from "../shared/customerLookup";
 import { emailBelongsToAnotherCustomer, CUSTOMER_EMAIL_IN_USE_MESSAGE } from "./customerEmailOwnership";
 import { couponAppliesToProductIds, couponAppliesToOptionIds } from "../shared/couponProductScope";
 import { couponOwnerAllows, type AutomaticCoupon } from "../shared/automaticCouponPolicy";
@@ -1129,23 +1130,32 @@ export async function getCustomerByPhoneNormalized(phone: string): Promise<Custo
   return rows[0] || null;
 }
 
+/** Cadastro ativo: a consulta e a validação de duplicidade usam as mesmas variantes. */
+export async function getActiveCustomerByIdentityPhone(phone: string): Promise<Customer | null> {
+  const db = await getDb();
+  if (!db) throw new Error("Banco indisponível.");
+  const variants = phoneIdentityVariants(phone);
+  if (!variants.length) return null;
+  const storedDigits = sql<string>`REGEXP_REPLACE(${customers.phone}, '[^0-9]', '')`;
+  const accepted = variants.flatMap(value => [value, "55" + value]);
+  const rows = await db.select().from(customers)
+    .where(and(sql`${customers.deletedAt} IS NULL`, inArray(storedDigits, accepted)));
+  // Priorize o número completo quando houver registros legados distintos.
+  return rows.find(row => {
+    const digits = String(row.phone || "").replace(/\D/g, "");
+    return digits === variants[0] || digits === "55" + variants[0];
+  }) || rows[0] || null;
+}
+
 export async function getCustomerByCpf(cpf: string): Promise<Customer | null> {
   const db = await getDb();
-  if (!db) return null;
-  // Buscar por CPF exato
-  let result = await db.select().from(customers).where(eq(customers.cpf, cpf)).limit(1);
-  if (result.length > 0) return result[0];
-  // Buscar por CPF normalizado (só dígitos)
-  const digits = cpf.replace(/\D/g, '');
-  if (digits !== cpf && digits.length === 11) {
-    result = await db.select().from(customers).where(eq(customers.cpf, digits)).limit(1);
-    if (result.length > 0) return result[0];
-    // Buscar por CPF formatado (000.000.000-00)
-    const formatted = `${digits.slice(0,3)}.${digits.slice(3,6)}.${digits.slice(6,9)}-${digits.slice(9)}`;
-    result = await db.select().from(customers).where(eq(customers.cpf, formatted)).limit(1);
-    if (result.length > 0) return result[0];
-  }
-  return null;
+  if (!db) throw new Error("Banco indisponível.");
+  const digits = cpf.replace(/\D/g, "");
+  if (!/^\d{11}$/.test(digits)) return null;
+  const result = await db.select().from(customers)
+    .where(and(sql`${customers.deletedAt} IS NULL`, sql`REGEXP_REPLACE(${customers.cpf}, '[^0-9]', '') = ${digits}`))
+    .limit(1);
+  return result[0] || null;
 }
 
 export type MainCustomerProfileInput = {
