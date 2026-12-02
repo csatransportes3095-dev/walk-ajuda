@@ -8,6 +8,8 @@ on:
       - 'shared/chassiCore*.ts'
       - 'client/src/pages/ChassiCore*.tsx'
       - 'client/src/App.tsx'
+      - 'client/src/main.tsx'
+      - 'shared/customerRouteAudit.ts'
       - 'server/_core/index.ts'
       - '.github/workflows/chassicore-validation.yml'
   workflow_dispatch:
@@ -51,7 +53,7 @@ jobs:
           const paths = [
             ...fs.readdirSync('server').filter(f => /^chassiCore.*\.ts$/.test(f)).map(f=>'server/'+f),
             ...fs.readdirSync('client/src/pages').filter(f=>/^ChassiCore.*\.tsx$/.test(f)).map(f=>'client/src/pages/'+f),
-            'client/src/App.tsx','server/_core/index.ts'
+            'client/src/App.tsx','client/src/main.tsx','server/_core/index.ts','shared/customerRouteAudit.ts',...fs.readdirSync('shared').filter(f=>/^chassiCore.*\.ts$/.test(f)).map(f=>'shared/'+f)
           ];
           let errors=0;
           for(const fileName of paths){
@@ -68,7 +70,7 @@ jobs:
           if(errors)process.exitCode=1;
           NODE
       - name: ChassiCore only - mocked database
-        run: pnpm exec vitest run server/chassiCore.validation.test.ts server/chassiCore.search.test.ts
+        run: pnpm exec vitest run server/chassiCore.validation.test.ts server/chassiCore.search.test.ts server/chassiCore.route.test.ts
       - name: ChassiCore only - disposable MySQL integration
         env:
           CHASSICORE_ISOLATED_DB: '1'

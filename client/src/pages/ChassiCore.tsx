@@ -1,5 +1,5 @@
 import { useEffect, useState, useId } from "react";
-import { ArrowLeft, ArrowRight, Car, KeyRound, Search, Package, Users, ClipboardList, ChartNoAxesColumnIncreasing, Wallet } from "lucide-react";
+import { ArrowLeft, ArrowRight, Car, KeyRound, Search, Package, Users, ClipboardList, BarChart3, Wallet } from "lucide-react";
 import { filterChassiCoreCatalog } from "@shared/chassiCoreSearch";
 import { Link } from "wouter";
 import { ChassiCoreAccount, ChassiCoreAdminAccounts, call } from "./ChassiCoreAccounts";
@@ -155,7 +155,7 @@ function Shell({ admin = false }: { admin?: boolean }) {
   function navigate(next:AdminMenu|null){setMenu(next);window.scrollTo({top:0,behavior:"auto"});}
   const current=adminMenus.find(item=>item.id===menu);
   return (
-    <main className="min-h-screen bg-[#090909] px-4 py-5 text-white">
+    <main data-chassicore-root className="min-h-screen bg-[#090909] px-4 py-5 text-white">
       <div className="mx-auto max-w-2xl space-y-4">
         <header className="flex items-center gap-3 rounded-2xl bg-[#8B0000] px-4 py-4">
           <KeyRound className="h-7 w-7 shrink-0" aria-hidden="true"/>
