@@ -8,6 +8,7 @@ import { z } from "zod";
 import { getDb } from "./db";
 import { isAdminJwtValid } from "./_core/trpc";
 import { isSystemRestoreLocked } from "./backupRestoreService";
+import { registerChassiCoreCatalog } from "./chassiCoreCatalog";
 
 const SESSION = "chassicore_session";
 const API_PATH = "/api/chassicore";
@@ -233,5 +234,6 @@ export function registerChassiCoreAccounts(app: Express) {
     if (affected(result) !== 1) return fail(res, 404, "Cliente não encontrado.");
     res.json({ success: true });
   }));
+  registerChassiCoreCatalog(routes, { storage, accountForSession, adminOnly, handle });
   app.use(API_PATH, routes);
 }

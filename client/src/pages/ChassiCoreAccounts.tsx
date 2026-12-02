@@ -2,7 +2,7 @@ import { useEffect, useState, type FormEvent } from "react";
 
 const field = "mt-1 w-full rounded-xl border border-white/15 bg-[#191919] px-3 py-3 text-white";
 const button = "rounded-xl bg-[#8B0000] px-4 py-3 font-bold text-white disabled:opacity-50";
-async function call<T>(path: string, body?: object): Promise<T> {
+export async function call<T>(path: string, body?: object): Promise<T> {
   const response = await fetch("/api/chassicore" + path, {
     credentials: "same-origin", cache: "no-store",
     ...(body === undefined ? {} : { method: "POST", headers: { "Content-Type": "application/json", "X-ChassiCore-Request": "1" }, body: JSON.stringify(body) }),

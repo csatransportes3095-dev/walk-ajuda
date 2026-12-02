@@ -1,7 +1,8 @@
 import { useEffect, useState } from "react";
 import { ArrowRight, Car, KeyRound, ShieldCheck } from "lucide-react";
 import { Link } from "wouter";
-import { ChassiCoreAccount, ChassiCoreAdminAccounts } from "./ChassiCoreAccounts";
+import { ChassiCoreAccount, ChassiCoreAdminAccounts, call } from "./ChassiCoreAccounts";
+import { ChassiCoreAdminCatalog } from "./ChassiCoreAdminCatalog";
 
 type CatalogItem = { code: string; name: string };
 
@@ -39,7 +40,7 @@ function useCatalog(path: string | null, retry: number) {
 }
 
 const field = "mt-2 w-full rounded-xl border border-white/15 bg-[#191919] px-3 py-3 text-white disabled:opacity-50";
-function VehicleCatalog() {
+function VehicleCatalog({ admin = false }: { admin?: boolean }) {
   const [brand, setBrand] = useState("");
   const [year, setYear] = useState(String(new Date().getFullYear()));
   const [manufacture, setManufacture] = useState(year);
@@ -49,6 +50,25 @@ function VehicleCatalog() {
   const years = Array.from({ length: new Date().getFullYear() + 2 - 1980 }, (_, index) => String(new Date().getFullYear() + 1 - index));
   const models = useCatalog(brand ? "/brands/" + encodeURIComponent(brand) + "/models?year=" + encodeURIComponent(year) : null, retry);
   const error = brands.error || models.error;
+  const [enabled,setEnabled]=useState(false);
+  const [busy,setBusy]=useState(false);
+  const [notice,setNotice]=useState("");
+  const [configError,setConfigError]=useState("");
+  useEffect(()=>{
+    if(admin)return;
+    let cancelled=false;
+    setEnabled(false);
+    call<{interestEnabled:boolean}>("/catalog/config").then(data=>{if(!cancelled){setEnabled(data.interestEnabled);setConfigError("");}}).catch(()=>{if(!cancelled)setConfigError("Configuração de atendimento indisponível.");});
+    return ()=>{cancelled=true;};
+  },[admin,retry]);
+  useEffect(()=>{setNotice("");},[brand,model,year,manufacture]);
+  const missing=model==="__missing__";
+  async function interest(){
+    if(!enabled||!brand||!model||models.loading||error)return;
+    setBusy(true);setNotice("");
+    try{await call("/catalog/interest",{brand,model:missing?null:model,year:Number(year),manufacture:Number(manufacture)});setNotice("Interesse registrado. Nenhuma compra ou cobrança foi realizada.");}
+    catch(e){setNotice(e instanceof Error?e.message:"Não foi possível registrar.");}finally{setBusy(false);}
+  }
   return (
     <section className="space-y-4 rounded-2xl border border-white/10 bg-[#111111] p-5 sm:p-6" aria-label="Catálogo FIPE">
       <h2 className="flex items-center gap-2 text-lg font-bold"><Car className="h-5 w-5 text-red-400" /> Catálogo FIPE</h2>
@@ -74,11 +94,17 @@ function VehicleCatalog() {
         <select className={field} value={model} disabled={!brand || models.loading || Boolean(models.error)} onChange={event => setModel(event.target.value)}>
           <option value="">{models.loading ? "Carregando modelos..." : "Selecione o modelo"}</option>
           {models.items.map(item => <option key={item.code} value={item.code}>{item.name}</option>)}
+          {!admin && brand && !models.loading && !models.error && <option value="__missing__">Não encontrei o modelo</option>}
         </select>
       </label>
       {error && <div role="alert" className="rounded-xl border border-red-900 bg-red-950/30 p-3 text-sm">{error} <button type="button" className="underline" onClick={() => setRetry(value => value + 1)}>Tentar novamente</button></div>}
       {brand && !models.loading && !models.error && models.items.length === 0 && <p className="text-sm text-white/65">Nenhum modelo retornado para o ano selecionado.</p>}
-      {model && <p role="status" className="rounded-xl border border-white/10 bg-black/30 p-3 text-sm">Veículo selecionado: {brands.items.find(item => item.code === brand)?.name} · {models.items.find(item => item.code === model)?.name} · {manufacture}/{year}</p>}
+      {model && <p role="status" className="rounded-xl border border-white/10 bg-black/30 p-3 text-sm">Veículo selecionado: {brands.items.find(item => item.code === brand)?.name} · {missing ? "Modelo não localizado" : models.items.find(item => item.code === model)?.name} · {manufacture}/{year}</p>}
+      {!admin && <>
+        {configError && <p role="alert" className="text-sm text-red-300">{configError} <button className="underline" onClick={()=>setRetry(value=>value+1)}>Tentar novamente</button></p>}
+        {enabled && <button className="w-full rounded-xl bg-[#8B0000] px-4 py-3 font-bold text-white disabled:opacity-50" disabled={busy||!brand||!model||models.loading||Boolean(error)} onClick={()=>void interest()}>Registrar interesse em atendimento autorizado</button>}
+        {notice && <p role="status" className="text-sm text-white/80">{notice}</p>}
+      </>}
     </section>
   );
 }
@@ -93,7 +119,7 @@ function Shell({ admin = false }: { admin?: boolean }) {
           <p className="mt-1 text-sm text-white/85">{admin ? "Administração exclusiva" : "Catálogo automotivo"}</p>
         </header>
         {admin && <Link href="/admin/codes" className="inline-block text-sm text-white/70 underline">Voltar ao painel ADM</Link>}
-        {admin ? <><ChassiCoreAdminAccounts /><VehicleCatalog /></> : <ChassiCoreAccount><VehicleCatalog /></ChassiCoreAccount>}
+        {admin ? <><ChassiCoreAdminCatalog /><ChassiCoreAdminAccounts /><VehicleCatalog admin /></> : <ChassiCoreAccount><VehicleCatalog /></ChassiCoreAccount>}
         <section className="rounded-2xl border border-white/10 bg-[#111111] p-5">
           <h2 className="flex items-center gap-2 font-bold"><ShieldCheck className="h-5 w-5 text-red-400" /> {admin ? "Disponibilidade do módulo" : "ChassiCore"}</h2>
           <p className="mt-2 text-sm leading-relaxed text-white/70">{admin ? "Cadastro e gestão de clientes independentes. A contratação e a entrega de códigos permanecem desabilitadas." : "Crie sua conta para acessar o catálogo. A contratação de serviços ainda não está habilitada."}</p>
