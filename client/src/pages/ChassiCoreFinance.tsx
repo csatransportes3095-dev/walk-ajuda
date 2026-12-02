@@ -1,5 +1,6 @@
 import { useEffect,useState } from "react";
 import { call } from "./ChassiCoreAccounts";
+type FinanceEvent={revision:number;previous_estimate_cents:number|null;new_estimate_cents:number|null;changed_at:string};
 type Provider="manual"|"validrapay"|"validrapay_only"|"unavailable";
 type Settings={consultationEstimateCents:number|null;revision:number;provider:Provider;providerConfigurationReady:boolean;chargesEnabled:false;paymentIntegration:"not_connected"};
 const names:Record<Provider,string>={manual:"Manual",validrapay:"ValidraPay",validrapay_only:"ValidraPay exclusivo",unavailable:"Indisponível"};
@@ -7,13 +8,14 @@ const button="rounded-xl bg-[#8B0000] px-4 py-3 font-bold text-white disabled:op
 function format(cents:number|null){return cents===null?"":(cents/100).toFixed(2).replace(".",",");}
 export function ChassiCoreFinancePanel(){
   const [config,setConfig]=useState<Settings|null>(null);
+  const [history,setHistory]=useState<FinanceEvent[]>([]);
   const [value,setValue]=useState("");
   const [busy,setBusy]=useState(false);
   const [notice,setNotice]=useState("");
   const [error,setError]=useState("");
   async function load(){
-    const data=await call<Settings>("/admin/finance/config");
-    setConfig(data);setValue(format(data.consultationEstimateCents));
+    const [data,report]=await Promise.all([call<Settings>("/admin/finance/config"),call<{entries:FinanceEvent[]}>("/admin/finance/history")]);
+    setConfig(data);setValue(format(data.consultationEstimateCents));setHistory(report.entries);
   }
   async function refresh(){
     setBusy(true);setError("");setNotice("");
@@ -44,5 +46,11 @@ export function ChassiCoreFinancePanel(){
     </>}
     {notice&&<p role="status" className="text-sm text-green-300">{notice}</p>}
     <p className="text-sm font-semibold text-amber-300">Checkout ChassiCore não conectado. Cobrança e entrega desabilitadas.</p>
+    <div className="space-y-2 border-t border-white/10 pt-4">
+      <h3 className="font-bold">Histórico de estimativas internas</h3>
+      <p className="text-xs text-white/60">Alterações registradas a partir desta versão. Não representam receitas nem pagamentos.</p>
+      {config&&!history.length&&<p className="text-sm text-white/60">Nenhuma alteração registrada.</p>}
+      {history.map(item=><div key={item.revision} className="rounded-lg border border-white/10 p-3 text-sm"><p>{item.previous_estimate_cents===null?"Sem valor":"R$ "+format(item.previous_estimate_cents)} → {item.new_estimate_cents===null?"Sem valor":"R$ "+format(item.new_estimate_cents)}</p><p className="text-xs text-white/60">Revisão {item.revision} · {new Date(item.changed_at).toLocaleString("pt-BR",{timeZone:"America/Sao_Paulo"})}</p></div>)}
+    </div>
   </section>;
 }

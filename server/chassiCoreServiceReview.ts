@@ -87,6 +87,28 @@ export function registerChassiCoreServiceReview(routes: Router, deps: Deps) {
       ORDER BY i.created_at DESC,i.account_id,i.brand_code,i.model_code LIMIT 100`));
     res.json({requests:list});
   }));
+  const historyKey = keySchema.omit({accountId:true}).extend({accountId:z.coerce.number().int().positive().max(4294967295).optional(),year:z.coerce.number().int().min(1980).max(2100),manufacture:z.coerce.number().int().min(1980).max(2100)}).strict();
+  function history(admin:boolean){
+    return handle(async(req,res)=>{
+      const parsed=historyKey.safeParse(req.query);
+      if(!parsed.success)return reject(res,400,"Consulta inválida.");
+      const db=await storage();
+      const account=admin?null:await accountForSession(db,req);
+      if(!admin&&!account)return reject(res,401,"Entre novamente na sua conta.");
+      const k=parsed.data,accountId=admin?k.accountId:account?.id;
+      if(!accountId)return reject(res,400,"Conta inválida.");
+      // A customer-supplied accountId never controls the query.
+      const where=sql`account_id=${accountId} AND brand_code=${k.brand} AND model_code=${k.model}
+        AND model_year=${k.year} AND manufacture_year=${k.manufacture} AND interest_day=${k.day}`;
+      const original=rows<{created_at:unknown}>(await db.execute(sql`SELECT created_at FROM chassicore_model_interest WHERE ${where} LIMIT 1`))[0];
+      if(!original)return reject(res,404,"Solicitação não encontrada.");
+      const entries=rows<{status:string;revision:number;created_at:unknown}>(await db.execute(sql`SELECT status,revision,created_at FROM chassicore_service_review_history
+        WHERE ${where} ORDER BY revision DESC LIMIT 100`));
+      res.json({createdAt:original.created_at,entries});
+    });
+  }
+  routes.get("/service/history",history(false));
+  routes.get("/admin/service/history",adminOnly,history(true));
   routes.post("/admin/service/review",adminOnly,handle(async(req,res)=>{
     const parsed=updateSchema.safeParse(req.body);
     if(!parsed.success)return reject(res,400,"Dados inválidos.");

@@ -10,6 +10,34 @@ const msg=(e:unknown)=>e instanceof Error?e.message:"Operação indisponível.";
 function Summary({item}:{item:Item}){
   return <><p className="font-semibold">{item.brand_name} · {item.model_name}</p><p className="text-sm text-white/65">{item.manufacture_year}/{item.model_year} · {item.interest_day}</p><p className="text-sm">Situação: {labels[item.status]}</p></>;
 }
+type Event={status:Status;revision:number;created_at:string};
+function dateLabel(value:string){const date=new Date(value);return Number.isNaN(date.getTime())?"Data indisponível":date.toLocaleString("pt-BR",{timeZone:"America/Sao_Paulo"});}
+function History({item,admin=false}:{item:Item;admin?:boolean}){
+  const [open,setOpen]=useState(false);
+  const [entries,setEntries]=useState<Event[]>([]);
+  const [created,setCreated]=useState("");
+  const [busy,setBusy]=useState(false);
+  const [error,setError]=useState("");
+  async function load(){
+    setBusy(true);setError("");setCreated("");setEntries([]);
+    try{
+      const query=new URLSearchParams({brand:item.brand_code,model:item.model_code,year:String(item.model_year),manufacture:String(item.manufacture_year),day:item.interest_day});
+      if(admin)query.set("accountId",String(item.account_id));
+      const data=await call<{createdAt:string;entries:Event[]}>((admin?"/admin/service/history":"/service/history")+"?"+query.toString());
+      setCreated(data.createdAt);setEntries(data.entries);
+    }catch(e){setError(msg(e));}finally{setBusy(false);}
+  }
+  return <div className="space-y-2">
+    <button type="button" className={button} aria-expanded={open} onClick={()=>{if(open)setOpen(false);else{setOpen(true);void load();}}}>{open?"Ocultar histórico":"Ver histórico"}</button>
+    {open&&<div className="space-y-2 rounded-lg border border-white/10 bg-black/20 p-3 text-sm">
+      {busy&&<p>Carregando...</p>}{error&&<p role="alert" className="text-red-300">{error}</p>}
+      {entries.map(e=><p key={e.revision}>{labels[e.status]} · {dateLabel(e.created_at)}</p>)}
+      {created&&<p>Interesse registrado · {dateLabel(created)}</p>}
+      <button type="button" className={button} disabled={busy} onClick={()=>void load()}>Atualizar histórico</button>
+      <p className="text-xs text-white/50">Até 100 alterações recentes. Sem dados de pagamento ou entrega.</p>
+    </div>}
+  </div>;
+}
 export function ChassiCoreReviewPanel(){
   const [filter,setFilter]=useState<Status|"all">("pending");
   const [items,setItems]=useState<Item[]>([]);
@@ -36,6 +64,7 @@ export function ChassiCoreReviewPanel(){
     {loaded&&items.map(item=><article key={key(item)} className="space-y-2 rounded-xl border border-white/10 p-3">
       <Summary item={item}/><p className="text-sm">Telefone cadastrado: {item.phone}{item.blocked?" · Conta bloqueada":""}</p>
       <div className="flex flex-wrap gap-2">{(Object.keys(labels) as Status[]).filter(status=>status!==item.status).map(status=><button key={status} className={button} disabled={busy} onClick={()=>void update(item,status)}>{labels[status]}</button>)}</div>
+      <History item={item} admin key={item.revision}/>
     </article>)}
     <p className="text-xs text-white/50">Até 100 solicitações mais recentes por filtro.</p>
   </section>;
@@ -56,6 +85,6 @@ export function ChassiCoreMyRequests(){
     <p className="text-sm text-white/65">Solicitações de atendimento, sem compra ou cobrança.</p>
     {error&&<p role="alert" className="text-sm text-red-300">{error}</p>}
     {loaded&&!items.length&&<p className="text-sm text-white/60">Nenhuma solicitação registrada.</p>}
-    {loaded&&items.map(item=><article key={key(item)} className="space-y-1 rounded-xl border border-white/10 p-3"><Summary item={item}/></article>)}
+    {loaded&&items.map(item=><article key={key(item)} className="space-y-1 rounded-xl border border-white/10 p-3"><Summary item={item}/><History item={item} key={item.revision}/></article>)}
   </section>;
 }
