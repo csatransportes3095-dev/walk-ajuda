@@ -1,0 +1,13 @@
+import type {ServiceAvailability} from "./chassiCoreProducts";
+export type CapacityItem={productId:number;brandName:string;modelName:string;year:number;manufacture:number;availability:ServiceAvailability;remaining:number};
+export type CapacityEvent={id:number;productId:number;brandName:string;modelName:string;delta:number;reason:"replenish"|"reserve"|"release";orderId:number|null;createdAt:string};
+export type AppointmentStatus="pending"|"scheduled"|"completed"|"cancelled";
+export type VerificationMethod="owner_in_person"|"representative_in_person";
+export type ReceiptMethod="pix"|"card"|"cash"|"transfer";
+export type ServiceAppointment={id:number;productId:number;brandName:string;modelName:string;year:number;manufacture:number;status:AppointmentStatus;priceCents:number;verificationMethod:VerificationMethod|null;verifiedAt:string|null;appointmentDay:string|null;receiptMethod:ReceiptMethod|null;receivedAt:string|null;revision:number;createdAt:string;phone?:string;blocked?:number};
+export type AppointmentEvent={revision:number;action:"requested"|"scheduled"|"completed"|"cancelled"|"received"|"receipt_voided";createdAt:string};
+export type FinanceSummary={completed:number;receivedCount:number;receivedCents:number;outstandingCents:number};
+export const appointmentLabels:Record<AppointmentStatus,string>={pending:"Aguardando conferência",scheduled:"Agendado",completed:"Concluído",cancelled:"Cancelado"};
+export const verificationLabels:Record<VerificationMethod,string>={owner_in_person:"Titular presencial",representative_in_person:"Representante presencial autorizado"};
+export const receiptLabels:Record<ReceiptMethod,string>={pix:"Pix",card:"Cartão",cash:"Dinheiro",transfer:"Transferência"};
+export const eventLabels:Record<AppointmentEvent["action"],string>={requested:"Solicitado",scheduled:"Conferência presencial e agendamento",completed:"Atendimento concluído",cancelled:"Cancelado",received:"Recebimento conferido",receipt_voided:"Registro de recebimento revertido"};

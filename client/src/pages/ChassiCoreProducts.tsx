@@ -89,12 +89,14 @@ export function ChassiCoreProducts({Picker}:{Picker:ComponentType<VehiclePickerP
   </>;
 }
 export function ChassiCoreProductAvailability({vehicle}:{vehicle:ServiceVehicle}){
-  const [state,setState]=useState<{key:string;product:Pick<ServiceProduct,"description"|"priceCents"|"availability">|null;error:boolean}|null>(null);
+  const [busy,setBusy]=useState(false),[notice,setNotice]=useState(""),[requestError,setRequestError]=useState("");
+  const [state,setState]=useState<{key:string;product:Pick<ServiceProduct,"description"|"priceCents"|"availability">|null;appointment:{productId:number}|null;error:boolean}|null>(null);
   const key=new URLSearchParams({brand:vehicle.brand,model:vehicle.model,year:String(vehicle.year),manufacture:String(vehicle.manufacture)}).toString();
   useEffect(()=>{
     let active=true;
+    setNotice("");setRequestError("");
     if(vehicle.brand&&vehicle.model&&vehicle.model!=="__missing__"){
-      call<{product:Pick<ServiceProduct,"description"|"priceCents"|"availability">|null}>("/catalog/product?"+key).then(data=>{if(active)setState({key,product:data.product,error:false});}).catch(()=>{if(active)setState({key,product:null,error:true});});
+      call<{product:Pick<ServiceProduct,"description"|"priceCents"|"availability">|null;appointment?:{productId:number}|null}>("/catalog/product?"+key).then(data=>{if(active)setState({key,product:data.product,appointment:data.appointment||null,error:false});}).catch(()=>{if(active)setState({key,product:null,appointment:null,error:true});});
     }
     return()=>{active=false;};
   },[key]);
@@ -103,5 +105,6 @@ export function ChassiCoreProductAvailability({vehicle}:{vehicle:ServiceVehicle}
   if(!state||state.key!==key)return <p className="text-sm text-white/65">Consultando disponibilidade...</p>;
   if(state.error)return <p role="alert" className="text-sm text-red-300">Não foi possível consultar a disponibilidade.</p>;
   if(!state.product||state.product.availability!=="available")return <p className="rounded-xl border border-white/10 p-3 text-sm">Atendimento em abastecimento.</p>;
-  return <section className="space-y-2 rounded-xl border border-white/15 p-4"><h3 className="font-bold">Atendimento disponível</h3><p className="break-words text-sm">{state.product.description}</p><p className="text-xl font-bold">{formatServicePrice(state.product.priceCents)}</p><p className="text-xs text-white/65">Sujeito à confirmação de autorização. Sem pagamento ou entrega automática.</p></section>;
+  async function request(){const id=state?.appointment?.productId;if(!id)return;setBusy(true);setRequestError("");setNotice("");try{await call("/appointments",{productId:id,inPersonService:true});setNotice("Pedido presencial solicitado. Aguarde contato do ADM.");window.dispatchEvent(new Event("chassicore-appointments"));}catch(e){setRequestError(errorText(e));}finally{setBusy(false);}}
+  return <section className="space-y-2 rounded-xl border border-white/15 p-4"><h3 className="font-bold">{state.appointment?"Atendimento disponível":"Agenda em abastecimento"}</h3><p className="break-words text-sm">{state.product.description}</p><p className="text-xl font-bold">{formatServicePrice(state.product.priceCents)}</p><p className="text-xs text-white/65">Atendimento presencial após conferência do titular. Sem pagamento online ou entrega automática.</p>{state.appointment&&<button className={button} disabled={busy||Boolean(notice)} onClick={()=>void request()}>Solicitar atendimento presencial</button>}{notice&&<p role="status" className="text-sm text-green-300">{notice}</p>}{requestError&&<p role="alert" className="text-sm text-red-300">{requestError}</p>}</section>;
 }

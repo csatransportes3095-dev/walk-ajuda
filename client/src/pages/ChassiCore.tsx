@@ -6,6 +6,7 @@ import { ChassiCoreAdminCatalog } from "./ChassiCoreAdminCatalog";
 import { ChassiCoreReviewPanel, ChassiCoreMyRequests } from "./ChassiCoreReview";
 import { ChassiCoreFinancePanel } from "./ChassiCoreFinance";
 import { ChassiCoreProducts, ChassiCoreProductAvailability, type VehiclePickerProps } from "./ChassiCoreProducts";
+import { ChassiCoreCapacity, ChassiCoreAdminOrders, ChassiCoreMyAppointments, ChassiCoreOperationsFinance } from "./ChassiCoreOperations";
 
 type CatalogItem = { code: string; name: string };
 
@@ -161,11 +162,13 @@ function ServiceVehiclePicker({value,onChange,disabled=false}:VehiclePickerProps
 
 const adminMenus=[
   {id:"products",title:"Produtos e valores",description:"Cadastrar, editar, preços e disponibilidade",Icon:Package},
+  {id:"capacity",title:"Capacidade e lote",description:"Vagas de atendimento e movimentações",Icon:Package},
+  {id:"orders",title:"Pedidos presenciais",description:"Conferência do titular e agendamento",Icon:ClipboardList},
   {id:"fipe",title:"Catálogo FIPE",description:"Buscar marca, modelo e ano",Icon:Car},
   {id:"customers",title:"Gerenciar clientes",description:"Buscar, bloquear e redefinir senha",Icon:Users},
   {id:"requests",title:"Atendimentos",description:"Solicitações e histórico",Icon:ClipboardList},
   {id:"demand",title:"Modelos procurados",description:"Ranking de procura",Icon:BarChart3},
-  {id:"finance",title:"Financeiro",description:"Configuração e histórico de valores",Icon:Wallet},
+  {id:"finance",title:"Financeiro",description:"Recebimentos externos e valores a receber",Icon:Wallet},
 ] as const;
 type AdminMenu=typeof adminMenus[number]["id"];
 function Shell({ admin = false }: { admin?: boolean }) {
@@ -183,17 +186,19 @@ function Shell({ admin = false }: { admin?: boolean }) {
           {menu===null?<><a href="/admin/codes" className="inline-flex items-center gap-2 text-sm text-white/75"><ArrowLeft className="h-4 w-4"/>Voltar ao painel ADM</a>
           <div className="grid grid-cols-2 gap-3">{adminMenus.map(({id,title,description,Icon})=><button type="button" key={id} onClick={()=>navigate(id)} className="flex min-h-32 flex-col items-start gap-2 rounded-xl border border-white/10 bg-[#151515] p-4 text-left hover:border-red-700 focus-visible:ring-2 focus-visible:ring-red-500">
             <Icon className="h-6 w-6 text-red-400" aria-hidden="true"/><span className="text-sm font-bold leading-tight">{title}</span><span className="text-xs leading-relaxed text-white/60">{description}</span>
-          </button>)}</div><p className="rounded-xl border border-white/10 px-3 py-2 text-xs text-white/60">Modo de atendimento: cobrança e entrega de códigos desabilitadas.</p></>:<>
+          </button>)}</div><p className="rounded-xl border border-white/10 px-3 py-2 text-xs text-white/60">Atendimento presencial autorizado. Sem cobrança online ou entrega digital de códigos.</p></>:<>
             <button type="button" onClick={()=>navigate(null)} className="flex items-center gap-2 text-sm text-white/75"><ArrowLeft className="h-4 w-4"/>Voltar aos menus</button>
             <p className="text-sm font-semibold text-white/70">{current?.title}</p>
             {menu==="products"&&<ChassiCoreProducts Picker={ServiceVehiclePicker}/> }
+            {menu==="capacity"&&<ChassiCoreCapacity/>}
+            {menu==="orders"&&<ChassiCoreAdminOrders/>}
             {menu==="fipe"&&<VehicleCatalog admin/>}
             {menu==="customers"&&<ChassiCoreAdminAccounts/>}
             {menu==="requests"&&<ChassiCoreReviewPanel/>}
             {menu==="demand"&&<ChassiCoreAdminCatalog view="demand"/>}
-            {menu==="finance"&&<><ChassiCoreFinancePanel view="value"/><ChassiCoreFinancePanel view="history"/></>}
+            {menu==="finance"&&<><ChassiCoreOperationsFinance/><ChassiCoreFinancePanel view="history"/></>}
           </>}
-        </>:<ChassiCoreAccount><VehicleCatalog/><ChassiCoreMyRequests/></ChassiCoreAccount>}
+        </>:<ChassiCoreAccount><VehicleCatalog/><ChassiCoreMyAppointments/><ChassiCoreMyRequests/></ChassiCoreAccount>}
       </div>
     </main>
   );
