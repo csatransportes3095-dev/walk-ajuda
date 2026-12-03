@@ -392,6 +392,7 @@ function ProductList({ Picker, protectedOnly = false }: { Picker: ComponentType<
   const [editing, setEditing] = useState<Product>();
   const [history, setHistory] = useState<{ id: number; entries: Record<string, unknown>[] }>();
   const [deleteTarget, setDeleteTarget] = useState<Product>();
+  const [archivedOnly, setArchivedOnly] = useState(false);
   const [notice, setNotice] = useState("");
   const [search, setSearch] = useState("");
   const [next, setNext] = useState<number | null>(null);
@@ -401,7 +402,7 @@ function ProductList({ Picker, protectedOnly = false }: { Picker: ComponentType<
     setBusy(true); setError("");
     try {
       const params = new URLSearchParams({
-        protected: protectedOnly ? "true" : "all", search: search.trim(), after: String(after),
+        protected: protectedOnly ? "true" : "all", search: search.trim(), after: String(after), archived: archivedOnly ? "only" : "exclude",
       });
       const data = await call<{ products: Product[]; next: number | null }>("/admin/commerce/products?" + params);
       setProducts(current => append ? [...current, ...data.products] : data.products);
@@ -409,27 +410,44 @@ function ProductList({ Picker, protectedOnly = false }: { Picker: ComponentType<
     } catch (cause) { setError(errorText(cause)); }
     finally { setBusy(false); }
   }
-  useEffect(() => { void refresh(); }, [protectedOnly]);
+  useEffect(() => { setEditing(undefined); setHistory(undefined); setDeleteTarget(undefined); void refresh(); }, [protectedOnly, archivedOnly]);
   async function confirmDelete(product: Product) {
     if (busy) return;
     setBusy(true); setError(""); setNotice("");
     try {
-      await call<{ deleted: true; productId: number }>("/admin/commerce/products/" + product.id + "/delete", {
+      const result = await call<{ deleted: true; archived?: true; productId: number }>("/admin/commerce/products/" + product.id + "/delete", {
         expectedRevision: product.revision, expectedStockRevision: product.stockRevision,
       });
       setProducts(current => current.filter(item => item.id !== product.id));
       if (editing?.id === product.id) setEditing(undefined);
       if (history?.id === product.id) setHistory(undefined);
       setDeleteTarget(undefined);
-      setNotice("Cadastro excluído com sucesso.");
+      setNotice(result.archived ? "Cadastro arquivado. Histórico preservado." : "Cadastro excluído com sucesso.");
       await refresh();
     } catch (cause) { setDeleteTarget(undefined); setError(errorText(cause)); }
+    finally { setBusy(false); }
+  }
+  async function restore(product: Product) {
+    if (busy) return;
+    setBusy(true); setError(""); setNotice("");
+    try {
+      await call("/admin/commerce/products/" + product.id + "/restore", {
+        expectedRevision: product.revision, expectedStockRevision: product.stockRevision,
+      });
+      setNotice("Cadastro restaurado como inativo. Edite-o para reativar quando necessário.");
+      setHistory(undefined);
+      await refresh();
+    } catch (cause) { setError(errorText(cause)); }
     finally { setBusy(false); }
   }
   return <div className="space-y-4">
     {editing && <ProductEditor key={editing.id} Picker={Picker} product={editing} onSaved={() => { setEditing(undefined); void refresh(); }} />}
     <section className={panel}>
       <div className="flex items-center justify-between gap-3"><h2 className="text-lg font-bold">{protectedOnly ? "Produtos protegidos" : "Gerenciar produtos"}</h2><button className={secondary} disabled={busy} onClick={() => void refresh()}>Atualizar</button></div>
+      <div className="flex flex-wrap gap-2">
+        <button type="button" className={archivedOnly ? secondary : button} disabled={busy} onClick={() => { setNotice(""); setArchivedOnly(false); }}>Cadastros</button>
+        <button type="button" className={archivedOnly ? button : secondary} disabled={busy} onClick={() => { setNotice(""); setArchivedOnly(true); }}>Arquivados</button>
+      </div>
       <form className="flex items-end gap-2" onSubmit={event => { event.preventDefault(); void refresh(); }}>
         <label className="min-w-0 flex-1 text-sm">Pesquisar marca, modelo ou versão<input className={field} maxLength={120} value={search} disabled={busy} onChange={event => setSearch(event.target.value)} /></label>
         <button className={secondary} disabled={busy}>Buscar</button>
@@ -444,7 +462,7 @@ function ProductList({ Picker, protectedOnly = false }: { Picker: ComponentType<
         <p className="text-sm">{money(product.priceCents)} · estoque {product.stockQuantity} · reservado {product.reservedQuantity}</p>
         <p className="break-all text-xs text-white/55">Fornecedor {product.supplierId} · Ref. {product.supplierReference}</p>
         <div className="flex flex-wrap gap-2">
-          <button className={secondary} disabled={busy} onClick={() => setEditing(product)}>Editar</button>
+          {archivedOnly ? <button type="button" className={secondary} disabled={busy} onClick={() => void restore(product)}>Restaurar</button> : <button className={secondary} disabled={busy} onClick={() => setEditing(product)}>Editar</button>}
           <button className={secondary} disabled={busy} onClick={async () => {
             setError("");
             try {
@@ -452,7 +470,7 @@ function ProductList({ Picker, protectedOnly = false }: { Picker: ComponentType<
               setHistory(history?.id === product.id ? undefined : { id: product.id, entries: data.entries });
             } catch (cause) { setError(errorText(cause)); }
           }}>{history?.id === product.id ? "Ocultar histórico" : "Histórico"}</button>
-          <button type="button" className={secondary + " border-red-500/50 text-red-300 hover:bg-red-500/10"} disabled={busy} onClick={() => setDeleteTarget(product)}>Excluir cadastro</button>
+          {!archivedOnly && <button type="button" className={secondary + " border-red-500/50 text-red-300 hover:bg-red-500/10"} disabled={busy} onClick={() => setDeleteTarget(product)}>Excluir cadastro</button>}
         </div>
         {history?.id === product.id && <div className="space-y-2 border-t border-white/10 pt-2 text-xs">
           {history.entries.map((entry, index) => <p key={index}>Rev. {String(entry.revision)} · {String(entry.version)} · {money(Number(entry.priceCents))} · {productStatusLabel[entry.status as ProductStatus]} · {new Date(String(entry.changedAt)).toLocaleString("pt-BR")}</p>)}
@@ -464,7 +482,7 @@ function ProductList({ Picker, protectedOnly = false }: { Picker: ComponentType<
       <div className={panel + " w-full max-w-md"}>
         <h2 id="chassicore-delete-title" className="text-xl font-bold">Excluir cadastro?</h2>
         <p className="break-words font-medium">{deleteTarget.brandName} · {deleteTarget.modelName} · {deleteTarget.version} ({deleteTarget.manufacture}/{deleteTarget.year})</p>
-        <p className="text-sm text-white/70">O produto será retirado do catálogo e da lista administrativa. Cadastros com pedidos ou outros vínculos não poderão ser excluídos.</p>
+        <p className="text-sm text-white/70">O produto será retirado do catálogo e da lista normal. Se possuir vínculos, será arquivado com histórico preservado. Pedidos, reservas e pagamentos em andamento impedem a retirada.</p>
         <div className="flex flex-wrap justify-end gap-2">
           <button type="button" className={secondary} disabled={busy} onClick={() => setDeleteTarget(undefined)}>Cancelar</button>
           <button type="button" className={button} disabled={busy} onClick={() => void confirmDelete(deleteTarget)}>{busy ? "Excluindo..." : "Confirmar exclusão"}</button>
