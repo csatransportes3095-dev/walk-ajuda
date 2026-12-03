@@ -1217,21 +1217,22 @@ export default function AdminCustomers() {
           setShowOnlyWithoutCpf(false); setShowOnlyVip(false); setShowOnlyOrders(false); setShowOnlyNoOrders(false); setShowOnlyBlocked(false);
           setSelectedIds(new Set());
           setCpfSearch(cpfDraft);
+          void customersQuery.refetch();
         }} className="rounded-2xl border border-cyan-400/30 bg-slate-950/60 p-3 space-y-2">
           <label htmlFor="adm-cpf-search" className="block text-sm font-bold text-cyan-200">Consulta exclusiva por CPF</label>
           <div className="flex flex-wrap gap-2">
             <input id="adm-cpf-search" type="text" inputMode="numeric" autoComplete="off" value={cpfDraft}
-              onChange={e => setCpfDraft(e.target.value.replace(/\D/g, "").slice(0,11))}
+              onChange={e => { setCpfDraft(e.target.value.replace(/\D/g, "").slice(0,11)); setCpfSearch(""); setSelectedIds(new Set()); }}
               placeholder="000.000.000-00" className="flex-1 min-w-0 rounded-xl border border-cyan-400/30 bg-slate-900/80 p-3 text-sm text-foreground" />
             <button type="submit" disabled={cpfDraft.length !== 11} className="rounded-xl bg-cyan-600 px-4 py-3 text-sm font-bold text-white disabled:opacity-40">Buscar CPF</button>
             <button type="button" onClick={() => { setCpfDraft(""); setCpfSearch(""); setSelectedIds(new Set()); }} className="rounded-xl border border-white/20 px-3 py-3 text-sm">Limpar</button>
           </div>
           <p className="text-xs text-muted-foreground">Pesquisa exata nos 11 dígitos do CPF, mesmo com outro nome ou telefone.</p>
-          {cpfSearch && <p role="status" className="text-sm text-cyan-200 font-semibold">{filtered.length} cadastro(s) encontrado(s) por CPF. <a className="underline" href="/admin/trash">Consultar também a lixeira</a></p>}
+          {cpfSearch && <p role="status" className="text-sm text-cyan-200 font-semibold">{customersQuery.isFetching ? "Consultando cadastros..." : customersQuery.isError ? "Falha ao atualizar a lista. Tente buscar novamente." : `${filtered.length} cadastro(s) encontrado(s) por CPF.`}</p>}
         </form>
 
         {/* Barra de Seleção em Massa */}
-        {(customers.some(c => c.hasOrder) || customers.some(c => !c.hasOrder) || customers.some(c => c.blocked === 1) || selectedIds.size > 0) && (
+        {!cpfSearch && (customers.some(c => c.hasOrder) || customers.some(c => !c.hasOrder) || customers.some(c => c.blocked === 1) || selectedIds.size > 0) && (
         <div className="grid grid-cols-2 lg:grid-cols-4 2xl:grid-cols-6 gap-2 rounded-2xl border border-cyan-400/20 bg-slate-950/50 p-3 md:p-4 [&>button]:min-h-[48px] [&>button]:w-full [&>button]:justify-center [&>button]:text-center [&>button]:whitespace-normal [&>button]:leading-tight [&>button]:px-2 [&>button]:py-3 [&>span]:min-w-0">
           {!showOnlyOrders && !showOnlyNoOrders && customers.some(c => c.hasOrder) && (
           <button
