@@ -266,14 +266,13 @@ try{
       await page.getByLabel("Versão comercial",{exact:true}).fill("Versão smoke do painel");
       await page.getByLabel("Descrição comercial",{exact:true}).fill("Produto comercial sintético para validação.");
       await page.getByLabel("Preço unitário (R$)",{exact:true}).fill("25,00");
-      await page.getByLabel("Fornecedor autorizado",{exact:true}).fill("Fornecedor smoke");
-      await page.getByLabel("Referência comercial principal",{exact:true}).fill("SMOKE-PRIMARY-REF");
-      await page.getByLabel("Estoque inicial",{exact:true}).fill("3");
+      await page.getByLabel("Fornecedor",{exact:true}).fill("Fornecedor smoke");
+      await page.getByLabel("Referência do fornecedor",{exact:true}).fill("SMOKE-PRIMARY-REF");
       await page.getByRole("checkbox").check();
       await page.getByRole("button",{name:"Cadastrar produto",exact:true}).click();
       await page.getByText("Produto cadastrado.",{exact:true}).waitFor();
       assert.equal(products.length,2);
-      console.log("PASS FIPE product creation with protected supply and initial stock");
+      console.log("PASS FIPE product creation with protected supply");
     }
     if(name==="Gerenciar produtos"){
       await page.getByLabel("Pesquisar marca, modelo ou versão",{exact:true}).fill("Versão smoke do painel");
@@ -297,9 +296,11 @@ try{
       await page.getByText(/1 referência\(s\) importada/).waitFor();
     }
     if(name==="Disponibilidade"){
-      await page.getByLabel("Ajuste de estoque",{exact:true}).first().fill("1");
-      await page.getByRole("button",{name:"Registrar",exact:true}).first().click();
+      const productRow=page.locator("article").filter({hasText:"Versão smoke do painel"}).first();
+      await productRow.getByLabel("Ajuste de estoque",{exact:true}).fill("3");
+      await productRow.getByRole("button",{name:"Registrar",exact:true}).click();
       await page.getByText("Estoque atualizado e movimentação registrada.",{exact:true}).waitFor();
+      assert.equal(products.find(item=>item.version==="Versão smoke do painel")?.availableQuantity,3);
     }
     if(name==="Pedidos e vendas")await page.getByText("Nenhum pedido comercial registrado no banco.",{exact:true}).waitFor();
     if(name==="Configurações gerais"){
