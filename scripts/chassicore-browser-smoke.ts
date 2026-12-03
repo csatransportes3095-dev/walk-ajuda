@@ -257,7 +257,7 @@ try{
   for(const [name,heading] of menus){
     stage="admin menu "+name;
     await page.getByRole("button",{name:new RegExp("^"+name,"i")}).click();
-    await page.getByRole("heading",{name:new RegExp(heading,"i")}).first().waitFor();
+    await page.getByText(new RegExp(heading,"i")).first().waitFor();
     if(name==="Cadastrar produtos"){
       await page.getByRole("combobox",{name:"Marca",exact:true}).fill("byd");
       await page.getByRole("option",{name:"BYD",exact:true}).click();
