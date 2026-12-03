@@ -136,6 +136,15 @@ describe.skipIf(!enabled)("ChassiCore - disposable MySQL, synthetic data only",(
       updated_at:new Date().toISOString(),
     });
   }
+  function setSyntheticChargeTerminal(externalId:string,status:"expired"|"cancelled"|"refused"){
+    const charge=syntheticCharges.get(externalId);
+    if(!charge)throw Error("Synthetic ValidraPay charge not found");
+    syntheticCharges.set(externalId,{
+      ...charge,status,payment:null,amount_refunded:"0.00",
+      paid_after_expiration:false,paid_after_cancellation:false,
+      updated_at:new Date().toISOString(),
+    });
+  }
   async function sendSyntheticWebhook(externalId:string,eventId="evt_"+randomUUID().replace(/-/g,"").slice(0,26)){
     const charge=syntheticCharges.get(externalId);
     if(!charge)throw Error("Synthetic ValidraPay charge not found");
@@ -278,6 +287,184 @@ describe.skipIf(!enabled)("ChassiCore - disposable MySQL, synthetic data only",(
     const references=await expectStatus(await req("/admin/commerce/references?productId="+product.id,undefined,adminCookie),200);
     expect(references.entries).toHaveLength(2);
   },20000);
+
+  it("allocates each VIN to one order, hides it until provider payment, and releases expired reservations",async()=>{
+    paymentEnabled=true;
+    const product=await createCommercialProduct(false,0);
+    const vins=[
+      ("9BR"+randomUUID().replace(/-/g,"").toUpperCase()).slice(0,17),
+      ("9BR"+randomUUID().replace(/-/g,"").toUpperCase()).slice(0,17),
+    ];
+    expect((await req("/admin/commerce/vin-inventory/import",{
+      productId:product.id,vins:[vins[0],vins[0]],
+    },adminCookie)).status).toBe(409);
+    const imported=await expectStatus(await req("/admin/commerce/vin-inventory/import",{
+      productId:product.id,vins,
+    },adminCookie),201);
+    expect(imported).toMatchObject({imported:2,stockQuantity:2,availableQuantity:2});
+    expect((await req("/admin/commerce/vin-inventory/import",{
+      productId:product.id,vins:[vins[0]],
+    },adminCookie)).status).toBe(409);
+
+    const customerPhone=phone();
+    await expectStatus(await req("/register",{phone:customerPhone,password:pass}),201);
+    const cookie=await login(customerPhone);
+    const query=new URLSearchParams({
+      brand:product.brand,model:product.model,year:String(product.year),manufacture:String(product.manufacture),
+    }).toString();
+    const catalog=await expectStatus(await req("/catalog/commercial?"+query,undefined,cookie),200);
+    expect(catalog.products.find((item:{id:number})=>item.id===product.id)).toMatchObject({
+      vinInventory:true,availableQuantity:2,availability:"available",
+    });
+    expect(JSON.stringify(catalog)).not.toContain(vins[0]);
+    expect((await req("/orders",{
+      productId:product.id,quantity:2,idempotencyKey:randomUUID(),
+    },cookie)).status).toBe(409);
+    expect(providerCreateCalls).toBe(0);
+
+    const firstOrder=await expectStatus(await req("/orders",{
+      productId:product.id,quantity:1,idempotencyKey:randomUUID(),
+    },cookie),201);
+    const [firstAttemptRows]=await pool.query(
+      "SELECT id,external_id FROM chassicore_payment_attempts WHERE order_id=?",[firstOrder.orderId],
+    );
+    const firstAttempt=(firstAttemptRows as Array<{id:number;external_id:string}>)[0];
+    const [firstUnitRows]=await pool.query(
+      "SELECT vin,status FROM chassicore_commercial_vin_units WHERE current_order_id=?",[firstOrder.orderId],
+    );
+    const firstUnit=(firstUnitRows as Array<{vin:string;status:string}>)[0];
+    expect(firstUnit).toMatchObject({status:"reserved"});
+    let customerOrders=await expectStatus(await req("/orders",undefined,cookie),200);
+    expect(customerOrders.orders[0]).toMatchObject({
+      id:firstOrder.orderId,vinUnitAssigned:true,vehicleIdentificationNumber:null,paymentStatus:"pending",
+    });
+    expect(JSON.stringify(customerOrders)).not.toContain(firstUnit.vin);
+
+    setSyntheticChargeTerminal(firstAttempt.external_id,"expired");
+    const expired=await expectStatus(await req("/orders/"+firstOrder.orderId+"/payment",{},cookie),200);
+    expect(expired.paymentStatus).toBe("expired");
+    const [releasedRows]=await pool.query(
+      "SELECT status,current_order_id FROM chassicore_commercial_vin_units WHERE vin=?",[firstUnit.vin],
+    );
+    expect((releasedRows as Array<{status:string;current_order_id:number|null}>)[0]).toMatchObject({
+      status:"available",current_order_id:null,
+    });
+
+    async function buyAndConfirm(){
+      const created=await expectStatus(await req("/orders",{
+        productId:product.id,quantity:1,idempotencyKey:randomUUID(),
+      },cookie),201);
+      const [attemptRows]=await pool.query(
+        "SELECT external_id FROM chassicore_payment_attempts WHERE order_id=?",[created.orderId],
+      );
+      const externalId=(attemptRows as Array<{external_id:string}>)[0].external_id;
+      const [unitRows]=await pool.query(
+        "SELECT vin,status FROM chassicore_commercial_vin_units WHERE current_order_id=?",[created.orderId],
+      );
+      const unit=(unitRows as Array<{vin:string;status:string}>)[0];
+      expect(unit.status).toBe("reserved");
+      const beforePayment=await expectStatus(await req("/orders",undefined,cookie),200);
+      expect(beforePayment.orders[0]).toMatchObject({
+        id:created.orderId,vinUnitAssigned:true,vehicleIdentificationNumber:null,paymentStatus:"pending",
+      });
+      expect(JSON.stringify(beforePayment)).not.toContain(unit.vin);
+      setSyntheticChargePaid(externalId);
+      expect((await sendSyntheticWebhook(externalId)).status).toBe(204);
+      expect(await processNextChassiCoreWebhookEvent(syntheticClient)).toBe(true);
+      const afterPayment=await expectStatus(await req("/orders",undefined,cookie),200);
+      expect(afterPayment.orders[0]).toMatchObject({
+        id:created.orderId,paymentStatus:"approved",supplyStatus:"fulfilled",
+        vinUnitAssigned:true,vehicleIdentificationNumber:unit.vin,
+      });
+      return unit.vin;
+    }
+
+    const soldVin1=await buyAndConfirm();
+    const soldVin2=await buyAndConfirm();
+    expect(soldVin1).toBe(firstUnit.vin);
+    expect(soldVin2).not.toBe(soldVin1);
+    expect((await req("/orders",{
+      productId:product.id,quantity:1,idempotencyKey:randomUUID(),
+    },cookie)).status).toBe(409);
+    const [stockRows]=await pool.query(
+      "SELECT stock_quantity,reserved_quantity FROM chassicore_commercial_products WHERE id=?",[product.id],
+    );
+    expect((stockRows as Array<{stock_quantity:number;reserved_quantity:number}>)[0]).toMatchObject({
+      stock_quantity:0,reserved_quantity:0,
+    });
+    const [soldRows]=await pool.query(
+      "SELECT COUNT(*) AS count FROM chassicore_commercial_vin_units WHERE product_id=? AND status='sold'",[product.id],
+    );
+    expect(Number((soldRows as Array<{count:number}>)[0].count)).toBe(2);
+  },30000);
+
+  it("withholds a paid protected VIN until current external authorizations are approved",async()=>{
+    paymentEnabled=true;
+    const product=await createCommercialProduct(true,0);
+    const vin=("9BR"+randomUUID().replace(/-/g,"").toUpperCase()).slice(0,17);
+    await expectStatus(await req("/admin/commerce/vin-inventory/import",{
+      productId:product.id,vins:[vin],
+    },adminCookie),201);
+    const customerPhone=phone();
+    await expectStatus(await req("/register",{phone:customerPhone,password:pass}),201);
+    const cookie=await login(customerPhone);
+
+    const professional=await expectStatus(await req("/authorization/professional",{
+      evidenceReference:"SYNTHETIC-PRO-"+customerPhone,
+    },cookie),201);
+    await expectStatus(await req("/admin/commerce/authorizations/professional/"+professional.id,{
+      status:"approved",expectedRevision:1,evidenceReviewedExternally:true,
+    },adminCookie),200);
+    const vehicleCase=await expectStatus(await req("/authorization/vehicle",{
+      productId:product.id,evidenceReference:"SYNTHETIC-VEHICLE-"+customerPhone,
+    },cookie),201);
+    await expectStatus(await req("/admin/commerce/authorizations/vehicle/"+vehicleCase.id,{
+      status:"approved",expectedRevision:1,evidenceReviewedExternally:true,
+    },adminCookie),200);
+
+    const order=await expectStatus(await req("/orders",{
+      productId:product.id,quantity:1,idempotencyKey:randomUUID(),vehicleAuthorizationId:vehicleCase.id,
+    },cookie),201);
+    const [attemptRows]=await pool.query(
+      "SELECT external_id FROM chassicore_payment_attempts WHERE order_id=?",[order.orderId],
+    );
+    const externalId=(attemptRows as Array<{external_id:string}>)[0].external_id;
+    await expectStatus(await req("/admin/commerce/authorizations/professional/"+professional.id,{
+      status:"rejected",expectedRevision:2,evidenceReviewedExternally:true,
+    },adminCookie),200);
+    setSyntheticChargePaid(externalId);
+    expect((await sendSyntheticWebhook(externalId)).status).toBe(204);
+    expect(await processNextChassiCoreWebhookEvent(syntheticClient)).toBe(true);
+
+    let customerOrders=await expectStatus(await req("/orders",undefined,cookie),200);
+    expect(customerOrders.orders[0]).toMatchObject({
+      id:order.orderId,paymentStatus:"approved",supplyStatus:"pending",
+      vinUnitAssigned:true,vehicleIdentificationNumber:null,
+    });
+    expect(JSON.stringify(customerOrders)).not.toContain(vin);
+    const [heldRows]=await pool.query(
+      "SELECT status FROM chassicore_commercial_vin_units WHERE current_order_id=?",[order.orderId],
+    );
+    expect((heldRows as Array<{status:string}>)[0].status).toBe("held");
+    const adminOrders=await expectStatus(await req("/admin/commerce/orders?status=all",undefined,adminCookie),200);
+    const adminOrder=adminOrders.orders.find((item:{id:number})=>item.id===order.orderId);
+    expect(adminOrder).toMatchObject({vinInventoryUnit:true,vinUnitStatus:"held",vehicleIdentificationNumber:vin});
+    expect((await req("/admin/commerce/orders/"+order.orderId+"/supply",{
+      action:"fulfilled",expectedRevision:adminOrder.revision,
+    },adminCookie)).status).toBe(409);
+
+    await expectStatus(await req("/admin/commerce/authorizations/professional/"+professional.id,{
+      status:"approved",expectedRevision:3,evidenceReviewedExternally:true,
+    },adminCookie),200);
+    await expectStatus(await req("/admin/commerce/orders/"+order.orderId+"/supply",{
+      action:"fulfilled",expectedRevision:adminOrder.revision,
+    },adminCookie),200);
+    customerOrders=await expectStatus(await req("/orders",undefined,cookie),200);
+    expect(customerOrders.orders[0]).toMatchObject({
+      id:order.orderId,paymentStatus:"approved",supplyStatus:"fulfilled",
+      vehicleIdentificationNumber:vin,
+    });
+  },30000);
 
   it("reconciles simulated ValidraPay payments, deduplicates notices, and accounts for refunds",async()=>{
     paymentEnabled=true;

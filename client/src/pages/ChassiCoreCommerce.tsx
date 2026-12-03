@@ -21,11 +21,13 @@ type Product = Vehicle & {
   stockQuantity: number;
   reservedQuantity: number;
   availableQuantity: number;
+  vinInventory: boolean;
   revision: number;
   stockRevision: number;
 };
 type PublicProduct = Vehicle & Pick<Product, "id" | "brandName" | "modelName" | "version" | "description" | "priceCents" | "status" | "protectedSupply" | "availableQuantity"> & {
   availability: "available" | "replenishment" | "inactive";
+  vinInventory: boolean;
   professionalAuthorizationStatus: "pending" | "approved" | "rejected";
   vehicleAuthorization: { id: number; status: "pending" | "approved" | "rejected" } | null;
   supplierChannelUrl: string | null;
@@ -52,6 +54,10 @@ type Order = {
   hasPaymentAttempt?: boolean;
   refundedCents?: number;
   paymentReview?: boolean;
+  vinUnitAssigned?: boolean;
+  vinInventoryUnit?: boolean;
+  vinUnitStatus?: "available" | "reserved" | "held" | "sold";
+  vehicleIdentificationNumber?: string | null;
 };
 type PixPayment = {
   amount: string;
@@ -83,7 +89,7 @@ type AuthorizationEntry = {
   reviewedAt: string | null;
 };
 type AdminMenu =
-  | "dashboard" | "createProduct" | "manageProducts" | "protectedSupply" | "bulkReferences"
+  | "dashboard" | "createProduct" | "manageProducts" | "protectedSupply" | "bulkReferences" | "vinInventory"
   | "availability" | "orders" | "customers" | "authorizations" | "finance" | "demand" | "movements" | "settings";
 
 const panel = "space-y-4 rounded-2xl border border-white/10 bg-[#111111] p-5";
@@ -222,9 +228,13 @@ export function ChassiCoreCommercialAvailability({ vehicle }: { vehicle: Vehicle
         </div>
         <p className="break-words text-sm">{product.description}</p>
         <p className="text-lg font-bold text-amber-300">{money(product.priceCents)}</p>
+        {product.vinInventory && <p className="text-sm text-white/70">
+          Cada unidade corresponde a um chassi. O VIN será exibido em Meus pedidos somente após a confirmação do pagamento
+          {product.protectedSupply ? " e das autorizações aplicáveis" : ""}.
+        </p>}
         {product.protectedSupply && <div className="space-y-3 rounded-lg border border-amber-500/30 p-3">
           <p className="text-sm font-bold text-amber-200">Fornecimento protegido</p>
-          <p className="text-xs text-white/70">A aprovação do pagamento não libera o fornecimento. A autorização profissional e a comprovação de acesso ao veículo são verificadas separadamente pelo fornecedor.</p>
+          <p className="text-xs text-white/70">O pagamento é confirmado pelo provedor. A autorização profissional e o acesso ao veículo são verificados separadamente; o chassi não será exibido enquanto qualquer autorização exigida estiver pendente ou reprovada.</p>
           {product.supplierChannelUrl && <a className="inline-block text-sm underline" href={product.supplierChannelUrl} target="_blank" rel="noopener noreferrer">Abrir canal autorizado do fornecedor</a>}
           {product.professionalAuthorizationStatus !== "approved"
             ? <form className="space-y-2" onSubmit={submitProfessional}>
@@ -293,6 +303,8 @@ export function ChassiCoreMyOrders() {
         <p>{order.brandName} · {order.modelName} · {order.version} · {order.manufacture}/{order.year}</p>
         <p>{order.quantity} un. · {money(order.totalCents)}</p>
         <p>Pagamento: {paymentLabel[order.paymentStatus]} · Autorização: {authorizationLabel[order.authorizationStatus]} · Fornecimento: {supplyLabel[order.supplyStatus]}</p>
+        {order.vehicleIdentificationNumber && <p className="font-bold text-green-300">Chassi da unidade: <code>{order.vehicleIdentificationNumber}</code></p>}
+        {order.vinUnitAssigned && !order.vehicleIdentificationNumber && <p className="text-xs text-white/65">Chassi reservado. Ele será exibido após a confirmação do pagamento e das autorizações aplicáveis.</p>}
         {order.paymentReview && <p className="text-amber-200">Pagamento em revisão. Não faça outro pagamento.</p>}
         {order.refundedCents ? <p>Reembolsado: {money(order.refundedCents)}</p> : null}
         {order.paymentStatus === "pending" && order.hasPaymentAttempt !== false && <button className={secondary} disabled={loading || paymentBusyId === order.id} onClick={() => void refreshPayment(order)}>
@@ -478,12 +490,87 @@ function BulkReferences() {
   }
   return <form className={panel} onSubmit={event => void submit(event)}>
     <h2 className="text-xl font-bold">Importar referências comerciais</h2>
-    <p className="text-sm text-white/65">Uma linha por referência: <code>id_produto;referência;status</code>. Status: available, unavailable ou replenishment. Até 200 linhas; o lote inteiro é rejeitado se houver duplicidade. Não importe credenciais ou códigos de segurança.</p>
+    <p className="text-sm text-white/65">Uma linha por referência comercial: <code>id_produto;referência;status</code>. Este cadastro não representa unidades vendáveis. Para estoque individualizado, use Estoque por chassi. Até 200 linhas; o lote inteiro é rejeitado se houver duplicidade.</p>
     <textarea className={field} rows={8} required value={text} disabled={busy} placeholder={"12;REF-COMERCIAL-001;available\n12;REF-COMERCIAL-002;replenishment"} onChange={event => setText(event.target.value)} />
     <button className={button} disabled={busy}>{busy ? "Validando lote..." : "Validar e importar"}</button>
     {error && <p role="alert" className="text-sm text-red-300">{error}</p>}
     {notice && <p role="status" className="text-sm text-green-300">{notice}</p>}
   </form>;
+}
+
+function VinInventory() {
+  const [products, setProducts] = useState<Product[]>([]);
+  const [selectedId, setSelectedId] = useState("");
+  const [text, setText] = useState("");
+  const [entries, setEntries] = useState<Array<Record<string, unknown>>>([]);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const [notice, setNotice] = useState("");
+
+  async function refreshProducts() {
+    setError("");
+    try {
+      const data = await call<{ products: Product[] }>("/admin/commerce/products?status=all");
+      setProducts(data.products);
+      if (!selectedId && data.products[0]) setSelectedId(String(data.products[0].id));
+    } catch (cause) { setError(errorText(cause)); }
+  }
+  async function loadUnits(productId: string) {
+    if (!productId) { setEntries([]); return; }
+    try {
+      const data = await call<{ entries: Array<Record<string, unknown>> }>("/admin/commerce/vin-inventory?productId=" + productId);
+      setEntries(data.entries);
+    } catch (cause) { setError(errorText(cause)); }
+  }
+  useEffect(() => { void refreshProducts(); }, []);
+  useEffect(() => { void loadUnits(selectedId); }, [selectedId]);
+
+  async function submit(event: FormEvent) {
+    event.preventDefault(); setBusy(true); setError(""); setNotice("");
+    try {
+      const vins = text.split(/\r?\n/).map(line => line.trim()).filter(Boolean);
+      const result = await call<{ imported: number; availableQuantity: number }>("/admin/commerce/vin-inventory/import", {
+        productId: Number(selectedId), vins,
+      });
+      setNotice(`${result.imported} chassi(s) importado(s). Unidades disponíveis: ${result.availableQuantity}.`);
+      setText("");
+      await Promise.all([loadUnits(selectedId), refreshProducts()]);
+    } catch (cause) { setError(errorText(cause)); }
+    finally { setBusy(false); }
+  }
+  const selected = products.find(product => String(product.id) === selectedId);
+  const statusLabel: Record<string, string> = {
+    available: "Disponível",
+    reserved: "Reservado aguardando pagamento",
+    held: "Pago; aguardando autorização",
+    sold: "Vendido e liberado",
+  };
+  return <section className={panel}>
+    <h2 className="text-xl font-bold">Estoque por chassi (VIN)</h2>
+    <p className="text-sm text-white/65">Cada VIN é uma unidade única e pode pertencer a apenas um pedido por vez. Após confirmação do pagamento, a unidade é liberada automaticamente; produtos protegidos continuam exigindo aprovação profissional e de acesso ao veículo. Os VINs ficam ocultos para clientes até a liberação.</p>
+    {!products.length && <p className="text-sm text-white/60">Cadastre um produto antes de importar unidades.</p>}
+    {products.length > 0 && <>
+      <label className="block text-sm">Modelo/produto<select className={field} value={selectedId} disabled={busy} onChange={event => setSelectedId(event.target.value)}>
+        {products.map(product => <option key={product.id} value={product.id}>{product.brandName} · {product.modelName} · {product.version}</option>)}
+      </select></label>
+      {selected && <p className="text-xs text-white/60">Estoque {selected.stockQuantity} · reservado {selected.reservedQuantity} · VINs disponíveis {selected.availableQuantity}</p>}
+      <form className="space-y-3" onSubmit={event => void submit(event)}>
+        <label className="block text-sm">Um VIN de 17 caracteres por linha<textarea className={field} rows={8} required value={text} disabled={busy || !selectedId} onChange={event => setText(event.target.value)} placeholder={"VIN_1\nVIN_2"} /></label>
+        <p className="text-xs text-white/55">Até 200 unidades por importação. Códigos duplicados ou inconsistentes rejeitam o lote inteiro. Não cole credenciais ou códigos de segurança.</p>
+        <button className={button} disabled={busy || !selectedId}>{busy ? "Validando lote..." : "Importar unidades"}</button>
+      </form>
+      <div className="space-y-2">
+        {!entries.length && <p className="text-sm text-white/60">Nenhuma unidade individual cadastrada para este produto.</p>}
+        {entries.map(entry => <article key={String(entry.id)} className="rounded-lg border border-white/10 p-3 text-sm">
+          <p className="font-bold"><code>{String(entry.vin)}</code> · {statusLabel[String(entry.status)] || String(entry.status)}</p>
+          {typeof entry.orderNumber === "string" && <p>Pedido {entry.orderNumber}</p>}
+          <p className="text-xs text-white/55">{new Date(String(entry.createdAt)).toLocaleString("pt-BR")}</p>
+        </article>)}
+      </div>
+    </>}
+    {error && <p role="alert" className="text-sm text-red-300">{error}</p>}
+    {notice && <p role="status" className="text-sm text-green-300">{notice}</p>}
+  </section>;
 }
 
 function ProtectedSupply() {
@@ -524,7 +611,7 @@ function ProtectedSupply() {
   const selected = products.find(product => String(product.id) === selectedId);
   return <section className={panel}>
     <h2 className="text-xl font-bold">Fornecimento protegido</h2>
-    <p className="text-sm text-white/65">Somente referências comerciais não sensíveis. O fornecimento exige análise profissional e de acesso ao veículo no canal externo autorizado. Nenhuma credencial automotiva é armazenada ou exibida aqui.</p>
+    <p className="text-sm text-white/65">Referências comerciais não representam unidades vendáveis. O fornecimento protegido exige análise profissional e de acesso ao veículo no canal externo autorizado. Para cadastrar cada veículo como estoque, use Estoque por chassi.</p>
     {!products.length && !busy && <p className="text-sm text-white/60">Nenhum produto protegido cadastrado.</p>}
     {products.length > 0 && <>
       <label className="block text-sm">Produto protegido<select className={field} value={selectedId} disabled={busy} onChange={event => setSelectedId(event.target.value)}>{products.map(product => <option key={product.id} value={product.id}>{product.brandName} · {product.modelName} · {product.version}</option>)}</select></label>
@@ -570,9 +657,11 @@ function Availability() {
     <div className="flex items-center justify-between"><h2 className="text-xl font-bold">Disponibilidade de produtos</h2><button className={secondary} onClick={() => void refresh()}>Atualizar</button></div>
     {items.map(product => <article key={product.id} className="space-y-2 rounded-xl border border-white/10 p-3">
       <p className="font-bold">{product.brandName} · {product.modelName} · {product.version}</p>
-      <p className="text-sm">{productStatusLabel[product.status]} · estoque {product.stockQuantity} · reservado {product.reservedQuantity} · disponível {product.availableQuantity}</p>
+      <p className="text-sm">{productStatusLabel[product.status]} · {product.vinInventory ? "unidades VIN" : "estoque"} {product.stockQuantity} · reservado {product.reservedQuantity} · disponível {product.availableQuantity}</p>
       {product.availableQuantity <= 0 && <p className="text-sm font-bold text-amber-200">PRODUTO EM ABASTECIMENTO</p>}
-      <div className="flex items-end gap-2"><label className="min-w-0 flex-1 text-sm">Ajuste de estoque<input className={field} type="number" step={1} value={deltas[product.id] || ""} onChange={event => setDeltas(current => ({ ...current, [product.id]: event.target.value }))} /></label><button className={button} disabled={busyId === product.id} onClick={() => void adjust(product)}>{busyId === product.id ? "Salvando..." : "Registrar"}</button></div>
+      {product.vinInventory
+        ? <p className="text-xs text-white/60">Cadastre novas unidades na seção Estoque por chassi; o estoque agregado não pode ser alterado.</p>
+        : <div className="flex items-end gap-2"><label className="min-w-0 flex-1 text-sm">Ajuste de estoque<input className={field} type="number" step={1} value={deltas[product.id] || ""} onChange={event => setDeltas(current => ({ ...current, [product.id]: event.target.value }))} /></label><button className={button} disabled={busyId === product.id} onClick={() => void adjust(product)}>{busyId === product.id ? "Salvando..." : "Registrar"}</button></div>}
     </article>)}
     {error && <p role="alert" className="text-sm text-red-300">{error}</p>}
     {notice && <p role="status" className="text-sm text-green-300">{notice}</p>}
@@ -618,14 +707,17 @@ function Orders() {
       <p>{order.quantity} un. · {money(order.totalCents)} · Pagamento: {paymentLabel[order.paymentStatus]}</p>
       {order.paymentReview && <p className="text-amber-200">Revisão de pagamento necessária. Não liberar o fornecimento.</p>}
       {order.refundedCents ? <p>Reembolsado: {money(order.refundedCents)}</p> : null}
+      {order.vehicleIdentificationNumber && <p className="font-bold text-green-300">Chassi da unidade: <code>{order.vehicleIdentificationNumber}</code> · {order.vinUnitStatus}</p>}
       <p>Autorização: {authorizationLabel[order.authorizationStatus]} · Fornecimento: {supplyLabel[order.supplyStatus]}</p>
       <div className="flex flex-wrap gap-2">
         {order.paymentStatus === "pending" && !order.paymentReview && <button className={secondary} disabled={busy} onClick={() => void cancel(order)}>Cancelar pedido não pago</button>}
-        {order.paymentStatus === "approved" && ["approved", "not_required"].includes(order.authorizationStatus) && <>
-          <button className={secondary} disabled={busy} onClick={() => void changeSupply(order, "ready")}>Marcar pronto</button>
-          <button className={secondary} disabled={busy} onClick={() => void changeSupply(order, "replenishment")}>Em abastecimento</button>
-          <button className={secondary} disabled={busy} onClick={() => void changeSupply(order, "fulfilled")}>Registrar fornecimento</button>
-        </>}
+        {order.paymentStatus === "approved" && ["approved", "not_required"].includes(order.authorizationStatus) && (order.vinInventoryUnit
+          ? order.vinUnitStatus !== "sold" && <button className={secondary} disabled={busy} onClick={() => void changeSupply(order, "fulfilled")}>Liberar após conferir autorização</button>
+          : <>
+            <button className={secondary} disabled={busy} onClick={() => void changeSupply(order, "ready")}>Marcar pronto</button>
+            <button className={secondary} disabled={busy} onClick={() => void changeSupply(order, "replenishment")}>Em abastecimento</button>
+            <button className={secondary} disabled={busy} onClick={() => void changeSupply(order, "fulfilled")}>Registrar fornecimento</button>
+          </>)}
       </div>
     </article>)}
   </section>;
@@ -822,6 +914,7 @@ export function ChassiCoreAdminCommerce({ menu, Picker }: { menu: AdminMenu; Pic
   if (menu === "manageProducts") return <ProductList Picker={Picker} />;
   if (menu === "protectedSupply") return <ProtectedSupply />;
   if (menu === "bulkReferences") return <BulkReferences />;
+  if (menu === "vinInventory") return <VinInventory />;
   if (menu === "availability") return <Availability />;
   if (menu === "orders") return <Orders />;
   if (menu === "customers") return <ChassiCoreAdminAccounts />;
