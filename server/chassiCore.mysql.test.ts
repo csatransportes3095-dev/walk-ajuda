@@ -288,6 +288,37 @@ describe.skipIf(!enabled)("ChassiCore - disposable MySQL, synthetic data only",(
     expect(references.entries).toHaveLength(2);
   },20000);
 
+  it("deletes only unlinked product registrations, retaining an audit snapshot",async()=>{
+    const product=await createCommercialProduct(false,60);
+    const path="/admin/commerce/products/"+product.id+"/delete";
+    const confirmation={expectedRevision:product.revision,expectedStockRevision:product.stockRevision};
+    expect((await req(path,confirmation)).status).toBe(403);
+    expect((await req(path,{...confirmation,expectedRevision:product.revision+1},adminCookie)).status).toBe(409);
+    const deleted=await expectStatus(await req(path,confirmation,adminCookie),200);
+    expect(deleted).toEqual({deleted:true,productId:product.id});
+    const [products]=await pool.query("SELECT id FROM chassicore_commercial_products WHERE id=?",[product.id]);
+    expect(products).toEqual([]);
+    const [archive]=await pool.query("SELECT product_snapshot,history_snapshot,stock_snapshot FROM chassicore_commercial_deleted_products WHERE product_id=?",[product.id]);
+    const record=(archive as Array<{product_snapshot:string;history_snapshot:string;stock_snapshot:string}>)[0];
+    expect(JSON.parse(record.product_snapshot)).toMatchObject({id:product.id,stock_quantity:60});
+    expect(JSON.parse(record.history_snapshot)).toHaveLength(1);
+    expect(JSON.parse(record.stock_snapshot)).toHaveLength(1);
+    expect((await req(path,confirmation,adminCookie)).status).toBe(404);
+  },20000);
+
+  it("refuses to delete a product with linked commercial references",async()=>{
+    const product=await createCommercialProduct(false,10);
+    await expectStatus(await req("/admin/commerce/references/import",{rows:[
+      {productId:product.id,referenceCode:"KEEP-"+suffix(),status:"available"},
+    ]},adminCookie),201);
+    const path="/admin/commerce/products/"+product.id+"/delete";
+    expect((await req(path,{expectedRevision:product.revision,expectedStockRevision:product.stockRevision},adminCookie)).status).toBe(409);
+    const [products]=await pool.query("SELECT id FROM chassicore_commercial_products WHERE id=?",[product.id]);
+    expect(products).toEqual([{id:product.id}]);
+    const [archive]=await pool.query("SELECT product_id FROM chassicore_commercial_deleted_products WHERE product_id=?",[product.id]);
+    expect(archive).toEqual([]);
+  },20000);
+
   it("allocates each VIN to one order, hides it until provider payment, and releases expired reservations",async()=>{
     paymentEnabled=true;
     const product=await createCommercialProduct(false,0);

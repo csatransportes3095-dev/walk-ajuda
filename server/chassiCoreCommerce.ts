@@ -327,6 +327,12 @@ async function ensure(db: Db) {
       revision INT UNSIGNED PRIMARY KEY,supplier_channel_url VARCHAR(2048) NULL,
       changed_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
     ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`);
+    await db.execute(sql`CREATE TABLE IF NOT EXISTS chassicore_commercial_deleted_products(
+      product_id INT UNSIGNED PRIMARY KEY,
+      product_snapshot LONGTEXT NOT NULL,history_snapshot LONGTEXT NOT NULL,
+      stock_snapshot LONGTEXT NOT NULL,
+      deleted_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`);
     await ensureChassiCorePaymentSupport(db);
   })().catch(error => { ready = undefined; throw error; });
   await ready;
@@ -487,6 +493,58 @@ export function registerChassiCoreCommerce(routes: Router, deps: Dependencies) {
       res.json({ product: normalizeProduct(result.product as Parameters<typeof normalizeProduct>[0]) });
     } catch (error) {
       if (duplicate(error)) return reject(res, 409, "Já existe um produto ou referência comercial com estes dados.");
+      throw error;
+    }
+  }));
+
+  // Excluir somente cadastros sem vinculos comerciais; preservar a auditoria.
+  routes.post("/admin/commerce/products/:id/delete", adminOnly, handle(async (req, res) => {
+    const productId = routeId.safeParse(req.params.id);
+    const parsed = z.object({
+      expectedRevision: z.number().int().min(1).max(2147483647),
+      expectedStockRevision: z.number().int().min(1).max(2147483647),
+    }).strict().safeParse(req.body);
+    if (!productId.success || !parsed.success) return reject(res, 400, "Produto ou revisão inválidos.");
+    const db = await dbReady();
+    try {
+      const result = await db.transaction(async tx => {
+        const current = first<Record<string, unknown>>(await tx.execute(sql`SELECT *
+          FROM chassicore_commercial_products WHERE id=${productId.data} FOR UPDATE`));
+        if (!current) return "missing" as const;
+        if (Number(current.revision) !== parsed.data.expectedRevision ||
+            Number(current.stock_revision) !== parsed.data.expectedStockRevision) return "conflict" as const;
+        if (Number(current.reserved_quantity) !== 0) return "linked" as const;
+        const links = first<{ linked: number | string }>(await tx.execute(sql`SELECT (
+          EXISTS(SELECT 1 FROM chassicore_commercial_orders WHERE product_id=${productId.data}) OR
+          EXISTS(SELECT 1 FROM chassicore_vehicle_access_authorizations WHERE product_id=${productId.data}) OR
+          EXISTS(SELECT 1 FROM chassicore_commercial_references WHERE product_id=${productId.data}) OR
+          EXISTS(SELECT 1 FROM chassicore_commercial_vin_products WHERE product_id=${productId.data}) OR
+          EXISTS(SELECT 1 FROM chassicore_commercial_vin_units WHERE product_id=${productId.data}) OR
+          EXISTS(SELECT 1 FROM chassicore_stock_movements WHERE product_id=${productId.data} AND order_id IS NOT NULL)
+        ) AS linked`));
+        if (!links || Number(links.linked)) return "linked" as const;
+        const history = rows<Record<string, unknown>>(await tx.execute(sql`SELECT *
+          FROM chassicore_commercial_product_history WHERE product_id=${productId.data} ORDER BY revision`));
+        const movements = rows<Record<string, unknown>>(await tx.execute(sql`SELECT *
+          FROM chassicore_stock_movements WHERE product_id=${productId.data} ORDER BY id`));
+        const snapshot = (value: unknown) => JSON.stringify(value, (_key, item) =>
+          typeof item === "bigint" ? item.toString() : item);
+        await tx.execute(sql`INSERT INTO chassicore_commercial_deleted_products
+          (product_id,product_snapshot,history_snapshot,stock_snapshot)
+          VALUES(${productId.data},${snapshot(current)},${snapshot(history)},${snapshot(movements)})`);
+        await tx.execute(sql`DELETE FROM chassicore_commercial_product_history WHERE product_id=${productId.data}`);
+        await tx.execute(sql`DELETE FROM chassicore_stock_movements WHERE product_id=${productId.data}`);
+        await tx.execute(sql`DELETE FROM chassicore_commercial_products WHERE id=${productId.data}`);
+        return "deleted" as const;
+      });
+      if (result === "missing") return reject(res, 404, "Produto não encontrado.");
+      if (result === "conflict") return reject(res, 409, "Produto ou estoque alterado. Atualize a lista antes de excluir.");
+      if (result === "linked") return reject(res, 409, "Produto com pedidos, reservas, referências, autorizações ou unidades vinculadas. Inative o produto para preservar o histórico.");
+      res.json({ deleted: true, productId: productId.data });
+    } catch (error) {
+      const value = error as { code?: string; cause?: { code?: string } };
+      if ([value?.code, value?.cause?.code].includes("ER_ROW_IS_REFERENCED_2"))
+        return reject(res, 409, "Produto com registros vinculados. Nenhum dado foi excluído.");
       throw error;
     }
   }));
