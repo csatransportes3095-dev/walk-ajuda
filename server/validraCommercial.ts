@@ -47,6 +47,36 @@ export async function assertCommercialSelection(id:string,input:Selection,custom
   if(Number(row.customer_id)!==customerId||row.selection_digest!==commercialSelectionDigest(input)||Number(row.max_cents)!==amountCents)throw new Error("validra_commercial_selection_changed");
   return true;
 }
+// Review a browser's previous attempt before applying a newly available private gift.
+// Never abandon a claimed or paid charge, and never create a charge here.
+export async function reviewPrivateGiftAttempt(input:{cpToken:string;phone:string;attemptId:string}):Promise<{canReprice:boolean}>{
+  const identity=await requireCustomerSession(input.cpToken,input.phone);
+  const db=await ensureCommercialStorage();
+  await ensureValidraRecoveryStorage();
+  return db.transaction(async tx=>{
+    const [owners]=await tx.execute(sql`SELECT id FROM customers WHERE phone=${identity.phone} AND blocked=0 AND deletedAt IS NULL LIMIT 1 FOR UPDATE`);
+    const customer=(owners as unknown as Array<{id:number}>)[0];
+    if(!customer)throw new Error("validra_customer_not_eligible");
+    const [grants]=await tx.execute(sql`SELECT id,claimed_external_id,post_started_at FROM validra_pilot_grants WHERE id=${input.attemptId} AND customer_id=${customer.id} FOR UPDATE`);
+    const grant=(grants as unknown as Array<{id:string;claimed_external_id:string|null;post_started_at:Date|null}>)[0];
+    const [attempts]=await tx.execute(sql`SELECT a.state,a.registration_id,r.state AS recovery_state,r.result_code
+      FROM validra_checkout_attempts a LEFT JOIN validra_payment_recovery r ON r.external_id=a.external_id
+      WHERE a.external_id=${input.attemptId} AND a.customer_id=${customer.id} FOR UPDATE`);
+    const attempt=(attempts as unknown as Array<{state:string;registration_id:number|null;recovery_state:string|null;result_code:string|null}>)[0];
+    if(attempt){
+      // Only provider-confirmed terminal attempts with no order are replaceable.
+      return {canReprice:attempt.registration_id===null&&attempt.recovery_state==="review"&&
+        ((attempt.state==="expired"&&attempt.result_code==="provider_expired")||(attempt.state==="cancelled"&&attempt.result_code==="provider_cancelled"))};
+    }
+    if(!grant)return {canReprice:true}; // stale local pointer; new selection still enforces the customer-wide payment lock
+    if(grant.claimed_external_id||grant.post_started_at)return {canReprice:false};
+    await tx.execute(sql`UPDATE validra_pilot_grants SET revoked_at=CURRENT_TIMESTAMP(3),slot=NULL
+      WHERE id=${grant.id} AND customer_id=${customer.id} AND claimed_external_id IS NULL AND post_started_at IS NULL`);
+    await tx.execute(sql`UPDATE validra_commercial_grants SET active_customer_id=NULL WHERE grant_id=${grant.id} AND customer_id=${customer.id}`);
+    return {canReprice:true};
+  },{isolationLevel:"read committed"});
+}
+
 type CheckoutSelectionResult={eligible:boolean;grantId:string|null;blocked:boolean};
 export async function selectValidraCheckout(input:Selection,allowRecovery=true):Promise<CheckoutSelectionResult>{
   const identity=await requireCustomerSession(input.cpToken,input.phone);
