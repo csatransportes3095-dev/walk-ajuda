@@ -12,6 +12,7 @@ import {
   syncChassiCorePaymentAttempt,
   type ChassiCorePaymentRuntime,
 } from "./chassiCorePayments";
+import { ensureChassiCoreWallet, registerChassiCoreWallet } from "./chassiCoreWallet";
 import { ValidraApiError } from "./validraPay";
 
 type Db = NonNullable<Awaited<ReturnType<typeof getDb>>>;
@@ -147,6 +148,7 @@ const productFields = sql.raw(`id,brand_code AS brand,model_code AS model,brand_
     WHERE vp.product_id=chassicore_commercial_products.id) AS vinInventory,
   (SELECT COUNT(*) FROM chassicore_commercial_vin_units vu
     WHERE vu.product_id=chassicore_commercial_products.id AND vu.status='available') AS vinAvailableQuantity`);
+const notArchived = sql.raw("NOT EXISTS(SELECT 1 FROM chassicore_commercial_archived_products ap WHERE ap.product_id=chassicore_commercial_products.id)");
 const orderFields = sql.raw(`o.id,o.order_number AS orderNumber,o.account_id AS accountId,o.product_id AS productId,
   o.brand_name AS brandName,o.model_name AS modelName,o.model_year AS year,o.manufacture_year AS manufacture,
   o.commercial_version AS version,o.quantity,o.unit_price_cents AS unitPriceCents,o.total_cents AS totalCents,
@@ -333,6 +335,11 @@ async function ensure(db: Db) {
       stock_snapshot LONGTEXT NOT NULL,
       deleted_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
     ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`);
+    await db.execute(sql`CREATE TABLE IF NOT EXISTS chassicore_commercial_archived_products(
+      product_id INT UNSIGNED PRIMARY KEY,
+      archived_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      FOREIGN KEY(product_id) REFERENCES chassicore_commercial_products(id) ON DELETE RESTRICT
+    ) ENGINE=InnoDB`);
     await ensureChassiCorePaymentSupport(db);
   })().catch(error => { ready = undefined; throw error; });
   await ready;
@@ -378,7 +385,7 @@ export function registerChassiCoreCommerce(routes: Router, deps: Dependencies) {
         SUM(status='active') AS active,
         SUM(status='active' AND stock_quantity>reserved_quantity) AS available,
         SUM(status='unavailable' OR (status='active' AND stock_quantity<=reserved_quantity)) AS replenishment
-        FROM chassicore_commercial_products`),
+        FROM chassicore_commercial_products WHERE ${notArchived}`),
     );
     const orderStats = first<{ total: number; pending: number; approved: number; other: number }>(
       await db.execute(sql`SELECT COUNT(*) AS total,
@@ -407,6 +414,7 @@ export function registerChassiCoreCommerce(routes: Router, deps: Dependencies) {
     const parsed = z.object({
       after: z.coerce.number().int().min(0).max(2147483647).default(0),
       status: z.enum(["all", "active", "inactive", "unavailable"]).default("all"),
+      archived: z.enum(["exclude", "only"]).default("exclude"),
       protected: z.enum(["all", "true", "false"]).default("all"),
       search: z.string().trim().max(120).default(""),
     }).strict().safeParse(req.query);
@@ -420,7 +428,8 @@ export function registerChassiCoreCommerce(routes: Router, deps: Dependencies) {
     ];
     const result = rows<Record<string, unknown>>(await db.execute(sql`SELECT ${productFields}
       FROM chassicore_commercial_products WHERE id>${parsed.data.after}
-      AND ${conditions[0]} AND ${conditions[1]} AND ${conditions[2]} ORDER BY id LIMIT 51`));
+      AND ${conditions[0]} AND ${conditions[1]} AND ${conditions[2]}
+      AND ${parsed.data.archived === "only" ? sql`NOT (${notArchived})` : notArchived} ORDER BY id LIMIT 51`));
     const page = result.slice(0, 50).map(row => normalizeProduct(row as Parameters<typeof normalizeProduct>[0]));
     res.json({ products: page, next: result.length > 50 ? Number(page[49].id) : null });
   }));
@@ -469,7 +478,7 @@ export function registerChassiCoreCommerce(routes: Router, deps: Dependencies) {
     try {
       const result = await db.transaction(async tx => {
         const current = first<Record<string, unknown>>(await tx.execute(sql`SELECT ${productFields}
-          FROM chassicore_commercial_products WHERE id=${productId.data} FOR UPDATE`));
+          FROM chassicore_commercial_products WHERE id=${productId.data} AND ${notArchived} FOR UPDATE`));
         if (!current) return { kind: "missing" as const };
         if (Number(current.revision) !== expectedRevision) return { kind: "conflict" as const };
         const revision = expectedRevision + 1;
@@ -497,7 +506,6 @@ export function registerChassiCoreCommerce(routes: Router, deps: Dependencies) {
     }
   }));
 
-  // Excluir somente cadastros sem vinculos comerciais; preservar a auditoria.
   routes.post("/admin/commerce/products/:id/delete", adminOnly, handle(async (req, res) => {
     const productId = routeId.safeParse(req.params.id);
     const parsed = z.object({
@@ -506,23 +514,42 @@ export function registerChassiCoreCommerce(routes: Router, deps: Dependencies) {
     }).strict().safeParse(req.body);
     if (!productId.success || !parsed.success) return reject(res, 400, "Produto ou revisão inválidos.");
     const db = await dbReady();
+    await ensureChassiCoreWallet(db);
     try {
       const result = await db.transaction(async tx => {
         const current = first<Record<string, unknown>>(await tx.execute(sql`SELECT *
-          FROM chassicore_commercial_products WHERE id=${productId.data} FOR UPDATE`));
+          FROM chassicore_commercial_products WHERE id=${productId.data} AND ${notArchived} FOR UPDATE`));
         if (!current) return "missing" as const;
         if (Number(current.revision) !== parsed.data.expectedRevision ||
             Number(current.stock_revision) !== parsed.data.expectedStockRevision) return "conflict" as const;
-        if (Number(current.reserved_quantity) !== 0) return "linked" as const;
+        const pending = first<{ pending: number | string }>(await tx.execute(sql`SELECT (
+          EXISTS(SELECT 1 FROM chassicore_commercial_orders WHERE product_id=${productId.data}
+            AND (payment_status='pending' OR (payment_status='approved' AND supply_status NOT IN ('fulfilled','cancelled')))) OR
+          EXISTS(SELECT 1 FROM chassicore_commercial_vin_units WHERE product_id=${productId.data} AND status IN ('reserved','held')) OR
+          EXISTS(SELECT 1 FROM chassicore_payment_reconciliation r JOIN chassicore_payment_attempts a ON a.id=r.attempt_id
+            JOIN chassicore_commercial_orders o ON o.id=a.order_id WHERE o.product_id=${productId.data} AND r.state='review')
+        ) AS pending`));
+        if (!pending || Number(current.reserved_quantity) !== 0 || Number(pending.pending)) return "pending" as const;
         const links = first<{ linked: number | string }>(await tx.execute(sql`SELECT (
           EXISTS(SELECT 1 FROM chassicore_commercial_orders WHERE product_id=${productId.data}) OR
           EXISTS(SELECT 1 FROM chassicore_vehicle_access_authorizations WHERE product_id=${productId.data}) OR
           EXISTS(SELECT 1 FROM chassicore_commercial_references WHERE product_id=${productId.data}) OR
           EXISTS(SELECT 1 FROM chassicore_commercial_vin_products WHERE product_id=${productId.data}) OR
           EXISTS(SELECT 1 FROM chassicore_commercial_vin_units WHERE product_id=${productId.data}) OR
-          EXISTS(SELECT 1 FROM chassicore_stock_movements WHERE product_id=${productId.data} AND order_id IS NOT NULL)
+          EXISTS(SELECT 1 FROM chassicore_stock_movements WHERE product_id=${productId.data} AND order_id IS NOT NULL) OR
+          EXISTS(SELECT 1 FROM chassicore_consultations WHERE product_id=${productId.data})
         ) AS linked`));
-        if (!links || Number(links.linked)) return "linked" as const;
+        if (!links) throw new Error("commercial_product_links_unconfirmed");
+        if (Number(links.linked)) {
+          await tx.execute(sql`UPDATE chassicore_commercial_products
+            SET status='inactive',revision=revision+1 WHERE id=${productId.data}`);
+          await tx.execute(sql`INSERT INTO chassicore_commercial_product_history
+            (product_id,revision,commercial_version,description,price_cents,status,supplier_id,supplier_reference,protected_supply)
+            SELECT id,revision,commercial_version,description,price_cents,status,supplier_id,supplier_reference,protected_supply
+            FROM chassicore_commercial_products WHERE id=${productId.data}`);
+          await tx.execute(sql`INSERT INTO chassicore_commercial_archived_products(product_id) VALUES(${productId.data})`);
+          return "archived" as const;
+        }
         const history = rows<Record<string, unknown>>(await tx.execute(sql`SELECT *
           FROM chassicore_commercial_product_history WHERE product_id=${productId.data} ORDER BY revision`));
         const movements = rows<Record<string, unknown>>(await tx.execute(sql`SELECT *
@@ -539,7 +566,8 @@ export function registerChassiCoreCommerce(routes: Router, deps: Dependencies) {
       });
       if (result === "missing") return reject(res, 404, "Produto não encontrado.");
       if (result === "conflict") return reject(res, 409, "Produto ou estoque alterado. Atualize a lista antes de excluir.");
-      if (result === "linked") return reject(res, 409, "Produto com pedidos, reservas, referências, autorizações ou unidades vinculadas. Inative o produto para preservar o histórico.");
+      if (result === "pending") return reject(res, 409, "Há pedidos, reservas ou pagamentos em andamento. Conclua-os antes de retirar o produto.");
+      if (result === "archived") { res.json({ deleted: true, archived: true, productId: productId.data }); return; }
       res.json({ deleted: true, productId: productId.data });
     } catch (error) {
       const value = error as { code?: string; cause?: { code?: string } };
@@ -547,6 +575,31 @@ export function registerChassiCoreCommerce(routes: Router, deps: Dependencies) {
         return reject(res, 409, "Produto com registros vinculados. Nenhum dado foi excluído.");
       throw error;
     }
+  }));
+
+  routes.post("/admin/commerce/products/:id/restore", adminOnly, handle(async (req, res) => {
+    const productId = routeId.safeParse(req.params.id);
+    const parsed = z.object({ expectedRevision: id, expectedStockRevision: id }).strict().safeParse(req.body);
+    if (!productId.success || !parsed.success) return reject(res, 400, "Produto ou revisão inválidos.");
+    const db = await dbReady();
+    const result = await db.transaction(async tx => {
+      const current = first<{ revision: number; stock_revision: number }>(await tx.execute(sql`SELECT revision,stock_revision
+        FROM chassicore_commercial_products WHERE id=${productId.data} AND NOT (${notArchived}) FOR UPDATE`));
+      if (!current) return "missing" as const;
+      if (Number(current.revision) !== parsed.data.expectedRevision ||
+          Number(current.stock_revision) !== parsed.data.expectedStockRevision) return "conflict" as const;
+      await tx.execute(sql`UPDATE chassicore_commercial_products
+        SET status='inactive',revision=revision+1 WHERE id=${productId.data}`);
+      await tx.execute(sql`INSERT INTO chassicore_commercial_product_history
+        (product_id,revision,commercial_version,description,price_cents,status,supplier_id,supplier_reference,protected_supply)
+        SELECT id,revision,commercial_version,description,price_cents,status,supplier_id,supplier_reference,protected_supply
+        FROM chassicore_commercial_products WHERE id=${productId.data}`);
+      await tx.execute(sql`DELETE FROM chassicore_commercial_archived_products WHERE product_id=${productId.data}`);
+      return "restored" as const;
+    });
+    if (result === "missing") return reject(res, 404, "Produto arquivado não encontrado.");
+    if (result === "conflict") return reject(res, 409, "Produto ou estoque alterado. Atualize antes de restaurar.");
+    res.json({ restored: true, productId: productId.data });
   }));
 
   routes.get("/admin/commerce/products/:id/history", adminOnly, handle(async (req, res) => {
@@ -577,7 +630,7 @@ export function registerChassiCoreCommerce(routes: Router, deps: Dependencies) {
         await tx.execute(sql`SELECT stock_quantity,reserved_quantity,stock_revision,
             EXISTS(SELECT 1 FROM chassicore_commercial_vin_products vp
               WHERE vp.product_id=chassicore_commercial_products.id) AS vin_inventory
-          FROM chassicore_commercial_products WHERE id=${productId.data} FOR UPDATE`),
+          FROM chassicore_commercial_products WHERE id=${productId.data} AND ${notArchived} FOR UPDATE`),
       );
       if (!product) return { kind: "missing" as const };
       if (Number(product.vin_inventory)) return { kind: "vin_inventory" as const };
@@ -627,7 +680,7 @@ export function registerChassiCoreCommerce(routes: Router, deps: Dependencies) {
         const uniqueIds = [...new Set(parsed.data.rows.map(item => item.productId))].sort((a, b) => a - b);
         const productRows = rows<{ id: number; supplier_id: string; supplier_reference: string }>(
           await tx.execute(sql`SELECT id,supplier_id,supplier_reference FROM chassicore_commercial_products
-            WHERE id IN (${sql.join(uniqueIds.map(productId => sql`${productId}`), sql`,`)}) FOR UPDATE`),
+            WHERE id IN (${sql.join(uniqueIds.map(productId => sql`${productId}`), sql`,`)}) AND ${notArchived} FOR UPDATE`),
         );
         const byId = new Map(productRows.map(product => [Number(product.id), product]));
         if (byId.size !== uniqueIds.length) return { kind: "missing" as const };
@@ -701,7 +754,7 @@ export function registerChassiCoreCommerce(routes: Router, deps: Dependencies) {
           reserved_quantity: number | string;
           stock_revision: number | string;
         }>(await tx.execute(sql`SELECT id,stock_quantity,reserved_quantity,stock_revision
-          FROM chassicore_commercial_products WHERE id=${parsed.data.productId} FOR UPDATE`));
+          FROM chassicore_commercial_products WHERE id=${parsed.data.productId} AND ${notArchived} FOR UPDATE`));
         if (!product) return { kind: "missing" as const };
 
         const mode = first<{ product_id: number | string }>(await tx.execute(sql`SELECT product_id
@@ -797,7 +850,7 @@ export function registerChassiCoreCommerce(routes: Router, deps: Dependencies) {
       version: string;
       description: string;
     }>(await db.execute(sql`SELECT ${productFields}
-      FROM chassicore_commercial_products WHERE ${where} ORDER BY brand_name,model_name,commercial_version,id LIMIT 100`));
+      FROM chassicore_commercial_products WHERE ${where} AND ${notArchived} ORDER BY brand_name,model_name,commercial_version,id LIMIT 100`));
     const professional = first<{ status: AuthorizationStatus }>(await db.execute(sql`SELECT status
       FROM chassicore_professional_authorizations WHERE account_id=${account.id}`));
     const vehicleAuthorizations = rows<{ id: number; product_id: number; status: AuthorizationStatus }>(
@@ -891,7 +944,7 @@ export function registerChassiCoreCommerce(routes: Router, deps: Dependencies) {
     if (!account) return reject(res, 401, "Entre novamente na sua conta.");
     const result = await db.transaction(async tx => {
       const product = first<{ id: number; protected_supply: number }>(await tx.execute(sql`SELECT id,protected_supply
-        FROM chassicore_commercial_products WHERE id=${parsed.data.productId} FOR UPDATE`));
+        FROM chassicore_commercial_products WHERE id=${parsed.data.productId} AND ${notArchived} FOR UPDATE`));
       if (!product) return { kind: "missing" as const };
       if (!Number(product.protected_supply)) return { kind: "not_protected" as const };
       const professional = first<{ status: string }>(await tx.execute(sql`SELECT status
@@ -995,7 +1048,7 @@ export function registerChassiCoreCommerce(routes: Router, deps: Dependencies) {
   routes.get("/admin/commerce/availability", adminOnly, handle(async (_req, res) => {
     const db = await dbReady();
     const items = rows<Record<string, unknown>>(await db.execute(sql`SELECT ${productFields}
-      FROM chassicore_commercial_products WHERE status<>'inactive'
+      FROM chassicore_commercial_products WHERE status<>'inactive' AND ${notArchived}
       ORDER BY (stock_quantity<=reserved_quantity) DESC,brand_name,model_name,commercial_version LIMIT 300`));
     res.json({ items: items.map(item => {
       const product = normalizeProduct(item as Parameters<typeof normalizeProduct>[0]);
@@ -1120,7 +1173,7 @@ export function registerChassiCoreCommerce(routes: Router, deps: Dependencies) {
           price_cents,status,protected_supply,stock_quantity,reserved_quantity,
           EXISTS(SELECT 1 FROM chassicore_commercial_vin_products vp
             WHERE vp.product_id=chassicore_commercial_products.id) AS vin_inventory
-          FROM chassicore_commercial_products WHERE id=${productId} FOR UPDATE`));
+          FROM chassicore_commercial_products WHERE id=${productId} AND ${notArchived} FOR UPDATE`));
         if (!product) return { kind: "product_missing" as const };
         const vinInventory = Boolean(Number(product.vin_inventory));
         let vinUnit: { id: number | string } | undefined;
@@ -1650,4 +1703,6 @@ export function registerChassiCoreCommerce(routes: Router, deps: Dependencies) {
     if (result === "conflict") return reject(res, 409, "Configuração alterada por outra sessão. Atualize antes de salvar.");
     res.json({ ...result, chargesEnabled: paymentRuntime.chargesEnabled() });
   }));
+
+  registerChassiCoreWallet(routes, { storage, accountForSession, adminOnly, handle, paymentRuntime });
 }

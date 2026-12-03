@@ -163,6 +163,32 @@ describe.skipIf(!enabled)("ChassiCore - disposable MySQL, synthetic data only",(
       body:raw,
     });
   }
+  async function processSyntheticWebhook(eventId:string){
+    for(let attempt=0;attempt<20;attempt++){
+      const [eventRows]=await pool.query("SELECT state FROM chassicore_payment_webhook_events WHERE event_id=?",[eventId]);
+      const state=(eventRows as Array<{state:string}>)[0]?.state;
+      if(state!=="pending")return state;
+      if(!await processNextChassiCoreWebhookEvent(syntheticClient))break;
+    }
+    const [eventRows]=await pool.query("SELECT state FROM chassicore_payment_webhook_events WHERE event_id=?",[eventId]);
+    return (eventRows as Array<{state:string}>)[0]?.state;
+  }
+  async function creditWalletWithSyntheticTopup(cookie:string,amountCents=2000){
+    paymentEnabled=true;
+    const idempotencyKey=randomUUID();
+    const created=await expectStatus(await req("/wallet/topups",{amountCents,idempotencyKey},cookie),201);
+    expect(created.status).toBe("pending");
+    const [topupRows]=await pool.query(
+      "SELECT id,external_id FROM chassicore_wallet_topups WHERE idempotency_key=?",[idempotencyKey],
+    );
+    const topup=(topupRows as Array<{id:number|string;external_id:string}>)[0];
+    if(!topup)throw Error("Synthetic wallet topup not saved");
+    setSyntheticChargePaid(topup.external_id);
+    const eventId="evt_"+randomUUID().replace(/-/g,"").slice(0,26);
+    expect((await sendSyntheticWebhook(topup.external_id,eventId)).status).toBe(204);
+    expect(await processSyntheticWebhook(eventId)).toBe("processed");
+    return {idempotencyKey,topupId:Number(topup.id),externalId:topup.external_id};
+  }
   async function login(phone:string,password=pass){
     const response=await req("/login",{phone,password});
     expect(response.status).toBe(200);
@@ -170,13 +196,13 @@ describe.skipIf(!enabled)("ChassiCore - disposable MySQL, synthetic data only",(
     expect(cookie).toMatch(/^chassicore_session=/);
     return cookie!;
   }
-  async function createCommercialProduct(protectedSupply:boolean,initialStock=3){
+  async function createCommercialProduct(protectedSupply:boolean,initialStock=3,priceCents=2500){
     const unique=suffix();
     const response=await expectStatus(await req("/admin/commerce/products",{
       vehicle:{brand:"11111111-1111-4111-8111-111111111111",model:"22222222-2222-4222-8222-222222222222",year:2026,manufacture:2025},
       details:{
         version:"Versão de teste "+unique,description:"Produto comercial sintético para integração.",
-        priceCents:2500,status:"active",supplierId:"Fornecedor de teste "+unique,
+        priceCents,status:"active",supplierId:"Fornecedor de teste "+unique,
         supplierReference:"PRINCIPAL-"+unique,protectedSupply,initialStock,
       },
     },adminCookie),201);
@@ -606,6 +632,231 @@ describe.skipIf(!enabled)("ChassiCore - disposable MySQL, synthetic data only",(
       [created.orderId],
     );
     expect(Number((saleRows as Array<{count:number}>)[0].count)).toBe(1);
+  },30000);
+
+  it("enforces the R$ 20 wallet minimum and credits only confirmed matching payments",async()=>{
+    const customerPhone=phone();
+    await expectStatus(await req("/register",{phone:customerPhone,password:pass}),201);
+    const cookie=await login(customerPhone);
+    const belowMinimumKey=randomUUID();
+    expect((await req("/wallet/topups",{amountCents:1999,idempotencyKey:belowMinimumKey},cookie)).status).toBe(400);
+    expect(providerCreateCalls).toBe(0);
+
+    const funded=await creditWalletWithSyntheticTopup(cookie);
+    const repeated=await expectStatus(await req("/wallet/topups",{
+      amountCents:2000,idempotencyKey:funded.idempotencyKey,
+    },cookie),200);
+    expect(repeated).toMatchObject({topupId:funded.topupId,status:"approved",payment:null});
+    expect(providerCreateCalls).toBe(1);
+
+    const duplicateEventId="evt_"+randomUUID().replace(/-/g,"").slice(0,26);
+    expect((await sendSyntheticWebhook(funded.externalId,duplicateEventId)).status).toBe(204);
+    expect(await processSyntheticWebhook(duplicateEventId)).toBe("processed");
+
+    providerResponseMode="wrong_amount";
+    const mismatchedKey=randomUUID();
+    const mismatched=await expectStatus(await req("/wallet/topups",{
+      amountCents:2000,idempotencyKey:mismatchedKey,
+    },cookie),201);
+    expect(mismatched).toMatchObject({status:"review",payment:null});
+    const [mismatchedRows]=await pool.query(
+      "SELECT external_id FROM chassicore_wallet_topups WHERE idempotency_key=?",[mismatchedKey],
+    );
+    const mismatchedExternalId=(mismatchedRows as Array<{external_id:string}>)[0].external_id;
+    setSyntheticChargePaid(mismatchedExternalId);
+    const mismatchedEventId="evt_"+randomUUID().replace(/-/g,"").slice(0,26);
+    expect((await sendSyntheticWebhook(mismatchedExternalId,mismatchedEventId)).status).toBe(204);
+    expect(await processSyntheticWebhook(mismatchedEventId)).toBe("review");
+
+    const wallet=await expectStatus(await req("/wallet",undefined,cookie),200);
+    expect(wallet.balanceCents).toBe(2000);
+    const [accountRows]=await pool.query("SELECT id FROM chassicore_accounts WHERE phone=?",[customerPhone]);
+    const accountId=Number((accountRows as Array<{id:number}>)[0].id);
+    const [ledgerRows]=await pool.query(
+      "SELECT COUNT(*) AS count FROM chassicore_wallet_ledger WHERE account_id=? AND entry_type='topup'",
+      [accountId],
+    );
+    expect(Number((ledgerRows as Array<{count:number}>)[0].count)).toBe(1);
+    const [invalidRows]=await pool.query(
+      "SELECT COUNT(*) AS count FROM chassicore_wallet_topups WHERE idempotency_key=?",[belowMinimumKey],
+    );
+    expect(Number((invalidRows as Array<{count:number}>)[0].count)).toBe(0);
+  },20000);
+
+  it("prevents duplicate wallet debits and keeps protected VIN access authorization-gated",async()=>{
+    const customerPhone=phone();
+    await expectStatus(await req("/register",{phone:customerPhone,password:pass}),201);
+    const cookie=await login(customerPhone);
+    await creditWalletWithSyntheticTopup(cookie);
+
+    const product=await createCommercialProduct(false,3,1200);
+    const idempotencyKey=randomUUID();
+    const consultationBody={productId:product.id,idempotencyKey};
+    const concurrentResponses=await Promise.all([
+      req("/consultations",consultationBody,cookie),
+      req("/consultations",consultationBody,cookie),
+    ]);
+    const concurrentResults=await Promise.all(concurrentResponses.map(async response=>({
+      status:response.status,
+      body:await response.json() as {charged:boolean},
+    })));
+    expect(concurrentResults.map(result=>result.status).sort((a,b)=>a-b)).toEqual([200,201]);
+    expect(concurrentResults.map(result=>result.body.charged).sort()).toEqual([false,true]);
+    const repeated=await expectStatus(await req("/consultations",consultationBody,cookie),200);
+    expect(repeated.charged).toBe(false);
+    const insufficientKey=randomUUID();
+    expect((await req("/consultations",{
+      productId:product.id,idempotencyKey:insufficientKey,
+    },cookie)).status).toBe(402);
+
+    const protectedProduct=await createCommercialProduct(true,0,500);
+    const vin=("9BR"+randomUUID().replace(/-/g,"").toUpperCase()).slice(0,17);
+    await expectStatus(await req("/admin/commerce/vin-inventory/import",{
+      productId:protectedProduct.id,vins:[vin],
+    },adminCookie),201);
+    const reusedKey=await req("/consultations",{
+      productId:protectedProduct.id,idempotencyKey,
+    },cookie);
+    expect(reusedKey.status).toBe(409);
+    expect(JSON.stringify(await reusedKey.json())).not.toContain(vin);
+    const noOriginKey=randomUUID();
+    const noOrigin=await req("/consultations",{
+      productId:protectedProduct.id,idempotencyKey:noOriginKey,
+    },cookie);
+    expect(noOrigin.status).toBe(409);
+    expect(JSON.stringify(await noOrigin.json())).not.toContain(vin);
+
+    const professional=await expectStatus(await req("/authorization/professional",{
+      evidenceReference:"SYN-PRO-"+customerPhone,
+    },cookie),201);
+    await expectStatus(await req("/admin/commerce/authorizations/professional/"+professional.id,{
+      status:"approved",expectedRevision:1,evidenceReviewedExternally:true,
+    },adminCookie),200);
+    const vehicleCase=await expectStatus(await req("/authorization/vehicle",{
+      productId:protectedProduct.id,evidenceReference:"SYN-VIN-"+customerPhone,
+    },cookie),201);
+    const pendingAuthorization=await req("/consultations",{
+      productId:protectedProduct.id,idempotencyKey:randomUUID(),vehicleAuthorizationId:vehicleCase.id,
+    },cookie);
+    expect(pendingAuthorization.status).toBe(409);
+    expect(JSON.stringify(await pendingAuthorization.json())).not.toContain(vin);
+
+    await expectStatus(await req("/admin/commerce/authorizations/vehicle/"+vehicleCase.id,{
+      status:"approved",expectedRevision:1,evidenceReviewedExternally:true,
+    },adminCookie),200);
+    const authorizedKey=randomUUID();
+    const authorized=await expectStatus(await req("/consultations",{
+      productId:protectedProduct.id,idempotencyKey:authorizedKey,vehicleAuthorizationId:vehicleCase.id,
+    },cookie),201);
+    expect(authorized).toMatchObject({
+      charged:true,consultation:{result:{vehicleOriginProven:true,vin}},
+    });
+    const authorizedRepeat=await expectStatus(await req("/consultations",{
+      productId:protectedProduct.id,idempotencyKey:authorizedKey,vehicleAuthorizationId:vehicleCase.id,
+    },cookie),200);
+    expect(authorizedRepeat).toMatchObject({charged:false,consultation:{result:{vin}}});
+
+    const [productRows]=await pool.query(
+      "SELECT revision,stock_revision FROM chassicore_commercial_products WHERE id=?",[protectedProduct.id],
+    );
+    const current=(productRows as Array<{revision:number;stock_revision:number}>)[0];
+    const removed=await expectStatus(await req("/admin/commerce/products/"+protectedProduct.id+"/delete",{
+      expectedRevision:Number(current.revision),expectedStockRevision:Number(current.stock_revision),
+    },adminCookie),200);
+    expect(removed).toMatchObject({deleted:true,archived:true,productId:protectedProduct.id});
+    const search=new URLSearchParams({search:protectedProduct.version});
+    const visible=await expectStatus(await req("/admin/commerce/products?"+search,undefined,adminCookie),200);
+    expect(visible.products.some((item:{id:number})=>item.id===protectedProduct.id)).toBe(false);
+    const history=await expectStatus(await req("/consultations",undefined,cookie),200);
+    expect(history.consultations).toEqual(expect.arrayContaining([
+      expect.objectContaining({id:authorized.consultation.id,result:expect.objectContaining({vin})}),
+    ]));
+
+    const [accountRows]=await pool.query("SELECT id FROM chassicore_accounts WHERE phone=?",[customerPhone]);
+    const accountId=Number((accountRows as Array<{id:number}>)[0].id);
+    const wallet=await expectStatus(await req("/wallet",undefined,cookie),200);
+    expect(wallet.balanceCents).toBe(300);
+    const [debitRows]=await pool.query(
+      "SELECT COUNT(*) AS count,SUM(amount_cents) AS total FROM chassicore_wallet_ledger WHERE account_id=? AND entry_type='debit'",
+      [accountId],
+    );
+    const debitSummary=(debitRows as Array<{count:number|string;total:number|string}>)[0];
+    expect(Number(debitSummary.count)).toBe(2);
+    expect(Number(debitSummary.total)).toBe(-1700);
+    const [duplicateRows]=await pool.query(
+      "SELECT COUNT(*) AS count FROM chassicore_wallet_ledger WHERE account_id=? AND idempotency_key=?",
+      [accountId,"consultation:"+idempotencyKey],
+    );
+    expect(Number((duplicateRows as Array<{count:number}>)[0].count)).toBe(1);
+    const [insufficientRows]=await pool.query(
+      "SELECT COUNT(*) AS count FROM chassicore_wallet_ledger WHERE account_id=? AND idempotency_key=?",
+      [accountId,"consultation:"+insufficientKey],
+    );
+    expect(Number((insufficientRows as Array<{count:number}>)[0].count)).toBe(0);
+  },30000);
+
+  it("removes a paid product from the catalog without deleting its payment receipt",async()=>{
+    paymentEnabled=true;
+    const product=await createCommercialProduct(false,1);
+    const customerPhone=phone();
+    await expectStatus(await req("/register",{phone:customerPhone,password:pass}),201);
+    const cookie=await login(customerPhone);
+    const created=await expectStatus(await req("/orders",{
+      productId:product.id,quantity:1,idempotencyKey:randomUUID(),
+    },cookie),201);
+    const [attemptRows]=await pool.query(
+      "SELECT id,external_id FROM chassicore_payment_attempts WHERE order_id=?",[created.orderId],
+    );
+    const attempt=(attemptRows as Array<{id:number;external_id:string}>)[0];
+    setSyntheticChargePaid(attempt.external_id);
+    const eventId="evt_"+randomUUID().replace(/-/g,"").slice(0,26);
+    expect((await sendSyntheticWebhook(attempt.external_id,eventId)).status).toBe(204);
+    expect(await processSyntheticWebhook(eventId)).toBe("processed");
+
+    const adminOrders=await expectStatus(await req("/admin/commerce/orders?status=all",undefined,adminCookie),200);
+    const adminOrder=adminOrders.orders.find((item:{id:number;revision:number})=>item.id===created.orderId);
+    if(!adminOrder)throw Error("Paid synthetic order not found");
+    expect(adminOrder).toMatchObject({paymentStatus:"approved"});
+    await expectStatus(await req("/admin/commerce/orders/"+created.orderId+"/supply",{
+      action:"fulfilled",expectedRevision:Number(adminOrder.revision),
+    },adminCookie),200);
+
+    const [productRows]=await pool.query(
+      "SELECT revision,stock_revision FROM chassicore_commercial_products WHERE id=?",[product.id],
+    );
+    const current=(productRows as Array<{revision:number;stock_revision:number}>)[0];
+    const removed=await expectStatus(await req("/admin/commerce/products/"+product.id+"/delete",{
+      expectedRevision:Number(current.revision),expectedStockRevision:Number(current.stock_revision),
+    },adminCookie),200);
+    expect(removed).toMatchObject({deleted:true,archived:true,productId:product.id});
+
+    const search=new URLSearchParams({search:product.version});
+    const visible=await expectStatus(await req("/admin/commerce/products?"+search,undefined,adminCookie),200);
+    expect(visible.products.some((item:{id:number})=>item.id===product.id)).toBe(false);
+    const customerOrders=await expectStatus(await req("/orders",undefined,cookie),200);
+    expect(customerOrders.orders).toEqual(expect.arrayContaining([
+      expect.objectContaining({id:created.orderId,paymentStatus:"approved",supplyStatus:"fulfilled"}),
+    ]));
+    const [receipts]=await pool.query(`SELECT o.order_number AS orderNumber,o.payment_status AS paymentStatus,
+      o.supply_status AS supplyStatus,o.total_cents AS totalCents,a.external_id AS externalId,
+      a.provider_charge_id AS providerChargeId,a.amount_cents AS amountCents,a.status AS attemptStatus,
+      r.refunded_cents AS refundedCents
+      FROM chassicore_commercial_orders o
+      JOIN chassicore_payment_attempts a ON a.order_id=o.id
+      LEFT JOIN chassicore_payment_reconciliation r ON r.attempt_id=a.id
+      WHERE o.id=?`,[created.orderId]);
+    expect(receipts).toHaveLength(1);
+    const receipt=(receipts as Array<{
+      orderNumber:string;paymentStatus:string;supplyStatus:string;totalCents:number;
+      externalId:string;providerChargeId:string;amountCents:number;attemptStatus:string;refundedCents:number|string|null;
+    }>)[0];
+    expect(receipt).toMatchObject({
+      orderNumber:created.orderNumber,paymentStatus:"approved",supplyStatus:"fulfilled",
+      totalCents:2500,amountCents:2500,attemptStatus:"approved",
+    });
+    expect(Number(receipt.refundedCents)).toBe(0);
+    expect(receipt.externalId).toMatch(/^cc_/);
+    expect(receipt.providerChargeId).toMatch(/^chg_/);
   },30000);
 
   it("keeps existing H2 ValidraPay webhook events out of the ChassiCore queue",async()=>{
