@@ -74,6 +74,7 @@ type PaymentResult = {
   refundedCents?: number;
 };
 type ProductPaymentResult = PaymentResult & { productId: number };
+type WalletState = { balanceCents: number; ledger: Array<{ id: number; entryType: string; amountCents: number; balanceAfterCents: number; createdAt: string }>; chargesEnabled: boolean };
 type AuthorizationEntry = {
   id: number;
   accountId: number;
@@ -131,11 +132,43 @@ function PixPaymentDetails({ payment }: { payment: PixPayment }) {
   </div>;
 }
 
+export function ChassiCoreWallet() {
+  const [wallet, setWallet] = useState<WalletState | null>(null);
+  const [amount, setAmount] = useState("20,00");
+  const [payment, setPayment] = useState<PixPayment | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const [notice, setNotice] = useState("");
+  const [key, setKey] = useState<string>();
+  async function refresh() { try { setWallet(await call<WalletState>("/wallet")); } catch (cause) { setError(errorText(cause)); } }
+  useEffect(() => { void refresh(); }, []);
+  async function topup(event: FormEvent) {
+    event.preventDefault(); setBusy(true); setError(""); setNotice("");
+    const amountCents = Math.round(Number(amount.replace(".", "").replace(",", ".")) * 100);
+    const idempotencyKey = key || crypto.randomUUID(); if (!key) setKey(idempotencyKey);
+    try {
+      const result = await call<{ status: string; payment: PixPayment | null }>("/wallet/topups", { amountCents, idempotencyKey });
+      setPayment(result.payment); setNotice(result.status === "approved" ? "Recarga confirmada e saldo actualizado." : "Recarga criada. O saldo será creditado automaticamente após a confirmação do pagamento.");
+      if (result.status !== "pending") setKey(undefined);
+      await refresh();
+    } catch (cause) { setError(errorText(cause)); }
+    finally { setBusy(false); }
+  }
+  return <section className={panel} aria-label="Carteira ChassiCore">
+    <div className="flex items-center justify-between gap-3"><div><h2 className="text-lg font-bold">Carteira</h2><p className="text-xs text-white/60">Saldo pré-pago para consultas autorizadas.</p></div><button className={secondary} disabled={busy} onClick={() => void refresh()}>Actualizar</button></div>
+    <p className="rounded-xl border border-emerald-500/30 bg-emerald-950/20 p-4 text-2xl font-black text-emerald-200">{money(wallet?.balanceCents || 0)}</p>
+    <form className="space-y-2" onSubmit={event => void topup(event)}><label className="block text-sm">Valor da recarga (mínimo R$ 20,00)<input className={field} inputMode="decimal" value={amount} disabled={busy} onChange={event => setAmount(event.target.value)} /></label><button className={button} disabled={busy || !wallet?.chargesEnabled}>{busy ? "Preparando Pix..." : "Recarregar carteira"}</button></form>
+    {!wallet?.chargesEnabled && <p className="text-xs text-amber-200">Recargas reais desactivadas por configuração. Nenhuma cobrança foi iniciada.</p>}
+    {payment && <PixPaymentDetails payment={payment} />}
+    {notice && <p role="status" className="text-sm text-green-300">{notice}</p>}{error && <p role="alert" className="text-sm text-red-300">{error}</p>}
+    {wallet?.ledger.length ? <div className="space-y-1 text-xs text-white/70"><h3 className="font-bold text-white">Movimentos recentes</h3>{wallet.ledger.slice(0, 5).map(entry => <p key={entry.id}>{entry.entryType === "debit" ? "Débito" : "Crédito"} · {money(Math.abs(entry.amountCents))} · saldo {money(entry.balanceAfterCents)}</p>)}</div> : null}
+  </section>;
+}
+
 export function ChassiCoreCommercialAvailability({ vehicle }: { vehicle: Vehicle }) {
   const [products, setProducts] = useState<PublicProduct[]>([]);
   const [loading, setLoading] = useState(false);
   const [busy, setBusy] = useState(false);
-  const [chargesEnabled, setChargesEnabled] = useState(false);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
   const [payment, setPayment] = useState<ProductPaymentResult | null>(null);
@@ -150,11 +183,9 @@ export function ChassiCoreCommercialAvailability({ vehicle }: { vehicle: Vehicle
     setLoading(true);
     setError("");
     setProducts([]);
-    setChargesEnabled(false);
     try {
-      const data = await call<{ products: PublicProduct[]; chargesEnabled: boolean }>("/catalog/commercial?" + key);
+      const data = await call<{ products: PublicProduct[] }>("/catalog/commercial?" + key);
       setProducts(data.products);
-      setChargesEnabled(data.chargesEnabled);
     } catch (cause) {
       setError(errorText(cause));
     } finally {
@@ -191,24 +222,13 @@ export function ChassiCoreCommercialAvailability({ vehicle }: { vehicle: Vehicle
     if (!checkoutKeys[product.id]) setCheckoutKeys(current => ({ ...current, [product.id]: idempotencyKey }));
     try {
       const vehicleAuthorizationId = product.protectedSupply ? product.vehicleAuthorization?.id : undefined;
-      const result = await call<PaymentResult>("/orders", {
+      const result = await call<{ consultation: { result: { vin: string | null } }; charged: boolean }>("/consultations", {
         productId: product.id,
-        quantity: 1,
         idempotencyKey,
         ...(vehicleAuthorizationId === undefined ? {} : { vehicleAuthorizationId }),
       });
-      setPayment({ ...result, productId: product.id });
-      if (result.paymentStatus !== "pending" || result.paymentReview) {
-        setCheckoutKeys(current => {
-          const next = { ...current };
-          delete next[product.id];
-          return next;
-        });
-      }
-      setNotice(result.paymentStatus === "pending"
-        ? result.paymentReview ? "O pagamento está em revisão. Não faça outro pagamento."
-          : "Pedido reservado. Conclua o Pix e atualize o status do pagamento."
-        : "Status do pagamento: " + paymentLabel[result.paymentStatus] + ".");
+      setCheckoutKeys(current => { const next = { ...current }; delete next[product.id]; return next; });
+      setNotice(result.consultation.result.vin ? "Consulta autorizada. Chassi liberado: " + result.consultation.result.vin : "Consulta autorizada e resultado entregue imediatamente.");
     } catch (cause) {
       setError(errorText(cause));
     } finally { setBusy(false); }
@@ -255,13 +275,10 @@ export function ChassiCoreCommercialAvailability({ vehicle }: { vehicle: Vehicle
                 </div>
               : <p className="text-sm text-green-300">Autorização profissional e acesso ao veículo aprovados.</p>}
         </div>}
-        <button type="button" className={button + " w-full"} disabled={busy || !chargesEnabled || product.availability !== "available" || !protectedReady} onClick={() => void checkout(product)}>
-          {product.availability !== "available" ? "Produto em abastecimento" : !protectedReady ? "Aguardando autorização" : !chargesEnabled ? "Checkout desativado" : busy ? "Preparando pagamento..." : "Comprar com Pix"}
+        <button type="button" className={button + " w-full"} disabled={busy || product.availability !== "available" || !protectedReady} onClick={() => void checkout(product)}>
+          {product.availability !== "available" ? "Produto em abastecimento" : !protectedReady ? "Aguardando autorização" : busy ? "Consultando..." : "Usar saldo e consultar"}
         </button>
-        {!chargesEnabled && <p className="text-xs text-white/55">Cobranças reais desativadas por configuração. Nenhum pagamento será iniciado.</p>}
-        {payment?.productId === product.id && <p className="text-xs text-white/65">Pedido {payment.orderNumber} · Pagamento: {paymentLabel[payment.paymentStatus]}</p>}
-        {payment?.productId === product.id && payment.paymentReview && <p role="status" className="text-sm text-amber-200">Pagamento em revisão. Não faça outro pagamento.</p>}
-        {payment?.productId === product.id && payment.paymentStatus === "pending" && !payment.paymentReview && payment.payment && <PixPaymentDetails payment={payment.payment} />}
+        <p className="text-xs text-white/55">O valor é debitado da carteira apenas uma vez. O histórico pode ser aberto novamente sem nova cobrança.</p>
       </article>;
     })}
     {notice && <p role="status" className="text-sm text-green-300">{notice}</p>}
@@ -316,6 +333,14 @@ export function ChassiCoreMyOrders() {
       </article>;
       })}
   </section>;
+}
+
+export function ChassiCoreMyConsultations() {
+  const [items, setItems] = useState<Array<{ id: number; brandName: string; modelName: string; version: string; amountCents: number; result: { vin: string | null; description: string }; createdAt: string }>>([]);
+  const [loading, setLoading] = useState(true); const [error, setError] = useState("");
+  async function refresh() { setLoading(true); setError(""); try { setItems((await call<{ consultations: typeof items }>("/consultations")).consultations); } catch (cause) { setError(errorText(cause)); } finally { setLoading(false); } }
+  useEffect(() => { void refresh(); }, []);
+  return <section className={panel}><div className="flex items-center justify-between gap-3"><h2 className="text-lg font-bold">Histórico de consultas</h2><button className={secondary} disabled={loading} onClick={() => void refresh()}>Actualizar</button></div>{error && <p role="alert" className="text-sm text-red-300">{error}</p>}{loading ? <p className="text-sm text-white/60">A carregar histórico...</p> : !items.length ? <p className="text-sm text-white/60">Nenhuma consulta adquirida.</p> : items.map(item => <article key={item.id} className="space-y-2 rounded-xl border border-white/10 p-3 text-sm"><p className="font-bold">{item.brandName} · {item.modelName} · {item.version}</p><p className="text-xs text-white/60">Consulta autorizada · {money(item.amountCents)} · {new Date(item.createdAt).toLocaleString("pt-PT")}</p>{item.result.vin ? <p className="font-bold text-green-300">Chassi: <code>{item.result.vin}</code></p> : <p className="text-green-300">Resultado entregue e disponível neste histórico.</p>}<p className="text-white/70">{item.result.description}</p></article>)}</section>;
 }
 
 function ProductEditor({ Picker, product, onSaved }: {
@@ -373,14 +398,10 @@ function ProductEditor({ Picker, product, onSaved }: {
     {!product && <Picker value={vehicle} onChange={setVehicle} disabled={busy} />}
     {product && <p className="rounded-lg border border-white/10 p-3 text-sm">{product.brandName} · {product.modelName} · {product.manufacture}/{product.year}</p>}
     <label className="block text-sm">Versão comercial<input className={field} required maxLength={160} value={version} disabled={busy} onChange={event => setVersion(event.target.value)} /></label>
-    <label className="block text-sm">Descrição comercial<textarea className={field} required minLength={3} maxLength={500} rows={3} value={description} disabled={busy} onChange={event => setDescription(event.target.value)} /></label>
     <label className="block text-sm">Preço unitário (R$)<input className={field} required inputMode="decimal" maxLength={10} value={price} disabled={busy} onChange={event => setPrice(event.target.value)} /></label>
-    <label className="block text-sm">Fornecedor autorizado<input className={field} required minLength={2} maxLength={120} value={supplier} disabled={busy} onChange={event => setSupplier(event.target.value)} /></label>
-    <label className="block text-sm">Referência comercial principal<input className={field} required minLength={2} maxLength={120} value={reference} disabled={busy} onChange={event => setReference(event.target.value)} /></label>
     <label className="block text-sm">Situação<select className={field} value={status} disabled={busy} onChange={event => setStatus(event.target.value as ProductStatus)}>{Object.entries(productStatusLabel).map(([key, label]) => <option key={key} value={key}>{label}</option>)}</select></label>
-    {!product && <label className="block text-sm">Estoque inicial<input className={field} type="number" min={0} max={100000} step={1} value={initialStock} disabled={busy} onChange={event => setInitialStock(event.target.value)} /></label>}
     <label className="flex items-start gap-2 text-sm"><input type="checkbox" checked={protectedSupply} disabled={busy} onChange={event => setProtectedSupply(event.target.checked)} /><span>Fornecimento protegido (exige aprovação profissional e comprovação externa do veículo)</span></label>
-    <p className="text-xs text-white/60">Use somente dados FIPE e referências comerciais não sensíveis. Não armazene credenciais automotivas neste cadastro.</p>
+    <p className="text-xs text-white/60">O estoque é contado automaticamente a partir das unidades VIN autorizadas; o sistema preserva o financeiro e o histórico de cada consulta.</p>
     <div className="flex flex-wrap gap-2"><button className={button} disabled={busy}>{busy ? "Salvando..." : product ? "Salvar alterações" : "Cadastrar produto"}</button>{product && <button className={secondary} type="button" disabled={busy} onClick={onSaved}>Cancelar</button>}</div>
     {error && <p role="alert" className="text-sm text-red-300">{error}</p>}
     {notice && <p role="status" className="text-sm text-green-300">{notice}</p>}
@@ -401,7 +422,7 @@ function ProductList({ Picker, protectedOnly = false }: { Picker: ComponentType<
     setBusy(true); setError("");
     try {
       const params = new URLSearchParams({
-        protected: protectedOnly ? "true" : "all", search: search.trim(), after: String(after),
+        protected: protectedOnly ? "true" : "all", search: search.trim(), after: String(after), archived: "exclude",
       });
       const data = await call<{ products: Product[]; next: number | null }>("/admin/commerce/products?" + params);
       setProducts(current => append ? [...current, ...data.products] : data.products);
@@ -409,21 +430,33 @@ function ProductList({ Picker, protectedOnly = false }: { Picker: ComponentType<
     } catch (cause) { setError(errorText(cause)); }
     finally { setBusy(false); }
   }
-  useEffect(() => { void refresh(); }, [protectedOnly]);
+  useEffect(() => { setEditing(undefined); setHistory(undefined); setDeleteTarget(undefined); void refresh(); }, [protectedOnly]);
   async function confirmDelete(product: Product) {
     if (busy) return;
     setBusy(true); setError(""); setNotice("");
     try {
-      await call<{ deleted: true; productId: number }>("/admin/commerce/products/" + product.id + "/delete", {
+      const result = await call<{ deleted: true; archived?: true; productId: number }>("/admin/commerce/products/" + product.id + "/delete", {
         expectedRevision: product.revision, expectedStockRevision: product.stockRevision,
       });
       setProducts(current => current.filter(item => item.id !== product.id));
       if (editing?.id === product.id) setEditing(undefined);
       if (history?.id === product.id) setHistory(undefined);
       setDeleteTarget(undefined);
-      setNotice("Cadastro excluído com sucesso.");
+      setNotice(result.archived ? "Produto retirado da oferta. Histórico e financeiro preservados." : "Cadastro excluído sem vínculos financeiros.");
       await refresh();
     } catch (cause) { setDeleteTarget(undefined); setError(errorText(cause)); }
+    finally { setBusy(false); }
+  }
+  async function restore(product: Product) {
+    if (busy) return;
+    setBusy(true); setError(""); setNotice("");
+    try {
+      await call("/admin/commerce/products/" + product.id + "/restore", {
+        expectedRevision: product.revision, expectedStockRevision: product.stockRevision,
+      });
+      setNotice("Cadastro restaurado como inativo. Edite-o para reactivar quando necessário.");
+      setHistory(undefined); await refresh();
+    } catch (cause) { setError(errorText(cause)); }
     finally { setBusy(false); }
   }
   return <div className="space-y-4">
@@ -452,7 +485,7 @@ function ProductList({ Picker, protectedOnly = false }: { Picker: ComponentType<
               setHistory(history?.id === product.id ? undefined : { id: product.id, entries: data.entries });
             } catch (cause) { setError(errorText(cause)); }
           }}>{history?.id === product.id ? "Ocultar histórico" : "Histórico"}</button>
-          <button type="button" className={secondary + " border-red-500/50 text-red-300 hover:bg-red-500/10"} disabled={busy} onClick={() => setDeleteTarget(product)}>Excluir cadastro</button>
+          <button type="button" className={secondary + " border-red-500/50 text-red-300 hover:bg-red-500/10"} disabled={busy} onClick={() => setDeleteTarget(product)}>Retirar da oferta</button>
         </div>
         {history?.id === product.id && <div className="space-y-2 border-t border-white/10 pt-2 text-xs">
           {history.entries.map((entry, index) => <p key={index}>Rev. {String(entry.revision)} · {String(entry.version)} · {money(Number(entry.priceCents))} · {productStatusLabel[entry.status as ProductStatus]} · {new Date(String(entry.changedAt)).toLocaleString("pt-BR")}</p>)}
@@ -464,7 +497,7 @@ function ProductList({ Picker, protectedOnly = false }: { Picker: ComponentType<
       <div className={panel + " w-full max-w-md"}>
         <h2 id="chassicore-delete-title" className="text-xl font-bold">Excluir cadastro?</h2>
         <p className="break-words font-medium">{deleteTarget.brandName} · {deleteTarget.modelName} · {deleteTarget.version} ({deleteTarget.manufacture}/{deleteTarget.year})</p>
-        <p className="text-sm text-white/70">O produto será retirado do catálogo e da lista administrativa. Cadastros com pedidos ou outros vínculos não poderão ser excluídos.</p>
+        <p className="text-sm text-white/70">O produto sai da oferta. Se possuir consultas, pedidos ou movimentos, os registos financeiros e o histórico ficam preservados; nada será apagado.</p>
         <div className="flex flex-wrap justify-end gap-2">
           <button type="button" className={secondary} disabled={busy} onClick={() => setDeleteTarget(undefined)}>Cancelar</button>
           <button type="button" className={button} disabled={busy} onClick={() => void confirmDelete(deleteTarget)}>{busy ? "Excluindo..." : "Confirmar exclusão"}</button>

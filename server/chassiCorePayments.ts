@@ -9,6 +9,7 @@ import {
   type ValidraCharge,
 } from "./validraPay";
 import { ZodError } from "zod";
+import { ensureChassiCoreWallet, syncChassiCoreWalletTopup } from "./chassiCoreWallet";
 
 type Db = NonNullable<Awaited<ReturnType<typeof getDb>>>;
 type PaymentStatus = "pending" | "approved" | "refused" | "expired" | "cancelled" | "refunded";
@@ -618,7 +619,15 @@ export async function processNextChassiCoreWebhookEvent(client: ChassiCoreValidr
     const attempt = first<PaymentAttempt>(await db.execute(sql`SELECT id,order_id,external_id,provider_charge_id,amount_cents,status
       FROM chassicore_payment_attempts WHERE external_id=${event.external_id}`));
     if (!attempt) {
-      await finishWebhookEvent(db, event.event_id, "review", "payment_attempt_not_found");
+      await ensureChassiCoreWallet(db);
+      const topup = first<{ id: number | string }>(await db.execute(sql`SELECT id FROM chassicore_wallet_topups WHERE external_id=${event.external_id}`));
+      if (!topup) {
+        await finishWebhookEvent(db, event.event_id, "review", "unknown_external_id");
+        console.warn("[ChassiCore ValidraPay] Unknown webhook external ID moved to review", { eventId: event.event_id });
+        return true;
+      }
+      const wallet = await syncChassiCoreWalletTopup(db, event.external_id, client);
+      await finishWebhookEvent(db, event.event_id, wallet.status === "pending" ? "retry" : "processed", null);
       return true;
     }
     const synced = await syncChassiCorePaymentAttempt(db, Number(attempt.id), client, false);
