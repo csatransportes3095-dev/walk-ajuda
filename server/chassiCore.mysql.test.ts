@@ -306,17 +306,33 @@ describe.skipIf(!enabled)("ChassiCore - disposable MySQL, synthetic data only",(
     expect((await req(path,confirmation,adminCookie)).status).toBe(404);
   },20000);
 
-  it("refuses to delete a product with linked commercial references",async()=>{
+  it("archives and restores products with linked commercial references without deleting their history",async()=>{
     const product=await createCommercialProduct(false,10);
     await expectStatus(await req("/admin/commerce/references/import",{rows:[
       {productId:product.id,referenceCode:"KEEP-"+suffix(),status:"available"},
     ]},adminCookie),201);
     const path="/admin/commerce/products/"+product.id+"/delete";
-    expect((await req(path,{expectedRevision:product.revision,expectedStockRevision:product.stockRevision},adminCookie)).status).toBe(409);
-    const [products]=await pool.query("SELECT id FROM chassicore_commercial_products WHERE id=?",[product.id]);
-    expect(products).toEqual([{id:product.id}]);
-    const [archive]=await pool.query("SELECT product_id FROM chassicore_commercial_deleted_products WHERE product_id=?",[product.id]);
-    expect(archive).toEqual([]);
+    const removed=await expectStatus(await req(path,{expectedRevision:product.revision,expectedStockRevision:product.stockRevision},adminCookie),200);
+    expect(removed).toEqual({deleted:true,archived:true,productId:product.id});
+    const [products]=await pool.query("SELECT id,status,revision FROM chassicore_commercial_products WHERE id=?",[product.id]);
+    expect(products).toEqual([{id:product.id,status:"inactive",revision:2}]);
+    const [archive]=await pool.query("SELECT product_id FROM chassicore_commercial_archived_products WHERE product_id=?",[product.id]);
+    expect(archive).toEqual([{product_id:product.id}]);
+    const [references]=await pool.query("SELECT id FROM chassicore_commercial_references WHERE product_id=?",[product.id]);
+    expect(references).toHaveLength(1);
+    const search=encodeURIComponent(product.version);
+    const normal=await expectStatus(await req("/admin/commerce/products?search="+search,undefined,adminCookie),200);
+    expect(normal.products).toHaveLength(0);
+    const archived=await expectStatus(await req("/admin/commerce/products?archived=only&search="+search,undefined,adminCookie),200);
+    expect(archived.products[0]).toMatchObject({id:product.id,status:"inactive",revision:2});
+    const details={version:product.version,description:product.description,priceCents:product.priceCents,status:"active",supplierId:product.supplierId,supplierReference:product.supplierReference,protectedSupply:false};
+    expect((await req("/admin/commerce/products/"+product.id,{details,expectedRevision:2},adminCookie)).status).toBe(404);
+    expect((await req("/admin/commerce/products/"+product.id+"/stock",{delta:1,reason:"restock",expectedStockRevision:product.stockRevision},adminCookie)).status).toBe(404);
+    const restorePath="/admin/commerce/products/"+product.id+"/restore";
+    expect((await req(restorePath,{expectedRevision:2,expectedStockRevision:product.stockRevision})).status).toBe(403);
+    await expectStatus(await req(restorePath,{expectedRevision:2,expectedStockRevision:product.stockRevision},adminCookie),200);
+    const restored=await expectStatus(await req("/admin/commerce/products?search="+search,undefined,adminCookie),200);
+    expect(restored.products[0]).toMatchObject({id:product.id,status:"inactive",revision:3});
   },20000);
 
   it("allocates each VIN to one order, hides it until provider payment, and releases expired reservations",async()=>{
@@ -365,6 +381,9 @@ describe.skipIf(!enabled)("ChassiCore - disposable MySQL, synthetic data only",(
     );
     const firstUnit=(firstUnitRows as Array<{vin:string;status:string}>)[0];
     expect(firstUnit).toMatchObject({status:"reserved"});
+    const [revisions]=await pool.query("SELECT revision,stock_revision FROM chassicore_commercial_products WHERE id=?",[product.id]);
+    const revision=(revisions as Array<{revision:number;stock_revision:number}>)[0];
+    expect((await req("/admin/commerce/products/"+product.id+"/delete",{expectedRevision:revision.revision,expectedStockRevision:revision.stock_revision},adminCookie)).status).toBe(409);
     let customerOrders=await expectStatus(await req("/orders",undefined,cookie),200);
     expect(customerOrders.orders[0]).toMatchObject({
       id:firstOrder.orderId,vinUnitAssigned:true,vehicleIdentificationNumber:null,paymentStatus:"pending",
