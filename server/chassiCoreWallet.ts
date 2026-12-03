@@ -127,7 +127,8 @@ async function creditTopup(db: Db, topupId: number, charge: ValidraCharge): Prom
     if (affected(ledgerInsert) > 0) {
       await tx.execute(sql`UPDATE chassicore_wallet_accounts SET balance_cents=${balance},revision=revision+1 WHERE account_id=${topup.account_id}`);
     }
-    await tx.execute(sql`UPDATE chassicore_wallet_topups SET status='approved',paid_at=${charge.payment?.paid_at || null},provider_charge_id=${charge.id} WHERE id=${topup.id}`);
+    const paidAt = charge.payment ? new Date(charge.payment.paid_at) : null;
+    await tx.execute(sql`UPDATE chassicore_wallet_topups SET status='approved',paid_at=${paidAt},provider_charge_id=${charge.id} WHERE id=${topup.id}`);
     return "approved" as const;
   }, { isolationLevel: "read committed" });
 }

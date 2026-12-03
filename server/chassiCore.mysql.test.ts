@@ -239,7 +239,8 @@ describe.skipIf(!enabled)("ChassiCore - disposable MySQL, synthetic data only",(
     const cookie=await login(customerPhone),otherCookie=await login(otherPhone);
     await expectStatus(await req("/admin/catalog/config",{productId:2,interestEnabled:true},adminCookie),409);
     await expectStatus(await req("/admin/catalog/config",{productId:1,interestEnabled:true},adminCookie),200);
-    const selection={brand:"11111111-1111-4111-8111-111111111111",model:"22222222-2222-4222-8222-222222222222",year:2100,manufacture:2100};
+    const modelYear=2100,manufactureYear=2100;
+    const selection={brand:"11111111-1111-4111-8111-111111111111",model:"22222222-2222-4222-8222-222222222222",year:modelYear,manufacture:manufactureYear};
     for(let i=0;i<2;i++)await expectStatus(await req("/catalog/interest",selection,cookie),200);
     const demand=await expectStatus(await req("/admin/catalog/demand",undefined,adminCookie),200);
     expect(demand.demand.filter((item:{model_year:number;manufacture_year:number})=>
@@ -345,17 +346,22 @@ describe.skipIf(!enabled)("ChassiCore - disposable MySQL, synthetic data only",(
     expect((await req(path,confirmation,adminCookie)).status).toBe(404);
   },20000);
 
-  it("refuses to delete a product with linked commercial references",async()=>{
+  it("removes linked products from the catalog while preserving their references",async()=>{
     const product=await createCommercialProduct(false,10);
     await expectStatus(await req("/admin/commerce/references/import",{rows:[
       {productId:product.id,referenceCode:"KEEP-"+suffix(),status:"available"},
     ]},adminCookie),201);
     const path="/admin/commerce/products/"+product.id+"/delete";
-    expect((await req(path,{expectedRevision:product.revision,expectedStockRevision:product.stockRevision},adminCookie)).status).toBe(409);
-    const [products]=await pool.query("SELECT id FROM chassicore_commercial_products WHERE id=?",[product.id]);
-    expect(products).toEqual([{id:product.id}]);
-    const [archive]=await pool.query("SELECT product_id FROM chassicore_commercial_deleted_products WHERE product_id=?",[product.id]);
-    expect(archive).toEqual([]);
+    const removed=await expectStatus(await req(path,{
+      expectedRevision:product.revision,expectedStockRevision:product.stockRevision,
+    },adminCookie),200);
+    expect(removed).toEqual({deleted:true,archived:true,productId:product.id});
+    const [products]=await pool.query("SELECT id,status FROM chassicore_commercial_products WHERE id=?",[product.id]);
+    expect(products).toEqual([{id:product.id,status:"inactive"}]);
+    const [archive]=await pool.query("SELECT product_id FROM chassicore_commercial_archived_products WHERE product_id=?",[product.id]);
+    expect(archive).toEqual([{product_id:product.id}]);
+    const [references]=await pool.query("SELECT product_id FROM chassicore_commercial_references WHERE product_id=?",[product.id]);
+    expect(references).toEqual([{product_id:product.id}]);
   },20000);
 
   it("allocates each VIN to one order, hides it until provider payment, and releases expired reservations",async()=>{
