@@ -1208,7 +1208,6 @@ export default function AdminCustomers() {
           <option value="oldest">Mais antigos</option>
           <option value="name">Nome A-Z</option>
         </select>
-        </div>
 
         <form onSubmit={e => {
           e.preventDefault();
@@ -1218,7 +1217,7 @@ export default function AdminCustomers() {
           setSelectedIds(new Set());
           setCpfSearch(cpfDraft);
           void customersQuery.refetch();
-        }} className="rounded-2xl border border-cyan-400/30 bg-slate-950/60 p-3 space-y-2">
+        }} className="md:col-span-2 rounded-2xl border border-cyan-400/30 bg-slate-950/60 p-3 space-y-2">
           <label htmlFor="adm-cpf-search" className="block text-sm font-bold text-cyan-200">Consulta exclusiva por CPF</label>
           <div className="flex flex-wrap gap-2">
             <input id="adm-cpf-search" type="text" inputMode="numeric" autoComplete="off" value={cpfDraft}
@@ -1230,6 +1229,7 @@ export default function AdminCustomers() {
           <p className="text-xs text-muted-foreground">Pesquisa exata nos 11 dígitos do CPF, mesmo com outro nome ou telefone.</p>
           {cpfSearch && <p role="status" className="text-sm text-cyan-200 font-semibold">{customersQuery.isFetching ? "Consultando cadastros..." : customersQuery.isError ? "Falha ao atualizar a lista. Tente buscar novamente." : `${filtered.length} cadastro(s) encontrado(s) por CPF.`}</p>}
         </form>
+        </div>
 
         {/* Barra de Seleção em Massa */}
         {!cpfSearch && (customers.some(c => c.hasOrder) || customers.some(c => !c.hasOrder) || customers.some(c => c.blocked === 1) || selectedIds.size > 0) && (
