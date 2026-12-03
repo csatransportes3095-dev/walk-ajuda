@@ -1,3 +1,4 @@
+import { matchesAdminCpf, matchesAdminGeneralSearch } from "@shared/adminCustomerFilters";
 import { useState } from "react";
 import { useLocation } from "wouter";
 import { trpc } from "@/lib/trpc";
@@ -10,6 +11,9 @@ type Tab = "customers" | "orders";
 export default function AdminTrash() {
   const [, navigate] = useLocation();
   const [activeTab, setActiveTab] = useState<Tab>("customers");
+  const [customerSearch, setCustomerSearch] = useState("");
+  const [cpfDraft, setCpfDraft] = useState("");
+  const [cpfSearch, setCpfSearch] = useState("");
   const [confirmDelete, setConfirmDelete] = useState<{ type: "customer" | "order"; id: number; registrationId?: number; name: string } | null>(null);
   const [confirmBulkDelete, setConfirmBulkDelete] = useState<{ type: "customer" | "order"; count: number } | null>(null);
   const [selectedOrders, setSelectedOrders] = useState<Set<number>>(new Set());
@@ -64,7 +68,8 @@ export default function AdminTrash() {
     return new Date(dateStr).toLocaleString("pt-BR");
   }
 
-  const customerCount = deletedCustomers.data?.length ?? 0;
+  const filteredCustomers = (deletedCustomers.data || []).filter(c => cpfSearch ? matchesAdminCpf(c, cpfSearch) : matchesAdminGeneralSearch(c, customerSearch));
+  const customerCount = filteredCustomers.length;
   const orderCount = deletedOrders.data?.length ?? 0;
 
   // Toggle seleção de cliente
@@ -160,6 +165,24 @@ export default function AdminTrash() {
         {/* ── Clientes excluídos ── */}
         {activeTab === "customers" && (
           <div className="space-y-3">
+            <input aria-label="Buscar cliente excluído por telefone ou nome" value={customerSearch}
+              onChange={e => { setCustomerSearch(e.target.value); setCpfDraft(""); setCpfSearch(""); setSelectedCustomers(new Set()); }}
+              placeholder="Buscar por telefone, nome ou código" className="w-full rounded-xl border border-white/20 bg-white/5 p-3 text-white" />
+            <form onSubmit={e => {
+              e.preventDefault();
+              if (cpfDraft.length !== 11) return;
+              setCustomerSearch(""); setSelectedCustomers(new Set()); setCpfSearch(cpfDraft);
+            }} className="rounded-xl border border-cyan-400/30 p-3 space-y-2">
+              <label htmlFor="trash-cpf-search" className="block text-sm font-bold text-cyan-200">Consulta exclusiva por CPF</label>
+              <div className="flex flex-wrap gap-2">
+                <input id="trash-cpf-search" type="text" inputMode="numeric" autoComplete="off" value={cpfDraft}
+                  onChange={e => setCpfDraft(e.target.value.replace(/\D/g, "").slice(0,11))}
+                  placeholder="000.000.000-00" className="flex-1 min-w-0 rounded-xl border border-white/20 bg-white/5 p-3 text-white" />
+                <Button type="submit" disabled={cpfDraft.length !== 11}>Buscar CPF</Button>
+                <Button type="button" variant="outline" onClick={() => { setCpfDraft(""); setCpfSearch(""); setSelectedCustomers(new Set()); }}>Limpar</Button>
+              </div>
+              {cpfSearch && <p role="status" className="text-sm text-cyan-200">{customerCount} cadastro(s) excluído(s) encontrado(s) por CPF.</p>}
+            </form>
             {/* Barra de ação em massa */}
             {customerCount > 0 && (
               <div className="flex items-center gap-2 mb-2 flex-wrap">
@@ -171,7 +194,7 @@ export default function AdminTrash() {
                     if (selectedCustomers.size === customerCount) {
                       setSelectedCustomers(new Set());
                     } else {
-                      setSelectedCustomers(new Set(deletedCustomers.data?.map(c => c.id) || []));
+                      setSelectedCustomers(new Set(filteredCustomers.map(c => c.id)));
                     }
                   }}
                 >
@@ -204,10 +227,10 @@ export default function AdminTrash() {
             {!deletedCustomers.isLoading && customerCount === 0 && (
               <div className="flex flex-col items-center justify-center py-16 text-white/30">
                 <Trash2 size={40} className="mb-3 opacity-30" />
-                <p className="text-sm">Nenhum cliente na lixeira</p>
+                <p className="text-sm">Nenhum cliente encontrado na lixeira</p>
               </div>
             )}
-            {deletedCustomers.data?.map((customer) => {
+            {filteredCustomers.map((customer) => {
               const isSelected = selectedCustomers.has(customer.id);
               return (
                 <div
@@ -241,6 +264,7 @@ export default function AdminTrash() {
                       )}
                     </div>
                     <div className="text-sm text-white/50 mt-0.5">{customer.phone}</div>
+                    {customer.cpf && <div className="text-xs text-white/50">CPF: {customer.cpf}</div>}
                     {customer.city && <div className="text-xs text-white/30">{customer.city}{customer.uf ? ` - ${customer.uf}` : ""}</div>}
                     <div className="text-xs text-red-400/70 mt-1">
                       Excluído em {formatDate(customer.deletedAt)}
