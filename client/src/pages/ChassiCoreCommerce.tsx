@@ -366,7 +366,9 @@ export function ChassiCoreCommercialAvailability({ vehicle, onAvailabilityChange
         </div>
         <p className="break-words text-sm">{product.description}</p>
         <p className="text-lg font-bold text-amber-300">{money(product.priceCents)}</p>
-        {product.maskedVin && <p className="font-mono text-sm">Prévia do chassi: <code>{product.maskedVin}</code> · código completo após a compra confirmada.</p>}
+        {product.maskedVin && <div role="group" aria-label="Prévia mascarada do chassi" className="rounded-xl border border-amber-300/40 bg-amber-400/10 px-4 py-3 text-center shadow-inner shadow-amber-300/5">
+          <code className="block break-all font-mono text-base font-bold tracking-widest text-amber-100 sm:text-lg">{product.maskedVin}</code>
+        </div>}
         {product.vinInventory
           ? <p className="text-sm text-white/70">Cada código corresponde a uma unidade. Após a compra, o código completo fica disponível para copiar e no histórico de compras.</p>
           : <p className="text-sm text-amber-200">A venda exige códigos individuais cadastrados em Estoque por chassi. Nenhuma cobrança será feita enquanto não houver código disponível.</p>}
