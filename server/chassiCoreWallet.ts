@@ -265,7 +265,7 @@ export function registerChassiCoreWallet(routes: Router, deps: WalletDeps) {
         }
         const nextStock = Number(product.stock_quantity) - 1;
         await tx.execute(sql`UPDATE chassicore_commercial_products SET stock_quantity=${nextStock},stock_revision=stock_revision+1 WHERE id=${productId}`);
-        await tx.execute(sql`INSERT INTO chassicore_stock_movements(product_id,quantity_delta,stock_quantity_after,reserved_quantity_after,reason) VALUES(${productId},-1,${nextStock},${Number(product.reserved_quantity)},'sale',NULL)`);
+        await tx.execute(sql`INSERT INTO chassicore_stock_movements(product_id,quantity_delta,stock_quantity_after,reserved_quantity_after,reason,order_id) VALUES(${productId},-1,${nextStock},${Number(product.reserved_quantity)},'sale',NULL)`);
         return { kind: "created" as const, consultation: { id: dbId, productId, amountCents: amount, result: resultData } };
       }, { isolationLevel: "read committed" });
       if (result.kind === "existing") { res.json({ consultation: result.consultation, charged: false }); return; }
