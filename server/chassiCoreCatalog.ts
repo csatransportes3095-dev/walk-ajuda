@@ -95,7 +95,7 @@ export function registerChassiCoreCatalog(routes: Router, deps: Dependencies) {
     const db = await dbReady();
     const account = await accountForSession(db,req);
     if (!account) return reject(res,401,"Entre novamente na sua conta.");
-    if (!allowInterest(account.id)) return reject(res,429,"Muitas consultas. Tente novamente em instantes.");
+    if (!allowInterest(account.id)) return reject(res,429,"Muitas solicitações de interesse. Tente novamente em instantes.");
     if (!(await config(db))?.interest_enabled) return reject(res,409,"Recebimento de interesse desabilitado.");
     const { brand, model, year, manufacture } = parsed.data;
     const brandItems = await fipe.load({ kind: "brands" });

@@ -133,16 +133,15 @@ function normalizeProduct<T extends {
     vinInventory,
   };
 }
-function publicAvailability(product: { status: ProductStatus; availableQuantity: number }) {
+function publicAvailability(product: { status: ProductStatus; availableQuantity: number; vinInventory: boolean }) {
   if (product.status === "inactive") return "inactive" as const;
-  if (product.status === "unavailable" || product.availableQuantity <= 0) return "replenishment" as const;
+  if (product.status === "unavailable" || !product.vinInventory || product.availableQuantity <= 0) return "replenishment" as const;
   return "available" as const;
 }
 function maskVehicleIdentificationNumber(vin: string): string | null {
   const parsed = vehicleIdentificationNumber.safeParse(vin);
   if (!parsed.success) return null;
-  const value = parsed.data;
-  return `${value.slice(0, 3)}${"*".repeat(value.length - 7)}${value.slice(-4)}`;
+  return `${parsed.data.slice(0, 8)}**`;
 }
 
 const productFields = sql.raw(`id,brand_code AS brand,model_code AS model,brand_name AS brandName,model_name AS modelName,
@@ -900,7 +899,7 @@ export function registerChassiCoreCommerce(routes: Router, deps: Dependencies) {
         const availableVinUnitId = item.availableVinUnitId === null ? null : Number(item.availableVinUnitId);
         let maskedVin: string | null = null;
         let vinUnitId: number | null = null;
-        if (supplierAccessAuthorized && product.vinInventory && availableVin !== null &&
+        if (supplierAccessAuthorized && publicAvailability(product) === "available" && product.vinInventory && availableVin !== null &&
           availableVinUnitId !== null && Number.isSafeInteger(availableVinUnitId)) {
           maskedVin = maskVehicleIdentificationNumber(availableVin);
           if (maskedVin !== null) vinUnitId = availableVinUnitId;
@@ -909,7 +908,8 @@ export function registerChassiCoreCommerce(routes: Router, deps: Dependencies) {
           id: product.id, brand: product.brand, model: product.model, brandName: product.brandName,
           modelName: product.modelName, year: product.year, manufacture: product.manufacture,
           version: product.version, description: product.description, priceCents: product.priceCents,
-          status: product.status, availability: publicAvailability(product), availableQuantity: product.availableQuantity,
+          status: product.status, availability: publicAvailability(product),
+          availableQuantity: product.vinInventory ? product.availableQuantity : 0,
           protectedSupply: product.protectedSupply, vinInventory: product.vinInventory,
           maskedVin, vinUnitId,
           professionalAuthorizationStatus: professionalStatus,

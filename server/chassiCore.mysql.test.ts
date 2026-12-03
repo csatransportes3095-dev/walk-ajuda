@@ -265,19 +265,26 @@ describe.skipIf(!enabled)("ChassiCore - disposable MySQL, synthetic data only",(
     await expectStatus(await req("/admin/catalog/config",{productId:1,interestEnabled:false},adminCookie),200);
     await expectStatus(await req("/catalog/interest",selection,cookie),409);
   },15000);
-  it("only records interest when no matching commercial stock is available",async()=>{
+  it("only records interest when no individual chassi code is available",async()=>{
     const customerPhone=phone();
     await expectStatus(await req("/register",{phone:customerPhone,password:pass}),201);
     const cookie=await login(customerPhone);
     await expectStatus(await req("/admin/catalog/config",{productId:1,interestEnabled:true},adminCookie),200);
-    const product=await createCommercialProduct(false,1,2500,2099,2099);
+    const product=await createCommercialProduct(false,1,1000,2099,2099);
     const selection={brand:product.brand,model:product.model,year:product.year,manufacture:product.manufacture};
+    expect((await req("/catalog/interest",selection,cookie)).status).toBe(200);
+    const vin=("9BR"+randomUUID().replace(/-/g,"").toUpperCase()).slice(0,17);
+    await expectStatus(await req("/admin/commerce/vin-inventory/import",{
+      productId:product.id,vins:[vin],
+    },adminCookie),201);
     const available=await req("/catalog/interest",selection,cookie);
     expect(available.status).toBe(409);
     expect(await available.json()).toMatchObject({error:expect.stringContaining("estoque disponível")});
-    await expectStatus(await req("/admin/commerce/products/"+product.id+"/stock",{
-      delta:-1,reason:"adjustment",expectedStockRevision:product.stockRevision,
-    },adminCookie),200);
+    await creditWalletWithSyntheticTopup(cookie);
+    const sale=await expectStatus(await req("/purchases",{
+      productId:product.id,idempotencyKey:randomUUID(),
+    },cookie),201);
+    expect(sale.purchase.result.vin).toBe(vin);
     expect((await req("/catalog/interest",selection,cookie)).status).toBe(200);
   },20000);
   it("creates FIPE products, audits revisions, stock and atomic reference imports",async()=>{
@@ -305,7 +312,7 @@ describe.skipIf(!enabled)("ChassiCore - disposable MySQL, synthetic data only",(
     },adminCookie)).status).toBe(409);
     const availability=await expectStatus(await req("/admin/commerce/availability",undefined,adminCookie),200);
     expect(availability.items.find((item:{id:number})=>Number(item.id)===product.id)).toMatchObject({
-      availableQuantity:5,availability:"available",stockRevision:2,
+      availableQuantity:5,availability:"replenishment",stockRevision:2,
     });
 
     const duplicateCode="DUP-"+product.id+"-"+suffix();
@@ -581,7 +588,7 @@ describe.skipIf(!enabled)("ChassiCore - disposable MySQL, synthetic data only",(
     });
 
     await pool.execute(
-      "UPDATE chassicore_payment_reconciliation SET next_check_at=UTC_TIMESTAMP(3)-INTERVAL 1 SECOND WHERE attempt_id=?",
+      "UPDATE chassicore_payment_reconciliation SET next_check_at=CURRENT_TIMESTAMP(3)-INTERVAL 1 SECOND WHERE attempt_id=?",
       [attempt.id],
     );
     expect(await processNextChassiCoreReconciliation(syntheticClient)).toBe(true);
@@ -689,6 +696,11 @@ describe.skipIf(!enabled)("ChassiCore - disposable MySQL, synthetic data only",(
 
     const wallet=await expectStatus(await req("/wallet",undefined,cookie),200);
     expect(wallet.balanceCents).toBe(2000);
+    expect(wallet.ledger).toEqual(expect.arrayContaining([
+      expect.objectContaining({
+        entryType:"topup",referenceType:"wallet_topup",referenceId:String(funded.topupId),
+      }),
+    ]));
     const [accountRows]=await pool.query("SELECT id FROM chassicore_accounts WHERE phone=?",[customerPhone]);
     const accountId=Number((accountRows as Array<{id:number}>)[0].id);
     const [ledgerRows]=await pool.query(
@@ -702,29 +714,59 @@ describe.skipIf(!enabled)("ChassiCore - disposable MySQL, synthetic data only",(
     expect(Number((invalidRows as Array<{count:number}>)[0].count)).toBe(0);
   },20000);
 
-  it("prevents duplicate wallet debits and keeps protected VIN access authorization-gated",async()=>{
+  it("sells individual chassi codes once and keeps protected VIN access authorization-gated",async()=>{
     const customerPhone=phone();
     await expectStatus(await req("/register",{phone:customerPhone,password:pass}),201);
     const cookie=await login(customerPhone);
     await creditWalletWithSyntheticTopup(cookie);
 
     const product=await createCommercialProduct(false,3,1200);
+    const missingInventoryKey=randomUUID();
+    const missingInventory=await req("/purchases",{
+      productId:product.id,idempotencyKey:missingInventoryKey,
+    },cookie);
+    expect(missingInventory.status).toBe(409);
+    expect(await missingInventory.json()).toMatchObject({error:expect.stringContaining("códigos individuais")});
+    expect((await expectStatus(await req("/wallet",undefined,cookie),200)).balanceCents).toBe(2000);
+    const vins=[0,1,2].map(()=>("9BR"+randomUUID().replace(/-/g,"").toUpperCase()).slice(0,17));
+    await expectStatus(await req("/admin/commerce/vin-inventory/import",{
+      productId:product.id,vins,
+    },adminCookie),201);
+    const productQuery=new URLSearchParams({
+      brand:product.brand,model:product.model,year:String(product.year),manufacture:String(product.manufacture),
+    }).toString();
+    const listing=await expectStatus(await req("/catalog/commercial?"+productQuery,undefined,cookie),200);
+    const listedProduct=listing.products.find((item:{id:number})=>item.id===product.id);
+    expect(listedProduct).toMatchObject({
+      availability:"available",maskedVin:`${vins[0].slice(0,8)}**`,vinUnitId:expect.any(Number),
+    });
+    expect(JSON.stringify(listedProduct)).not.toContain(vins[0]);
     const idempotencyKey=randomUUID();
-    const consultationBody={productId:product.id,idempotencyKey};
+    const purchaseBody={productId:product.id,idempotencyKey};
     const concurrentResponses=await Promise.all([
-      req("/consultations",consultationBody,cookie),
-      req("/consultations",consultationBody,cookie),
+      req("/purchases",purchaseBody,cookie),
+      req("/purchases",purchaseBody,cookie),
     ]);
     const concurrentResults=await Promise.all(concurrentResponses.map(async response=>({
       status:response.status,
-      body:await response.json() as {charged:boolean},
+      body:await response.json() as {charged:boolean;purchase:{result:{vin:string}}},
     })));
     expect(concurrentResults.map(result=>result.status).sort((a,b)=>a-b)).toEqual([200,201]);
     expect(concurrentResults.map(result=>result.body.charged).sort()).toEqual([false,true]);
-    const repeated=await expectStatus(await req("/consultations",consultationBody,cookie),200);
+    expect(concurrentResults.every(result=>result.body.purchase.result.vin===vins[0])).toBe(true);
+    const repeated=await expectStatus(await req("/purchases",purchaseBody,cookie),200);
     expect(repeated.charged).toBe(false);
+    expect(repeated.purchase.result.vin).toBe(vins[0]);
+    const [soldRows]=await pool.query("SELECT status FROM chassicore_commercial_vin_units WHERE vin=?",[vins[0]]);
+    expect((soldRows as Array<{status:string}>)[0].status).toBe("sold");
+    const [soldStockRows]=await pool.query(
+      "SELECT stock_quantity,reserved_quantity FROM chassicore_commercial_products WHERE id=?",[product.id],
+    );
+    expect((soldStockRows as Array<{stock_quantity:number;reserved_quantity:number}>)[0]).toMatchObject({
+      stock_quantity:2,reserved_quantity:0,
+    });
     const insufficientKey=randomUUID();
-    expect((await req("/consultations",{
+    expect((await req("/purchases",{
       productId:product.id,idempotencyKey:insufficientKey,
     },cookie)).status).toBe(402);
 
@@ -739,15 +781,15 @@ describe.skipIf(!enabled)("ChassiCore - disposable MySQL, synthetic data only",(
     }).toString();
     const beforeAuthorization=await expectStatus(await req("/catalog/commercial?"+protectedQuery,undefined,cookie),200);
     const protectedListing=beforeAuthorization.products.find((item:{id:number})=>item.id===protectedProduct.id);
-    expect(protectedListing).toMatchObject({maskedVin:null,vinUnitId:null});
+    expect(protectedListing).toMatchObject({availability:"available",maskedVin:null,vinUnitId:null});
     expect(JSON.stringify(protectedListing)).not.toContain(vin);
-    const reusedKey=await req("/consultations",{
+    const reusedKey=await req("/purchases",{
       productId:protectedProduct.id,idempotencyKey,
     },cookie);
     expect(reusedKey.status).toBe(409);
     expect(JSON.stringify(await reusedKey.json())).not.toContain(vin);
     const noOriginKey=randomUUID();
-    const noOrigin=await req("/consultations",{
+    const noOrigin=await req("/purchases",{
       productId:protectedProduct.id,idempotencyKey:noOriginKey,
     },cookie);
     expect(noOrigin.status).toBe(409);
@@ -762,7 +804,7 @@ describe.skipIf(!enabled)("ChassiCore - disposable MySQL, synthetic data only",(
     const vehicleCase=await expectStatus(await req("/authorization/vehicle",{
       productId:protectedProduct.id,evidenceReference:"SYN-VIN-"+customerPhone,
     },cookie),201);
-    const pendingAuthorization=await req("/consultations",{
+    const pendingAuthorization=await req("/purchases",{
       productId:protectedProduct.id,idempotencyKey:randomUUID(),vehicleAuthorizationId:vehicleCase.id,
     },cookie);
     expect(pendingAuthorization.status).toBe(409);
@@ -774,21 +816,21 @@ describe.skipIf(!enabled)("ChassiCore - disposable MySQL, synthetic data only",(
     const authorizedCatalog=await expectStatus(await req("/catalog/commercial?"+protectedQuery,undefined,cookie),200);
     const authorizedProduct=authorizedCatalog.products.find((item:{id:number})=>item.id===protectedProduct.id);
     expect(authorizedProduct).toMatchObject({
-      maskedVin:`${vin.slice(0,3)}${"*".repeat(10)}${vin.slice(-4)}`,
+      maskedVin:`${vin.slice(0,8)}**`,
       vinUnitId:expect.any(Number),
     });
     const authorizedKey=randomUUID();
-    const authorized=await expectStatus(await req("/consultations",{
+    const authorized=await expectStatus(await req("/purchases",{
       productId:protectedProduct.id,idempotencyKey:authorizedKey,vehicleAuthorizationId:vehicleCase.id,
       vinUnitId:authorizedProduct.vinUnitId,
     },cookie),201);
     expect(authorized).toMatchObject({
-      charged:true,consultation:{result:{vehicleOriginProven:true,vin}},
+      charged:true,purchase:{result:{type:"chassi_code_purchase",vin}},
     });
-    const authorizedRepeat=await expectStatus(await req("/consultations",{
+    const authorizedRepeat=await expectStatus(await req("/purchases",{
       productId:protectedProduct.id,idempotencyKey:authorizedKey,vehicleAuthorizationId:vehicleCase.id,
     },cookie),200);
-    expect(authorizedRepeat).toMatchObject({charged:false,consultation:{result:{vin}}});
+    expect(authorizedRepeat).toMatchObject({charged:false,purchase:{result:{vin}}});
 
     const [productRows]=await pool.query(
       "SELECT revision,stock_revision FROM chassicore_commercial_products WHERE id=?",[protectedProduct.id],
@@ -801,9 +843,13 @@ describe.skipIf(!enabled)("ChassiCore - disposable MySQL, synthetic data only",(
     const search=new URLSearchParams({search:protectedProduct.version});
     const visible=await expectStatus(await req("/admin/commerce/products?"+search,undefined,adminCookie),200);
     expect(visible.products.some((item:{id:number})=>item.id===protectedProduct.id)).toBe(false);
-    const history=await expectStatus(await req("/consultations",undefined,cookie),200);
-    expect(history.consultations).toEqual(expect.arrayContaining([
-      expect.objectContaining({id:authorized.consultation.id,result:expect.objectContaining({vin})}),
+    const history=await expectStatus(await req("/purchases",undefined,cookie),200);
+    expect(history.purchases).toEqual(expect.arrayContaining([
+      expect.objectContaining({id:authorized.purchase.id,result:expect.objectContaining({vin})}),
+    ]));
+    const legacyHistory=await expectStatus(await req("/consultations",undefined,cookie),200);
+    expect(legacyHistory.consultations).toEqual(expect.arrayContaining([
+      expect.objectContaining({id:authorized.purchase.id,result:expect.objectContaining({vin})}),
     ]));
 
     const [accountRows]=await pool.query("SELECT id FROM chassicore_accounts WHERE phone=?",[customerPhone]);
@@ -819,12 +865,17 @@ describe.skipIf(!enabled)("ChassiCore - disposable MySQL, synthetic data only",(
     expect(Number(debitSummary.total)).toBe(-1700);
     const [duplicateRows]=await pool.query(
       "SELECT COUNT(*) AS count FROM chassicore_wallet_ledger WHERE account_id=? AND idempotency_key=?",
-      [accountId,"consultation:"+idempotencyKey],
+      [accountId,"purchase:"+idempotencyKey],
     );
     expect(Number((duplicateRows as Array<{count:number}>)[0].count)).toBe(1);
+    const [missingInventoryRows]=await pool.query(
+      "SELECT COUNT(*) AS count FROM chassicore_wallet_ledger WHERE account_id=? AND idempotency_key=?",
+      [accountId,"purchase:"+missingInventoryKey],
+    );
+    expect(Number((missingInventoryRows as Array<{count:number}>)[0].count)).toBe(0);
     const [insufficientRows]=await pool.query(
       "SELECT COUNT(*) AS count FROM chassicore_wallet_ledger WHERE account_id=? AND idempotency_key=?",
-      [accountId,"consultation:"+insufficientKey],
+      [accountId,"purchase:"+insufficientKey],
     );
     expect(Number((insufficientRows as Array<{count:number}>)[0].count)).toBe(0);
   },30000);
@@ -983,7 +1034,7 @@ describe.skipIf(!enabled)("ChassiCore - disposable MySQL, synthetic data only",(
     expect((await req("/catalog/commercial?"+query)).status).toBe(401);
     const catalog=await expectStatus(await req("/catalog/commercial?"+query,undefined,cookie),200);
     const listed=catalog.products.find((item:{id:number})=>Number(item.id)===product.id);
-    expect(listed).toMatchObject({availability:"available",priceCents:2500,professionalAuthorizationStatus:"pending"});
+    expect(listed).toMatchObject({availability:"replenishment",priceCents:2500,professionalAuthorizationStatus:"pending"});
     expect(listed).not.toHaveProperty("supplierId");
     expect(listed).not.toHaveProperty("supplierReference");
     expect(listed.supplierChannelUrl).toBeNull();
