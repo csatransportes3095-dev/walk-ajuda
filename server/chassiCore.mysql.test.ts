@@ -196,10 +196,10 @@ describe.skipIf(!enabled)("ChassiCore - disposable MySQL, synthetic data only",(
     expect(cookie).toMatch(/^chassicore_session=/);
     return cookie!;
   }
-  async function createCommercialProduct(protectedSupply:boolean,initialStock=3,priceCents=2500){
+  async function createCommercialProduct(protectedSupply:boolean,initialStock=3,priceCents=2500,modelYear=2026,manufactureYear=2025){
     const unique=suffix();
     const response=await expectStatus(await req("/admin/commerce/products",{
-      vehicle:{brand:"11111111-1111-4111-8111-111111111111",model:"22222222-2222-4222-8222-222222222222",year:2026,manufacture:2025},
+      vehicle:{brand:"11111111-1111-4111-8111-111111111111",model:"22222222-2222-4222-8222-222222222222",year:modelYear,manufacture:manufactureYear},
       details:{
         version:"Versão de teste "+unique,description:"Produto comercial sintético para integração.",
         priceCents,status:"active",supplierId:"Fornecedor de teste "+unique,
@@ -239,9 +239,7 @@ describe.skipIf(!enabled)("ChassiCore - disposable MySQL, synthetic data only",(
     const cookie=await login(customerPhone),otherCookie=await login(otherPhone);
     await expectStatus(await req("/admin/catalog/config",{productId:2,interestEnabled:true},adminCookie),409);
     await expectStatus(await req("/admin/catalog/config",{productId:1,interestEnabled:true},adminCookie),200);
-    const modelYear=1980+Math.floor(Math.random()*121);
-    const manufactureYear=1980+Math.floor(Math.random()*(modelYear-1979));
-    const selection={brand:"11111111-1111-4111-8111-111111111111",model:"22222222-2222-4222-8222-222222222222",year:modelYear,manufacture:manufactureYear};
+    const selection={brand:"11111111-1111-4111-8111-111111111111",model:"22222222-2222-4222-8222-222222222222",year:2100,manufacture:2100};
     for(let i=0;i<2;i++)await expectStatus(await req("/catalog/interest",selection,cookie),200);
     const demand=await expectStatus(await req("/admin/catalog/demand",undefined,adminCookie),200);
     expect(demand.demand.filter((item:{model_year:number;manufacture_year:number})=>
@@ -266,6 +264,21 @@ describe.skipIf(!enabled)("ChassiCore - disposable MySQL, synthetic data only",(
     await expectStatus(await req("/admin/catalog/config",{productId:1,interestEnabled:false},adminCookie),200);
     await expectStatus(await req("/catalog/interest",selection,cookie),409);
   },15000);
+  it("only records interest when no matching commercial stock is available",async()=>{
+    const customerPhone=phone();
+    await expectStatus(await req("/register",{phone:customerPhone,password:pass}),201);
+    const cookie=await login(customerPhone);
+    await expectStatus(await req("/admin/catalog/config",{productId:1,interestEnabled:true},adminCookie),200);
+    const product=await createCommercialProduct(false,1,2500,2099,2099);
+    const selection={brand:product.brand,model:product.model,year:product.year,manufacture:product.manufacture};
+    const available=await req("/catalog/interest",selection,cookie);
+    expect(available.status).toBe(409);
+    expect(await available.json()).toMatchObject({error:expect.stringContaining("estoque disponível")});
+    await expectStatus(await req("/admin/commerce/products/"+product.id+"/stock",{
+      delta:-1,reason:"adjustment",expectedStockRevision:product.stockRevision,
+    },adminCookie),200);
+    expect((await req("/catalog/interest",selection,cookie)).status).toBe(200);
+  },20000);
   it("creates FIPE products, audits revisions, stock and atomic reference imports",async()=>{
     const product=await createCommercialProduct(false,3);
     expect(product).toMatchObject({revision:1,stockRevision:1,stockQuantity:3,availableQuantity:3,priceCents:2500,status:"active"});
@@ -714,6 +727,14 @@ describe.skipIf(!enabled)("ChassiCore - disposable MySQL, synthetic data only",(
     await expectStatus(await req("/admin/commerce/vin-inventory/import",{
       productId:protectedProduct.id,vins:[vin],
     },adminCookie),201);
+    const protectedQuery=new URLSearchParams({
+      brand:protectedProduct.brand,model:protectedProduct.model,
+      year:String(protectedProduct.year),manufacture:String(protectedProduct.manufacture),
+    }).toString();
+    const beforeAuthorization=await expectStatus(await req("/catalog/commercial?"+protectedQuery,undefined,cookie),200);
+    const protectedListing=beforeAuthorization.products.find((item:{id:number})=>item.id===protectedProduct.id);
+    expect(protectedListing).toMatchObject({maskedVin:null,vinUnitId:null});
+    expect(JSON.stringify(protectedListing)).not.toContain(vin);
     const reusedKey=await req("/consultations",{
       productId:protectedProduct.id,idempotencyKey,
     },cookie);
@@ -744,9 +765,16 @@ describe.skipIf(!enabled)("ChassiCore - disposable MySQL, synthetic data only",(
     await expectStatus(await req("/admin/commerce/authorizations/vehicle/"+vehicleCase.id,{
       status:"approved",expectedRevision:1,evidenceReviewedExternally:true,
     },adminCookie),200);
+    const authorizedCatalog=await expectStatus(await req("/catalog/commercial?"+protectedQuery,undefined,cookie),200);
+    const authorizedProduct=authorizedCatalog.products.find((item:{id:number})=>item.id===protectedProduct.id);
+    expect(authorizedProduct).toMatchObject({
+      maskedVin:`${vin.slice(0,3)}${"*".repeat(10)}${vin.slice(-4)}`,
+      vinUnitId:expect.any(Number),
+    });
     const authorizedKey=randomUUID();
     const authorized=await expectStatus(await req("/consultations",{
       productId:protectedProduct.id,idempotencyKey:authorizedKey,vehicleAuthorizationId:vehicleCase.id,
+      vinUnitId:authorizedProduct.vinUnitId,
     },cookie),201);
     expect(authorized).toMatchObject({
       charged:true,consultation:{result:{vehicleOriginProven:true,vin}},

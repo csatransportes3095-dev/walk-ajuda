@@ -6,7 +6,7 @@ import { createFipeCatalogService } from "./fipeCatalogProxy";
 import { registerChassiCoreServiceReview } from "./chassiCoreServiceReview";
 import { registerChassiCoreFinance } from "./chassiCoreFinance";
 import { registerChassiCoreProducts } from "./chassiCoreProducts";
-import { registerChassiCoreCommerce } from "./chassiCoreCommerce";
+import { hasAvailableChassiCoreStock, registerChassiCoreCommerce } from "./chassiCoreCommerce";
 import type { ChassiCorePaymentRuntime } from "./chassiCorePayments";
 
 type Db = NonNullable<Awaited<ReturnType<typeof getDb>>>;
@@ -105,6 +105,9 @@ export function registerChassiCoreCatalog(routes: Router, deps: Dependencies) {
     const selectedModel = model === null ? null : modelItems.data.find(item => item.code.toLowerCase() === model.toLowerCase());
     if (model !== null && !selectedModel) return reject(res,409,"Modelo não localizado. Atualize o catálogo.");
     const bc = selectedBrand.code.toLowerCase(), mc = selectedModel?.code.toLowerCase() || "missing";
+    if (selectedModel && await hasAvailableChassiCoreStock(db, { brand: bc, model: mc, year, manufacture })) {
+      return reject(res,409,"Há estoque disponível para este modelo. Consulte-o no catálogo comercial.");
+    }
     if (!await accountForSession(db,req)) return reject(res,401,"Sessão encerrada.");
     await db.execute(sql`INSERT IGNORE INTO chassicore_model_interest
       (account_id,brand_code,model_code,brand_name,model_name,model_year,manufacture_year,interest_day)

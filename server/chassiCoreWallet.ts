@@ -195,11 +195,11 @@ export function registerChassiCoreWallet(routes: Router, deps: WalletDeps) {
     res.json({ consultations: items.map(item => ({ ...item, id: Number(item.id), productId: Number(item.productId), amountCents: Number(item.amountCents), result: JSON.parse(String(item.resultJson)) })) });
   }));
   routes.post("/consultations", handle(async (req, res) => {
-    const parsed = z.object({ productId: id, idempotencyKey: uuid, vehicleAuthorizationId: id.optional() }).strict().safeParse(req.body);
+    const parsed = z.object({ productId: id, idempotencyKey: uuid, vehicleAuthorizationId: id.optional(), vinUnitId: id.optional() }).strict().safeParse(req.body);
     if (!parsed.success) { reject(res, 400, "Dados da consulta inválidos."); return; }
     const db = await dbReady(); const account = await accountForSession(db, req);
     if (!account) { reject(res, 401, "Entre novamente na sua conta."); return; }
-    const { productId, idempotencyKey } = parsed.data; const vehicleAuthorizationId = parsed.data.vehicleAuthorizationId ?? null;
+    const { productId, idempotencyKey, vinUnitId } = parsed.data; const vehicleAuthorizationId = parsed.data.vehicleAuthorizationId ?? null;
     const mapConsultation = (item: Record<string, unknown>) => ({
       ...item,
       id: Number(item.id),
@@ -233,9 +233,15 @@ export function registerChassiCoreWallet(routes: Router, deps: WalletDeps) {
           authorizedVehicleId = vehicleAuthorizationId;
         }
         if (vin) {
-          unit = first<{ id: number|string; vin: string }>(await tx.execute(sql`SELECT id,vin FROM chassicore_commercial_vin_units WHERE product_id=${productId} AND status='available' ORDER BY id LIMIT 1 FOR UPDATE`));
+          const unitQuery = vinUnitId === undefined
+            ? sql`SELECT id,vin FROM chassicore_commercial_vin_units WHERE product_id=${productId} AND status='available' ORDER BY id LIMIT 1 FOR UPDATE`
+            : sql`SELECT id,vin FROM chassicore_commercial_vin_units WHERE product_id=${productId} AND id=${vinUnitId} AND status='available' ORDER BY id LIMIT 1 FOR UPDATE`;
+          unit = first<{ id: number|string; vin: string }>(await tx.execute(unitQuery));
           if (!unit) return { kind: "unavailable" as const };
-        } else if (Number(product.stock_quantity) - Number(product.reserved_quantity) < 1) return { kind: "unavailable" as const };
+        } else {
+          if (vinUnitId !== undefined) return { kind: "vin_selection_invalid" as const };
+          if (Number(product.stock_quantity) - Number(product.reserved_quantity) < 1) return { kind: "unavailable" as const };
+        }
         const amount = Number(product.price_cents);
         await ensureAccount(tx, account.id);
         const wallet = first<{ balance_cents: number|string }>(await tx.execute(sql`SELECT balance_cents FROM chassicore_wallet_accounts WHERE account_id=${account.id} FOR UPDATE`));
@@ -264,6 +270,7 @@ export function registerChassiCoreWallet(routes: Router, deps: WalletDeps) {
       if (result.kind === "existing") { res.json({ consultation: result.consultation, charged: false }); return; }
       if (result.kind === "idempotency_conflict") { reject(res, 409, "Chave de idempotência já utilizada em outra consulta."); return; }
       if (result.kind === "unavailable") { reject(res, 409, "Consulta indisponível ou sem estoque."); return; }
+      if (result.kind === "vin_selection_invalid") { reject(res, 409, "O chassi selecionado não pertence a este produto."); return; }
       if (result.kind === "origin_required") { reject(res, 409, "A liberação de chassi exige veículo de origem comprovada."); return; }
       if (result.kind === "authorization_required") { reject(res, 409, "A consulta autorizada e a comprovação do veículo são obrigatórias."); return; }
       if (result.kind === "insufficient") { reject(res, 402, "Saldo insuficiente. Recarregue a carteira com no mínimo R$ 20,00."); return; }

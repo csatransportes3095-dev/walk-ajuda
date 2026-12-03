@@ -2,13 +2,19 @@ import React, { useEffect, useState, type FormEvent } from "react";
 
 const field = "mt-1 w-full rounded-xl border border-white/15 bg-[#191919] px-3 py-3 text-white";
 const button = "rounded-xl bg-[#8B0000] px-4 py-3 font-bold text-white disabled:opacity-50";
+export class ChassiCoreRequestError extends Error {
+  constructor(readonly status: number, message: string) {
+    super(message);
+    this.name = "ChassiCoreRequestError";
+  }
+}
 export async function call<T>(path: string, body?: object): Promise<T> {
   const response = await fetch("/api/chassicore" + path, {
     credentials: "same-origin", cache: "no-store",
     ...(body === undefined ? {} : { method: "POST", headers: { "Content-Type": "application/json", "X-ChassiCore-Request": "1" }, body: JSON.stringify(body) }),
   });
   const data = await response.json().catch(() => ({}));
-  if (!response.ok) throw new Error(data.error || "Serviço temporariamente indisponível.");
+  if (!response.ok) throw new ChassiCoreRequestError(response.status, data.error || "Serviço temporariamente indisponível.");
   return data as T;
 }
 function message(error: unknown) { return error instanceof Error ? error.message : "Não foi possível concluir."; }

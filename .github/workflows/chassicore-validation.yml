@@ -3,12 +3,13 @@ on:
   push:
     branches:
       - feat/chassicore-base-20261202
+      - feat/jacare-dourado-demo-20261129
   workflow_dispatch:
 permissions:
   contents: read
 jobs:
   validate:
-    if: github.ref == 'refs/heads/feat/chassicore-base-20261202'
+    if: github.ref == 'refs/heads/feat/chassicore-base-20261202' || github.ref == 'refs/heads/feat/jacare-dourado-demo-20261129'
     runs-on: ubuntu-24.04
     timeout-minutes: 25
     services:

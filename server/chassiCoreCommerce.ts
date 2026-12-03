@@ -138,6 +138,12 @@ function publicAvailability(product: { status: ProductStatus; availableQuantity:
   if (product.status === "unavailable" || product.availableQuantity <= 0) return "replenishment" as const;
   return "available" as const;
 }
+function maskVehicleIdentificationNumber(vin: string): string | null {
+  const parsed = vehicleIdentificationNumber.safeParse(vin);
+  if (!parsed.success) return null;
+  const value = parsed.data;
+  return `${value.slice(0, 3)}${"*".repeat(value.length - 7)}${value.slice(-4)}`;
+}
 
 const productFields = sql.raw(`id,brand_code AS brand,model_code AS model,brand_name AS brandName,model_name AS modelName,
   model_year AS year,manufacture_year AS manufacture,commercial_version AS version,description,
@@ -343,6 +349,20 @@ async function ensure(db: Db) {
     await ensureChassiCorePaymentSupport(db);
   })().catch(error => { ready = undefined; throw error; });
   await ready;
+}
+
+export async function hasAvailableChassiCoreStock(db: Db, value: {
+  brand: string;
+  model: string;
+  year: number;
+  manufacture: number;
+}) {
+  await ensure(db);
+  const products = rows<Parameters<typeof normalizeProduct>[0]>(await db.execute(sql`SELECT ${productFields}
+    FROM chassicore_commercial_products
+    WHERE brand_code=${value.brand.toLowerCase()} AND model_code=${value.model.toLowerCase()}
+      AND model_year=${value.year} AND manufacture_year=${value.manufacture} AND ${notArchived}`));
+  return products.some(product => publicAvailability(normalizeProduct(product)) === "available");
 }
 
 function recordAuthorizationEvent(
@@ -849,7 +869,13 @@ export function registerChassiCoreCommerce(routes: Router, deps: Dependencies) {
       modelName: string;
       version: string;
       description: string;
+      availableVinUnitId: number | string | null;
+      availableVin: string | null;
     }>(await db.execute(sql`SELECT ${productFields}
+      ,(SELECT vu.id FROM chassicore_commercial_vin_units vu
+        WHERE vu.product_id=chassicore_commercial_products.id AND vu.status='available' ORDER BY vu.id LIMIT 1) AS availableVinUnitId
+      ,(SELECT vu.vin FROM chassicore_commercial_vin_units vu
+        WHERE vu.product_id=chassicore_commercial_products.id AND vu.status='available' ORDER BY vu.id LIMIT 1) AS availableVin
       FROM chassicore_commercial_products WHERE ${where} AND ${notArchived} ORDER BY brand_name,model_name,commercial_version,id LIMIT 100`));
     const professional = first<{ status: AuthorizationStatus }>(await db.execute(sql`SELECT status
       FROM chassicore_professional_authorizations WHERE account_id=${account.id}`));
@@ -870,12 +896,22 @@ export function registerChassiCoreCommerce(routes: Router, deps: Dependencies) {
         const caseStatus = latestVehicle.get(product.id);
         const supplierAccessAuthorized = !product.protectedSupply ||
           (professionalStatus === "approved" && caseStatus?.status === "approved");
+        const availableVin = typeof item.availableVin === "string" ? item.availableVin : null;
+        const availableVinUnitId = item.availableVinUnitId === null ? null : Number(item.availableVinUnitId);
+        let maskedVin: string | null = null;
+        let vinUnitId: number | null = null;
+        if (supplierAccessAuthorized && product.vinInventory && availableVin !== null &&
+          availableVinUnitId !== null && Number.isSafeInteger(availableVinUnitId)) {
+          maskedVin = maskVehicleIdentificationNumber(availableVin);
+          if (maskedVin !== null) vinUnitId = availableVinUnitId;
+        }
         return {
           id: product.id, brand: product.brand, model: product.model, brandName: product.brandName,
           modelName: product.modelName, year: product.year, manufacture: product.manufacture,
           version: product.version, description: product.description, priceCents: product.priceCents,
           status: product.status, availability: publicAvailability(product), availableQuantity: product.availableQuantity,
           protectedSupply: product.protectedSupply, vinInventory: product.vinInventory,
+          maskedVin, vinUnitId,
           professionalAuthorizationStatus: professionalStatus,
           vehicleAuthorization: caseStatus ?? null,
           supplierChannelUrl: supplierAccessAuthorized ? settings?.supplier_channel_url ?? null : null,

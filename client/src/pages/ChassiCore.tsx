@@ -104,6 +104,7 @@ function VehicleCatalog({ admin = false }: { admin?: boolean }) {
   const [busy,setBusy]=useState(false);
   const [notice,setNotice]=useState("");
   const [configError,setConfigError]=useState("");
+  const [commercialAvailability,setCommercialAvailability]=useState<{key:string;hasAvailableStock:boolean}|null>(null);
   useEffect(()=>{
     if(admin)return;
     let cancelled=false;
@@ -113,6 +114,10 @@ function VehicleCatalog({ admin = false }: { admin?: boolean }) {
   },[admin,retry]);
   useEffect(()=>{setNotice("");},[brand,model,year,manufacture]);
   const missing=model==="__missing__";
+  const selectedCommercialKey=[brand,model,year,manufacture].join(":");
+  const canRegisterInterest=enabled&&Boolean(brand&&model)&&(
+    missing||(commercialAvailability?.key===selectedCommercialKey&&!commercialAvailability.hasAvailableStock)
+  );
   async function interest(){
     if(!enabled||!brand||!model||models.loading||error)return;
     setBusy(true);setNotice("");
@@ -141,9 +146,14 @@ function VehicleCatalog({ admin = false }: { admin?: boolean }) {
       {model && <p role="status" className="rounded-xl border border-white/10 bg-black/30 p-3 text-sm">Veículo selecionado: {brands.items.find(item => item.code === brand)?.name} · {missing ? "Modelo não localizado" : models.items.find(item => item.code === model)?.name} · {manufacture}/{year}</p>}
       {!admin && <>
         {model&&missing&&<p className="rounded-xl border border-white/10 p-3 text-sm">PRODUTO EM ABASTECIMENTO. Registre seu interesse para acompanharmos este modelo.</p>}
-        {model&&!missing&&<ChassiCoreCommercialAvailability vehicle={{brand,model,year:Number(year),manufacture:Number(manufacture)}}/>}
+        {model&&!missing&&<ChassiCoreCommercialAvailability
+          vehicle={{brand,model,year:Number(year),manufacture:Number(manufacture)}}
+          onAvailabilityChange={hasAvailableStock=>setCommercialAvailability(
+            hasAvailableStock===null?null:{key:selectedCommercialKey,hasAvailableStock},
+          )}
+        />}
         {configError && <p role="alert" className="text-sm text-red-300">{configError} <button className="underline" onClick={()=>setRetry(value=>value+1)}>Tentar novamente</button></p>}
-        {enabled && <button className="w-full rounded-xl bg-[#8B0000] px-4 py-3 font-bold text-white disabled:opacity-50" disabled={busy||!brand||!model||models.loading||Boolean(error)} onClick={()=>void interest()}>Registrar interesse neste modelo</button>}
+        {canRegisterInterest && <button className="w-full rounded-xl bg-[#8B0000] px-4 py-3 font-bold text-white disabled:opacity-50" disabled={busy||models.loading||Boolean(error)} onClick={()=>void interest()}>Registrar interesse neste modelo</button>}
         {notice && <p role="status" className="text-sm text-white/80">{notice}</p>}
       </>}
     </section>

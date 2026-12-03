@@ -1,5 +1,5 @@
 import React, { useEffect, useState, type ComponentType, type FormEvent } from "react";
-import { call } from "./ChassiCoreAccounts";
+import { call, ChassiCoreRequestError } from "./ChassiCoreAccounts";
 import type { VehiclePickerProps } from "./ChassiCoreProducts";
 import { ChassiCoreAdminAccounts } from "./ChassiCoreAccounts";
 import { ChassiCoreAdminCatalog } from "./ChassiCoreAdminCatalog";
@@ -28,6 +28,8 @@ type Product = Vehicle & {
 type PublicProduct = Vehicle & Pick<Product, "id" | "brandName" | "modelName" | "version" | "description" | "priceCents" | "status" | "protectedSupply" | "availableQuantity"> & {
   availability: "available" | "replenishment" | "inactive";
   vinInventory: boolean;
+  maskedVin: string | null;
+  vinUnitId: number | null;
   professionalAuthorizationStatus: "pending" | "approved" | "rejected";
   vehicleAuthorization: { id: number; status: "pending" | "approved" | "rejected" } | null;
   supplierChannelUrl: string | null;
@@ -172,10 +174,11 @@ export function ChassiCoreWallet() {
           : "Recarga criada. O saldo será creditado automaticamente após a confirmação do pagamento.");
       if (result.status !== "pending") setKey(undefined);
       await refresh();
+      if (result.status === "approved") window.dispatchEvent(new Event("chassicore-wallet-updated"));
     } catch (cause) { setError(errorText(cause)); }
     finally { setBusy(false); }
   }
-  return <section className={panel} aria-label="Carteira ChassiCore">
+  return <section id="chassicore-wallet" className={panel} aria-label="Carteira ChassiCore">
     <div className="flex items-center justify-between gap-3"><div><h2 className="text-lg font-bold">Carteira</h2><p className="text-xs text-white/60">Saldo pré-pago para consultas autorizadas.</p></div><button type="button" className={secondary} disabled={busy} onClick={() => void refresh()}>Atualizar</button></div>
     <p className="rounded-xl border border-emerald-500/30 bg-emerald-950/20 p-4 text-2xl font-black text-emerald-200">{money(wallet?.balanceCents || 0)}</p>
     <form className="space-y-2" onSubmit={event => void topup(event)}><label className="block text-sm">Valor da recarga (mínimo R$ 20,00)<input className={field} inputMode="decimal" value={amount} disabled={busy} onChange={event => setAmount(event.target.value)} /></label><button className={button} disabled={busy || !wallet?.chargesEnabled}>{busy ? "Preparando Pix..." : "Recarregar carteira"}</button></form>
@@ -186,12 +189,16 @@ export function ChassiCoreWallet() {
   </section>;
 }
 
-export function ChassiCoreCommercialAvailability({ vehicle }: { vehicle: Vehicle }) {
+export function ChassiCoreCommercialAvailability({ vehicle, onAvailabilityChange }: {
+  vehicle: Vehicle;
+  onAvailabilityChange?: (hasAvailableStock: boolean | null) => void;
+}) {
   const [products, setProducts] = useState<PublicProduct[]>([]);
   const [loading, setLoading] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
+  const [needsTopup, setNeedsTopup] = useState(false);
   const [checkoutKeys, setCheckoutKeys] = useState<Record<number, string>>({});
   const [professionalReference, setProfessionalReference] = useState("");
   const [vehicleReferences, setVehicleReferences] = useState<Record<number, string>>({});
@@ -203,16 +210,25 @@ export function ChassiCoreCommercialAvailability({ vehicle }: { vehicle: Vehicle
     setLoading(true);
     setError("");
     setProducts([]);
+    setNeedsTopup(false);
+    onAvailabilityChange?.(null);
     try {
       const data = await call<{ products: PublicProduct[] }>("/catalog/commercial?" + key);
       setProducts(data.products);
+      onAvailabilityChange?.(data.products.some(product => product.availability === "available"));
     } catch (cause) {
       setError(errorText(cause));
+      onAvailabilityChange?.(null);
     } finally {
       setLoading(false);
     }
   }
   useEffect(() => { void refresh(); }, [key]);
+  useEffect(() => {
+    const clearTopupNotice = () => setNeedsTopup(false);
+    window.addEventListener("chassicore-wallet-updated", clearTopupNotice);
+    return () => window.removeEventListener("chassicore-wallet-updated", clearTopupNotice);
+  }, []);
 
   async function submitProfessional(event: FormEvent) {
     event.preventDefault();
@@ -238,6 +254,7 @@ export function ChassiCoreCommercialAvailability({ vehicle }: { vehicle: Vehicle
   }
   async function consult(product: PublicProduct) {
     setBusy(true); setError(""); setNotice("");
+    setNeedsTopup(false);
     const idempotencyKey = checkoutKeys[product.id] || crypto.randomUUID();
     if (!checkoutKeys[product.id]) setCheckoutKeys(current => ({ ...current, [product.id]: idempotencyKey }));
     try {
@@ -246,20 +263,23 @@ export function ChassiCoreCommercialAvailability({ vehicle }: { vehicle: Vehicle
         productId: product.id,
         idempotencyKey,
         ...(vehicleAuthorizationId === undefined ? {} : { vehicleAuthorizationId }),
+        ...(product.vinUnitId === null ? {} : { vinUnitId: product.vinUnitId }),
       });
       setCheckoutKeys(current => { const next = { ...current }; delete next[product.id]; return next; });
       const detail = result.consultation.result.vin
         ? "Consulta autorizada. Chassi liberado: " + result.consultation.result.vin
         : "Consulta autorizada e resultado entregue imediatamente.";
       setNotice(result.charged ? detail : "Consulta já realizada; nenhum novo débito. " + detail);
+      await refresh();
       window.dispatchEvent(new Event("chassicore-wallet-updated"));
     } catch (cause) {
+      if (cause instanceof ChassiCoreRequestError && cause.status === 402) setNeedsTopup(true);
       setError(errorText(cause));
     } finally { setBusy(false); }
   }
   if (loading) return <p className="text-sm text-white/65">Consultando produtos comerciais...</p>;
   if (error && !products.length) return <p role="alert" className="text-sm text-red-300">{error} <button type="button" className="underline" onClick={() => void refresh()}>Tentar novamente</button></p>;
-  if (!products.length) return <p className="rounded-xl border border-white/10 p-3 text-sm">PRODUTO EM ABASTECIMENTO. Registre seu interesse para acompanharmos a disponibilidade.</p>;
+  if (!products.length) return <p className="rounded-xl border border-white/10 p-3 text-sm">Nenhum produto comercial ativo disponível para este modelo no momento.</p>;
 
   return <section className="space-y-3" aria-label="Produtos comerciais">
     {products.map(product => {
@@ -272,6 +292,7 @@ export function ChassiCoreCommercialAvailability({ vehicle }: { vehicle: Vehicle
         </div>
         <p className="break-words text-sm">{product.description}</p>
         <p className="text-lg font-bold text-amber-300">{money(product.priceCents)}</p>
+        {product.maskedVin && <p className="font-mono text-sm">Chassi disponível: <code>{product.maskedVin}</code></p>}
         {product.vinInventory && <p className="text-sm text-white/70">
           Cada unidade corresponde a um chassi. O VIN será liberado no histórico de consultas após o débito confirmado pela carteira
           {product.protectedSupply ? " e das autorizações aplicáveis" : ""}.
@@ -307,6 +328,9 @@ export function ChassiCoreCommercialAvailability({ vehicle }: { vehicle: Vehicle
     })}
     {notice && <p role="status" className="text-sm text-green-300">{notice}</p>}
     {error && <p role="alert" className="text-sm text-red-300">{error}</p>}
+    {needsTopup && <p role="status" className="rounded-xl border border-amber-500/30 p-3 text-sm text-amber-100">
+      Saldo insuficiente para concluir a consulta. <a className="font-bold underline" href="#chassicore-wallet">Ir para recarga da carteira</a>
+    </p>}
   </section>;
 }
 
