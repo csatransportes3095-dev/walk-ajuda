@@ -78,6 +78,10 @@ describe.skipIf(!enabled)("ChassiCore - disposable MySQL, synthetic data only",(
   };
   const phone=()=>`119${10_000_000+((Date.now()+sequence++)%90_000_000)}`;
   const suffix=()=>`${Date.now()}-${sequence++}`;
+  const syntheticVin=()=>{
+    const hidden=randomUUID().replace(/-/g,"").toUpperCase();
+    return `9BRB29${hidden.slice(0,3)}K${hidden.slice(3,6)}84${hidden.slice(6,8)}`;
+  };
   beforeAll(async()=>{
     // Fixed loopback target. Never read DATABASE_URL or production credentials.
     pool=createPool({host:"127.0.0.1",port:3306,user:"chassicore_test",password:"isolated_ci_only",database:"chassicore_test",connectionLimit:4,timezone:"Z"});
@@ -728,7 +732,7 @@ describe.skipIf(!enabled)("ChassiCore - disposable MySQL, synthetic data only",(
     expect(missingInventory.status).toBe(409);
     expect(await missingInventory.json()).toMatchObject({error:expect.stringContaining("códigos individuais")});
     expect((await expectStatus(await req("/wallet",undefined,cookie),200)).balanceCents).toBe(2000);
-    const vins=[0,1,2].map(()=>("9BR"+randomUUID().replace(/-/g,"").toUpperCase()).slice(0,17));
+    const vins=[0,1,2].map(syntheticVin);
     await expectStatus(await req("/admin/commerce/vin-inventory/import",{
       productId:product.id,vins,
     },adminCookie),201);
@@ -738,7 +742,7 @@ describe.skipIf(!enabled)("ChassiCore - disposable MySQL, synthetic data only",(
     const listing=await expectStatus(await req("/catalog/commercial?"+productQuery,undefined,cookie),200);
     const listedProduct=listing.products.find((item:{id:number})=>item.id===product.id);
     expect(listedProduct).toMatchObject({
-      availability:"available",maskedVin:`${vins[0].slice(0,8)}**`,vinUnitId:expect.any(Number),
+      availability:"available",maskedVin:"9B*B29***K***84**",vinUnitId:expect.any(Number),
     });
     expect(JSON.stringify(listedProduct)).not.toContain(vins[0]);
     const idempotencyKey=randomUUID();
@@ -771,7 +775,7 @@ describe.skipIf(!enabled)("ChassiCore - disposable MySQL, synthetic data only",(
     },cookie)).status).toBe(402);
 
     const protectedProduct=await createCommercialProduct(true,0,500);
-    const vin=("9BR"+randomUUID().replace(/-/g,"").toUpperCase()).slice(0,17);
+    const vin=syntheticVin();
     await expectStatus(await req("/admin/commerce/vin-inventory/import",{
       productId:protectedProduct.id,vins:[vin],
     },adminCookie),201);
@@ -816,7 +820,7 @@ describe.skipIf(!enabled)("ChassiCore - disposable MySQL, synthetic data only",(
     const authorizedCatalog=await expectStatus(await req("/catalog/commercial?"+protectedQuery,undefined,cookie),200);
     const authorizedProduct=authorizedCatalog.products.find((item:{id:number})=>item.id===protectedProduct.id);
     expect(authorizedProduct).toMatchObject({
-      maskedVin:`${vin.slice(0,8)}**`,
+      maskedVin:"9B*B29***K***84**",
       vinUnitId:expect.any(Number),
     });
     const authorizedKey=randomUUID();

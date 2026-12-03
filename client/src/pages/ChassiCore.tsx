@@ -114,6 +114,8 @@ function VehicleCatalog({ admin = false }: { admin?: boolean }) {
   },[admin,retry]);
   useEffect(()=>{setNotice("");},[brand,model,year,manufacture]);
   const missing=model==="__missing__";
+  const selectedBrandName=brands.items.find(item=>item.code===brand)?.name;
+  const selectedModelName=models.items.find(item=>item.code===model)?.name;
   const selectedCommercialKey=[brand,model,year,manufacture].join(":");
   const canRegisterInterest=enabled&&Boolean(brand&&model)&&(
     missing||(commercialAvailability?.key===selectedCommercialKey&&!commercialAvailability.hasAvailableStock)
@@ -143,7 +145,18 @@ function VehicleCatalog({ admin = false }: { admin?: boolean }) {
       <CatalogSearch key={brand+":"+year} label="Modelo / versão" placeholder={!brand?"Selecione a marca primeiro":models.loading?"Carregando modelos...":"Digite ou selecione o modelo"} items={models.items} value={model} disabled={busy||!brand||models.loading||Boolean(models.error)} missingOption={!admin} onChange={setModel}/>
       {error && <div role="alert" className="rounded-xl border border-red-900 bg-red-950/30 p-3 text-sm">{error} <button type="button" className="underline" onClick={() => setRetry(value => value + 1)}>Tentar novamente</button></div>}
       {brand && !models.loading && !models.error && models.items.length === 0 && <p className="text-sm text-white/65">Nenhum modelo retornado para o ano selecionado.</p>}
-      {model && <p role="status" className="rounded-xl border border-white/10 bg-black/30 p-3 text-sm">Veículo selecionado: {brands.items.find(item => item.code === brand)?.name} · {missing ? "Modelo não localizado" : models.items.find(item => item.code === model)?.name} · {manufacture}/{year}</p>}
+      {model && (missing
+        ? <p role="status" className="rounded-xl border border-white/10 bg-black/30 p-3 text-sm">Veículo selecionado: {selectedBrandName} · Modelo não localizado · {manufacture}/{year}</p>
+        : <section role="status" aria-label="Especificações FIPE do modelo selecionado" className="rounded-xl border border-white/10 bg-black/30 p-3 text-sm">
+          <h3 className="font-semibold">Especificações FIPE do modelo selecionado</h3>
+          <dl className="mt-2 grid grid-cols-1 gap-2 sm:grid-cols-2">
+            <div><dt className="text-xs text-white/55">Marca</dt><dd>{selectedBrandName}</dd></div>
+            <div><dt className="text-xs text-white/55">Modelo / versão</dt><dd>{selectedModelName}</dd></div>
+            <div><dt className="text-xs text-white/55">Ano fabricação</dt><dd>{manufacture}</dd></div>
+            <div><dt className="text-xs text-white/55">Ano modelo</dt><dd>{year}</dd></div>
+          </dl>
+          <p className="mt-2 text-xs text-white/55">Disponibilidade e compra correspondem somente a este modelo.</p>
+        </section>)}
       {!admin && <>
         {model&&missing&&<p className="rounded-xl border border-white/10 p-3 text-sm">PRODUTO EM ABASTECIMENTO. Registre seu interesse para acompanharmos este modelo.</p>}
         {model&&!missing&&<ChassiCoreCommercialAvailability

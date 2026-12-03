@@ -138,10 +138,13 @@ function publicAvailability(product: { status: ProductStatus; availableQuantity:
   if (product.status === "unavailable" || !product.vinInventory || product.availableQuantity <= 0) return "replenishment" as const;
   return "available" as const;
 }
+const VIN_PREVIEW_VISIBLE_POSITIONS = new Set([0, 1, 3, 4, 5, 9, 13, 14]);
 function maskVehicleIdentificationNumber(vin: string): string | null {
   const parsed = vehicleIdentificationNumber.safeParse(vin);
   if (!parsed.success) return null;
-  return `${parsed.data.slice(0, 8)}**`;
+  return Array.from(parsed.data, (character, index) =>
+    VIN_PREVIEW_VISIBLE_POSITIONS.has(index) ? character : "*",
+  ).join("");
 }
 
 const productFields = sql.raw(`id,brand_code AS brand,model_code AS model,brand_name AS brandName,model_name AS modelName,

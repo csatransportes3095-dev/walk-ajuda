@@ -764,7 +764,7 @@ function VinInventory() {
   };
   return <section className={panel}>
     <h2 className="text-xl font-bold">Estoque por chassi (VIN)</h2>
-    <p className="text-sm text-white/65">Cada VIN é uma unidade vendável, cadastrada em uma linha. Antes da compra, o cliente vê apenas os oito primeiros caracteres e “**”; o código completo só é liberado após a confirmação do pagamento e das autorizações aplicáveis. A unidade vendida sai do estoque disponível, mas permanece no histórico de auditoria.</p>
+    <p className="text-sm text-white/65">Cada VIN é uma unidade vendável, cadastrada em uma linha. Antes da compra, o cliente vê uma prévia mascarada (ex.: <code>9B*B29***K***84**</code>); o código completo só é liberado após a confirmação do pagamento e das autorizações aplicáveis. A unidade vendida sai do estoque disponível, mas permanece no histórico de auditoria.</p>
     {!products.length && <p className="text-sm text-white/60">Cadastre um produto antes de importar unidades.</p>}
     {products.length > 0 && <>
       <label className="block text-sm">Modelo/produto<select className={field} value={selectedId} disabled={busy} onChange={event => setSelectedId(event.target.value)}>
