@@ -322,6 +322,45 @@ async function releaseReservation(
   return true;
 }
 
+async function lockVinReservation(tx: Transaction, orderId: number | string) {
+  return first<{ id: number | string; status: string }>(await tx.execute(sql`SELECT id,status
+    FROM chassicore_commercial_vin_units WHERE current_order_id=${orderId} FOR UPDATE`));
+}
+
+async function releaseVinReservation(
+  tx: Transaction,
+  orderId: number | string,
+  unit: { id: number | string },
+  actor: "provider" | "system",
+) {
+  const [updated] = await tx.execute(sql`UPDATE chassicore_commercial_vin_units
+    SET status='available',current_order_id=NULL
+    WHERE id=${unit.id} AND current_order_id=${orderId} AND status='reserved'`);
+  if (affected(updated) !== 1) throw new Error("chassicore_vin_release_conflict");
+  await tx.execute(sql`INSERT INTO chassicore_commercial_vin_events(unit_id,order_id,action,actor_role)
+    VALUES(${unit.id},${orderId},'released',${actor})`);
+}
+
+async function protectedVinAuthorizationIsCurrent(
+  tx: Transaction,
+  row: {
+    protected_supply: number | string | boolean;
+    authorization_status: string;
+    account_id: number | string;
+    product_id: number | string;
+    vehicle_authorization_id: number | string | null;
+  },
+) {
+  if (!Number(row.protected_supply)) return true;
+  if (row.authorization_status !== "approved" || row.vehicle_authorization_id === null) return false;
+  const professional = first<{ status: string }>(await tx.execute(sql`SELECT status
+    FROM chassicore_professional_authorizations WHERE account_id=${row.account_id}`));
+  const vehicle = first<{ status: string }>(await tx.execute(sql`SELECT status
+    FROM chassicore_vehicle_access_authorizations
+    WHERE id=${row.vehicle_authorization_id} AND account_id=${row.account_id} AND product_id=${row.product_id}`));
+  return professional?.status === "approved" && vehicle?.status === "approved";
+}
+
 export async function applyChassiCorePaymentCharge(db: Db, attemptId: number, charge: ValidraCharge) {
   await ensureChassiCorePaymentSupport(db);
   return db.transaction(async tx => {
@@ -342,13 +381,19 @@ export async function applyChassiCorePaymentCharge(db: Db, attemptId: number, ch
       reserved_quantity: number | string;
       reconciliation_state: string;
       refunded_cents: number | string;
+      account_id: number | string;
+      vehicle_authorization_id: number | string | null;
+      protected_supply: number | string | boolean;
+      vin_inventory_product_id: number | string | null;
     }>(await tx.execute(sql`SELECT a.id AS attempt_id,a.order_id,a.external_id,a.amount_cents,
       a.status AS attempt_status,o.payment_status,o.authorization_status,o.supply_status,o.revision AS order_revision,
-      o.product_id,o.quantity,o.total_cents,p.stock_quantity,p.reserved_quantity,
+      o.account_id,o.vehicle_authorization_id,o.product_id,o.quantity,o.total_cents,
+      p.protected_supply,vp.product_id AS vin_inventory_product_id,p.stock_quantity,p.reserved_quantity,
       r.state AS reconciliation_state,r.refunded_cents
       FROM chassicore_payment_attempts a
       JOIN chassicore_commercial_orders o ON o.id=a.order_id
       JOIN chassicore_commercial_products p ON p.id=o.product_id
+      LEFT JOIN chassicore_commercial_vin_products vp ON vp.product_id=o.product_id
       JOIN chassicore_payment_reconciliation r ON r.attempt_id=a.id
       WHERE a.id=${attemptId} FOR UPDATE`));
     if (!row) throw new Error("chassicore_payment_attempt_not_found");
@@ -383,6 +428,11 @@ export async function applyChassiCorePaymentCharge(db: Db, attemptId: number, ch
         const quantity = Number(row.quantity);
         const stock = Number(row.stock_quantity);
         const reserved = Number(row.reserved_quantity);
+        const vinInventory = row.vin_inventory_product_id !== null;
+        const vinUnit = vinInventory ? await lockVinReservation(tx, row.order_id) : undefined;
+        if (vinInventory && (quantity !== 1 || !vinUnit || vinUnit.status !== "reserved")) {
+          return markForReview(tx, row, "vin_reservation_conflict");
+        }
         if (!Number.isSafeInteger(quantity) || quantity <= 0 || stock < quantity || reserved < quantity) {
           return markForReview(tx, row, "stock_reservation_conflict");
         }
@@ -394,13 +444,27 @@ export async function applyChassiCorePaymentCharge(db: Db, attemptId: number, ch
         await tx.execute(sql`INSERT INTO chassicore_stock_movements
           (product_id,quantity_delta,stock_quantity_after,reserved_quantity_after,reason,order_id)
           VALUES(${row.product_id},${-quantity},${nextStock},${nextReserved},'sale',${row.order_id})`);
+        let nextSupplyStatus = row.supply_status;
+        if (vinUnit) {
+          const canRelease = await protectedVinAuthorizationIsCurrent(tx, row);
+          const unitStatus = canRelease ? "sold" : "held";
+          const eventAction = canRelease ? "sold" : "held";
+          const [updatedUnit] = await tx.execute(sql`UPDATE chassicore_commercial_vin_units
+            SET status=${unitStatus}
+            WHERE id=${vinUnit.id} AND current_order_id=${row.order_id} AND status='reserved'`);
+          if (affected(updatedUnit) !== 1) throw new Error("chassicore_vin_sale_conflict");
+          await tx.execute(sql`INSERT INTO chassicore_commercial_vin_events(unit_id,order_id,action,actor_role)
+            VALUES(${vinUnit.id},${row.order_id},${eventAction},'provider')`);
+          if (canRelease) nextSupplyStatus = "fulfilled";
+        }
         const revision = Number(row.order_revision) + 1;
         await tx.execute(sql`UPDATE chassicore_commercial_orders
-          SET payment_status='approved',paid_at=${paidAt},revision=${revision} WHERE id=${row.order_id}`);
+          SET payment_status='approved',paid_at=${paidAt},supply_status=${nextSupplyStatus},revision=${revision}
+          WHERE id=${row.order_id}`);
         await tx.execute(sql`INSERT INTO chassicore_commercial_order_history
           (order_id,revision,action,actor_role,payment_status,authorization_status,supply_status)
           VALUES(${row.order_id},${revision},'payment_approved','provider','approved',
-          ${row.authorization_status},${row.supply_status})`);
+          ${row.authorization_status},${nextSupplyStatus})`);
       } else if (row.payment_status !== "approved") {
         return markForReview(tx, row, "paid_charge_order_state_mismatch");
       }
@@ -413,14 +477,22 @@ export async function applyChassiCorePaymentCharge(db: Db, attemptId: number, ch
     }
 
     if (status === "refunded") {
-      if (row.payment_status === "pending" && !(await releaseReservation(tx, {
-        product_id: row.product_id,
-        order_id: row.order_id,
-        quantity: row.quantity,
-        stock_quantity: row.stock_quantity,
-        reserved_quantity: row.reserved_quantity,
-      }))) {
-        return markForReview(tx, row, "stock_reservation_conflict");
+      if (row.payment_status === "pending") {
+        const vinInventory = row.vin_inventory_product_id !== null;
+        const vinUnit = vinInventory ? await lockVinReservation(tx, row.order_id) : undefined;
+        if (vinInventory && (!vinUnit || vinUnit.status !== "reserved")) {
+          return markForReview(tx, row, "vin_reservation_conflict");
+        }
+        if (!(await releaseReservation(tx, {
+          product_id: row.product_id,
+          order_id: row.order_id,
+          quantity: row.quantity,
+          stock_quantity: row.stock_quantity,
+          reserved_quantity: row.reserved_quantity,
+        }))) {
+          return markForReview(tx, row, "stock_reservation_conflict");
+        }
+        if (vinUnit) await releaseVinReservation(tx, row.order_id, vinUnit, "provider");
       }
       if (row.payment_status !== "refunded") {
         const revision = Number(row.order_revision) + 1;
@@ -442,6 +514,11 @@ export async function applyChassiCorePaymentCharge(db: Db, attemptId: number, ch
     }
 
     if (row.payment_status === "pending") {
+      const vinInventory = row.vin_inventory_product_id !== null;
+      const vinUnit = vinInventory ? await lockVinReservation(tx, row.order_id) : undefined;
+      if (vinInventory && (!vinUnit || vinUnit.status !== "reserved")) {
+        return markForReview(tx, row, "vin_reservation_conflict");
+      }
       if (!(await releaseReservation(tx, {
         product_id: row.product_id,
         order_id: row.order_id,
@@ -451,6 +528,7 @@ export async function applyChassiCorePaymentCharge(db: Db, attemptId: number, ch
       }))) {
         return markForReview(tx, row, "stock_reservation_conflict");
       }
+      if (vinUnit) await releaseVinReservation(tx, row.order_id, vinUnit, "provider");
       const revision = Number(row.order_revision) + 1;
       await tx.execute(sql`UPDATE chassicore_commercial_orders
         SET payment_status=${status},supply_status='cancelled',revision=${revision}

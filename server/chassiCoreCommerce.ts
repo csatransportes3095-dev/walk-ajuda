@@ -28,7 +28,13 @@ type AuthorizationStatus = "pending" | "approved" | "rejected";
 type PaymentStatus = "pending" | "approved" | "refused" | "expired" | "cancelled" | "refunded";
 type CheckoutResult =
   | { kind: "created" | "existing"; orderId: number; orderNumber: string; attemptId: number; paymentStatus: PaymentStatus }
-  | { kind: "conflict" | "product_missing" | "unavailable" | "professional_pending" | "vehicle_pending" | "invalid_authorization" };
+  | { kind: "conflict" }
+  | { kind: "product_missing" }
+  | { kind: "unavailable" }
+  | { kind: "vin_quantity" }
+  | { kind: "professional_pending" }
+  | { kind: "vehicle_pending" }
+  | { kind: "invalid_authorization" };
 type Transaction = Parameters<Parameters<Db["transaction"]>[0]>[0];
 
 const id = z.number().int().min(1).max(2147483647);
@@ -44,6 +50,8 @@ const vehicle = z.object({
   manufacture: year,
 }).strict().refine(value => value.manufacture <= value.year);
 const referenceCode = z.string().trim().min(2).max(120).refine(value => !/[\r\n,;]/.test(value));
+const vehicleIdentificationNumber = z.string().trim().transform(value => value.toUpperCase())
+  .pipe(z.string().regex(/^[A-HJ-NPR-Z0-9]{17}$/));
 const supplierId = z.string().trim().min(2).max(120).refine(value => !/[\r\n]/.test(value));
 const evidenceReference = z.string().trim().regex(/^[A-Za-z0-9][A-Za-z0-9._/-]{2,119}$/);
 const productDetails = z.object({
@@ -71,6 +79,10 @@ const importReferences = z.object({
     status: z.enum(["available", "unavailable", "replenishment"]),
   }).strict()).min(1).max(200),
 }).strict();
+const importVinInventory = z.object({
+  productId: id,
+  vins: z.array(vehicleIdentificationNumber).min(1).max(200),
+}).strict();
 const fipe = createFipeCatalogService();
 
 function rows<T>(result: unknown): T[] {
@@ -97,24 +109,32 @@ function normalizeProduct<T extends {
   revision: number | string;
   stockRevision: number | string;
   protectedSupply: number | boolean;
+  vinInventory?: number | string | boolean;
+  vinAvailableQuantity?: number | string;
 }>(product: T) {
+  const vinInventory = Boolean(Number(product.vinInventory));
+  const stockQuantity = Number(product.stockQuantity);
+  const reservedQuantity = Number(product.reservedQuantity);
   return {
     ...product,
     id: Number(product.id),
     year: Number(product.year),
     manufacture: Number(product.manufacture),
     priceCents: Number(product.priceCents),
-    stockQuantity: Number(product.stockQuantity),
-    reservedQuantity: Number(product.reservedQuantity),
-    availableQuantity: Number(product.stockQuantity) - Number(product.reservedQuantity),
+    stockQuantity,
+    reservedQuantity,
+    availableQuantity: vinInventory
+      ? Number(product.vinAvailableQuantity ?? stockQuantity - reservedQuantity)
+      : stockQuantity - reservedQuantity,
     revision: Number(product.revision),
     stockRevision: Number(product.stockRevision),
     protectedSupply: Boolean(Number(product.protectedSupply)),
+    vinInventory,
   };
 }
-function publicAvailability(product: { status: ProductStatus; stockQuantity: number; reservedQuantity: number }) {
+function publicAvailability(product: { status: ProductStatus; availableQuantity: number }) {
   if (product.status === "inactive") return "inactive" as const;
-  if (product.status === "unavailable" || product.stockQuantity - product.reservedQuantity <= 0) return "replenishment" as const;
+  if (product.status === "unavailable" || product.availableQuantity <= 0) return "replenishment" as const;
   return "available" as const;
 }
 
@@ -122,7 +142,11 @@ const productFields = sql.raw(`id,brand_code AS brand,model_code AS model,brand_
   model_year AS year,manufacture_year AS manufacture,commercial_version AS version,description,
   price_cents AS priceCents,status,supplier_id AS supplierId,supplier_reference AS supplierReference,
   protected_supply AS protectedSupply,stock_quantity AS stockQuantity,reserved_quantity AS reservedQuantity,
-  revision,stock_revision AS stockRevision,created_at AS createdAt,updated_at AS updatedAt`);
+  revision,stock_revision AS stockRevision,created_at AS createdAt,updated_at AS updatedAt,
+  EXISTS(SELECT 1 FROM chassicore_commercial_vin_products vp
+    WHERE vp.product_id=chassicore_commercial_products.id) AS vinInventory,
+  (SELECT COUNT(*) FROM chassicore_commercial_vin_units vu
+    WHERE vu.product_id=chassicore_commercial_products.id AND vu.status='available') AS vinAvailableQuantity`);
 const orderFields = sql.raw(`o.id,o.order_number AS orderNumber,o.account_id AS accountId,o.product_id AS productId,
   o.brand_name AS brandName,o.model_name AS modelName,o.model_year AS year,o.manufacture_year AS manufacture,
   o.commercial_version AS version,o.quantity,o.unit_price_cents AS unitPriceCents,o.total_cents AS totalCents,
@@ -243,6 +267,33 @@ async function ensure(db: Db) {
       FOREIGN KEY(product_id) REFERENCES chassicore_commercial_products(id) ON DELETE RESTRICT,
       FOREIGN KEY(vehicle_authorization_id) REFERENCES chassicore_vehicle_access_authorizations(id) ON DELETE RESTRICT
     ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`);
+    await db.execute(sql`CREATE TABLE IF NOT EXISTS chassicore_commercial_vin_products(
+      product_id INT UNSIGNED PRIMARY KEY,created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      FOREIGN KEY(product_id) REFERENCES chassicore_commercial_products(id) ON DELETE RESTRICT
+    ) ENGINE=InnoDB`);
+    await db.execute(sql`CREATE TABLE IF NOT EXISTS chassicore_commercial_vin_units(
+      id INT UNSIGNED AUTO_INCREMENT PRIMARY KEY,product_id INT UNSIGNED NOT NULL,
+      vin CHAR(17) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+      status ENUM('available','reserved','held','sold') NOT NULL DEFAULT 'available',
+      current_order_id INT UNSIGNED NULL,
+      created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+      UNIQUE KEY uniq_chassicore_vin(vin),
+      UNIQUE KEY uniq_chassicore_vin_order(current_order_id),
+      INDEX idx_chassicore_vin_product_status(product_id,status,id),
+      FOREIGN KEY(product_id) REFERENCES chassicore_commercial_products(id) ON DELETE RESTRICT,
+      FOREIGN KEY(current_order_id) REFERENCES chassicore_commercial_orders(id) ON DELETE RESTRICT
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`);
+    await db.execute(sql`CREATE TABLE IF NOT EXISTS chassicore_commercial_vin_events(
+      id BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,unit_id INT UNSIGNED NOT NULL,order_id INT UNSIGNED NULL,
+      action ENUM('imported','reserved','released','held','sold') NOT NULL,
+      actor_role ENUM('admin','customer','provider','system') NOT NULL,
+      created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      INDEX idx_chassicore_vin_events_unit(unit_id,id),
+      INDEX idx_chassicore_vin_events_order(order_id,id),
+      FOREIGN KEY(unit_id) REFERENCES chassicore_commercial_vin_units(id) ON DELETE RESTRICT,
+      FOREIGN KEY(order_id) REFERENCES chassicore_commercial_orders(id) ON DELETE RESTRICT
+    ) ENGINE=InnoDB`);
     await db.execute(sql`CREATE TABLE IF NOT EXISTS chassicore_payment_attempts(
       id BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
       order_id INT UNSIGNED NOT NULL,provider VARCHAR(32) NOT NULL,
@@ -464,11 +515,14 @@ export function registerChassiCoreCommerce(routes: Router, deps: Dependencies) {
     if (!productId.success || !parsed.success) return reject(res, 400, "Movimentação de estoque inválida.");
     const db = await dbReady();
     const result = await db.transaction(async tx => {
-      const product = first<{ stock_quantity: number; reserved_quantity: number; stock_revision: number }>(
-        await tx.execute(sql`SELECT stock_quantity,reserved_quantity,stock_revision
+      const product = first<{ stock_quantity: number; reserved_quantity: number; stock_revision: number; vin_inventory: number }>(
+        await tx.execute(sql`SELECT stock_quantity,reserved_quantity,stock_revision,
+            EXISTS(SELECT 1 FROM chassicore_commercial_vin_products vp
+              WHERE vp.product_id=chassicore_commercial_products.id) AS vin_inventory
           FROM chassicore_commercial_products WHERE id=${productId.data} FOR UPDATE`),
       );
       if (!product) return { kind: "missing" as const };
+      if (Number(product.vin_inventory)) return { kind: "vin_inventory" as const };
       if (Number(product.stock_revision) !== parsed.data.expectedStockRevision) return { kind: "conflict" as const };
       const next = Number(product.stock_quantity) + parsed.data.delta;
       if (next < Number(product.reserved_quantity) || next > 1000000) return { kind: "invalid" as const };
@@ -481,6 +535,7 @@ export function registerChassiCoreCommerce(routes: Router, deps: Dependencies) {
       return { kind: "saved" as const, stockQuantity: next, stockRevision: nextRevision };
     });
     if (result.kind === "missing") return reject(res, 404, "Produto não encontrado.");
+    if (result.kind === "vin_inventory") return reject(res, 409, "Este produto usa estoque por chassi. Cadastre unidades VIN em vez de ajustar o estoque agregado.");
     if (result.kind === "conflict") return reject(res, 409, "Estoque alterado por outra sessão. Atualize antes de movimentar.");
     if (result.kind === "invalid") return reject(res, 409, "A quantidade não pode ficar abaixo do estoque reservado.");
     res.json(result);
@@ -554,6 +609,110 @@ export function registerChassiCoreCommerce(routes: Router, deps: Dependencies) {
     }
   }));
 
+  routes.get("/admin/commerce/vin-inventory", adminOnly, handle(async (req, res) => {
+    const parsed = productIdQuery.safeParse(req.query);
+    if (!parsed.success) return reject(res, 400, "Filtro de produto inválido.");
+    const db = await dbReady();
+    const productFilter = parsed.data.productId ? sql`u.product_id=${parsed.data.productId}` : sql`1=1`;
+    const entries = rows<Record<string, unknown>>(await db.execute(sql`SELECT u.id,u.product_id AS productId,
+        p.brand_name AS brandName,p.model_name AS modelName,p.commercial_version AS version,
+        u.vin,u.status,u.current_order_id AS orderId,o.order_number AS orderNumber,u.created_at AS createdAt
+      FROM chassicore_commercial_vin_units u
+      JOIN chassicore_commercial_products p ON p.id=u.product_id
+      LEFT JOIN chassicore_commercial_orders o ON o.id=u.current_order_id
+      WHERE ${productFilter} ORDER BY u.id DESC LIMIT 300`));
+    res.json({ entries });
+  }));
+
+  routes.post("/admin/commerce/vin-inventory/import", adminOnly, handle(async (req, res) => {
+    const parsed = importVinInventory.safeParse(req.body);
+    if (!parsed.success) return reject(res, 400, "Importação inválida. Informe até 200 VINs de 17 caracteres, um por unidade.");
+    const vins = parsed.data.vins;
+    const seen = new Set<string>();
+    for (const [index, vin] of vins.entries()) {
+      if (seen.has(vin)) return reject(res, 409, `VIN duplicado na linha ${index + 1}; nenhum dado foi importado.`);
+      seen.add(vin);
+    }
+
+    const db = await dbReady();
+    try {
+      const result = await db.transaction(async tx => {
+        const product = first<{
+          id: number | string;
+          stock_quantity: number | string;
+          reserved_quantity: number | string;
+          stock_revision: number | string;
+        }>(await tx.execute(sql`SELECT id,stock_quantity,reserved_quantity,stock_revision
+          FROM chassicore_commercial_products WHERE id=${parsed.data.productId} FOR UPDATE`));
+        if (!product) return { kind: "missing" as const };
+
+        const mode = first<{ product_id: number | string }>(await tx.execute(sql`SELECT product_id
+          FROM chassicore_commercial_vin_products WHERE product_id=${parsed.data.productId} FOR UPDATE`));
+        const stock = Number(product.stock_quantity);
+        const reserved = Number(product.reserved_quantity);
+        const firstImport = !mode;
+        if (firstImport && reserved > 0) return { kind: "pending_orders" as const };
+        if (firstImport && stock !== 0 && stock !== vins.length) return { kind: "stock_mismatch" as const };
+
+        const existing = rows<{ vin: string }>(await tx.execute(sql`SELECT vin
+          FROM chassicore_commercial_vin_units
+          WHERE vin IN (${sql.join(vins.map(vin => sql`${vin}`), sql`,`)})`));
+        if (existing.length) {
+          const existingVins = new Set(existing.map(item => item.vin));
+          const line = vins.findIndex(vin => existingVins.has(vin));
+          return { kind: "duplicate" as const, line: line + 1 };
+        }
+
+        const nextStock = firstImport && stock === 0 ? vins.length : stock + (firstImport ? 0 : vins.length);
+        if (nextStock > 1000000 || nextStock < reserved) return { kind: "stock_limit" as const };
+        if (firstImport) {
+          await tx.execute(sql`INSERT INTO chassicore_commercial_vin_products(product_id)
+            VALUES(${parsed.data.productId})`);
+        }
+        await tx.execute(sql`INSERT INTO chassicore_commercial_vin_units(product_id,vin,status)
+          VALUES ${sql.join(vins.map(vin => sql`(${parsed.data.productId},${vin},'available')`), sql`,`)}`);
+
+        const units = rows<{ id: number | string }>(await tx.execute(sql`SELECT id
+          FROM chassicore_commercial_vin_units
+          WHERE product_id=${parsed.data.productId}
+            AND vin IN (${sql.join(vins.map(vin => sql`${vin}`), sql`,`)})`));
+        if (units.length !== vins.length) throw new Error("chassicore_vin_import_incomplete");
+        await tx.execute(sql`INSERT INTO chassicore_commercial_vin_events(unit_id,action,actor_role)
+          VALUES ${sql.join(units.map(unit => sql`(${Number(unit.id)},'imported','admin')`), sql`,`)}`);
+
+        const stockDelta = nextStock - stock;
+        const stockRevision = Number(product.stock_revision) + 1;
+        await tx.execute(sql`UPDATE chassicore_commercial_products
+          SET stock_quantity=${nextStock},stock_revision=${stockRevision}
+          WHERE id=${parsed.data.productId}`);
+        if (stockDelta !== 0) {
+          await tx.execute(sql`INSERT INTO chassicore_stock_movements
+            (product_id,quantity_delta,stock_quantity_after,reserved_quantity_after,reason)
+            VALUES(${parsed.data.productId},${stockDelta},${nextStock},${reserved},${firstImport ? "initial" : "restock"})`);
+        }
+        const available = first<{ count: number | string }>(await tx.execute(sql`SELECT COUNT(*) AS count
+          FROM chassicore_commercial_vin_units
+          WHERE product_id=${parsed.data.productId} AND status='available'`));
+        return {
+          kind: "saved" as const,
+          imported: vins.length,
+          stockQuantity: nextStock,
+          stockRevision,
+          availableQuantity: Number(available?.count || 0),
+        };
+      });
+      if (result.kind === "missing") return reject(res, 404, "Produto não encontrado; nenhum VIN foi importado.");
+      if (result.kind === "pending_orders") return reject(res, 409, "Conclua os pedidos reservados antes de converter este produto para estoque por chassi.");
+      if (result.kind === "stock_mismatch") return reject(res, 409, "O estoque agregado deve estar zerado ou corresponder à quantidade importada de VINs.");
+      if (result.kind === "duplicate") return reject(res, 409, `VIN já cadastrado na linha ${result.line}; nenhum dado foi importado.`);
+      if (result.kind === "stock_limit") return reject(res, 409, "O estoque ultrapassaria o limite permitido.");
+      res.status(201).json(result);
+    } catch (error) {
+      if (duplicate(error)) return reject(res, 409, "VIN já cadastrado; nenhum dado foi importado.");
+      throw error;
+    }
+  }));
+
   routes.get("/catalog/commercial", handle(async (req, res) => {
     const parsed = z.object({
       brand: brandCode.optional(), model: modelCode.optional(),
@@ -605,7 +764,8 @@ export function registerChassiCoreCommerce(routes: Router, deps: Dependencies) {
           modelName: product.modelName, year: product.year, manufacture: product.manufacture,
           version: product.version, description: product.description, priceCents: product.priceCents,
           status: product.status, availability: publicAvailability(product), availableQuantity: product.availableQuantity,
-          protectedSupply: product.protectedSupply, professionalAuthorizationStatus: professionalStatus,
+          protectedSupply: product.protectedSupply, vinInventory: product.vinInventory,
+          professionalAuthorizationStatus: professionalStatus,
           vehicleAuthorization: caseStatus ?? null,
           supplierChannelUrl: supplierAccessAuthorized ? settings?.supplier_channel_url ?? null : null,
         };
@@ -795,8 +955,27 @@ export function registerChassiCoreCommerce(routes: Router, deps: Dependencies) {
         JOIN chassicore_payment_reconciliation r ON r.attempt_id=a.id WHERE a.order_id=o.id LIMIT 1),0) AS refundedCents,
       EXISTS(SELECT 1 FROM chassicore_payment_attempts a
         JOIN chassicore_payment_reconciliation r ON r.attempt_id=a.id
-        WHERE a.order_id=o.id AND r.state='review') AS paymentReview
-      FROM chassicore_commercial_orders o WHERE o.account_id=${account.id} ORDER BY o.id DESC LIMIT 100`));
+        WHERE a.order_id=o.id AND r.state='review') AS paymentReview,
+      EXISTS(SELECT 1 FROM chassicore_commercial_vin_units u WHERE u.current_order_id=o.id) AS vinUnitAssigned,
+      CASE WHEN o.payment_status='approved' AND o.supply_status='fulfilled'
+        AND o.authorization_status IN ('not_required','approved')
+        AND NOT EXISTS(SELECT 1 FROM chassicore_payment_attempts a
+          JOIN chassicore_payment_reconciliation r ON r.attempt_id=a.id
+          WHERE a.order_id=o.id AND r.state='review')
+        AND (p.protected_supply=0 OR (
+          o.authorization_status='approved'
+          AND EXISTS(SELECT 1 FROM chassicore_professional_authorizations pa
+            WHERE pa.account_id=o.account_id AND pa.status='approved')
+          AND EXISTS(SELECT 1 FROM chassicore_vehicle_access_authorizations va
+            WHERE va.id=o.vehicle_authorization_id AND va.account_id=o.account_id
+              AND va.product_id=o.product_id AND va.status='approved')
+        ))
+        THEN (SELECT u.vin FROM chassicore_commercial_vin_units u
+          WHERE u.current_order_id=o.id AND u.status='sold' LIMIT 1)
+        ELSE NULL END AS vehicleIdentificationNumber
+      FROM chassicore_commercial_orders o
+      JOIN chassicore_commercial_products p ON p.id=o.product_id
+      WHERE o.account_id=${account.id} ORDER BY o.id DESC LIMIT 100`));
     res.json({ orders: orders.map(order => ({
       ...order,
       id: Number(order.id),
@@ -807,6 +986,8 @@ export function registerChassiCoreCommerce(routes: Router, deps: Dependencies) {
       hasPaymentAttempt: Boolean(Number(order.hasPaymentAttempt)),
       refundedCents: Number(order.refundedCents),
       paymentReview: Boolean(Number(order.paymentReview)),
+      vinUnitAssigned: Boolean(Number(order.vinUnitAssigned)),
+      vehicleIdentificationNumber: typeof order.vehicleIdentificationNumber === "string" ? order.vehicleIdentificationNumber : null,
     })) });
   }));
 
@@ -876,11 +1057,25 @@ export function registerChassiCoreCommerce(routes: Router, deps: Dependencies) {
           protected_supply: number | boolean;
           stock_quantity: number | string;
           reserved_quantity: number | string;
+          vin_inventory: number | boolean;
         }>(await tx.execute(sql`SELECT id,brand_name,model_name,model_year,manufacture_year,commercial_version,
-          price_cents,status,protected_supply,stock_quantity,reserved_quantity
+          price_cents,status,protected_supply,stock_quantity,reserved_quantity,
+          EXISTS(SELECT 1 FROM chassicore_commercial_vin_products vp
+            WHERE vp.product_id=chassicore_commercial_products.id) AS vin_inventory
           FROM chassicore_commercial_products WHERE id=${productId} FOR UPDATE`));
         if (!product) return { kind: "product_missing" as const };
-        if (product.status !== "active" || Number(product.stock_quantity) - Number(product.reserved_quantity) < quantity) {
+        const vinInventory = Boolean(Number(product.vin_inventory));
+        let vinUnit: { id: number | string } | undefined;
+        if (product.status !== "active") return { kind: "unavailable" as const };
+        if (vinInventory) {
+          if (quantity !== 1) return { kind: "vin_quantity" as const };
+          if (Number(product.stock_quantity) - Number(product.reserved_quantity) < 1) return { kind: "unavailable" as const };
+          vinUnit = first<{ id: number | string }>(await tx.execute(sql`SELECT id
+            FROM chassicore_commercial_vin_units
+            WHERE product_id=${productId} AND status='available'
+            ORDER BY id LIMIT 1 FOR UPDATE`));
+          if (!vinUnit) return { kind: "unavailable" as const };
+        } else if (Number(product.stock_quantity) - Number(product.reserved_quantity) < quantity) {
           return { kind: "unavailable" as const };
         }
 
@@ -915,6 +1110,16 @@ export function registerChassiCoreCommerce(routes: Router, deps: Dependencies) {
            ${protectedSupply ? "approved" : "not_required"},'pending')`);
         const orderId = Number((insertedOrder as { insertId?: number }).insertId);
         if (!Number.isSafeInteger(orderId) || orderId <= 0) throw new Error("chassicore_order_insert_failed");
+        if (vinUnit) {
+          const [reservedUnit] = await tx.execute(sql`UPDATE chassicore_commercial_vin_units
+            SET status='reserved',current_order_id=${orderId}
+            WHERE id=${vinUnit.id} AND status='available'`);
+          if (Number((reservedUnit as { affectedRows?: number }).affectedRows || 0) !== 1) {
+            throw new Error("chassicore_vin_reservation_conflict");
+          }
+          await tx.execute(sql`INSERT INTO chassicore_commercial_vin_events(unit_id,order_id,action,actor_role)
+            VALUES(${vinUnit.id},${orderId},'reserved','customer')`);
+        }
         const revision = Number(product.reserved_quantity) + quantity;
         await tx.execute(sql`UPDATE chassicore_commercial_products
           SET reserved_quantity=${revision},stock_revision=stock_revision+1 WHERE id=${productId}`);
@@ -966,22 +1171,24 @@ export function registerChassiCoreCommerce(routes: Router, deps: Dependencies) {
     if (checkout.kind === "conflict") return reject(res, 409, "Chave de idempotência já utilizada por outro pedido.");
     if (checkout.kind === "product_missing") return reject(res, 404, "Produto não encontrado.");
     if (checkout.kind === "unavailable") return reject(res, 409, "Produto indisponível ou estoque insuficiente.");
+    if (checkout.kind === "vin_quantity") return reject(res, 409, "Para estoque individualizado por chassi, faça um pedido por unidade.");
     if (checkout.kind === "professional_pending") return reject(res, 409, "A autorização profissional precisa estar aprovada antes da compra.");
     if (checkout.kind === "vehicle_pending") return reject(res, 409, "A autorização de acesso ao veículo precisa estar aprovada antes da compra.");
     if (checkout.kind === "invalid_authorization") return reject(res, 400, "Autorização de veículo não aplicável a este produto.");
 
     if (checkout.paymentStatus !== "pending") {
-      return res.status(checkout.kind === "created" ? 201 : 200).json({
+      res.status(checkout.kind === "created" ? 201 : 200).json({
         orderId: checkout.orderId,
         orderNumber: checkout.orderNumber,
         paymentStatus: checkout.paymentStatus,
         payment: null,
       });
+      return;
     }
 
     try {
       const synced = await syncChassiCorePaymentAttempt(db, checkout.attemptId, client, true);
-      return res.status(checkout.kind === "created" ? 201 : 200).json({
+      res.status(checkout.kind === "created" ? 201 : 200).json({
         orderId: checkout.orderId,
         orderNumber: checkout.orderNumber,
         paymentStatus: synced.paymentStatus,
@@ -996,21 +1203,24 @@ export function registerChassiCoreCommerce(routes: Router, deps: Dependencies) {
             ? synced.charge.qr_code_png_base64 : null,
         },
       });
+      return;
     } catch (error) {
       if (error instanceof ChassiCorePaymentReviewError) {
-        return res.status(409).json({
+        res.status(409).json({
           error: "Os dados da cobrança não coincidem com o pedido. O pagamento foi encaminhado para revisão.",
           orderId: checkout.orderId,
           orderNumber: checkout.orderNumber,
           paymentReview: true,
         });
+        return;
       }
       if (!(error instanceof ValidraApiError)) throw error;
       console.error("[ChassiCore ValidraPay] Charge request failed", { code: error.code, requestId: error.requestId });
-      return res.status(503).json({
+      res.status(503).json({
         error: "O pedido foi reservado, mas a cobrança ainda não foi confirmada. Consulte o pedido antes de tentar novamente.",
         orderNumber: checkout.orderNumber,
       });
+      return;
     }
   }));
 
@@ -1026,7 +1236,10 @@ export function registerChassiCoreCommerce(routes: Router, deps: Dependencies) {
         WHERE o.id=${orderId.data} AND o.account_id=${account.id} LIMIT 1`),
     );
     if (!order) return reject(res, 404, "Pedido não encontrado.");
-    if (order.payment_status !== "pending") return res.json({ orderId: orderId.data, orderNumber: order.order_number, paymentStatus: order.payment_status, payment: null });
+    if (order.payment_status !== "pending") {
+      res.json({ orderId: orderId.data, orderNumber: order.order_number, paymentStatus: order.payment_status, payment: null });
+      return;
+    }
     if (!order.attempt_id) return reject(res, 409, "Este pedido não possui uma tentativa de pagamento.");
     let client;
     try {
@@ -1056,12 +1269,13 @@ export function registerChassiCoreCommerce(routes: Router, deps: Dependencies) {
       });
     } catch (error) {
       if (error instanceof ChassiCorePaymentReviewError) {
-        return res.status(409).json({
+        res.status(409).json({
           error: "Os dados da cobrança não coincidem com o pedido. O pagamento foi encaminhado para revisão.",
           orderId: orderId.data,
           orderNumber: order.order_number,
           paymentReview: true,
         });
+        return;
       }
       if (!(error instanceof ValidraApiError)) throw error;
       console.error("[ChassiCore ValidraPay] Charge resume failed", { code: error.code, requestId: error.requestId });
@@ -1079,6 +1293,7 @@ export function registerChassiCoreCommerce(routes: Router, deps: Dependencies) {
     const statusFilter = parsed.data.status === "all" ? sql`1=1` : sql`o.payment_status=${parsed.data.status}`;
     const items = rows<Record<string, unknown>>(await db.execute(sql`SELECT ${orderFields},a.phone,
       p.protected_supply AS protectedSupply,
+      u.vin AS vehicleIdentificationNumber,u.status AS vinUnitStatus,
       COALESCE((SELECT r.refunded_cents FROM chassicore_payment_attempts pa
         JOIN chassicore_payment_reconciliation r ON r.attempt_id=pa.id WHERE pa.order_id=o.id LIMIT 1),0) AS refundedCents,
       EXISTS(SELECT 1 FROM chassicore_payment_attempts pa
@@ -1086,6 +1301,7 @@ export function registerChassiCoreCommerce(routes: Router, deps: Dependencies) {
         WHERE pa.order_id=o.id AND r.state='review') AS paymentReview
       FROM chassicore_commercial_orders o JOIN chassicore_accounts a ON a.id=o.account_id
       JOIN chassicore_commercial_products p ON p.id=o.product_id
+      LEFT JOIN chassicore_commercial_vin_units u ON u.current_order_id=o.id
       WHERE ${statusFilter} AND o.id<${parsed.data.before} ORDER BY o.id DESC LIMIT 51`));
     const page = items.slice(0, 50);
     res.json({ orders: page.map(order => ({
@@ -1096,6 +1312,8 @@ export function registerChassiCoreCommerce(routes: Router, deps: Dependencies) {
       totalCents: Number(order.totalCents),
       revision: Number(order.revision),
       protectedSupply: Boolean(Number(order.protectedSupply)),
+      vinInventoryUnit: typeof order.vinUnitStatus === "string",
+      vehicleIdentificationNumber: typeof order.vehicleIdentificationNumber === "string" ? order.vehicleIdentificationNumber : null,
       refundedCents: Number(order.refundedCents),
       paymentReview: Boolean(Number(order.paymentReview)),
     })), next: items.length > 50 ? Number(page[49].id) : null, chargesEnabled: paymentRuntime.chargesEnabled(), paymentProvider: "validrapay" });
@@ -1136,6 +1354,14 @@ export function registerChassiCoreCommerce(routes: Router, deps: Dependencies) {
           WHERE id=${order.product_id} FOR UPDATE`),
       );
       if (!product || Number(product.reserved_quantity) < Number(order.quantity)) return "inventory_conflict" as const;
+      const vinMode = first<{ product_id: number | string }>(await tx.execute(sql`SELECT product_id
+        FROM chassicore_commercial_vin_products WHERE product_id=${order.product_id} FOR UPDATE`));
+      const vinUnit = vinMode ? first<{ id: number | string; status: string }>(await tx.execute(sql`SELECT id,status
+        FROM chassicore_commercial_vin_units
+        WHERE current_order_id=${orderId.data} FOR UPDATE`)) : undefined;
+      if (vinMode && (Number(order.quantity) !== 1 || !vinUnit || vinUnit.status !== "reserved")) {
+        return "inventory_conflict" as const;
+      }
       const next = Number(product.reserved_quantity) - Number(order.quantity);
       const nextRevision = Number(order.revision) + 1;
       await tx.execute(sql`UPDATE chassicore_commercial_products
@@ -1143,6 +1369,13 @@ export function registerChassiCoreCommerce(routes: Router, deps: Dependencies) {
       await tx.execute(sql`INSERT INTO chassicore_stock_movements
         (product_id,quantity_delta,stock_quantity_after,reserved_quantity_after,reason,order_id)
         VALUES(${order.product_id},${Number(order.quantity)},${Number(product.stock_quantity)},${next},'release',${orderId.data})`);
+      if (vinUnit) {
+        await tx.execute(sql`UPDATE chassicore_commercial_vin_units
+          SET status='available',current_order_id=NULL
+          WHERE id=${vinUnit.id} AND status='reserved'`);
+        await tx.execute(sql`INSERT INTO chassicore_commercial_vin_events(unit_id,order_id,action,actor_role)
+          VALUES(${vinUnit.id},${orderId.data},'released','admin')`);
+      }
       await tx.execute(sql`UPDATE chassicore_commercial_orders SET payment_status='cancelled',
         supply_status='cancelled',revision=${nextRevision} WHERE id=${orderId.data}`);
       await tx.execute(sql`INSERT INTO chassicore_commercial_order_history
@@ -1176,9 +1409,12 @@ export function registerChassiCoreCommerce(routes: Router, deps: Dependencies) {
         product_id: number;
         vehicle_authorization_id: number | null;
         protected_supply: number;
+        vin_inventory: number | boolean;
       }>(
         await tx.execute(sql`SELECT o.payment_status,o.authorization_status,o.revision,o.account_id,o.product_id,
-            o.vehicle_authorization_id,p.protected_supply
+            o.vehicle_authorization_id,p.protected_supply,
+            EXISTS(SELECT 1 FROM chassicore_commercial_vin_products vp
+              WHERE vp.product_id=o.product_id) AS vin_inventory
           FROM chassicore_commercial_orders o
           JOIN chassicore_commercial_products p ON p.id=o.product_id
           WHERE o.id=${orderId.data} FOR UPDATE`),
@@ -1186,6 +1422,7 @@ export function registerChassiCoreCommerce(routes: Router, deps: Dependencies) {
       if (!order) return "missing" as const;
       if (Number(order.revision) !== parsed.data.expectedRevision) return "conflict" as const;
       if (order.payment_status !== "approved") return "payment_pending" as const;
+      if (Number(order.vin_inventory) && parsed.data.action !== "fulfilled") return "vin_auto_supply" as const;
       if (!["not_required", "approved"].includes(order.authorization_status)) return "authorization_pending" as const;
       if (Number(order.protected_supply)) {
         if (order.authorization_status !== "approved" || order.vehicle_authorization_id === null) return "authorization_pending" as const;
@@ -1195,6 +1432,17 @@ export function registerChassiCoreCommerce(routes: Router, deps: Dependencies) {
           FROM chassicore_vehicle_access_authorizations WHERE id=${order.vehicle_authorization_id}
             AND account_id=${order.account_id} AND product_id=${order.product_id} FOR UPDATE`));
         if (professional?.status !== "approved" || vehicleAuthorization?.status !== "approved") return "authorization_pending" as const;
+      }
+      if (Number(order.vin_inventory)) {
+        const vinUnit = first<{ id: number | string; status: string }>(await tx.execute(sql`SELECT id,status
+          FROM chassicore_commercial_vin_units WHERE current_order_id=${orderId.data} FOR UPDATE`));
+        if (!vinUnit || !["reserved", "held", "sold"].includes(vinUnit.status)) return "vin_inventory_conflict" as const;
+        if (vinUnit.status !== "sold") {
+          await tx.execute(sql`UPDATE chassicore_commercial_vin_units
+            SET status='sold' WHERE id=${vinUnit.id} AND current_order_id=${orderId.data}`);
+          await tx.execute(sql`INSERT INTO chassicore_commercial_vin_events(unit_id,order_id,action,actor_role)
+            VALUES(${vinUnit.id},${orderId.data},'sold','admin')`);
+        }
       }
       const revision = Number(order.revision) + 1;
       await tx.execute(sql`UPDATE chassicore_commercial_orders SET supply_status=${parsed.data.action},
@@ -1209,6 +1457,8 @@ export function registerChassiCoreCommerce(routes: Router, deps: Dependencies) {
     if (result === "conflict") return reject(res, 409, "Pedido alterado por outra sessão. Atualize a lista.");
     if (result === "payment_pending") return reject(res, 409, "A aprovação financeira precisa ser confirmada pelo provedor.");
     if (result === "authorization_pending") return reject(res, 409, "A autorização profissional e do veículo ainda não está aprovada.");
+    if (result === "vin_auto_supply") return reject(res, 409, "O chassi reservado é liberado automaticamente após pagamento e autorizações aplicáveis.");
+    if (result === "vin_inventory_conflict") return reject(res, 409, "Unidade VIN inconsistente; solicite conciliação administrativa.");
     res.json({ success: true });
   }));
 

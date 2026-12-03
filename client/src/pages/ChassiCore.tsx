@@ -167,6 +167,7 @@ const adminMenus=[
   {id:"manageProducts",title:"Gerenciar produtos",description:"Pesquisar, editar e consultar histórico",Icon:Package},
   {id:"protectedSupply",title:"Fornecimento protegido",description:"Referências não sensíveis e acesso autorizado",Icon:ShieldCheck},
   {id:"bulkReferences",title:"Importação em lote",description:"Importar referências comerciais com validação",Icon:FileSpreadsheet},
+  {id:"vinInventory",title:"Estoque por chassi",description:"Uma unidade VIN única por venda",Icon:Car},
   {id:"availability",title:"Disponibilidade",description:"Estoque, abastecimento e movimentações",Icon:Boxes},
   {id:"orders",title:"Pedidos e vendas",description:"Pedidos, pagamentos e fornecimento",Icon:ShoppingCart},
   {id:"customers",title:"Gerenciar clientes",description:"Buscar, bloquear e redefinir senha",Icon:Users},
