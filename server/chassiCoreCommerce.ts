@@ -95,6 +95,12 @@ function duplicate(error: unknown) {
   const value = error as { code?: string; cause?: { code?: string } };
   return value?.code === "ER_DUP_ENTRY" || value?.cause?.code === "ER_DUP_ENTRY";
 }
+function safeCommerceErrorCode(error: unknown) {
+  if (error instanceof Error && /^[a-z0-9_]{1,64}$/.test(error.message)) return error.message;
+  if (error !== null && typeof error === "object" && "code" in error
+    && typeof error.code === "string" && /^[A-Z0-9_]{1,64}$/.test(error.code)) return error.code;
+  return "checkout_failed";
+}
 function first<T>(result: unknown): T | undefined {
   return rows<T>(result)[0];
 }
@@ -1139,7 +1145,10 @@ export function registerChassiCoreCommerce(routes: Router, deps: Dependencies) {
         return { kind: "created" as const, orderId, orderNumber, attemptId, paymentStatus: "pending" as const };
       }, { isolationLevel: "read committed" });
     } catch (error) {
-      if (!duplicate(error)) throw error;
+      if (!duplicate(error)) {
+        console.error("[ChassiCore commerce] Checkout transaction failed", { code: safeCommerceErrorCode(error) });
+        throw error;
+      }
       const previous = first<{
         id: number | string;
         order_number: string;
@@ -1214,7 +1223,10 @@ export function registerChassiCoreCommerce(routes: Router, deps: Dependencies) {
         });
         return;
       }
-      if (!(error instanceof ValidraApiError)) throw error;
+      if (!(error instanceof ValidraApiError)) {
+        console.error("[ChassiCore ValidraPay] Checkout synchronization failed", { code: safeCommerceErrorCode(error) });
+        throw error;
+      }
       console.error("[ChassiCore ValidraPay] Charge request failed", { code: error.code, requestId: error.requestId });
       res.status(503).json({
         error: "O pedido foi reservado, mas a cobrança ainda não foi confirmada. Consulte o pedido antes de tentar novamente.",

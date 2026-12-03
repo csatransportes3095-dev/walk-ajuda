@@ -452,7 +452,22 @@ export async function applyChassiCorePaymentCharge(db: Db, attemptId: number, ch
           const [updatedUnit] = await tx.execute(sql`UPDATE chassicore_commercial_vin_units
             SET status=${unitStatus}
             WHERE id=${vinUnit.id} AND current_order_id=${row.order_id} AND status='reserved'`);
-          if (affected(updatedUnit) !== 1) throw new Error("chassicore_vin_sale_conflict");
+          const updatedUnitCount = affected(updatedUnit);
+          if (updatedUnitCount !== 1) {
+            const currentUnit = first<{ status: string; current_order_id: number | string | null }>(
+              await tx.execute(sql`SELECT status,current_order_id
+                FROM chassicore_commercial_vin_units WHERE id=${vinUnit.id} FOR UPDATE`),
+            );
+            console.error("[ChassiCore ValidraPay] VIN sale update conflict", {
+              unitId: Number(vinUnit.id),
+              orderId: Number(row.order_id),
+              affectedRows: updatedUnitCount,
+              currentStatus: currentUnit?.status ?? null,
+              orderMatches: currentUnit ? Number(currentUnit.current_order_id) === Number(row.order_id) : false,
+              targetStatus: unitStatus,
+            });
+            throw new Error("chassicore_vin_sale_conflict");
+          }
           await tx.execute(sql`INSERT INTO chassicore_commercial_vin_events(unit_id,order_id,action,actor_role)
             VALUES(${vinUnit.id},${row.order_id},${eventAction},'provider')`);
           if (canRelease) nextSupplyStatus = "fulfilled";
