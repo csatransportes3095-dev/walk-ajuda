@@ -121,10 +121,12 @@ function limitAuth(req: Request, res: Response, phone: string) {
 }
 function fail(res: Response, status: number, error: string) { res.status(status).json({ error }); }
 function safeChassiCoreErrorCode(error: unknown) {
-  if (error instanceof Error && /^[a-z0-9_]{1,64}$/.test(error.message)) return error.message;
-  if (typeof error === "object" && error !== null && "code" in error) {
-    const code = error.code;
-    if (typeof code === "string" && /^[A-Za-z0-9_]{1,64}$/.test(code)) return code;
+  let current: unknown = error;
+  for (let depth = 0; depth < 3 && typeof current === "object" && current !== null; depth++) {
+    const candidate = current as { code?: unknown; message?: unknown; cause?: unknown };
+    if (typeof candidate.code === "string" && /^[A-Za-z0-9_]{1,64}$/.test(candidate.code)) return candidate.code;
+    if (typeof candidate.message === "string" && /^[a-z0-9_]{1,64}$/.test(candidate.message)) return candidate.message;
+    current = candidate.cause;
   }
   return "request_failed";
 }
