@@ -637,14 +637,15 @@ export async function completeH2AdsWorkerBrowserCommand(input: { workerId: numbe
   return true;
 }
 
-export async function recordH2AdsBrowserRuntimeState(input: { workerId: number; instanceId: number; state: "closed" }): Promise<boolean> {
+export async function recordH2AdsBrowserRuntimeState(input: { workerId: number; instanceId: number; state: "closed"; recoveryBootAt?: Date }): Promise<boolean> {
   const db = await requireH2AdsDb();
   const assignments = await db.select().from(h2AdsInstanceWorkerAssignments).where(and(eq(h2AdsInstanceWorkerAssignments.instanceId, input.instanceId), eq(h2AdsInstanceWorkerAssignments.workerId, input.workerId))).limit(1);
   if (!assignments[0]) return false;
-  const runs = await db.select({ id: h2AdsInstanceBrowserRuns.id, state: h2AdsInstanceBrowserRuns.state }).from(h2AdsInstanceBrowserRuns).where(and(eq(h2AdsInstanceBrowserRuns.instanceId, input.instanceId), eq(h2AdsInstanceBrowserRuns.workerId, input.workerId))).limit(1);
+  const runs = await db.select({ id: h2AdsInstanceBrowserRuns.id, state: h2AdsInstanceBrowserRuns.state, lastChangedAt: h2AdsInstanceBrowserRuns.lastChangedAt }).from(h2AdsInstanceBrowserRuns).where(and(eq(h2AdsInstanceBrowserRuns.instanceId, input.instanceId), eq(h2AdsInstanceBrowserRuns.workerId, input.workerId))).limit(1);
   if (!runs[0]) return false;
   if (runs[0].state === "closed") return true;
   if (runs[0].state !== "browser_open") return false;
-  const updated = await db.update(h2AdsInstanceBrowserRuns).set({ state: "closed", lastErrorCategory: null, lastChangedAt: new Date() }).where(and(eq(h2AdsInstanceBrowserRuns.id, runs[0].id), eq(h2AdsInstanceBrowserRuns.workerId, input.workerId), eq(h2AdsInstanceBrowserRuns.state, "browser_open")));
+  if (input.recoveryBootAt && runs[0].lastChangedAt >= input.recoveryBootAt) return false;
+  const updated = await db.update(h2AdsInstanceBrowserRuns).set({ state: "closed", lastErrorCategory: null, lastChangedAt: new Date() }).where(and(eq(h2AdsInstanceBrowserRuns.id, runs[0].id), eq(h2AdsInstanceBrowserRuns.workerId, input.workerId), eq(h2AdsInstanceBrowserRuns.state, "browser_open"), input.recoveryBootAt ? lt(h2AdsInstanceBrowserRuns.lastChangedAt, input.recoveryBootAt) : undefined));
   return Number(updated[0].affectedRows) === 1;
 }

@@ -492,9 +492,15 @@ export function registerH2AdsWorkerRoute(app: Express): void {
       res.status(400).json({ error: "Estado de execução inválido." });
       return;
     }
+    const recoveryValue = req.body?.recoveryBootAt;
+    const recoveryBootAt = recoveryValue === undefined ? undefined : new Date(typeof recoveryValue === "string" ? recoveryValue : NaN);
+    if (recoveryBootAt && (state !== "closed" || !Number.isFinite(recoveryBootAt.getTime()) || recoveryBootAt.getTime() > Date.now())) {
+      res.status(400).json({ error: "Data de recuperação inválida." });
+      return;
+    }
     const updated = state === "browser_open"
       ? await recordH2AdsRuntimeIp({ workerId: worker.id, instanceId, observedIp: observedIp! })
-      : await recordH2AdsBrowserRuntimeState({ workerId: worker.id, instanceId, state: "closed" });
+      : await recordH2AdsBrowserRuntimeState({ workerId: worker.id, instanceId, state: "closed", ...(recoveryBootAt ? { recoveryBootAt } : {}) });
     if (!updated) {
       res.status(409).json({ error: "Execução não disponível para este Worker." });
       return;
