@@ -20,6 +20,9 @@ import { isSystemRestoreLocked } from "./backupRestoreService";
 
 const MAX_NAME_LENGTH = 128;
 const STALE_BROWSER_COMMAND_MS = 30_000;
+// Windows closes Chrome (15s), then waits for its runner (25s), plus I/O.
+// Keep claimed close valid long enough; never requeue it into a new session.
+const STALE_CLAIMED_CLOSE_MS = 90_000;
 const MIN_BROWSER_AGENT_VERSION = "1.4.3";
 
 function compareVersions(a: string, b: string): number {
@@ -62,6 +65,7 @@ async function requeueStaleWorkerCommands(workerId: number): Promise<void> {
   if (!db) return;
   const now = Date.now();
   const staleBrowserCutoff = new Date(now - STALE_BROWSER_COMMAND_MS);
+  const staleClaimedCloseCutoff = new Date(now - STALE_CLAIMED_CLOSE_MS);
 
   // Somente abertura pode ser reentregue. Um close antigo nunca deve atingir uma sessão nova.
   await db.update(h2AdsWorkerBrowserCommands)
@@ -73,14 +77,15 @@ async function requeueStaleWorkerCommands(workerId: number): Promise<void> {
       lt(h2AdsWorkerBrowserCommands.claimedAt, staleBrowserCutoff),
     ));
 
-  // Close é comando efêmero: se não for consumido rapidamente, cancela em vez de reaparecer depois.
+  // Keep queued close short-lived, but give a claimed close time to finish.
+  // Neither case is replayed automatically.
   await db.update(h2AdsWorkerBrowserCommands)
-    .set({ status: "cancelled", completedAt: new Date() })
+    .set({ status: "cancelled", completedAt: new Date(), errorCategory: "close_timeout" })
     .where(and(
       eq(h2AdsWorkerBrowserCommands.workerId, workerId),
       eq(h2AdsWorkerBrowserCommands.command, "close_browser"),
       eq(h2AdsWorkerBrowserCommands.status, "claimed"),
-      lt(h2AdsWorkerBrowserCommands.claimedAt, staleBrowserCutoff),
+      lt(h2AdsWorkerBrowserCommands.claimedAt, staleClaimedCloseCutoff),
     ));
   await db.update(h2AdsWorkerBrowserCommands)
     .set({ status: "cancelled", completedAt: new Date() })

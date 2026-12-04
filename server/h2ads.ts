@@ -584,20 +584,51 @@ export async function requestH2AdsBrowserLaunch(instanceId: number): Promise<{ c
 
 export async function requestH2AdsBrowserClose(instanceId: number): Promise<{ commandId: number; instanceId: number; workerId: number }> {
   const { db, worker } = await getAssignedOnlineWorker(instanceId);
-  const runs = await db.select().from(h2AdsInstanceBrowserRuns).where(and(eq(h2AdsInstanceBrowserRuns.instanceId, instanceId), eq(h2AdsInstanceBrowserRuns.workerId, worker.id))).limit(1);
-  if (runs[0]?.state !== "browser_open") throw new Error("Não há browser aberto para encerrar nesta instância.");
-  const pending = await db.select({ id: h2AdsWorkerBrowserCommands.id, status: h2AdsWorkerBrowserCommands.status }).from(h2AdsWorkerBrowserCommands).where(and(eq(h2AdsWorkerBrowserCommands.instanceId, instanceId), eq(h2AdsWorkerBrowserCommands.command, "close_browser"))).orderBy(desc(h2AdsWorkerBrowserCommands.id)).limit(1);
-  if (pending[0] && (pending[0].status === "queued" || pending[0].status === "claimed")) return { commandId: pending[0].id, instanceId, workerId: worker.id };
-  const inserted = await db.insert(h2AdsWorkerBrowserCommands).values({ workerId: worker.id, instanceId, command: "close_browser" });
-  return { commandId: Number(inserted[0].insertId), instanceId, workerId: worker.id };
+  return db.transaction(async tx => {
+    const [run] = await tx.select().from(h2AdsInstanceBrowserRuns).where(and(eq(h2AdsInstanceBrowserRuns.instanceId, instanceId), eq(h2AdsInstanceBrowserRuns.workerId, worker.id))).limit(1).for("update");
+    if (run?.state !== "browser_open") throw new Error("Não há browser aberto para encerrar nesta instância.");
+    const [pending] = await tx.select({ id: h2AdsWorkerBrowserCommands.id, status: h2AdsWorkerBrowserCommands.status }).from(h2AdsWorkerBrowserCommands).where(and(eq(h2AdsWorkerBrowserCommands.instanceId, instanceId), eq(h2AdsWorkerBrowserCommands.workerId, worker.id), eq(h2AdsWorkerBrowserCommands.command, "close_browser"))).orderBy(desc(h2AdsWorkerBrowserCommands.id)).limit(1);
+    if (pending && (pending.status === "queued" || pending.status === "claimed")) return { commandId: pending.id, instanceId, workerId: worker.id };
+    const inserted = await tx.insert(h2AdsWorkerBrowserCommands).values({ workerId: worker.id, instanceId, command: "close_browser" });
+    return { commandId: Number(inserted[0].insertId), instanceId, workerId: worker.id };
+  });
+}
+
+/** Admin-only status lookup. Acknowledgement is not proof of process exit. */
+export async function getH2AdsCloseCommandStatus(instanceId: number, commandId: number) {
+  const db = await requireH2AdsDb();
+  const [command] = await db.select({ status: h2AdsWorkerBrowserCommands.status, workerId: h2AdsWorkerBrowserCommands.workerId, errorCategory: h2AdsWorkerBrowserCommands.errorCategory }).from(h2AdsWorkerBrowserCommands).where(and(eq(h2AdsWorkerBrowserCommands.id, commandId), eq(h2AdsWorkerBrowserCommands.instanceId, instanceId), eq(h2AdsWorkerBrowserCommands.command, "close_browser"))).limit(1);
+  if (!command) return null;
+  const [run] = await db.select({ state: h2AdsInstanceBrowserRuns.state }).from(h2AdsInstanceBrowserRuns).where(and(eq(h2AdsInstanceBrowserRuns.instanceId, instanceId), eq(h2AdsInstanceBrowserRuns.workerId, command.workerId))).limit(1);
+  return { status: command.status, state: run?.state ?? null, errorCategory: command.errorCategory };
 }
 
 export async function completeH2AdsWorkerBrowserCommand(input: { workerId: number; commandId: number; command: "launch_browser" | "close_browser"; state: "browser_open" | "closed" | "blocked"; errorCategory?: string | null }): Promise<boolean> {
   const db = await requireH2AdsDb();
+  if (input.command === "close_browser") {
+    if (input.state !== "closed" && input.state !== "blocked") return false;
+    const resultState = input.state;
+    return db.transaction(async tx => {
+      const [command] = await tx.select().from(h2AdsWorkerBrowserCommands).where(and(eq(h2AdsWorkerBrowserCommands.id, input.commandId), eq(h2AdsWorkerBrowserCommands.workerId, input.workerId), eq(h2AdsWorkerBrowserCommands.command, "close_browser"))).limit(1);
+      if (!command) return false;
+      const expectedStatus = resultState === "closed" ? "succeeded" : "failed";
+      if (command.status === expectedStatus) return true; // ACK retry, never mutate a new run
+      if (command.status !== "claimed") return false;
+      const [run] = await tx.select({ id: h2AdsInstanceBrowserRuns.id, state: h2AdsInstanceBrowserRuns.state }).from(h2AdsInstanceBrowserRuns).where(and(eq(h2AdsInstanceBrowserRuns.instanceId, command.instanceId), eq(h2AdsInstanceBrowserRuns.workerId, input.workerId))).limit(1).for("update");
+      const changed = await tx.update(h2AdsWorkerBrowserCommands).set({ status: expectedStatus, errorCategory: input.errorCategory ?? null, completedAt: new Date() }).where(and(eq(h2AdsWorkerBrowserCommands.id, command.id), eq(h2AdsWorkerBrowserCommands.status, "claimed"), eq(h2AdsWorkerBrowserCommands.workerId, input.workerId)));
+      if (Number(changed[0].affectedRows) !== 1) return false;
+      // A newer launch or changed ownership must never be overwritten by an old close.
+      const [newerLaunch] = await tx.select({ id: h2AdsWorkerBrowserCommands.id }).from(h2AdsWorkerBrowserCommands).where(and(eq(h2AdsWorkerBrowserCommands.instanceId, command.instanceId), eq(h2AdsWorkerBrowserCommands.command, "launch_browser"), gt(h2AdsWorkerBrowserCommands.id, command.id))).limit(1);
+      if (run?.state === "browser_open" && !newerLaunch && resultState === "closed") {
+        await tx.update(h2AdsInstanceBrowserRuns).set({ state: "closed", lastErrorCategory: null, lastChangedAt: new Date() }).where(and(eq(h2AdsInstanceBrowserRuns.id, run.id), eq(h2AdsInstanceBrowserRuns.workerId, input.workerId), eq(h2AdsInstanceBrowserRuns.state, "browser_open")));
+      }
+      return true;
+    });
+  }
   const commands = await db.select().from(h2AdsWorkerBrowserCommands).where(and(eq(h2AdsWorkerBrowserCommands.id, input.commandId), eq(h2AdsWorkerBrowserCommands.workerId, input.workerId), eq(h2AdsWorkerBrowserCommands.command, input.command), eq(h2AdsWorkerBrowserCommands.status, "claimed"))).limit(1);
   const command = commands[0];
   if (!command) return false;
-  if ((input.command === "launch_browser" && input.state !== "browser_open" && input.state !== "blocked") || (input.command === "close_browser" && input.state !== "closed" && input.state !== "blocked")) return false;
+  if (input.state !== "browser_open" && input.state !== "blocked") return false;
   await db.update(h2AdsWorkerBrowserCommands).set({ status: input.state === "blocked" ? "failed" : "succeeded", errorCategory: input.errorCategory ?? null, completedAt: new Date() }).where(eq(h2AdsWorkerBrowserCommands.id, command.id));
   const currentRun = await db.select({ state: h2AdsInstanceBrowserRuns.state }).from(h2AdsInstanceBrowserRuns).where(and(eq(h2AdsInstanceBrowserRuns.instanceId, command.instanceId), eq(h2AdsInstanceBrowserRuns.workerId, input.workerId))).limit(1);
   if (shouldWriteH2AdsBrowserCommandState(input.command, input.state, currentRun[0]?.state ?? null)) {
@@ -611,7 +642,9 @@ export async function recordH2AdsBrowserRuntimeState(input: { workerId: number; 
   const assignments = await db.select().from(h2AdsInstanceWorkerAssignments).where(and(eq(h2AdsInstanceWorkerAssignments.instanceId, input.instanceId), eq(h2AdsInstanceWorkerAssignments.workerId, input.workerId))).limit(1);
   if (!assignments[0]) return false;
   const runs = await db.select({ id: h2AdsInstanceBrowserRuns.id, state: h2AdsInstanceBrowserRuns.state }).from(h2AdsInstanceBrowserRuns).where(and(eq(h2AdsInstanceBrowserRuns.instanceId, input.instanceId), eq(h2AdsInstanceBrowserRuns.workerId, input.workerId))).limit(1);
-  if (!runs[0] || runs[0].state !== "browser_open") return false;
-  await db.update(h2AdsInstanceBrowserRuns).set({ state: "closed", lastErrorCategory: null, lastChangedAt: new Date() }).where(eq(h2AdsInstanceBrowserRuns.id, runs[0].id));
-  return true;
+  if (!runs[0]) return false;
+  if (runs[0].state === "closed") return true;
+  if (runs[0].state !== "browser_open") return false;
+  const updated = await db.update(h2AdsInstanceBrowserRuns).set({ state: "closed", lastErrorCategory: null, lastChangedAt: new Date() }).where(and(eq(h2AdsInstanceBrowserRuns.id, runs[0].id), eq(h2AdsInstanceBrowserRuns.workerId, input.workerId), eq(h2AdsInstanceBrowserRuns.state, "browser_open")));
+  return Number(updated[0].affectedRows) === 1;
 }

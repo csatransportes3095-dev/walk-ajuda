@@ -10,7 +10,7 @@ param(
 
 $ErrorActionPreference = "Stop"
 $ProgressPreference = "SilentlyContinue"
-$AgentVersion = "1.4.5"
+$AgentVersion = "1.4.6"
 $WorkerDirectory = Join-Path $env:LOCALAPPDATA "H2AdsWorker"
 $ConfigPath = Join-Path $WorkerDirectory "worker.json"
 $InstalledScriptPath = Join-Path $WorkerDirectory "H2AdsWorker.ps1"
@@ -579,24 +579,62 @@ function Close-BrowserSession([object]$Config, [object]$Payload) {
     }
   }
 
-  # Remove somente lock orfao. Nunca remove lock de um runner ainda vivo.
-  $runnerLockPath = Join-Path $profileDirectory "h2ads-session-runner.lock"
-  if (Test-Path $runnerLockPath) {
-    $lockPid = $null
-    try { $lockPid = [int]((Get-Content -Raw -Path $runnerLockPath | ConvertFrom-Json).pid) } catch { }
-    if (!$lockPid -or !(Get-Process -Id $lockPid -ErrorAction SilentlyContinue)) {
-      Remove-Item -LiteralPath $runnerLockPath -Force -ErrorAction SilentlyContinue
+  # Do not claim success if either recorded process is still alive.
+  foreach ($pidToCheck in @($browserPid, $nodePid)) {
+    if ($pidToCheck -and (Get-Process -Id $pidToCheck -ErrorAction SilentlyContinue)) {
+      Complete-LocalCommandFailure $Config $Payload "close_process_still_running"
+      return
     }
   }
 
-  $body = @{ command = "close_browser"; state = "closed" } | ConvertTo-Json -Compress
-  Invoke-WebRequest -UseBasicParsing -Method Post -Uri "$($Config.panelUrl)/api/h2ads/worker/commands/$($Payload.command.id)/result" -Headers (Get-WorkerHeaders $Config) -ContentType "application/json" -Body $body | Out-Null
-
-  $snapshotAfter = Get-H2AdsProfileLastSnapshotAt $profileDirectory
-  if ([string]::IsNullOrWhiteSpace($snapshotAfter) -or $snapshotAfter -eq $snapshotBefore) {
-    # Fallback independente: nunca apaga o perfil local e so remove o pending apos HTTP de sucesso.
-    Queue-H2AdsProfileSnapshot $instanceId
+  # Remove only an explicitly identified orphan lock. Unreadable locks fail closed.
+  $runnerLockPath = Join-Path $profileDirectory "h2ads-session-runner.lock"
+  if (Test-Path -LiteralPath $runnerLockPath) {
+    try {
+      $lockPid = [int]((Get-Content -Raw -LiteralPath $runnerLockPath -ErrorAction Stop | ConvertFrom-Json -ErrorAction Stop).pid)
+      if ($lockPid -gt 0 -and !(Get-Process -Id $lockPid -ErrorAction SilentlyContinue)) {
+        Remove-Item -LiteralPath $runnerLockPath -Force -ErrorAction Stop
+      } else {
+        Complete-LocalCommandFailure $Config $Payload "close_process_still_running"
+        return
+      }
+    } catch {
+      Complete-LocalCommandFailure $Config $Payload "close_verification_failed"
+      return
+    }
   }
+
+  # Read-only verification also catches a browser whose session metadata is missing.
+  try {
+    if (Test-H2AdsProfileBusy $profileDirectory) {
+      Complete-LocalCommandFailure $Config $Payload "close_process_still_running"
+      return
+    }
+  } catch {
+    Complete-LocalCommandFailure $Config $Payload "close_verification_failed"
+    return
+  }
+
+  # Preserve the local profile and queue its backup independently of panel I/O.
+  try {
+    $snapshotAfter = Get-H2AdsProfileLastSnapshotAt $profileDirectory
+    if ([string]::IsNullOrWhiteSpace($snapshotAfter) -or $snapshotAfter -eq $snapshotBefore) {
+      Queue-H2AdsProfileSnapshot $instanceId
+    }
+  } catch { Write-Warning "H2ADS: backup pendente; perfil local preservado." }
+
+  $body = @{ command = "close_browser"; state = "closed" } | ConvertTo-Json -Compress
+  for ($ackAttempt = 0; $ackAttempt -lt 2; $ackAttempt++) {
+    try {
+      Invoke-WebRequest -UseBasicParsing -Method Post -Uri "$($Config.panelUrl)/api/h2ads/worker/commands/$($Payload.command.id)/result" -Headers (Get-WorkerHeaders $Config) -ContentType "application/json" -Body $body -TimeoutSec 8 | Out-Null
+      return
+    } catch {
+      # Never execute the close again; only retry the same acknowledgement.
+      if ($_.Exception.Response -and [int]$_.Exception.Response.StatusCode -eq 409) { break }
+      if ($ackAttempt -eq 0) { Start-Sleep -Milliseconds 750 }
+    }
+  }
+  Write-Warning "H2ADS: browser encerrado localmente; confirmacao do painel indisponivel."
 }
 
 function Initialize-InstanceProfile([int]$InstanceId) {
