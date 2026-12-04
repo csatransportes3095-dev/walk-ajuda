@@ -10,7 +10,7 @@ param(
 
 $ErrorActionPreference = "Stop"
 $ProgressPreference = "SilentlyContinue"
-$AgentVersion = "1.4.6"
+$AgentVersion = "1.4.7"
 $WorkerDirectory = Join-Path $env:LOCALAPPDATA "H2AdsWorker"
 $ConfigPath = Join-Path $WorkerDirectory "worker.json"
 $InstalledScriptPath = Join-Path $WorkerDirectory "H2AdsWorker.ps1"
@@ -316,6 +316,10 @@ function Test-H2AdsProfileBusy([string]$ProfileDirectory) {
     }
   }
 
+  return (Test-H2AdsProfileChromeBusy $ProfileDirectory)
+}
+
+function Test-H2AdsProfileChromeBusy([string]$ProfileDirectory) {
   $processes = @(Get-CimInstance Win32_Process -Filter "Name = 'chrome.exe'" -ErrorAction Stop)
   foreach ($process in $processes) {
     # Both supported H2ADS executables may use this profile. Never snapshot while either one is running.
@@ -529,6 +533,90 @@ function Get-H2AdsProfileLastSnapshotAt([string]$ProfileDirectory) {
   }
 }
 
+
+# Reconcile a persisted session only with positive evidence that its recorded
+# processes are gone. A PID may now belong to another process after restart.
+function Test-H2AdsRecordedProcessGone([int]$RecordedId, [DateTimeOffset]$RecordedAt, [string]$ExpectedName, [DateTimeOffset]$BootTime) {
+  if ($RecordedId -lt 1) { return $false }
+  if ($RecordedAt -lt $BootTime) { return $true }
+  $process = Get-CimInstance Win32_Process -Filter "ProcessId = $RecordedId" -ErrorAction Stop
+  if ($null -eq $process) { return $true }
+  if ([string]::IsNullOrWhiteSpace([string]$process.Name)) { return $false }
+  if ($process.Name -ne $ExpectedName) { return $true }
+  if ($null -eq $process.CreationDate) { return $false }
+  # Allow for the small interval between process launch and metadata persistence.
+  return ([DateTimeOffset]$process.CreationDate -gt $RecordedAt.AddSeconds(5))
+}
+
+function Get-H2AdsRecoveryBootTime {
+  try {
+    $os = Get-CimInstance Win32_OperatingSystem -ErrorAction Stop
+    if ($null -ne $os.LastBootUpTime) { return [DateTimeOffset]$os.LastBootUpTime }
+  } catch { }
+  return [DateTimeOffset]::MinValue
+}
+
+# Never terminate a process here. Only remove a verified orphan runner lock.
+# The session JSON and all profile files stay intact.
+function Repair-H2AdsOrphanSession([int]$InstanceId, [DateTimeOffset]$BootTime) {
+  if ($InstanceId -lt 1) { return $false }
+  $profileDirectory = Join-Path $ProfilesDirectory "instance-$InstanceId"
+  $sessionPath = Join-Path $profileDirectory "h2ads-browser-session.json"
+  $lockPath = Join-Path $profileDirectory "h2ads-session-runner.lock"
+  if (!(Test-Path -LiteralPath $sessionPath)) { return $false }
+  try {
+    $rawSession = Get-Content -Raw -LiteralPath $sessionPath -ErrorAction Stop
+    $session = $rawSession | ConvertFrom-Json -ErrorAction Stop
+    if ([int]$session.instanceId -ne $InstanceId -or [string]::IsNullOrWhiteSpace([string]$session.startedAt)) { return $false }
+    $started = [DateTimeOffset]::Parse([string]$session.startedAt)
+    if (!(Test-H2AdsRecordedProcessGone ([int]$session.nodePid) $started "node.exe" $BootTime)) { return $false }
+    if (!(Test-H2AdsRecordedProcessGone ([int]$session.browserPid) $started "chrome.exe" $BootTime)) { return $false }
+    $rawLock = $null
+    if (Test-Path -LiteralPath $lockPath) {
+      $rawLock = Get-Content -Raw -LiteralPath $lockPath -ErrorAction Stop
+      $lock = $rawLock | ConvertFrom-Json -ErrorAction Stop
+      if ([string]::IsNullOrWhiteSpace([string]$lock.startedAt)) { return $false }
+      $lockStarted = [DateTimeOffset]::Parse([string]$lock.startedAt)
+      if (!(Test-H2AdsRecordedProcessGone ([int]$lock.pid) $lockStarted "node.exe" $BootTime)) { return $false }
+    }
+    # A current browser using this profile vetoes reconciliation regardless of PID.
+    if (Test-H2AdsProfileChromeBusy $profileDirectory) { return $false }
+    if ((Get-Content -Raw -LiteralPath $sessionPath -ErrorAction Stop) -cne $rawSession) { return $false }
+    if ($null -ne $rawLock) {
+      if ((Get-Content -Raw -LiteralPath $lockPath -ErrorAction Stop) -cne $rawLock) { return $false }
+      Remove-Item -LiteralPath $lockPath -Force -ErrorAction Stop
+    } elseif (Test-Path -LiteralPath $lockPath) { return $false }
+    if (Test-H2AdsProfileBusy $profileDirectory) { return $false }
+    return $true
+  } catch { return $false }
+}
+
+$script:H2AdsRecoveredSessions = @{}
+
+function Invoke-H2AdsSessionReconciliation([object]$Config) {
+  $bootTime = Get-H2AdsRecoveryBootTime
+  foreach ($directory in @(Get-ChildItem -LiteralPath $ProfilesDirectory -Directory -ErrorAction SilentlyContinue)) {
+    if ($directory.Name -notmatch '^instance-([1-9][0-9]*)$') { continue }
+    $instanceId = [int]$Matches[1]
+    $sessionPath = Join-Path $directory.FullName "h2ads-browser-session.json"
+    try {
+      if (!(Test-Path -LiteralPath $sessionPath)) { continue }
+      $session = Get-Content -Raw -LiteralPath $sessionPath -ErrorAction Stop | ConvertFrom-Json -ErrorAction Stop
+      if ([string]::IsNullOrWhiteSpace([string]$session.startedAt)) { continue }
+      $fingerprint = "$($session.startedAt)|$($session.nodePid)|$($session.browserPid)|$($session.lastClosedAt)"
+      if ($script:H2AdsRecoveredSessions[$instanceId] -eq $fingerprint) { continue }
+      if (!(Repair-H2AdsOrphanSession $instanceId $bootTime)) { continue }
+      # Existing authenticated, assignment-checked runtime state endpoint.
+      $body = @{ state = "closed" } | ConvertTo-Json -Compress
+      Invoke-WebRequest -UseBasicParsing -Method Post -Uri "$($Config.panelUrl)/api/h2ads/worker/runs/$instanceId/state" -Headers (Get-WorkerHeaders $Config) -ContentType "application/json" -Body $body -TimeoutSec 5 -ErrorAction Stop | Out-Null
+      $script:H2AdsRecoveredSessions[$instanceId] = $fingerprint
+      if ([string]::IsNullOrWhiteSpace([string]$session.lastClosedAt) -and (Test-H2AdsProfileHasBrowserData $directory.FullName)) {
+        try { Queue-H2AdsProfileSnapshot $instanceId } catch { }
+      }
+    } catch { }
+  }
+}
+
 function Close-BrowserSession([object]$Config, [object]$Payload) {
   $instanceId = [int]$Payload.command.instanceId
   $profileDirectory = Join-Path $ProfilesDirectory "instance-$instanceId"
@@ -543,6 +631,25 @@ function Close-BrowserSession([object]$Config, [object]$Payload) {
       if ($session.nodePid) { $nodePid = [int]$session.nodePid }
       if ($session.browserPid) { $browserPid = [int]$session.browserPid }
     } catch { }
+  }
+
+  # Old/reused PIDs must not be used to terminate unrelated processes.
+  if ($nodePid -or $browserPid) {
+    try {
+      if ([string]::IsNullOrWhiteSpace([string]$session.startedAt)) { throw "session_timestamp_missing" }
+      $started = [DateTimeOffset]::Parse([string]$session.startedAt)
+      $bootTime = Get-H2AdsRecoveryBootTime
+      if (Repair-H2AdsOrphanSession $instanceId $bootTime) {
+        $nodePid = $null
+        $browserPid = $null
+      } else {
+        if ($nodePid -and (Test-H2AdsRecordedProcessGone $nodePid $started "node.exe" $bootTime)) { $nodePid = $null }
+        if ($browserPid -and (Test-H2AdsRecordedProcessGone $browserPid $started "chrome.exe" $bootTime)) { $browserPid = $null }
+      }
+    } catch {
+      Complete-LocalCommandFailure $Config $Payload "close_verification_failed"
+      return
+    }
   }
 
   # Fecha primeiro o Chrome para permitir que ele grave cookies, preferencias e bancos locais.
@@ -1024,6 +1131,7 @@ if ($Run) {
   if ($null -eq $workerMutex) { exit 0 }
   $nextHeartbeatAt = Get-Date
   $nextSnapshotQueueCheckAt = Get-Date
+  $nextSessionReconciliationAt = Get-Date
   try {
     while ($true) {
       $now = Get-Date
@@ -1033,6 +1141,10 @@ if ($Run) {
       }
       # A exclusão tem prioridade sobre o disparo de novos backups.
       try { Invoke-H2AdsPendingInstanceDeletion $config } catch { }
+      if ($now -ge $nextSessionReconciliationAt) {
+        try { Invoke-H2AdsSessionReconciliation $config } catch { }
+        $nextSessionReconciliationAt = $now.AddSeconds(20)
+      }
       if ($now -ge $nextSnapshotQueueCheckAt) {
         try { Start-H2AdsSnapshotQueueWorker } catch { }
         $nextSnapshotQueueCheckAt = $now.AddSeconds(20)
