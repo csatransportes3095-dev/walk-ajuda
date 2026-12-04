@@ -138,7 +138,7 @@ export function CustomerOtpLogin({ title = "Acesso H2 Colombiano", initialPhone 
   useEffect(() => { const id = window.setInterval(() => setClockNow(Date.now()), 250); return () => window.clearInterval(id); }, []);
   const checkCustomer = trpc.customers.checkByPhoneMutation.useMutation();
   const requestCode = trpc.customerPassword.requestCustomerCode.useMutation();
-  const {data: h2AutoDelivery} = trpc.customerPassword.h2AutoOtpAvailable.useQuery();
+  const {data: h2AutoDelivery} = trpc.customerPassword.h2AutoOtpAvailable.useQuery(undefined, {refetchOnWindowFocus: true, refetchInterval: 60_000});
   const verifyCode = trpc.customerPassword.verifyCustomerCode.useMutation();
   const cleanPhone = normalizeOtpPhone(phone);
   const remainingEmail = remainingSeconds(Math.max(cooldowns.email,savedCooldown(cleanPhone,"email")),clockNow);
@@ -231,12 +231,13 @@ export function CustomerOtpLogin({ title = "Acesso H2 Colombiano", initialPhone 
         rememberCooldown(channel, result.retryAfterSeconds || OTP_RESEND_COOLDOWN_MS / 1000, result.cooldownScope || "channel");
       }
       const whatsappPrepared = channel !== "email" && result.whatsappPrepared === true;
+      const actualChannel: OtpChannel = channel === "both" && !whatsappPrepared ? "email" : channel;
       // Commit and persist the OTP input BEFORE handing off to WhatsApp.
       // This must be the page Safari shows when the customer returns.
-      saveOtpDraft(cleanPhone, "code", channel, whatsappPrepared);
+      saveOtpDraft(cleanPhone, "code", actualChannel, whatsappPrepared);
       flushSync(() => {
         setCode("");
-        setDeliveryChannel(channel);
+        setDeliveryChannel(actualChannel);
         setStep("code");
         setShowHelp(false);
         setShowWhatsappLink(false);
@@ -363,7 +364,7 @@ export function CustomerOtpLogin({ title = "Acesso H2 Colombiano", initialPhone 
                 O código será enviado ao e-mail cadastrado.
                 {h2AutoDelivery?.available === true
                   ? " O WhatsApp abrirá automaticamente quando o código estiver pronto."
-                  : ""}
+                  : h2AutoDelivery?.available === false ? " WhatsApp temporariamente indisponível; use o e-mail cadastrado." : ""}
               </p>
             </div>
             {onRegister && (
@@ -377,7 +378,7 @@ export function CustomerOtpLogin({ title = "Acesso H2 Colombiano", initialPhone 
             <div className="flex items-center gap-2 text-sm text-cyan-100">
               {deliveryChannel !== "email" ? <MessageCircle className="h-5 w-5 text-[#ff6060]" /> : <Mail className="h-5 w-5" />}
               <span>{deliveryChannel === "both"
-                ? "Digite os 6 números do código aqui. Ele também foi enviado ao e-mail cadastrado."
+                ? "Digite os 6 números do código aqui. Se o WhatsApp não responder, o mesmo código foi enviado ao e-mail cadastrado. Confira também o spam."
                 : deliveryChannel === "whatsapp"
                 ? "Envie a mensagem pronta no WhatsApp e volte aqui para digitar os 6 números."
                 : "Digite o código recebido no e-mail cadastrado. Confira também a pasta de spam."}</span>
