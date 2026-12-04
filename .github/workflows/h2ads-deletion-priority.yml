@@ -4,6 +4,10 @@ on:
     paths:
       - "workers/windows/H2AdsWorker.ps1"
       - "workers/windows/session-reconciliation.test.ps1"
+      - "server/h2ads.ts"
+      - "server/h2adsWorkerRoute.ts"
+      - "server/h2adsWorkerRoute.test.ts"
+      - "server/h2adsWorkerFoundation.test.ts"
       - "client/src/components/OrderH2AdsBrowserShortcut.tsx"
       - ".github/workflows/h2ads-deletion-priority.yml"
 permissions:
@@ -34,3 +38,17 @@ jobs:
       - name: Test session reconciliation on Windows PowerShell
         shell: powershell
         run: ./workers/windows/session-reconciliation.test.ps1
+
+  recovery-api:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - name: Validate recovery API and close guards
+        run: pnpm vitest run server/h2adsWorkerRoute.test.ts server/h2adsWorkerFoundation.test.ts server/h2adsStaleCloseGuard.test.ts

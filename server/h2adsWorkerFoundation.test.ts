@@ -37,7 +37,7 @@ describe("fundação multi-Worker H2 Ads", () => {
     const script = read("workers/windows/H2AdsWorker.ps1");
     const runner = read("workers/windows/browser-runner.mjs");
     const session = read("workers/windows/browser-session.mjs");
-    expect(script).toContain('$AgentVersion = "1.4.5"');
+    expect(script).toContain('$AgentVersion = "1.4.7"');
     expect(script).toContain('$TestingRelease = "156.0.8078.80"');
     expect(script).toContain("ConvertFrom-SecureString");
     expect(script).toContain("ConvertTo-SecureString");
@@ -55,8 +55,9 @@ describe("fundação multi-Worker H2 Ads", () => {
     expect(script).toContain("StartH2AdsWorker.vbs");
     expect(script).toContain("schtasks.exe /Run /TN");
     expect(script).toContain("wscript.exe");
-    expect(script).toContain("Get-Process -Id $nodePid -ErrorAction SilentlyContinue");
-    expect(script).toContain("taskkill.exe /PID $nodePid /T /F 1>$null 2>$null");
+    expect(script).toContain("Get-H2AdsOwnedCloseProcess");
+    expect(script).toContain("$nodeProcess.Kill()");
+    expect(script).not.toContain("taskkill.exe /PID $nodePid /T /F");
     expect(script).toContain("CloseMainWindow()");
     expect(script).toContain("$pendingItems = @(");
     expect(script).toContain("$saved = [bool](Send-H2AdsProfileSnapshot $config $instanceId)");

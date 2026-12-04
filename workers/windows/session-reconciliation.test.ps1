@@ -37,6 +37,16 @@ try {
   Assert-True (!(Test-Path $lock)) 'Verified orphan lock must be removed'
   Assert-True (Test-Path $session) 'Session metadata must remain'
   Assert-True ((Get-Content $cookie) -eq 'preserve') 'Profile data must remain'
+  $DedicatedChromePath = 'C:\H2ADS\chrome.exe'
+  $TestingChromePath = 'C:\H2ADS\testing\chrome.exe'
+  $script:fakeProcess = [pscustomobject]@{
+    Name='chrome.exe'; CreationDate=$boot.AddMinutes(1).LocalDateTime
+    ExecutablePath=$DedicatedChromePath
+    CommandLine=('chrome.exe "--user-data-dir=' + $profile + '0"')
+  }
+  $rejected = $false
+  try { Get-H2AdsOwnedCloseProcess 456 $boot.AddMinutes(2) 'chrome.exe' $profile | Out-Null } catch { $rejected = $_.Exception.Message -eq 'close_identity_unverified' }
+  Assert-True $rejected 'Different profile with same prefix must not be closed'
   'invalid JSON' | Set-Content $lock
   Assert-True (!(Repair-H2AdsOrphanSession 1 $boot)) 'Malformed lock must fail closed'
   Assert-True (Test-Path $lock) 'Malformed lock must remain'
