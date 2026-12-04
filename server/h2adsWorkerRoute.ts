@@ -500,7 +500,7 @@ export function registerH2AdsWorkerRoute(app: Express): void {
     }
     const updated = state === "browser_open"
       ? await recordH2AdsRuntimeIp({ workerId: worker.id, instanceId, observedIp: observedIp! })
-      : await recordH2AdsBrowserRuntimeState({ workerId: worker.id, instanceId, state: "closed", recoveryBootAt });
+      : await recordH2AdsBrowserRuntimeState({ workerId: worker.id, instanceId, state: "closed", ...(recoveryBootAt ? { recoveryBootAt } : {}) });
     if (!updated) {
       res.status(409).json({ error: "Execução não disponível para este Worker." });
       return;
