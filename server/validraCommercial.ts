@@ -5,7 +5,7 @@ import { parseCommercialCheckoutMode, allowsManualCheckout, VALIDRA_CART_READY }
 import { requireCustomerSession } from "./customerSession";
 import { resolveValidraSingleCheckout } from "./validraCheckoutPricing";
 import { ensureValidraPilotStorage,validraPilotEligible } from "./validraPilot";
-import { ensureValidraRecoveryStorage,recoverOwnedBoundValidraPayment } from "./validraPaymentRecovery";
+import { ensureValidraRecoveryStorage,recoverOwnedBoundValidraPayment,releaseUnpostedGiftAttempt,reviewPostedGiftAttempt } from "./validraPaymentRecovery";
 import { validraPurchaseDigest } from "./validraCheckout";
 
 // The ADM switch remains the source of truth; deployment alone does not activate.
@@ -47,35 +47,34 @@ export async function assertCommercialSelection(id:string,input:Selection,custom
   if(Number(row.customer_id)!==customerId||row.selection_digest!==commercialSelectionDigest(input)||Number(row.max_cents)!==amountCents)throw new Error("validra_commercial_selection_changed");
   return true;
 }
-// Review a browser's previous attempt before applying a newly available private gift.
-// Never abandon a claimed or paid charge, and never create a charge here.
-export async function reviewPrivateGiftAttempt(input:{cpToken:string;phone:string;attemptId:string}):Promise<{canReprice:boolean;previousAmountCents?:number}>{
+// Read-only provider reconciliation for the customer's own previous Pix.
+// Release only verified terminal or atomically revoked never-posted attempts.
+export async function reviewPrivateGiftAttempt(input:{cpToken:string;phone:string;attemptId:string}):Promise<{canReprice:boolean;previousAmountCents?:number;status:"released"|"pending"|"paid"|"review"|"retry";expiresAt?:string}>{
   const identity=await requireCustomerSession(input.cpToken,input.phone);
   const db=await ensureCommercialStorage();
   await ensureValidraRecoveryStorage();
-  return db.transaction(async tx=>{
-    const [owners]=await tx.execute(sql`SELECT id FROM customers WHERE phone=${identity.phone} AND blocked=0 AND deletedAt IS NULL LIMIT 1 FOR UPDATE`);
-    const customer=(owners as unknown as Array<{id:number}>)[0];
-    if(!customer)throw new Error("validra_customer_not_eligible");
-    const [grants]=await tx.execute(sql`SELECT id,claimed_external_id,post_started_at FROM validra_pilot_grants WHERE id=${input.attemptId} AND customer_id=${customer.id} FOR UPDATE`);
-    const grant=(grants as unknown as Array<{id:string;claimed_external_id:string|null;post_started_at:Date|null}>)[0];
-    const [attempts]=await tx.execute(sql`SELECT a.state,a.registration_id,a.amount_cents,r.state AS recovery_state,r.result_code
-      FROM validra_checkout_attempts a LEFT JOIN validra_payment_recovery r ON r.external_id=a.external_id
-      WHERE a.external_id=${input.attemptId} AND a.customer_id=${customer.id} FOR UPDATE`);
-    const attempt=(attempts as unknown as Array<{state:string;registration_id:number|null;amount_cents:number|string;recovery_state:string|null;result_code:string|null}>)[0];
-    if(attempt){
-      // Only provider-confirmed terminal attempts with no order are replaceable.
-      const canReprice=attempt.registration_id===null&&attempt.recovery_state==="review"&&
-        ((attempt.state==="expired"&&attempt.result_code==="provider_expired")||(attempt.state==="cancelled"&&attempt.result_code==="provider_cancelled"));
-      return canReprice?{canReprice:true}:{canReprice:false,previousAmountCents:Number(attempt.amount_cents)};
-    }
-    if(!grant)return {canReprice:true}; // stale local pointer; new selection still enforces the customer-wide payment lock
-    if(grant.claimed_external_id||grant.post_started_at)return {canReprice:false};
-    await tx.execute(sql`UPDATE validra_pilot_grants SET revoked_at=CURRENT_TIMESTAMP(3),slot=NULL
-      WHERE id=${grant.id} AND customer_id=${customer.id} AND claimed_external_id IS NULL AND post_started_at IS NULL`);
-    await tx.execute(sql`UPDATE validra_commercial_grants SET active_customer_id=NULL WHERE grant_id=${grant.id} AND customer_id=${customer.id}`);
-    return {canReprice:true};
-  },{isolationLevel:"read committed"});
+  const [owners]=await db.execute(sql`SELECT id FROM customers WHERE phone=${identity.phone} AND blocked=0 AND deletedAt IS NULL LIMIT 1`);
+  const customer=(owners as unknown as Array<{id:number}>)[0];
+  if(!customer)throw new Error("validra_customer_not_eligible");
+  const customerId=Number(customer.id);
+  const [grants]=await db.execute(sql`SELECT id,claimed_external_id,post_started_at,max_cents FROM validra_pilot_grants WHERE id=${input.attemptId} AND customer_id=${customerId}`);
+  const grant=(grants as unknown as Array<{id:string;claimed_external_id:string|null;post_started_at:Date|null;max_cents:number|string}>)[0];
+  const [attempts]=await db.execute(sql`SELECT a.state,a.registration_id,a.amount_cents,r.state AS recovery_state,r.result_code
+    FROM validra_checkout_attempts a LEFT JOIN validra_payment_recovery r ON r.external_id=a.external_id
+    WHERE a.external_id=${input.attemptId} AND a.customer_id=${customerId}`);
+  const attempt=(attempts as unknown as Array<{state:string;registration_id:number|null;amount_cents:number|string;recovery_state:string|null;result_code:string|null}>)[0];
+  const released={canReprice:true,status:"released" as const};
+  if(!grant&&!attempt)return released; // stale pointer; customer-wide lock still applies at selection
+  const previousAmountCents=attempt?Number(attempt.amount_cents):grant?Number(grant.max_cents):undefined;
+  if(attempt?.registration_id!=null||attempt?.state==="consumed")return {canReprice:false,status:"paid",previousAmountCents};
+  if(attempt?.recovery_state==="review"&&((attempt.state==="expired"&&attempt.result_code==="provider_expired")||
+    (attempt.state==="cancelled"&&["provider_cancelled","not_posted_revoked"].includes(attempt.result_code??""))))return released;
+  if(grant&&!grant.post_started_at){
+    if(await releaseUnpostedGiftAttempt(input.attemptId,customerId))return released;
+    // The right to POST may have been claimed concurrently. Recheck safely below.
+  }
+  const result=await reviewPostedGiftAttempt(input.attemptId,customerId);
+  return {canReprice:result.status==="released",status:result.status,previousAmountCents,expiresAt:result.expiresAt};
 }
 
 type CheckoutSelectionResult={eligible:boolean;grantId:string|null;blocked:boolean};
@@ -124,7 +123,7 @@ export async function selectValidraCheckout(input:Selection,allowRecovery=true):
       if(done||terminal||unused){
         if(unused)await tx.execute(sql`UPDATE validra_pilot_grants SET revoked_at=CURRENT_TIMESTAMP(3) WHERE id=${row.grant_id} AND post_started_at IS NULL`);
         await tx.execute(sql`UPDATE validra_commercial_grants SET active_customer_id=NULL WHERE grant_id=${row.grant_id}`);
-      }else if(row.selection_digest===key){
+      }else if(row.selection_digest===key&&(input.expectedAmountCents===undefined||Number(row.max_cents)===input.expectedAmountCents)){
         return {eligible:true,grantId:row.grant_id,blocked:false};
       }else{
         return {eligible:false,grantId:null,blocked:true,recoveryTarget:row.post_started_at&&row.claimed_external_id?{externalId:row.claimed_external_id,customerId:Number(customer.id)}:null};
