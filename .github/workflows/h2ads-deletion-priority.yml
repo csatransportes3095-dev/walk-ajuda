@@ -3,6 +3,7 @@ on:
   pull_request:
     paths:
       - "workers/windows/H2AdsWorker.ps1"
+      - "workers/windows/session-reconciliation.test.ps1"
       - "client/src/components/OrderH2AdsBrowserShortcut.tsx"
       - ".github/workflows/h2ads-deletion-priority.yml"
 permissions:
@@ -29,3 +30,7 @@ jobs:
             if (!$agent.Contains($required)) { throw "Missing deletion priority: $required" }
           }
           if (!$ui.Contains("if (result.success)") -or !$ui.Contains("else if (result.pending)")) { throw "Premature deletion success message" }
+
+      - name: Test session reconciliation on Windows PowerShell
+        shell: powershell
+        run: ./workers/windows/session-reconciliation.test.ps1
