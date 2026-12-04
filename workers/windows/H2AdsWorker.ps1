@@ -538,7 +538,7 @@ function Get-H2AdsProfileLastSnapshotAt([string]$ProfileDirectory) {
 # processes are gone. A PID may now belong to another process after restart.
 function Test-H2AdsRecordedProcessGone([int]$RecordedId, [DateTimeOffset]$RecordedAt, [string]$ExpectedName, [DateTimeOffset]$BootTime) {
   if ($RecordedId -lt 1) { return $false }
-  if ($RecordedAt -lt $BootTime) { return $true }
+  if ($BootTime -ne [DateTimeOffset]::MinValue -and $RecordedAt -lt $BootTime) { return $true }
   $process = Get-CimInstance Win32_Process -Filter "ProcessId = $RecordedId" -ErrorAction Stop
   if ($null -eq $process) { return $true }
   if ([string]::IsNullOrWhiteSpace([string]$process.Name)) { return $false }
@@ -595,6 +595,7 @@ $script:H2AdsRecoveredSessions = @{}
 
 function Invoke-H2AdsSessionReconciliation([object]$Config) {
   $bootTime = Get-H2AdsRecoveryBootTime
+  if ($bootTime -eq [DateTimeOffset]::MinValue) { return }
   foreach ($directory in @(Get-ChildItem -LiteralPath $ProfilesDirectory -Directory -ErrorAction SilentlyContinue)) {
     if ($directory.Name -notmatch '^instance-([1-9][0-9]*)$') { continue }
     $instanceId = [int]$Matches[1]
@@ -603,11 +604,13 @@ function Invoke-H2AdsSessionReconciliation([object]$Config) {
       if (!(Test-Path -LiteralPath $sessionPath)) { continue }
       $session = Get-Content -Raw -LiteralPath $sessionPath -ErrorAction Stop | ConvertFrom-Json -ErrorAction Stop
       if ([string]::IsNullOrWhiteSpace([string]$session.startedAt)) { continue }
+      # Automatic recovery is strictly limited to sessions from before this boot.
+      if ([DateTimeOffset]::Parse([string]$session.startedAt) -ge $bootTime) { continue }
       $fingerprint = "$($session.startedAt)|$($session.nodePid)|$($session.browserPid)|$($session.lastClosedAt)"
       if ($script:H2AdsRecoveredSessions[$instanceId] -eq $fingerprint) { continue }
       if (!(Repair-H2AdsOrphanSession $instanceId $bootTime)) { continue }
       # Existing authenticated, assignment-checked runtime state endpoint.
-      $body = @{ state = "closed" } | ConvertTo-Json -Compress
+      $body = @{ state = "closed"; recoveryBootAt = $bootTime.ToUniversalTime().ToString("o") } | ConvertTo-Json -Compress
       Invoke-WebRequest -UseBasicParsing -Method Post -Uri "$($Config.panelUrl)/api/h2ads/worker/runs/$instanceId/state" -Headers (Get-WorkerHeaders $Config) -ContentType "application/json" -Body $body -TimeoutSec 5 -ErrorAction Stop | Out-Null
       $script:H2AdsRecoveredSessions[$instanceId] = $fingerprint
       if ([string]::IsNullOrWhiteSpace([string]$session.lastClosedAt) -and (Test-H2AdsProfileHasBrowserData $directory.FullName)) {
@@ -615,6 +618,41 @@ function Invoke-H2AdsSessionReconciliation([object]$Config) {
       }
     } catch { }
   }
+}
+
+
+# A live PID is not sufficient evidence of ownership. Obtain a process handle
+# only after checking its image, command line, creation time and session lock.
+function Get-H2AdsOwnedCloseProcess([int]$RecordedId, [DateTimeOffset]$RecordedAt, [string]$ExpectedName, [string]$ProfileDirectory) {
+  $cim = Get-CimInstance Win32_Process -Filter "ProcessId = $RecordedId" -ErrorAction Stop
+  if ($null -eq $cim -or $cim.Name -ne $ExpectedName -or $null -eq $cim.CreationDate -or
+      [string]::IsNullOrWhiteSpace([string]$cim.CommandLine) -or [string]::IsNullOrWhiteSpace([string]$cim.ExecutablePath)) {
+    throw "close_identity_unverified"
+  }
+  $created = [DateTimeOffset]$cim.CreationDate
+  if ($created -gt $RecordedAt) { throw "close_identity_unverified" }
+  if ($ExpectedName -eq "chrome.exe") {
+    $image = [System.IO.Path]::GetFullPath([string]$cim.ExecutablePath)
+    if (!$image.Equals([System.IO.Path]::GetFullPath($DedicatedChromePath), [StringComparison]::OrdinalIgnoreCase) -and
+        !$image.Equals([System.IO.Path]::GetFullPath($TestingChromePath), [StringComparison]::OrdinalIgnoreCase)) { throw "close_identity_unverified" }
+    $profile = [regex]::Escape($ProfileDirectory)
+    $argumentPattern = '(?i)(?:^|\s)"?--user-data-dir=(?:"?' + $profile + '")(?=\s|$)|(?:^|\s)--user-data-dir=' + $profile + '(?=\s|$)'
+    if ([string]$cim.CommandLine -notmatch $argumentPattern) { throw "close_identity_unverified" }
+  } elseif ($ExpectedName -eq "node.exe") {
+    $lockPath = Join-Path $ProfileDirectory "h2ads-session-runner.lock"
+    $lock = Get-Content -Raw -LiteralPath $lockPath -ErrorAction Stop | ConvertFrom-Json -ErrorAction Stop
+    $lockAt = [DateTimeOffset]::Parse([string]$lock.startedAt)
+    if ([int]$lock.pid -ne $RecordedId -or $created -gt $lockAt -or $created -lt $lockAt.AddSeconds(-60)) { throw "close_identity_unverified" }
+    $runner = [regex]::Escape($SessionRunnerPath)
+    if ([string]$cim.CommandLine -notmatch ('(?i)(?:^|\s)(?:"' + $runner + '"|' + $runner + ')(?=\s|$)')) { throw "close_identity_unverified" }
+  } else { throw "close_identity_unverified" }
+  $process = Get-Process -Id $RecordedId -ErrorAction Stop
+  $null = $process.Handle
+  if ([Math]::Abs((([DateTimeOffset]$process.StartTime) - $created).TotalSeconds) -gt 1 -or $process.HasExited) {
+    $process.Dispose()
+    throw "close_identity_unverified"
+  }
+  return $process
 }
 
 function Close-BrowserSession([object]$Config, [object]$Payload) {
@@ -633,65 +671,47 @@ function Close-BrowserSession([object]$Config, [object]$Payload) {
     } catch { }
   }
 
-  # Old/reused PIDs must not be used to terminate unrelated processes.
-  if ($nodePid -or $browserPid) {
-    try {
-      if ([string]::IsNullOrWhiteSpace([string]$session.startedAt)) { throw "session_timestamp_missing" }
+  # Resolve both identities before acting on either process. Missing proof
+  # blocks the close; never use taskkill with a numeric PID from disk.
+  $browserProcess = $null
+  $nodeProcess = $null
+  try {
+    if ($nodePid -or $browserPid) {
+      if ([int]$session.instanceId -ne $instanceId -or [string]::IsNullOrWhiteSpace([string]$session.startedAt)) { throw "close_identity_unverified" }
       $started = [DateTimeOffset]::Parse([string]$session.startedAt)
       $bootTime = Get-H2AdsRecoveryBootTime
       if (Repair-H2AdsOrphanSession $instanceId $bootTime) {
         $nodePid = $null
         $browserPid = $null
       } else {
-        if ($nodePid -and (Test-H2AdsRecordedProcessGone $nodePid $started "node.exe" $bootTime)) { $nodePid = $null }
-        if ($browserPid -and (Test-H2AdsRecordedProcessGone $browserPid $started "chrome.exe" $bootTime)) { $browserPid = $null }
-      }
-    } catch {
-      Complete-LocalCommandFailure $Config $Payload "close_verification_failed"
-      return
-    }
-  }
-
-  # Fecha primeiro o Chrome para permitir que ele grave cookies, preferencias e bancos locais.
-  if ($browserPid) {
-    $browserProcess = Get-Process -Id $browserPid -ErrorAction SilentlyContinue
-    if ($browserProcess) {
-      try { $null = $browserProcess.CloseMainWindow() } catch { }
-      $browserDeadline = (Get-Date).AddSeconds(15)
-      while ((Get-Date) -lt $browserDeadline -and (Get-Process -Id $browserPid -ErrorAction SilentlyContinue)) {
-        Start-Sleep -Milliseconds 250
-      }
-      if (Get-Process -Id $browserPid -ErrorAction SilentlyContinue) {
-        & taskkill.exe /PID $browserPid /T /F 1>$null 2>$null
+        if ($nodePid -and !(Test-H2AdsRecordedProcessGone $nodePid $started "node.exe" $bootTime)) {
+          $nodeProcess = Get-H2AdsOwnedCloseProcess $nodePid $started "node.exe" $profileDirectory
+        }
+        if ($browserPid -and !(Test-H2AdsRecordedProcessGone $browserPid $started "chrome.exe" $bootTime)) {
+          $browserProcess = Get-H2AdsOwnedCloseProcess $browserPid $started "chrome.exe" $profileDirectory
+        }
       }
     }
-  } elseif ($nodePid -and (Get-Process -Id $nodePid -ErrorAction SilentlyContinue)) {
-    # Compatibilidade com sessoes antigas que nao registravam browserPid.
-    & taskkill.exe /PID $nodePid /T /F 1>$null 2>$null
-  }
-
-  # O Node da sessao recebe o evento de saida do Chrome e tenta concluir normalmente.
-  if ($nodePid) {
-    $nodeDeadline = (Get-Date).AddSeconds(25)
-    while ((Get-Date) -lt $nodeDeadline -and (Get-Process -Id $nodePid -ErrorAction SilentlyContinue)) {
-      Start-Sleep -Milliseconds 250
+    if ($null -ne $browserProcess -and !$browserProcess.HasExited) {
+      $null = $browserProcess.CloseMainWindow()
+      if (!$browserProcess.WaitForExit(15000)) {
+        $browserProcess.Kill()
+        if (!$browserProcess.WaitForExit(3000)) { throw "close_process_still_running" }
+      }
     }
-
-    # Supervisor de sessao: se o Chrome ja fechou mas o runner ficou preso,
-    # encerra somente o runner auxiliar. O perfil local permanece intacto e
-    # o snapshot continua protegido pela fila independente do Worker.
-    if (Get-Process -Id $nodePid -ErrorAction SilentlyContinue) {
-      & taskkill.exe /PID $nodePid /T /F 1>$null 2>$null
-      Start-Sleep -Milliseconds 300
+    if ($null -ne $nodeProcess -and !$nodeProcess.HasExited) {
+      if (!$nodeProcess.WaitForExit(25000)) {
+        $nodeProcess.Kill()
+        if (!$nodeProcess.WaitForExit(3000)) { throw "close_process_still_running" }
+      }
     }
-  }
-
-  # Do not claim success if either recorded process is still alive.
-  foreach ($pidToCheck in @($browserPid, $nodePid)) {
-    if ($pidToCheck -and (Get-Process -Id $pidToCheck -ErrorAction SilentlyContinue)) {
-      Complete-LocalCommandFailure $Config $Payload "close_process_still_running"
-      return
-    }
+  } catch {
+    $category = if ($_.Exception.Message -eq "close_process_still_running") { "close_process_still_running" } else { "close_verification_failed" }
+    Complete-LocalCommandFailure $Config $Payload $category
+    return
+  } finally {
+    if ($null -ne $browserProcess) { $browserProcess.Dispose() }
+    if ($null -ne $nodeProcess) { $nodeProcess.Dispose() }
   }
 
   # Remove only an explicitly identified orphan lock. Unreadable locks fail closed.
