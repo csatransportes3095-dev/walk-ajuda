@@ -6,7 +6,7 @@ import { and, asc, desc, eq, gt, inArray, isNull, lt, sql } from "drizzle-orm";
 import { h2AdsBrowserWorkers, h2AdsGroups, h2AdsInstanceBrowserRuns, h2AdsInstanceNetworkProfiles, h2AdsInstanceProxyCredentials, h2AdsInstances, h2AdsInstanceWorkerAssignments, h2AdsProxyPool, h2AdsWorkerBrowserCommands, h2AdsWorkerCommands, h2AdsWorkerPairingCodes, type H2AdsBrowserWorker, type H2AdsGroup, type H2AdsInstance, type H2AdsInstanceBrowserRun, type H2AdsInstanceNetworkProfile, type H2AdsInstanceWorkerAssignment } from "../drizzle/schema";
 import { getDb } from "./db";
 import { decryptH2AdsProxy } from "./h2adsProxySecurity";
-import { H2ADS_REPREPARABLE_STATES, canRequestH2AdsPreparation, shouldWriteH2AdsBrowserCommandState } from "./h2adsSessionStateGuards";
+import { H2ADS_REPREPARABLE_STATES, canRequestH2AdsPreparation, shouldWriteH2AdsBrowserCommandState, canRecoverH2AdsBrowserAfterBoot } from "./h2adsSessionStateGuards";
 import { H2ADS_PREPARATION_RECOVERY_MS, isH2AdsPreparationStalled } from "../shared/h2adsOrderBrowserShortcut";
 
 export type H2AdsDashboard = {
@@ -639,13 +639,26 @@ export async function completeH2AdsWorkerBrowserCommand(input: { workerId: numbe
 
 export async function recordH2AdsBrowserRuntimeState(input: { workerId: number; instanceId: number; state: "closed"; recoveryBootAt?: Date }): Promise<boolean> {
   const db = await requireH2AdsDb();
-  const assignments = await db.select().from(h2AdsInstanceWorkerAssignments).where(and(eq(h2AdsInstanceWorkerAssignments.instanceId, input.instanceId), eq(h2AdsInstanceWorkerAssignments.workerId, input.workerId))).limit(1);
-  if (!assignments[0]) return false;
-  const runs = await db.select({ id: h2AdsInstanceBrowserRuns.id, state: h2AdsInstanceBrowserRuns.state, lastChangedAt: h2AdsInstanceBrowserRuns.lastChangedAt }).from(h2AdsInstanceBrowserRuns).where(and(eq(h2AdsInstanceBrowserRuns.instanceId, input.instanceId), eq(h2AdsInstanceBrowserRuns.workerId, input.workerId))).limit(1);
-  if (!runs[0]) return false;
-  if (runs[0].state === "closed") return true;
-  if (runs[0].state !== "browser_open") return false;
-  if (input.recoveryBootAt && runs[0].lastChangedAt >= input.recoveryBootAt) return false;
-  const updated = await db.update(h2AdsInstanceBrowserRuns).set({ state: "closed", lastErrorCategory: null, lastChangedAt: new Date() }).where(and(eq(h2AdsInstanceBrowserRuns.id, runs[0].id), eq(h2AdsInstanceBrowserRuns.workerId, input.workerId), eq(h2AdsInstanceBrowserRuns.state, "browser_open"), input.recoveryBootAt ? lt(h2AdsInstanceBrowserRuns.lastChangedAt, input.recoveryBootAt) : undefined));
-  return Number(updated[0].affectedRows) === 1;
+  return db.transaction(async tx => {
+    const [assignment] = await tx.select({ id: h2AdsInstanceWorkerAssignments.id }).from(h2AdsInstanceWorkerAssignments).where(and(eq(h2AdsInstanceWorkerAssignments.instanceId, input.instanceId), eq(h2AdsInstanceWorkerAssignments.workerId, input.workerId))).limit(1).for("update");
+    if (!assignment) return false;
+    const [run] = await tx.select({ id: h2AdsInstanceBrowserRuns.id, state: h2AdsInstanceBrowserRuns.state, lastChangedAt: h2AdsInstanceBrowserRuns.lastChangedAt }).from(h2AdsInstanceBrowserRuns).where(and(eq(h2AdsInstanceBrowserRuns.instanceId, input.instanceId), eq(h2AdsInstanceBrowserRuns.workerId, input.workerId))).limit(1).for("update");
+    if (!run) return false;
+    if (run.state === "closed") return true;
+    if (run.state !== "browser_open") return false;
+    if (input.recoveryBootAt) {
+      // lastChangedAt is also changed by runtime IP updates. It is not the
+      // generation of a browser launch. Inspect the actual latest launch instead.
+      const [latestLaunch] = await tx.select({
+        workerId: h2AdsWorkerBrowserCommands.workerId,
+        status: h2AdsWorkerBrowserCommands.status,
+        createdAt: h2AdsWorkerBrowserCommands.createdAt,
+        claimedAt: h2AdsWorkerBrowserCommands.claimedAt,
+        completedAt: h2AdsWorkerBrowserCommands.completedAt,
+      }).from(h2AdsWorkerBrowserCommands).where(and(eq(h2AdsWorkerBrowserCommands.instanceId, input.instanceId), eq(h2AdsWorkerBrowserCommands.command, "launch_browser"))).orderBy(desc(h2AdsWorkerBrowserCommands.id)).limit(1).for("update");
+      if (!canRecoverH2AdsBrowserAfterBoot(input.workerId, input.recoveryBootAt, run.lastChangedAt, latestLaunch ?? null)) return false;
+    }
+    const updated = await tx.update(h2AdsInstanceBrowserRuns).set({ state: "closed", lastErrorCategory: null, lastChangedAt: new Date() }).where(and(eq(h2AdsInstanceBrowserRuns.id, run.id), eq(h2AdsInstanceBrowserRuns.workerId, input.workerId), eq(h2AdsInstanceBrowserRuns.state, "browser_open")));
+    return Number(updated[0].affectedRows) === 1;
+  });
 }
