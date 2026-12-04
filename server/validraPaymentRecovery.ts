@@ -5,7 +5,7 @@ import type { ValidraSingleCoupon } from "./validraCheckoutPricing";
 import { randomUUID } from "node:crypto";
 import { ensureValidraAttemptStorage,reserveValidraAttempt,fetchBoundValidraCharge } from "./validraAttemptStorage";
 import { validraPurchaseDigest } from "./validraCheckout";
-import { ValidraPayClient,validraAmount,validraChargeIsPaid,type ValidraCharge } from "./validraPay";
+import { ValidraPayClient,ValidraApiError,validraAmount,validraChargeIsPaid,type ValidraCharge } from "./validraPay";
 import type { QuestionAudioDraft } from "../drizzle/schema";
 import { VALIDRA_CHECKOUT_READY } from "./checkoutPaymentProvider";
 import { claimValidraPilot, ensureValidraPilotStorage, validraPilotEnabled } from "./validraPilot";
@@ -142,6 +142,80 @@ export async function releaseTerminalIndividualCoupon(externalId:string, charge:
     await tx.execute(sql`UPDATE validra_checkout_attempts SET state=${charge.status} WHERE external_id=${externalId} AND state='pending' AND registration_id IS NULL`);
     return true;
   },{isolationLevel:"read committed"});
+}
+
+/** Revoke only an owned commercial authorization which has NEVER obtained
+ * the atomic right to POST a Pix. A claimed-but-unposted reservation may be
+ * abandoned; an issued, uncertain or paid charge may not. The grant lock
+ * serializes this with claimValidraPilotPost. */
+export async function releaseUnpostedGiftAttempt(externalId:string,customerId:number):Promise<boolean>{
+  const db=await ensureValidraRecoveryStorage();
+  await (await import("./validraCommercial")).ensureCommercialStorage();
+  return db.transaction(async tx=>{
+    const [owners]=await tx.execute(sql`SELECT id FROM customers WHERE id=${customerId} AND blocked=0 AND deletedAt IS NULL FOR UPDATE`);
+    if(!(owners as unknown[]).length)return false;
+    const [grants]=await tx.execute(sql`SELECT g.claimed_external_id,g.claimed_digest,g.claimed_amount_cents,g.post_started_at
+      FROM validra_pilot_grants g JOIN validra_commercial_grants c ON c.grant_id=g.id
+      WHERE g.id=${externalId} AND g.customer_id=${customerId} AND c.customer_id=${customerId} FOR UPDATE`);
+    const grant=(grants as unknown as Array<{claimed_external_id:string|null;claimed_digest:string|null;claimed_amount_cents:number|string|null;post_started_at:Date|null}>)[0];
+    if(!grant||grant.post_started_at||(grant.claimed_external_id!==null&&grant.claimed_external_id!==externalId))return false;
+    const [attempts]=await tx.execute(sql`SELECT a.external_id,a.customer_id,a.amount_cents,a.purchase_digest,a.registration_id,a.state AS attempt_state,a.charge_id,
+      r.state,r.snapshot_json,r.lease_token FROM validra_checkout_attempts a
+      LEFT JOIN validra_payment_recovery r ON r.external_id=a.external_id
+      WHERE a.external_id=${externalId} AND a.customer_id=${customerId} FOR UPDATE`);
+    const row=(attempts as unknown as Array<Row&{charge_id:string|null}>)[0];
+    if(row){
+      if(row.charge_id!==null||row.registration_id!==null||row.attempt_state!=="pending"||row.state!=="pending"||
+        grant.claimed_external_id!==externalId||grant.claimed_digest!==row.purchase_digest||
+        Number(grant.claimed_amount_cents)!==Number(row.amount_cents))return false;
+      const coupon=validatedSnapshot(row).pricing.coupon;
+      if(coupon){
+        const [locked]=await tx.execute(sql`SELECT id,status,maxUses,currentUses FROM coupons WHERE id=${coupon.id} FOR UPDATE`);
+        const c=(locked as unknown as Array<{id:number;status:"active"|"used"|"disabled";maxUses:number|null;currentUses:number|null}>)[0];
+        if(!c||Number(c.currentUses||0)<1)throw new Error("validra_coupon_reservation_conflict");
+        const uses=Number(c.currentUses)-1;
+        await tx.update(coupons).set({currentUses:uses,status:c.status==="disabled"?"disabled":c.maxUses&&uses>=c.maxUses?"used":"active"}).where(eq(coupons.id,c.id));
+      }
+      await tx.execute(sql`UPDATE validra_payment_recovery SET state='review',snapshot_json=NULL,result_code='not_posted_revoked',lease_token=NULL,lease_until=NULL WHERE external_id=${externalId} AND state='pending'`);
+      await tx.execute(sql`UPDATE validra_checkout_attempts SET state='cancelled' WHERE external_id=${externalId} AND customer_id=${customerId} AND state='pending' AND charge_id IS NULL AND registration_id IS NULL`);
+    }
+    await tx.execute(sql`UPDATE validra_pilot_grants SET revoked_at=CURRENT_TIMESTAMP(3),slot=NULL WHERE id=${externalId} AND customer_id=${customerId} AND post_started_at IS NULL`);
+    await tx.execute(sql`UPDATE validra_commercial_grants SET active_customer_id=NULL WHERE grant_id=${externalId} AND customer_id=${customerId}`);
+    return true;
+  },{isolationLevel:"read committed"});
+}
+
+/** Read-only provider lookup for an owned previous Pix. No POST, no manual
+ * cancellation, and no assumption that the browser clock proves expiry.
+ * Share the durable query throttle and existing exact-amount binding. */
+export async function reviewPostedGiftAttempt(externalId:string,customerId:number):Promise<{status:"pending"|"paid"|"review"|"retry"|"released";expiresAt?:string}>{
+  const db=await ensureValidraRecoveryStorage();
+  const [rows]=await db.execute(sql`SELECT a.state AS attempt_state,a.registration_id,r.state,r.result_code
+    FROM validra_checkout_attempts a JOIN validra_payment_recovery r ON r.external_id=a.external_id
+    JOIN validra_pilot_grants g ON g.claimed_external_id=a.external_id
+    WHERE a.external_id=${externalId} AND a.customer_id=${customerId} AND g.customer_id=a.customer_id
+    AND g.claimed_digest=a.purchase_digest AND g.claimed_amount_cents=a.amount_cents AND g.post_started_at IS NOT NULL`);
+  const row=(rows as unknown as Array<{attempt_state:string;registration_id:number|null;state:string;result_code:string|null}>)[0];
+  if(!row)return {status:"review"};
+  if(row.attempt_state==="consumed")return {status:"paid"};
+  if(row.attempt_state==="expired"&&row.state==="review"&&row.result_code==="provider_expired"||
+    row.attempt_state==="cancelled"&&row.state==="review"&&row.result_code==="provider_cancelled")return {status:"released"};
+  if(row.attempt_state!=="pending"||row.registration_id!==null||row.state!=="pending")return {status:"review"};
+  const [claim]=await db.execute(sql`UPDATE validra_checkout_attempts SET last_query_at=CURRENT_TIMESTAMP(3)
+    WHERE external_id=${externalId} AND customer_id=${customerId} AND state='pending'
+    AND registration_id IS NULL AND (last_query_at IS NULL OR last_query_at<=CURRENT_TIMESTAMP(3)-INTERVAL 5 SECOND)`);
+  if(Number((claim as unknown as {affectedRows:number}).affectedRows)!==1)return {status:"retry"};
+  try{
+    const charge=await fetchBoundValidraCharge(externalId,customerId);
+    if(await releaseTerminalIndividualCoupon(externalId,charge))return {status:"released"};
+    if(charge.status==="paid"||charge.payment!==null)return {status:"paid"};
+    if(charge.status==="active"||charge.status==="processing")return {status:"pending",...(charge.expires_at?{expiresAt:charge.expires_at}:{})};
+    return {status:"review"};
+  }catch(error){
+    const reason=error instanceof ValidraApiError?"provider_http_"+error.status:"lookup_or_storage";
+    console.warn("[ValidraPay] Private gift previous Pix review: "+reason);
+    return {status:"retry"};
+  }
 }
 
 export async function loadOwnedValidraRecovery(externalId:string,phone:string){
