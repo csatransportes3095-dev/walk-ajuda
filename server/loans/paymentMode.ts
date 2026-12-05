@@ -24,9 +24,9 @@ export function manualLoanPaymentVisible(mode: LoanPaymentMode): boolean {
   return mode === "manual";
 }
 
-export async function readLoanPaymentMode(db: any): Promise<LoanPaymentMode> {
+export async function readLoanPaymentMode(db: any, lockForUpdate = false): Promise<LoanPaymentMode> {
   if (!db) throw new TRPCError({ code: "INTERNAL_SERVER_ERROR", message: "Banco indisponível." });
-  const [rows] = await db.execute(sql`SELECT settingValue FROM siteSettings WHERE settingKey=${LOAN_PAYMENT_MODE_KEY} LIMIT 1`);
+  const [rows] = await db.execute(sql`SELECT settingValue FROM siteSettings WHERE settingKey=${LOAN_PAYMENT_MODE_KEY} LIMIT 1 ${lockForUpdate ? sql`FOR UPDATE` : sql``}`);
   return parseLoanPaymentMode(rows[0]?.settingValue);
 }
 

@@ -4,6 +4,7 @@ import { sql } from "drizzle-orm";
 import { validraAmount, validraChargeIsPaid, type ValidraCharge, type ValidraPayClient } from "../validraPay";
 import { calculateFullInstallmentQuote, calculateInterestOnlyQuote, type InstallmentQuoteRow } from "./paymentQuote";
 import type { LateFeeConfigLike } from "./lateFee";
+import { readLoanPaymentMode } from "./paymentMode";
 
 export type LoanPixPurpose = "full" | "interest";
 type LoanTerms = {
@@ -216,14 +217,27 @@ export async function fetchOrCreateLoanPixCharge(db: any, externalId: string, pr
     await db.execute(sql`UPDATE loan_pix_attempts SET state='released',active_installment_id=NULL,review_reason='quote_expired_before_post' WHERE external_id=${externalId} AND state='reserved'`);
     return { attempt: await readLoanPixAttempt(db, externalId), charge: null };
   }
-  const [claim] = await db.execute(sql`UPDATE loan_pix_attempts SET state='posting'
-    WHERE external_id=${externalId} AND state='reserved'`);
-  if (Number(claim.affectedRows) !== 1) {
+  // Serialize permission to POST against the same setting row updated by the ADM.
+  // Never hold the transaction open while contacting the bank. A POST already
+  // authorized before the switch is in flight, and must still be reconciled.
+  const claimed = await db.transaction(async (tx:any) => {
+    const mode = await readLoanPaymentMode(tx,true);
+    if (mode !== "automatic") {
+      // Only reservations that have never obtained POST permission may be released.
+      await tx.execute(sql`UPDATE loan_pix_attempts SET state='released',active_installment_id=NULL,
+        review_reason='manual_mode_before_post' WHERE external_id=${externalId} AND state='reserved' AND charge_id IS NULL`);
+      return false;
+    }
+    const [claim] = await tx.execute(sql`UPDATE loan_pix_attempts SET state='posting'
+      WHERE external_id=${externalId} AND state='reserved'`);
+    return Number(claim.affectedRows) === 1;
+  },{isolationLevel:"read committed"});
+  if (!claimed) {
     attempt = await readLoanPixAttempt(db, externalId);
     if (["settled","review","awaiting_settlement","released","reserved"].includes(attempt.state)) return { attempt, charge:null };
   }
   const binding = { externalId, amountCents: attempt.quote.amountCents };
-  const charge = Number(claim.affectedRows) === 1
+  const charge = claimed
     ? await provider.createCharge(binding, LOAN_PIX_EXPIRY_SECONDS)
     : attempt.chargeId
       ? await provider.getCharge({ ...binding, chargeId: attempt.chargeId })

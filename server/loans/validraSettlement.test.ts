@@ -4,6 +4,8 @@ import { sql } from "drizzle-orm";
 import { buildLoanPixReservation, ensureLoanPixAttemptStorage, reserveLoanPixAttempt, readLoanPixAttempt } from "./validraPayments";
 import { reconcileLoanPixPayment, type LoanPixSettlementHooks } from "./validraSettlement";
 import type { ValidraCharge } from "../validraPay";
+import { runLoanPixRecovery, ensureLoanPixRecoveryStorage } from "./validraRecovery";
+import { LOAN_PAYMENT_MODE_KEY, readLoanPaymentMode, writeLoanPaymentMode } from "./paymentMode";
 
 const enabled = process.env.LOAN_SETTLEMENT_TEST === "1";
 const db = enabled ? drizzle("mysql://loan_ci:loan_ci_only@127.0.0.1:3306/loan_ci") : null;
@@ -11,12 +13,14 @@ const d = () => db!;
 const run = (query: ReturnType<typeof sql>) => d().execute(query);
 const drop = async () => {
   // This literal localhost-only CI database is disposable; never use DATABASE_URL.
-  await run(sql`DROP TABLE IF EXISTS installmentProofs, financialSales, loanInstallments, loans, loanClients`);
+  await run(sql`DROP TABLE IF EXISTS installmentProofs, financialSales, loanInstallments, loans, loanClients, siteSettings`);
 };
 describe.runIf(enabled)("ValidraPay loan bank settlement (disposable database)", () => {
   beforeAll(async () => {
     await drop();
     await ensureLoanPixAttemptStorage(d());
+    await ensureLoanPixRecoveryStorage(d());
+    await run(sql`CREATE TABLE siteSettings(settingKey VARCHAR(128) PRIMARY KEY,settingValue VARCHAR(64),updatedAt DATETIME DEFAULT CURRENT_TIMESTAMP) ENGINE=InnoDB`);
     await run(sql`CREATE TABLE loans (id INT PRIMARY KEY,clientId INT,status VARCHAR(32),amount DECIMAL(10,2),installments INT,interestRate DECIMAL(5,2),paymentType VARCHAR(16),pixSentAt DATETIME,dueDate VARCHAR(10),interestOnlyEnabled INT,interestOnlyCount INT DEFAULT 0,paidAt DATETIME,paidBy VARCHAR(100)) ENGINE=InnoDB`);
     await run(sql`CREATE TABLE loanInstallments (id INT AUTO_INCREMENT PRIMARY KEY,loanId INT,installmentNumber INT,dueDate VARCHAR(10),amount DECIMAL(10,2),originalAmount DECIMAL(10,2),feeApplied DECIMAL(10,2) DEFAULT 0,paidAmount DECIMAL(10,2),status VARCHAR(32),paidAt DATETIME,paidBy VARCHAR(100),notes TEXT,proofSentAt DATETIME,INDEX(loanId)) ENGINE=InnoDB`);
     await run(sql`CREATE TABLE installmentProofs (id INT AUTO_INCREMENT PRIMARY KEY,installmentId INT,loanId INT,clientId INT,installmentNumber INT,amountPaid DECIMAL(10,2),paidAt DATETIME,paidBy VARCHAR(100),observation TEXT,hasProof INT) ENGINE=InnoDB`);
@@ -25,6 +29,10 @@ describe.runIf(enabled)("ValidraPay loan bank settlement (disposable database)",
   });
   beforeEach(async () => {
     await run(sql`DELETE FROM loan_pix_attempts`);
+    await run(sql`DELETE FROM loan_pix_recovery_jobs`);
+    await run(sql`DELETE FROM loan_pix_notices`);
+    await run(sql`DELETE FROM loan_pix_webhook_inbox`);
+    await run(sql`DELETE FROM siteSettings`);
     await run(sql`DELETE FROM installmentProofs`);
     await run(sql`DELETE FROM financialSales`);
     await run(sql`DELETE FROM loanInstallments`);
@@ -99,6 +107,37 @@ describe.runIf(enabled)("ValidraPay loan bank settlement (disposable database)",
     await run(sql`UPDATE loanInstallments SET amount=1250 WHERE id=1`);
     expect((await f.settle()).status).toBe("review");
     expect((await snapshot()).inst[0].status).toBe("pendente");
+  });
+  it("recovers an already-issued integral payment after manual switch and a fresh worker run",async()=>{
+    const f=await fixture();
+    await run(sql`INSERT INTO siteSettings(settingKey,settingValue) VALUES(${LOAN_PAYMENT_MODE_KEY},'automatic')`);
+    await writeLoanPaymentMode(d(),"manual");
+    expect(await readLoanPaymentMode(d())).toBe("manual");
+    const deliverNotice=vi.fn().mockResolvedValue("accepted" as const);
+    const restartedHooks={...f.hooks,deliverNotice};
+    await runLoanPixRecovery(d(),f.provider,restartedHooks);
+    await runLoanPixRecovery(d(),f.provider,restartedHooks);
+    const s=await snapshot();
+    expect(s.inst[0].status).toBe("pago");
+    expect(s.inst[1].status).toBe("pago_juros");
+    expect(s.proofs).toHaveLength(1);
+    expect(f.hooks.scoreFull).toHaveBeenCalledTimes(1);
+    expect(deliverNotice).toHaveBeenCalledTimes(2);
+    expect(await readLoanPaymentMode(d())).toBe("manual");
+    expect((await readLoanPixAttempt(d(),f.attempt.externalId)).state).toBe("settled");
+  });
+  it("recovers authorized interest renewal after manual switch without duplicate revenue or renewal",async()=>{
+    const f=await fixture("interest");
+    await writeLoanPaymentMode(d(),"manual");
+    const hooks={...f.hooks,deliverNotice:vi.fn().mockResolvedValue("accepted" as const)};
+    await runLoanPixRecovery(d(),f.provider,hooks);
+    await runLoanPixRecovery(d(),f.provider,hooks);
+    const s=await snapshot();
+    expect(s.inst.map(i=>i.status)).toEqual(["pago_juros","pago_juros","pendente"]);
+    expect(s.sales).toHaveLength(1);
+    expect(s.proofs).toHaveLength(1);
+    expect(s.loan.interestOnlyCount).toBe(1);
+    expect(await readLoanPaymentMode(d())).toBe("manual");
   });
   it("rolls back every write if score recording fails and retries the same bank receipt",async()=>{
     const f=await fixture();

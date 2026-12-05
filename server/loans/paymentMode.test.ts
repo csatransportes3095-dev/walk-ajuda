@@ -26,6 +26,17 @@ describe("loan receipt mode, isolated release gate", () => {
     await expect(readLoanPaymentMode({ execute: vi.fn().mockResolvedValue([[]]) })).resolves.toBe("manual");
     await expect(readLoanPaymentMode({ execute: vi.fn().mockRejectedValue(new Error("db down")) })).rejects.toThrow("db down");
   });
+  it("keeps the recovery worker independent of the selected payment mode", () => {
+    const source=fs.readFileSync(path.resolve(import.meta.dirname,"../routers/loans.ts"),"utf8");
+    const start=source.indexOf("export function startLoanPixRecoveryWorker");
+    const end=source.indexOf("\n// ",start);
+    const worker=source.slice(start,end);
+    expect(worker).toContain("runLoanPixRecovery");
+    expect(worker).not.toContain("readLoanPaymentMode");
+    // The release build is manual only. After the later activation build, keep
+    // that build running while draining existing attempts in manual mode.
+    expect(worker).toContain("LOAN_AUTOMATIC_READY");
+  });
   it("blocks new public manual proofs in automatic mode", async () => {
     await expect(assertManualLoanPayment({ execute: vi.fn().mockResolvedValue([[{ settingValue: "automatic" }]]) })).rejects.toThrow();
     await expect(assertManualLoanPayment({ execute: vi.fn().mockResolvedValue([[{ settingValue: "manual" }]]) })).resolves.toBeUndefined();
