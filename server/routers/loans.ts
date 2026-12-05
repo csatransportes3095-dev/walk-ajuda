@@ -14,6 +14,8 @@ import { calculateLateFeeDetailsForInstallment, calculateLateFeeForInstallment }
 import { calculateFullInstallmentQuote, calculateInterestOnlyQuote, isSettledLoanInstallment, resolveEffectiveLateFee } from "../loans/paymentQuote";
 import { summarizeLoanDashboard } from "../loans/dashboardAccounting";
 import { withLoanPaymentTransaction } from "../loans/paymentSettlement";
+import { buildLoanPixReservation, ensureLoanPixAttemptStorage, reserveLoanPixAttempt, readActiveLoanPixAttempt, fetchOrCreateLoanPixCharge, quoteLoanPix, sameLoanPixQuote } from "../loans/validraPayments";
+import { ValidraPayClient } from "../validraPay";
 import { LOAN_AUTOMATIC_READY, readLoanPaymentMode, writeLoanPaymentMode, manualLoanPaymentVisible, assertManualLoanPayment } from "../loans/paymentMode";
 import { isSystemRestoreLocked } from "../backupRestoreService";
 import { calculateParceladoFromAdminPlan } from "../loans/parcelado";
@@ -2543,6 +2545,63 @@ export const loanRouter = router({
       };
     });
     return { loan, installments };
+  }),
+
+  // The release gate remains closed until durable settlement/recovery are implemented.
+  createLoanPix: publicProcedure.input(z.object({
+    token: z.string().min(1),
+    installmentId: z.number().int().positive(),
+    purpose: z.enum(["full", "interest"]),
+  })).mutation(async ({ input }) => {
+    if (!LOAN_AUTOMATIC_READY || isSystemRestoreLocked()) {
+      throw new TRPCError({ code: "PRECONDITION_FAILED", message: "PIX automático ainda não liberado para empréstimos." });
+    }
+    const db = await getDb() as any;
+    const session = await requireLoanRouteAccess(db, input.token);
+    const customer = await findMainCustomerByIdentity({ phone: session.phone, cpf: session.cpf }, db);
+    if (!customer) throw new TRPCError({ code: "FORBIDDEN" });
+    if (await readLoanPaymentMode(db) !== "automatic") throw new TRPCError({ code: "PRECONDITION_FAILED", message: "Modo automático não está ativo." });
+    await ensureLateFeeAdminOverrideColumns(db);
+    await ensureLoanPixAttemptStorage(db);
+    const readOwnedQuoteInput = async (tx: any, loan: any, installment: any) => {
+      const rows = await qRows(tx, drizzleSql`SELECT id,cpf,phone,status,late_fee_disabled FROM loanClients WHERE id=${loan.clientId} LIMIT 1`);
+      const owner = rows[0];
+      if (!owner || ["bloqueado","inativo"].includes(owner.status)) throw new TRPCError({ code: "NOT_FOUND" });
+      const canonicalOwner = await findMainCustomerByIdentity({ phone: owner.phone, cpf: owner.cpf }, tx);
+      if (!canonicalOwner || Number(canonicalOwner.id) !== Number(customer.id) ||
+          (onlyDigits(owner.cpf) && onlyDigits(session.cpf) && onlyDigits(owner.cpf) !== onlyDigits(session.cpf))) {
+        throw new TRPCError({ code: "NOT_FOUND" });
+      }
+      const config = (await qRows(tx, drizzleSql`SELECT * FROM loan_late_fee_config WHERE id=1 LIMIT 1`))[0];
+      return { customerId: Number(customer.id), loan, installment, purpose: input.purpose,
+        clientLateFeeDisabled: Number(owner.late_fee_disabled || 0) === 1, config };
+    };
+    const attempt = await withLoanPaymentTransaction(db, input.installmentId, async (tx, { loan, installment }) => {
+      if (await readLoanPaymentMode(tx) !== "automatic") throw new TRPCError({ code: "PRECONDITION_FAILED" });
+      const quoteInput = await readOwnedQuoteInput(tx, loan, installment);
+      const now = new Date();
+      const active = await readActiveLoanPixAttempt(tx, input.installmentId);
+      if (active) {
+        if (!sameLoanPixQuote(active.quote, quoteLoanPix(quoteInput, now))) throw new TRPCError({ code: "CONFLICT", message: "Cobrança anterior aguarda conciliação." });
+        return active;
+      }
+      return reserveLoanPixAttempt(tx, buildLoanPixReservation(quoteInput, now), now);
+    });
+    const provider = new ValidraPayClient();
+    const result = await fetchOrCreateLoanPixCharge(db, attempt.externalId, provider);
+    // Recheck ownership, mode and the financial amount after network I/O, before showing any QR.
+    if (result.charge) {
+      const stillPayable = await withLoanPaymentTransaction(db, input.installmentId, async (tx, { loan, installment }) => {
+        if (await readLoanPaymentMode(tx) !== "automatic" || isSystemRestoreLocked()) return false;
+        try { return sameLoanPixQuote(result.attempt.quote, quoteLoanPix(await readOwnedQuoteInput(tx, loan, installment), new Date())); }
+        catch { return false; }
+      });
+      if (!stillPayable) return { status: "review" as const, amountCents: attempt.quote.amountCents, pixCopyPaste: null, qrCode: null, expiresAt: null };
+    }
+    return { status: result.attempt.state, amountCents: attempt.quote.amountCents,
+      pixCopyPaste: result.charge?.pix_copy_paste ?? null,
+      qrCode: result.charge?.qr_code_png_base64 ?? null,
+      expiresAt: result.charge?.expires_at ?? null };
   }),
 
   submitInstallmentProof: publicProcedure.input(z.object({
