@@ -320,6 +320,73 @@ async function adminScenario(name,width,height,{ready=true,empty=false,failure=f
   }finally{await context.close();}
 }
 
+async function highlightsScenario(name,width,height,mode){
+  const context=await browser.newContext({viewport:{width,height},locale:"pt-BR",deviceScaleFactor:1,timezoneId:"America/Sao_Paulo"});
+  const page=await context.newPage(),errors=[],unexpected=[];
+  page.on("pageerror",e=>errors.push(e.message));
+  await page.clock.setFixedTime(new Date("2026-12-05T12:00:00Z"));
+  const installments=[
+    {id:1,loanId:7,installmentNumber:1,dueDate:"2026-12-07",status:"pago",amount:3.25,paidAmount:3.25,paidAt:"2026-12-05T06:24:00Z"},
+    {id:2,loanId:7,installmentNumber:2,dueDate:"2026-12-08",status:"pendente",amount:3.25},
+    {id:3,loanId:7,installmentNumber:3,dueDate:"2026-12-09",status:"pendente",amount:3.25,hasActivePixAttempt:true},
+    {id:4,loanId:7,installmentNumber:4,dueDate:"2026-12-10",status:"pendente",amount:3.25},
+  ];
+  if(mode==="manual")installments.push({id:5,loanId:7,installmentNumber:5,dueDate:"2026-12-05",status:"pago",amount:3.25,paidAt:"2026-12-05T07:00:00Z"});
+  const loan={id:7,status:"aprovado",amount:50,totalAmount:65,totalInstallments:20,paidInstallments:mode==="manual"?2:1,paymentType:"diario",workDays:"seg_sab",releaseDate:"2026-12-05",pixSentAt:"2026-12-05T06:00:00Z",dueDate:"2026-12-29"};
+  await context.route("**/*",async route=>{
+    const url=new URL(route.request().url());
+    if(url.origin!==origin)return route.abort();
+    if(!url.pathname.startsWith("/mock-trpc/"))return route.continue();
+    const procedure=url.pathname.split("/").pop();
+    const result=data=>route.fulfill({contentType:"application/json",body:response(data)});
+    if(procedure==="loans.getClientLoanInfo")return result({enabled:true,client:{id:1,creditLimit:50,allowedPaymentTypes:"diario",client_pix_key:"CHAVE-FICTICIA",client_pix_name:"Cliente ficticio"},loans:[loan],receiptPaymentMode:mode,automaticReady:true,pixConfig:null});
+    if(procedure==="loans.getLateFeeConfig")return result({enabled:true,fee_after_18h:10,fee_after_20h:10,fee_after_midnight_pct:100});
+    if(procedure==="loans.getClientInstallments")return result({loan,installments});
+    if(procedure==="loans.getLoanPixStatus"){
+      const input=JSON.parse(url.searchParams.get("input")||"{}").json;
+      assert.equal(input.installmentId,2);
+      return result({...makeStatus(),quotes:{full:325,interest:null}});
+    }
+    unexpected.push(procedure);return route.fulfill({status:404,body:"Unexpected mock procedure"});
+  });
+  try{
+    await page.goto(origin+"?view=highlights");
+    const group=page.getByRole("region",{name:"Parcelas em destaque"});
+    await group.getByText(mode==="manual"?"Pago em 05/12/2026 às 04:00":"Pago em 05/12/2026 às 03:24",{exact:true}).waitFor();
+    assert.equal(await group.locator('[data-tone="open"]').count(),2);
+    assert.equal(await group.locator('[data-tone="paid"]').count(),1);
+    if(mode==="automatic")await group.getByText("Nenhuma parcela vence hoje",{exact:true}).waitFor();
+    assert.equal(await page.getByText("Datas do Empréstimo",{exact:true}).count(),0);
+    const toggle=page.getByRole("button",{name:"Ver todas as parcelas",exact:true});
+    const rules=page.getByText(/Regras de Atraso e Taxas/);
+    await rules.waitFor();
+    assert.ok(await rules.evaluate(el=>Boolean(document.querySelector('[aria-label="Parcelas em destaque"]').compareDocumentPosition(el)&Node.DOCUMENT_POSITION_FOLLOWING)));
+    assert.ok(await rules.evaluate(el=>Boolean([...document.querySelectorAll("button")].find(b=>b.textContent.includes("Ver todas as parcelas")).compareDocumentPosition(el)&Node.DOCUMENT_POSITION_FOLLOWING)));
+    await group.scrollIntoViewIfNeeded();
+    const widthCheck=await group.evaluate(el=>({width:el.clientWidth,scroll:el.scrollWidth}));
+    assert.ok(widthCheck.scroll<=widthCheck.width+1,"Highlights overflow");
+    await page.screenshot({path:path.join(shots,name+"-01-recolhido.png"),fullPage:true,animations:"disabled"});
+    if(mode==="automatic"){
+      await group.getByRole("button",{name:"Pagar com PIX",exact:true}).click();
+      await page.getByRole("dialog").getByText(/PIX automático/).waitFor();
+      await page.keyboard.press("Escape");
+    }else{
+      await group.getByRole("button",{name:"Enviar Comprovante",exact:true}).click();
+      await page.getByRole("dialog").getByText("Enviar Comprovante",{exact:true}).waitFor();
+      await page.keyboard.press("Escape");
+      assert.equal(await group.getByRole("button",{name:"Pagar com PIX",exact:true}).count(),0);
+    }
+    await toggle.click();
+    await page.getByText("Datas do Empréstimo",{exact:true}).waitFor();
+    await page.getByText("Parcelas",{exact:true}).last().waitFor();
+    assert.ok(await rules.evaluate(el=>Boolean([...document.querySelectorAll("span")].find(b=>b.textContent==="Datas do Empréstimo").compareDocumentPosition(el)&Node.DOCUMENT_POSITION_FOLLOWING)));
+    await page.screenshot({path:path.join(shots,name+"-02-expandido.png"),fullPage:true,animations:"disabled"});
+    assert.deepEqual(errors,[]);assert.deepEqual(unexpected,[]);
+    report.push({name,width,height,scope:"destaques",mode,status:"passed"});
+  }catch(error){await page.screenshot({path:path.join(shots,name+"-falha.png"),fullPage:true}).catch(()=>{});report.push({name,status:"failed",error:String(error)});throw error;}
+  finally{await context.close();}
+}
+
 try{
   await scenario("desktop-integral",1280,900,{clipboard:true});
   await scenario("celular-juros",390,844,{purpose:"interest"});
@@ -331,6 +398,8 @@ try{
   await adminScenario("adm-celular-bloqueado",320,640,{ready:false});
   await adminScenario("adm-vazio",390,844,{empty:true,ready:false});
   await adminScenario("adm-falha-consulta",390,844,{failure:true,ready:false});
+  await highlightsScenario("destaques-desktop",1280,900,"automatic");
+  await highlightsScenario("destaques-celular",360,740,"manual");
 }finally{
   await writeFile(path.join(shots,"resultado.json"),JSON.stringify(report,null,2));
   console.log(JSON.stringify(report,null,2));
