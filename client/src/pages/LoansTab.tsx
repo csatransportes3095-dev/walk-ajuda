@@ -2,6 +2,7 @@ import { useState, useRef, useEffect } from "react";
 import { trpc } from "@/lib/trpc";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
+import { Avatar, AvatarImage, AvatarFallback } from "@/components/ui/avatar";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -914,9 +915,10 @@ export function LoansTab({ token }: LoansTabProps) {
       <section className="relative overflow-hidden rounded-2xl border-2 border-fuchsia-400/55 bg-gradient-to-br from-fuchsia-950/75 via-violet-950/65 to-slate-950/85 p-4 shadow-[0_12px_34px_rgba(192,38,211,0.18)] backdrop-blur-xl">
         <div className="pointer-events-none absolute -right-10 -top-10 h-28 w-28 rounded-full bg-fuchsia-400/15 blur-2xl" aria-hidden="true" />
         <div className="relative flex items-start gap-3">
-          <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-fuchsia-300/45 bg-fuchsia-400/20 shadow-lg shadow-fuchsia-500/20">
-            <UsersRound className="h-5 w-5 text-fuchsia-100" />
-          </div>
+          <Avatar className="size-14 shrink-0 rounded-xl border border-fuchsia-300/45 bg-fuchsia-400/20 shadow-lg shadow-fuchsia-500/20">
+            {client.referrerPhotoUrl && <AvatarImage src={client.referrerPhotoUrl} alt="Foto do indicador" className="object-cover" referrerPolicy="no-referrer" />}
+            <AvatarFallback className="rounded-xl bg-fuchsia-400/20"><UsersRound className="h-6 w-6 text-fuchsia-100" /></AvatarFallback>
+          </Avatar>
           <div className="min-w-0 flex-1">
             <p className="text-[11px] font-black uppercase tracking-[0.14em] text-fuchsia-100">Quem indicou você</p>
             {client.referredBy ? (

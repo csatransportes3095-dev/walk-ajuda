@@ -5,7 +5,7 @@ import { z } from "zod";
 import { publicProcedure, adminProcedure, router } from "../_core/trpc";
 import { getDb, getSetting } from "../db";
 import { syncUnifiedCustomerRegistry, requireCompleteMainCustomerProfile } from "../customerIdentity";
-import { CUSTOMER_ROUTES, findMainCustomerByIdentity, getRouteAccess, getRouteReleaseMode, reconcileLegacyLoanPermissions, setCustomerRoutePermissions } from "../customerAccess";
+import { CUSTOMER_ROUTES, findMainCustomerByIdentity, getRouteAccess, getRouteReleaseMode, normalizeCustomerPhone, reconcileLegacyLoanPermissions, setCustomerRoutePermissions } from "../customerAccess";
 import { storagePut } from "../storage";
 import { spreadsheetSessions, financialSales } from "../../drizzle/schema";
 import { eq, sql as drizzleSql } from "drizzle-orm";
@@ -2514,6 +2514,21 @@ export const loanRouter = router({
 
     const storedClient = clients[0];
     const mainCustomer = await findMainCustomerByIdentity({ phone: session.phone, cpf: session.cpf }, db);
+    // Read only the profile photo of the unique, active referrer linked to
+    // this authenticated customer. No arbitrary referrer lookup from input.
+    const referrerPhone = normalizeCustomerPhone(mainCustomer?.referredByPhone);
+    let referrerPhotoUrl: string | null = null;
+    if (mainCustomer && referrerPhone && referrerPhone !== normalizeCustomerPhone(mainCustomer.phone)) {
+      const referrers = await qRows(db, drizzleSql`
+        SELECT id, profilePhotoUrl, blocked FROM customers
+        WHERE deletedAt IS NULL
+          AND REGEXP_REPLACE(phone, '[^0-9]', '') IN (${referrerPhone}, ${'55' + referrerPhone})
+        LIMIT 2
+      `);
+      if (referrers.length === 1 && Number(referrers[0].id) !== Number(mainCustomer.id) && !Number(referrers[0].blocked || 0)) {
+        referrerPhotoUrl = String(referrers[0].profilePhotoUrl || '').trim() || null;
+      }
+    }
     // Mantém a compatibilidade dos clientes antigos que já possuíam chave PIX
     // antes dos campos específicos de recebimento. Não altera registros aqui.
     const client = {
@@ -2523,6 +2538,7 @@ export const loanRouter = router({
       client_pix_bank: String(storedClient.client_pix_bank || '').trim(),
       referredBy: mainCustomer?.referredBy ? String(mainCustomer.referredBy).trim() : null,
       referredByPhone: mainCustomer?.referredByPhone ? String(mainCustomer.referredByPhone).trim() : null,
+      referrerPhotoUrl,
     };
     try { await syncUnifiedCustomerRegistry(); } catch (error: any) {
       console.warn('[loans.getClientLoanInfo] sincronização unificada não aplicada:', error?.message);
