@@ -60,6 +60,29 @@ describe.runIf(enabled)("isolated loan PIX durable attempts", () => {
     expect(provider.createCharge).toHaveBeenCalledTimes(1);
     expect(provider.getChargeByExternalId).toHaveBeenCalledTimes(1);
   });
+  it("returns the code on a production-shaped active charge of R$3.25 before the installment due date",async()=>{
+    const now=new Date();
+    const input={customerId:42,loan:{id:1,clientId:7,status:"aprovado",pixSentAt:now,paymentType:"diario",amount:65,installments:20,interestRate:0,interestOnlyEnabled:0},
+      installment:{id:1,loanId:1,amount:3.25,dueDate:"2099-12-07",status:"pendente"},purpose:"full" as const,clientLateFeeDisabled:false};
+    const attempt=await reserveLoanPixAttempt(db,buildLoanPixReservation(input,now),now);
+    const charge={...mockCharge(attempt.externalId,now),status:"active",amount:"3.25"};
+    const provider={createCharge:vi.fn().mockResolvedValue(charge),getCharge:vi.fn().mockResolvedValue(charge),getChargeByExternalId:vi.fn()};
+    const result=await fetchOrCreateLoanPixCharge(db,attempt.externalId,provider,now);
+    expect(result.attempt.state).toBe("pending");
+    expect(result.charge?.pix_copy_paste).toBe("mock-pix");
+    expect(result.attempt.quote.amountCents).toBe(325);
+    expect(result.attempt.quote.feeCents).toBe(0);
+    expect(result.attempt.chargeId).toBe(charge.id);
+    expect(provider.createCharge).toHaveBeenCalledTimes(1);
+    expect(provider.getCharge).not.toHaveBeenCalled();
+    await db!.execute(sql`UPDATE loan_pix_attempts SET state='posting',review_reason='provider_pix_not_ready' WHERE external_id=${attempt.externalId}`);
+    const resumed=await fetchOrCreateLoanPixCharge(db,attempt.externalId,provider,now);
+    expect(resumed.attempt.state).toBe("pending");
+    expect(resumed.charge?.pix_copy_paste).toBe("mock-pix");
+    expect(resumed.attempt.externalId).toBe(attempt.externalId);
+    expect(provider.createCharge).toHaveBeenCalledTimes(1);
+    expect(provider.getCharge).toHaveBeenCalledTimes(1);
+  });
   it("recovers a delayed QR from the same bank reference using GET, without repeating POST",async()=>{
     const {now,reservation}=fixture();
     const attempt=await reserveLoanPixAttempt(db,reservation,now);

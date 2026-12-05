@@ -204,7 +204,9 @@ export function assessLoanPixCharge(attempt: LoanPixAttempt, charge: ValidraChar
   }
   const noPayment = charge.payment === null && charge.amount_refunded === "0.00" &&
     !charge.paid_after_expiration && !charge.paid_after_cancellation;
-  if (noPayment && charge.status === "pending") {
+  // ValidraPay production returns "active" for an issued, unpaid PIX.
+  // Normalize only these known payable statuses to the internal pending state.
+  if (noPayment && ["active", "pending"].includes(charge.status)) {
     if (expiry > now.getTime() && charge.pix_copy_paste?.trim()) {
       return { state: "pending" as const, reason: null };
     }
