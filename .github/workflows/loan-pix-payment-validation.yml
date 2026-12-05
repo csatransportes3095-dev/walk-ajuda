@@ -6,6 +6,7 @@ on:
       - feat/loan-pix-payment-foundation-20261204
       - feat/loan-pix-activation-20261205
       - fix/loan-pix-qr-recovery-20261205
+      - fix/loan-pix-active-status-20261205
     paths:
       - 'server/loans/**'
       - 'server/routers/loans.ts'

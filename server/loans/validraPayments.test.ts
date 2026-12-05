@@ -54,6 +54,20 @@ describe("loan-only PIX quote and bank verification", () => {
       expect(assessLoanPixCharge(attempt,{...charge,...wrong},now).state).toBe("review");
     }
   });
+  it("recognizes the production active status as an unpaid payable PIX", () => {
+    const f=fixture();
+    const active={...f.charge,status:"active"};
+    expect(assessLoanPixCharge(f.attempt,active,f.now)).toEqual({state:"pending",reason:null});
+    expect(assessLoanPixCharge(f.attempt,{...active,pix_copy_paste:null},f.now).state).toBe("posting");
+    expect(assessLoanPixCharge(f.attempt,active,new Date(f.now.getTime()+310000))).toEqual({state:"posting",reason:"provider_terminal_not_confirmed"});
+    expect(assessLoanPixCharge(f.attempt,{...active,status:"expired"},new Date(f.now.getTime()+310000)).state).toBe("released");
+    expect(assessLoanPixCharge(f.attempt,{...active,amount:"49.99"},f.now).state).toBe("review");
+    expect(assessLoanPixCharge(f.attempt,{...active,external_id:"other"},f.now).state).toBe("review");
+    expect(assessLoanPixCharge(f.attempt,{...active,amount_refunded:"1.00"},f.now).state).toBe("review");
+    expect(assessLoanPixCharge(f.attempt,{...active,paid_after_expiration:true},f.now).state).toBe("review");
+    expect(assessLoanPixCharge(f.attempt,{...active,payment:{end_to_end_id:"E_TEST",amount:"50.00",paid_at:f.now.toISOString()}},f.now).state).toBe("review");
+    expect(assessLoanPixCharge(f.attempt,{...active,expires_at:new Date(f.now.getTime()+360000).toISOString()},f.now).state).toBe("review");
+  });
   it("allows early payment at the original price and waits for delayed PIX data", () => {
     const now=at("17:00:00");
     const q=quoteLoanPix({...input,installment:{...input.installment,amount:3.25,dueDate:"2026-12-07"}},now);
