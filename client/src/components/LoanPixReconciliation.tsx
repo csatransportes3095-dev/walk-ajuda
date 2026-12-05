@@ -25,6 +25,10 @@ const reasons:Record<string,string>={
   bank_identifier_already_used:"Identificador bancário já utilizado",
   owner_changed:"Titularidade alterada",
   provider_status_requires_review:"Situação bancária requer análise",
+  provider_pix_not_ready:"Aguardando código PIX do banco",
+  provider_terminal_not_confirmed:"Aguardando encerramento bancário",
+  provider_payment_requires_review:"Movimentação financeira exige conferência",
+  verified_unpaid_after_review:"Banco confirmou encerramento sem pagamento após análise",
 };
 function Field({label,value}:{label:string;value:string|number|null|undefined}){
   return <div className="min-w-0"><p className="text-xs text-muted-foreground">{label}</p><p className="break-all text-sm">{value??"—"}</p></div>;

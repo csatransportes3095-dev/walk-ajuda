@@ -202,11 +202,25 @@ export function assessLoanPixCharge(attempt: LoanPixAttempt, charge: ValidraChar
     }
     return { state: "awaiting_settlement" as const, reason: null };
   }
-  if (charge.status === "pending" && !charge.payment && charge.amount_refunded === "0.00" &&
-      !charge.paid_after_expiration && !charge.paid_after_cancellation && expiry > now.getTime() && charge.pix_copy_paste) {
-    return { state: "pending" as const, reason: null };
+  const noPayment = charge.payment === null && charge.amount_refunded === "0.00" &&
+    !charge.paid_after_expiration && !charge.paid_after_cancellation;
+  if (noPayment && charge.status === "pending") {
+    if (expiry > now.getTime() && charge.pix_copy_paste?.trim()) {
+      return { state: "pending" as const, reason: null };
+    }
+    // A provider can allocate a charge before returning its PIX payload,
+    // or still report pending after the local countdown has ended.
+    // Retain the reference; never POST again or display an expired QR.
+    return { state: "posting" as const, reason: expiry > now.getTime()
+      ? "provider_pix_not_ready" : "provider_terminal_not_confirmed" };
   }
-  return { state: "review" as const, reason: "provider_status_requires_review" };
+  if (noPayment && expiry > now.getTime() &&
+      !["expired","cancelled","canceled","paid","refunded","partially_refunded","failed","disputed","chargeback"].includes(charge.status)) {
+    // An unfamiliar unpaid status is only permission to read the same
+    // reference, not permission to present a QR or settle the loan.
+    return { state: "posting" as const, reason: "provider_pix_not_ready" };
+  }
+  return { state: "review" as const, reason: noPayment ? "provider_status_requires_review" : "provider_payment_requires_review" };
 }
 
 /** A network failure never authorizes a second POST. Later calls use the same external ID. */
@@ -237,13 +251,36 @@ export async function fetchOrCreateLoanPixCharge(db: any, externalId: string, pr
     if (["settled","review","awaiting_settlement","released","reserved"].includes(attempt.state)) return { attempt, charge:null };
   }
   const binding = { externalId, amountCents: attempt.quote.amountCents };
-  const charge = claimed
+  let charge = claimed
     ? await provider.createCharge(binding, LOAN_PIX_EXPIRY_SECONDS)
     : attempt.chargeId
       ? await provider.getCharge({ ...binding, chargeId: attempt.chargeId })
       : await provider.getChargeByExternalId(binding);
   attempt = await readLoanPixAttempt(db, externalId);
-  const assessment = assessLoanPixCharge(attempt, charge, new Date(Math.max(now.getTime(), Date.now())));
+  let assessment = assessLoanPixCharge(attempt, charge, new Date(Math.max(now.getTime(), Date.now())));
+  // Log only bounded status/booleans, never the code, credentials or payer.
+  if (assessment.state !== "pending" && assessment.state !== "awaiting_settlement" && assessment.state !== "released") {
+    console.warn("[LoanPix] bank response", {
+      status:/^[a-z_]{1,40}$/i.test(charge.status)?charge.status:"unknown",
+      hasPix:Boolean(charge.pix_copy_paste?.trim()),hasPayment:charge.payment!==null,reason:assessment.reason,
+    });
+  }
+  if (assessment.state === "posting") {
+    // Persist the bank ID before another network call. Only GET is retried.
+    await db.execute(sql`UPDATE loan_pix_attempts SET charge_id=${charge.id},state='posting',review_reason=${assessment.reason}
+      WHERE external_id=${externalId} AND (charge_id IS NULL OR charge_id=${charge.id}) AND state IN ('posting','pending')`);
+    for (const delay of [300, 700]) {
+      if (assessment.state !== "posting" || assessment.reason !== "provider_pix_not_ready") break;
+      await new Promise(resolve=>setTimeout(resolve,delay));
+      attempt=await readLoanPixAttempt(db,externalId);
+      if (!["posting","pending"].includes(attempt.state)) return {attempt,charge:null};
+      if (attempt.chargeId!==charge.id) return {attempt,charge:null};
+      try {
+        charge=await provider.getCharge({...binding,chargeId:charge.id});
+      } catch { break; } // worker or customer resume reads the same ID
+      assessment=assessLoanPixCharge(attempt,charge,new Date(Math.max(now.getTime(),Date.now())));
+    }
+  }
   // A mismatch never binds an unrelated charge to this attempt.
   if (assessment.reason === "provider_binding_mismatch") {
     await db.execute(sql`UPDATE loan_pix_attempts SET state='review',review_reason=${assessment.reason}

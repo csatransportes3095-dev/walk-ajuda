@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { sql } from "drizzle-orm";
 import { validraAmount, validraChargeIsPaid, type ValidraPayClient } from "../validraPay";
-import { ensureLoanPixAttemptStorage, readLoanPixAttempt, type LoanPixAttempt, LOAN_PIX_EXPIRY_SECONDS } from "./validraPayments";
+import { ensureLoanPixAttemptStorage, readLoanPixAttempt, type LoanPixAttempt, LOAN_PIX_EXPIRY_SECONDS, assessLoanPixCharge, verifiedUnpaidLoanPixTerminal } from "./validraPayments";
 import { reconcileLoanPixPayment, type LoanPixSettlementHooks } from "./validraSettlement";
 
 export function isLoanPixExternalId(value: unknown): value is string {
@@ -94,6 +94,35 @@ async function recoverOne(db:any,externalId:string,provider:Reader,hooks:LoanPix
       : await provider.getChargeByExternalId(binding);
     if (charge.external_id!==externalId || charge.amount!==validraAmount(attempt.quote.amountCents) ||
         (attempt.chargeId && charge.id!==attempt.chargeId)) throw new Error("loan_pix_bank_binding_mismatch");
+    if (attempt.state==="review" && data[0].review_reason==="provider_status_requires_review" && attempt.chargeId) {
+      // Repair only this issuance classification, never a financial divergence.
+      // Preserve the attempt, events and notices; no changes to the installment.
+      const checkedAt=new Date(Math.max(now.getTime(),Date.now()));
+      const assessment=assessLoanPixCharge(attempt,charge,checkedAt);
+      const eligible=sql`external_id=${externalId} AND charge_id=${attempt.chargeId} AND state='review'
+        AND review_reason='provider_status_requires_review' AND paid_end_to_end_id IS NULL
+        AND provider_paid_at IS NULL AND active_installment_id=installment_id`;
+      if (verifiedUnpaidLoanPixTerminal(attempt,charge,checkedAt)) {
+        await db.execute(sql`UPDATE loan_pix_attempts SET state='released',active_installment_id=NULL,
+          review_reason='verified_unpaid_after_review' WHERE ${eligible}`);
+        return null;
+      }
+      if (assessment.state==="pending" || assessment.state==="posting") {
+        const result=await db.execute(sql`UPDATE loan_pix_attempts SET state=${assessment.state},review_reason=${assessment.reason} WHERE ${eligible}`);
+        return affected(result)===1?15:null;
+      }
+      if (assessment.state==="awaiting_settlement" || charge.payment!==null || charge.amount_refunded!=="0.00" ||
+          charge.paid_after_expiration || charge.paid_after_cancellation) {
+        // A prior review with money evidence must not auto-settle or be released.
+        await db.execute(sql`UPDATE loan_pix_attempts SET review_reason='provider_payment_requires_review' WHERE ${eligible}`);
+        return null;
+      }
+      if (assessment.reason && assessment.reason!=="provider_status_requires_review") {
+        await db.execute(sql`UPDATE loan_pix_attempts SET review_reason=${assessment.reason} WHERE ${eligible}`);
+        return null;
+      }
+      return 60; // terminal status is not yet proven, keep the reservation
+    }
     const anomaly=attempt.state==="released" && (charge.payment!==null || charge.amount_refunded!=="0.00")
       ? "bank_activity_after_release"
       : attempt.state==="settled" && !validraChargeIsPaid(charge,binding) ? "bank_activity_after_settlement" : null;
@@ -151,6 +180,16 @@ export async function runLoanPixRecovery(db:any,provider:Reader,hooks:LoanPixRec
   // Discover attempts even if the server crashed before receiving a webhook.
   await db.execute(sql`INSERT IGNORE INTO loan_pix_recovery_jobs (external_id)
     SELECT external_id FROM loan_pix_attempts WHERE state IN ('reserved','posting','pending','awaiting_settlement')`);
+  // Restore the queue for issuance reviews that older versions left closed.
+  await db.execute(sql`INSERT IGNORE INTO loan_pix_recovery_jobs (external_id)
+    SELECT external_id FROM loan_pix_attempts WHERE state='review' AND review_reason='provider_status_requires_review'
+      AND charge_id IS NOT NULL AND paid_end_to_end_id IS NULL AND provider_paid_at IS NULL AND active_installment_id=installment_id`);
+  await db.execute(sql`UPDATE loan_pix_recovery_jobs j JOIN loan_pix_attempts a ON a.external_id=j.external_id
+    SET j.next_check_at=NOW(3)
+    WHERE j.next_check_at IS NULL AND j.lease_token IS NULL
+      AND a.state='review' AND a.review_reason='provider_status_requires_review'
+      AND a.charge_id IS NOT NULL AND a.paid_end_to_end_id IS NULL AND a.provider_paid_at IS NULL
+      AND a.active_installment_id=a.installment_id`);
   const due=await rows(db,sql`SELECT external_id,generation,failures FROM loan_pix_recovery_jobs
     WHERE next_check_at<=NOW(3) AND (lease_until IS NULL OR lease_until<NOW(3))
     ORDER BY next_check_at LIMIT 20`);
