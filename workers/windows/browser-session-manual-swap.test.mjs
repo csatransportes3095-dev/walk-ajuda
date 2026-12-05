@@ -15,7 +15,7 @@ function makeHarness({ candidateIp = "198.51.100.2", failCandidate = false, fail
   const next = { ...currentProxy, host: "new.example" };
   const oldBackend = { port: 8000 };
   const state = {
-    rotationInProgress: false,
+    rotationInProgress: false, ipCheckInProgress: false, killSwitchCheckInProgress: false, browserProbeInProgress: false,
     browserExitHandled: false,
     browser: { exitCode: null },
     proxy: currentProxy,
@@ -84,4 +84,13 @@ test("failure after switching path leaves traffic blocked, not direct", async ()
   assert.equal(state.browser.exitCode, null);
   assert.equal(state.networkSuspended, true);
   assert.equal(state.activeBackendPort, undefined);
+});
+
+test("an explicit operator action waits for an active safety check", async () => {
+  const { state, next } = makeHarness();
+  state.killSwitchCheckInProgress = true;
+  await state.apply(next);
+  assert.equal(state.proxy.host, "old.example");
+  assert.equal(state.activeBackendPort, 8000);
+  assert.deepEqual(state.events, []);
 });

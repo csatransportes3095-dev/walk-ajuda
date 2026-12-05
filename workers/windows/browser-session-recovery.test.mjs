@@ -140,6 +140,7 @@ function ipCheckHarness({ primaryFails = false, secondaryFails = false, primaryI
       calls.push(args);
       const target = args.at(-1);
       assert.ok(args.includes("--proxy"), "probe must always use the proxy");
+      assert.equal(args[args.indexOf("--noproxy") + 1], "", "NO_PROXY must not bypass the configured proxy");
       assert.ok(args.includes("http://127.0.0.1:9001"), "probe must use the dedicated relay");
       if (target.includes("ipify.org")) {
         if (primaryFails) throw new Error("primary_ip_provider_down");

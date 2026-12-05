@@ -173,7 +173,7 @@ async function checkIpThroughPort(localPort) {
     try {
       const { stdout } = await execFileAsync("curl.exe", [
         "--silent", "--show-error", "--fail", "--connect-timeout", connectTimeout, "--max-time", maxTime,
-        "--proxy", `http://127.0.0.1:${localPort}`, url,
+        "--noproxy", "", "--proxy", `http://127.0.0.1:${localPort}`, url,
       ], { windowsHide: true, timeout: processTimeout, maxBuffer: 8_192 });
       const data = JSON.parse(stdout);
       if (typeof data.ip !== "string" || data.ip.length < 3 || data.ip.length > 64) throw new Error("invalid_ip_response");
@@ -480,7 +480,7 @@ async function resumeProxyTraffic() {
 // exit-IP change. Verify the candidate through its own loopback relay and
 // an independent Chrome probe before changing the live browser route.
 async function applyVerifiedManualProxySwap(next) {
-  if (rotationInProgress || browserExitHandled || !browser || browser.exitCode !== null) return;
+  if (rotationInProgress || ipCheckInProgress || killSwitchCheckInProgress || browserProbeInProgress || browserExitHandled || !browser || browser.exitCode !== null) return;
   rotationInProgress = true;
   let candidateBackend;
   let committed = false;

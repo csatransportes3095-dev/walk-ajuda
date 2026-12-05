@@ -8,7 +8,7 @@ on:
       - 'workers/windows/browser-session-manual-swap.test.mjs'
       - '.github/workflows/h2ads-tunnel-concurrency.yml'
   push:
-    branches: [fix/h2ads-serialize-tunnel-watchdogs-20261205]
+    branches: [fix/h2ads-serialize-tunnel-watchdogs-20261205, fix/h2ads-same-route-recovery-20261205]
 permissions:
   contents: read
 jobs:
