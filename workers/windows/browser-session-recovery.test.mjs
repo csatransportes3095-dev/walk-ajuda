@@ -183,6 +183,8 @@ function watchdogHarness() {
   const records = [];
   const events = [];
   const state = {
+    // Match the Error realm used by the simulated asynchronous network failure.
+    Error,
     browser: { exitCode: null }, relayPort: 9000, browserExitHandled: false,
     rotationInProgress: false, ipCheckInProgress: false, killSwitchCheckInProgress: false,
     networkSuspended: false, sessionIpChanged: false, sessionLockedIp: "198.51.100.1",
