@@ -7,6 +7,7 @@ on:
       - feat/loan-pix-activation-20261205
       - fix/loan-pix-qr-recovery-20261205
       - fix/loan-pix-active-status-20261205
+      - feat/loan-installment-highlights-20261205
     paths:
       - 'server/loans/**'
       - 'server/routers/loans.ts'
@@ -74,6 +75,7 @@ jobs:
             server/loans/validraSettlement.test.ts \
             server/loans/validraRecovery.test.ts \
             server/loans/loanPixView.test.ts \
+            server/loans/loanInstallmentHighlights.test.ts \
             server/loans/validraAdmin.test.ts \
             server/loans/lateFee.test.ts \
             server/loans/parcelado.test.ts \

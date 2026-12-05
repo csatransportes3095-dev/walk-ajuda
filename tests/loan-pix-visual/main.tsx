@@ -6,6 +6,7 @@ import superjson from "superjson";
 import {Toaster} from "sonner";
 import {trpc} from "@/lib/trpc";
 import {LoanPixDialog} from "@/components/LoanPixDialog";
+import {LoansTab} from "@/pages/LoansTab";
 import {LoanPixReconciliation} from "@/components/LoanPixReconciliation";
 import "./visual.css";
 
@@ -32,5 +33,5 @@ function Harness(){
   </main>;
 }
 createRoot(document.getElementById("root")!).render(<trpc.Provider client={client} queryClient={queryClient}>
-  <QueryClientProvider client={queryClient}>{new URLSearchParams(window.location.search).get("view")==="admin"?<AdminHarness/>:<Harness/>}</QueryClientProvider>
+  <QueryClientProvider client={queryClient}>{new URLSearchParams(window.location.search).get("view")==="admin"?<AdminHarness/>:new URLSearchParams(window.location.search).get("view")==="highlights"?<main className="mx-auto max-w-lg p-3"><LoansTab token="visual-test-token"/><Toaster/></main>:<Harness/>}</QueryClientProvider>
 </trpc.Provider>);
