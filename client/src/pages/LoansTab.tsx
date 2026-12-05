@@ -603,6 +603,7 @@ export function LoansTab({ token }: LoansTabProps) {
   });
 
   const handleSendProof = async () => {
+    if (data?.receiptPaymentMode !== "manual") { toast.error("O recebimento manual não está disponível."); return; }
     if (!uploadFile || !uploadInstallmentId) return;
     if (uploadFile.size > 16 * 1024 * 1024) { toast.error("Arquivo muito grande. Máximo 16MB."); return; }
     const reader = new FileReader();
@@ -673,7 +674,8 @@ export function LoansTab({ token }: LoansTabProps) {
     );
   }
 
-  const { client, loans, pixConfig } = data;
+  const { client, loans, pixConfig, receiptPaymentMode } = data;
+  const manualReceiptEnabled = receiptPaymentMode === "manual";
   const h2Score: any = (data as any).h2Score || {};
   const h2TotalPoints = Number(h2Score.account?.totalPoints ?? h2Score.totalPoints ?? 0);
   const h2Level = h2Score.level || { slug: 'bronze', label: 'Bronze', icon: '🥉', nextLevel: 'Prata', pointsToNext: Math.max(0, 60 - h2TotalPoints) };
@@ -945,7 +947,7 @@ export function LoansTab({ token }: LoansTabProps) {
       })()}
 
       {/* PIX para pagamento */}
-      {pixConfig && hasReleasedLoan && (
+      {manualReceiptEnabled && pixConfig && hasReleasedLoan && (
         <div className="relative overflow-hidden rounded-2xl border-2 border-cyan-300/70 bg-gradient-to-br from-cyan-950/90 via-blue-950/80 to-violet-950/90 p-4 shadow-[0_14px_38px_rgba(34,211,238,0.22)] backdrop-blur-xl">
           <div className="pointer-events-none absolute -right-8 -top-8 h-28 w-28 rounded-full bg-cyan-300/20 blur-2xl" aria-hidden="true" />
           <div className="relative flex items-center justify-between gap-3 mb-3">
@@ -966,6 +968,13 @@ export function LoansTab({ token }: LoansTabProps) {
             </button>
           </div>
           {pixConfig.pixName && <p className="relative mt-2 text-xs font-semibold text-cyan-50/80">Titular: {pixConfig.pixName}{pixConfig.bankName ? ` · ${pixConfig.bankName}` : ""}</p>}
+        </div>
+      )}
+
+      {receiptPaymentMode === "automatic" && hasReleasedLoan && (
+        <div className="rounded-xl border border-emerald-500/30 bg-emerald-500/10 p-3 text-sm">
+          <p className="font-semibold">PIX automático</p>
+          <p className="text-xs text-muted-foreground">Recebimento por cobrança individual. Consulte o ADM caso o pagamento ainda não esteja disponível.</p>
         </div>
       )}
 
@@ -1002,7 +1011,7 @@ export function LoansTab({ token }: LoansTabProps) {
             const isExpanded = expandedLoan === loan.id;
             const isPreRelease = loan.status === "pendente" || (loan.status === "aprovado" && !loan.pixSentAt);
             const plannedReleaseAt = loan.plannedReleaseAt || null;
-            const showSendProof = !["pago", "cancelado", "reprovado"].includes(loan.status) && !!loan.pixSentAt;
+            const showSendProof = manualReceiptEnabled && !["pago", "cancelado", "reprovado"].includes(loan.status) && !!loan.pixSentAt;
             const paidCount = parseInt(loan.paidInstallments || 0);
             const totalCount = parseInt(loan.totalInstallments || 1);
             const totalAmt = parseFloat(loan.totalAmount || 0);
@@ -1407,7 +1416,7 @@ export function LoansTab({ token }: LoansTabProps) {
       </Dialog>
 
       {/* Dialog: Comprovante */}
-      <Dialog open={!!uploadInstallmentId} onOpenChange={(o) => { if (!o) { setUploadInstallmentId(null); setUploadFile(null); } }}>
+      <Dialog open={manualReceiptEnabled && !!uploadInstallmentId} onOpenChange={(o) => { if (!o) { setUploadInstallmentId(null); setUploadFile(null); } }}>
         <DialogContent className="max-w-sm max-h-[calc(100dvh-1rem)] overflow-y-auto p-0 gap-0">
           <DialogHeader className="px-5 pt-5 pb-3">
             <DialogTitle className="flex items-center gap-2">

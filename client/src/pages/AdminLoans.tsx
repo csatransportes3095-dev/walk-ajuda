@@ -3959,6 +3959,12 @@ function ProfilesTab() {
 // ─── PIX ─────────────────────────────────────────────────────────────────────
 function PixTab() {
   const utils = trpc.useUtils();
+  const modeQuery = trpc.loans.getPaymentMode.useQuery(undefined, { refetchOnWindowFocus: true });
+  const [pendingMode, setPendingMode] = useState<"manual" | "automatic" | null>(null);
+  const saveMode = trpc.loans.setPaymentMode.useMutation({
+    onSuccess: async () => { setPendingMode(null); await utils.loans.getPaymentMode.invalidate(); await utils.loans.getClientLoanInfo.invalidate(); toast.success("Forma de recebimento salva."); },
+    onError: (e) => toast.error(e.message),
+  });
   const { data: configs = [], isLoading } = trpc.loans.getPixConfig.useQuery();
   const [showForm, setShowForm] = useState(false);
   const [form, setForm] = useState({ pixKey: "", pixKeyType: "cpf", pixName: "", bankName: "" });
@@ -3989,10 +3995,44 @@ function PixTab() {
 
   return (
     <div className="space-y-4">
+      <Card className="p-4 space-y-3 border-border">
+        <div>
+          <h3 className="font-semibold">Forma de recebimento dos empréstimos</h3>
+          <p className="text-sm text-muted-foreground">Selecione um modo para novos pagamentos. A baixa manual pelo ADM continua disponível nos dois modos.</p>
+        </div>
+        {modeQuery.isError && <p className="text-sm text-red-400">Não foi possível consultar a configuração. Nenhuma alteração foi realizada.</p>}
+        <div className="grid gap-2 sm:grid-cols-2">
+          {(["manual", "automatic"] as const).map((mode) => {
+            const active = modeQuery.data?.mode === mode;
+            const unavailable = mode === "automatic" && modeQuery.data?.automaticReady !== true;
+            return (
+              <div key={mode} className={`rounded-lg border p-3 space-y-2 ${active ? "border-emerald-500/70 bg-emerald-500/10" : "border-border"}`}>
+                <div className="flex items-center justify-between gap-2">
+                  <p className="font-semibold">{mode === "manual" ? "PIX manual" : "PIX automático"}</p>
+                  <span className={`text-xs font-bold ${active ? "text-emerald-400" : "text-muted-foreground"}`}>{modeQuery.data ? (active ? "ATIVO" : "INATIVO") : "Carregando"}</span>
+                </div>
+                <p className="text-xs text-muted-foreground">{mode === "manual" ? "Chave PIX e envio de comprovante." : "ValidraPay, QR Code e confirmação bancária."}</p>
+                <Button size="sm" variant={active ? "outline" : "default"} className="w-full" disabled={!modeQuery.data || active || unavailable || saveMode.isPending} onClick={() => setPendingMode(mode)}>
+                  {active ? "Modo ativo" : unavailable ? "Aguardando liberação" : "Ativar"}
+                </Button>
+              </div>
+            );
+          })}
+        </div>
+        {!modeQuery.data?.automaticReady && <p className="text-xs text-amber-400">O PIX automático somente poderá ser ativado depois da validação da integração financeira.</p>}
+        <p className="text-xs text-muted-foreground">As chaves cadastradas, contratos, parcelas pagas e parcelas a vencer são preservados.</p>
+      </Card>
+      <AdminActionPasswordDialog
+        open={pendingMode !== null}
+        description="Digite a senha interna para alterar a forma de recebimento dos empréstimos."
+        onCancel={() => setPendingMode(null)}
+        onConfirm={(password) => { if (pendingMode) saveMode.mutate({ mode: pendingMode, editPassword: password }); }}
+        isPending={saveMode.isPending}
+      />
       <div className="flex items-center justify-between">
         <div>
           <h3 className="font-semibold">Chaves PIX para recebimento</h3>
-          <p className="text-sm text-muted-foreground">A chave PIX ativa é exibida para o cliente na aba de empréstimos.</p>
+          <p className="text-sm text-muted-foreground">A chave PIX ativa é exibida ao cliente somente no modo manual. O cadastro permanece disponível ao ADM.</p>
         </div>
         <Button size="sm" className="gap-1" onClick={() => showForm ? setShowForm(false) : setPasswordAction("openSave")}>
           <Plus className="w-4 h-4" />Adicionar PIX

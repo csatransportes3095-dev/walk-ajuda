@@ -14,6 +14,7 @@ import { calculateLateFeeDetailsForInstallment, calculateLateFeeForInstallment }
 import { calculateFullInstallmentQuote, calculateInterestOnlyQuote, isSettledLoanInstallment, resolveEffectiveLateFee } from "../loans/paymentQuote";
 import { summarizeLoanDashboard } from "../loans/dashboardAccounting";
 import { withLoanPaymentTransaction } from "../loans/paymentSettlement";
+import { LOAN_AUTOMATIC_READY, readLoanPaymentMode, writeLoanPaymentMode, manualLoanPaymentVisible, assertManualLoanPayment } from "../loans/paymentMode";
 import { isSystemRestoreLocked } from "../backupRestoreService";
 import { calculateParceladoFromAdminPlan } from "../loans/parcelado";
 import PDFDocument from "pdfkit";
@@ -912,6 +913,22 @@ export const loanRouter = router({
   }),
 
   // ââ€â‚¬ââ€â‚¬ PIX CONFIG ââ€â‚¬ââ€â‚¬ââ€â‚¬ââ€â‚¬ââ€â‚¬ââ€â‚¬ââ€â‚¬ââ€â‚¬ââ€â‚¬ââ€â‚¬ââ€â‚¬ââ€â‚¬ââ€â‚¬ââ€â‚¬ââ€â‚¬ââ€â‚¬ââ€â‚¬ââ€â‚¬ââ€â‚¬ââ€â‚¬ââ€â‚¬ââ€â‚¬ââ€â‚¬ââ€â‚¬ââ€â‚¬ââ€â‚¬ââ€â‚¬ââ€â‚¬ââ€â‚¬ââ€â‚¬ââ€â‚¬ââ€â‚¬ââ€â‚¬ââ€â‚¬ââ€â‚¬ââ€â‚¬ââ€â‚¬ââ€â‚¬ââ€â‚¬ââ€â‚¬ââ€â‚¬ââ€â‚¬ââ€â‚¬ââ€â‚¬ââ€â‚¬ââ€â‚¬ââ€â‚¬ââ€â‚¬ââ€â‚¬ââ€â‚¬ââ€â‚¬ââ€â‚¬ââ€â‚¬ââ€â‚¬ââ€â‚¬ââ€â‚¬ââ€â‚¬ââ€â‚¬ââ€â‚¬ââ€â‚¬ââ€â‚¬
+  getPaymentMode: adminProcedure.query(async () => {
+    const db = await getDb() as any;
+    return { mode: await readLoanPaymentMode(db), automaticReady: LOAN_AUTOMATIC_READY };
+  }),
+
+  setPaymentMode: adminProcedure.input(z.object({
+    mode: z.enum(["manual", "automatic"]),
+    editPassword: z.string().min(1),
+  })).mutation(async ({ input }) => {
+    if (!isLoanEditPasswordValid(input.editPassword)) {
+      throw new TRPCError({ code: "FORBIDDEN", message: "Senha interna inválida ou não configurada." });
+    }
+    const db = await getDb() as any;
+    return writeLoanPaymentMode(db, input.mode);
+  }),
+
   getPixConfig: adminProcedure.query(async () => {
     const db = await getDb() as any;
     return await qRows(db, drizzleSql`SELECT * FROM loanPixConfig ORDER BY isActive DESC, id DESC LIMIT 10`);
@@ -2276,7 +2293,7 @@ export const loanRouter = router({
       session = await requireLoanRouteAccess(db, input.token);
     } catch (error: any) {
       if (error?.message?.includes('Atualize foto')) {
-        return { enabled: false, profileIncomplete: true, message: error.message, client: null, loans: [], pixConfig: null };
+        return { enabled: false, profileIncomplete: true, message: error.message, client: null, loans: [], pixConfig: null, receiptPaymentMode: null };
       }
       throw error;
     }
@@ -2368,7 +2385,11 @@ export const loanRouter = router({
         && overdueClientLoanIds.has(l.id),
     }));
 
-    const pixRows = await qRows(db, drizzleSql`SELECT * FROM loanPixConfig WHERE isActive=1 ORDER BY id DESC LIMIT 1`);
+    const receiptPaymentMode = await readLoanPaymentMode(db);
+    // Never send the fixed receiving key to the browser in automatic mode.
+    const pixRows = manualLoanPaymentVisible(receiptPaymentMode)
+      ? await qRows(db, drizzleSql`SELECT * FROM loanPixConfig WHERE isActive=1 ORDER BY id DESC LIMIT 1`)
+      : [];
     const pixConfig = pixRows[0] || null;
 
     // ── Score A/B/C/D ────────────────────────────────────────────────────────
@@ -2454,7 +2475,7 @@ export const loanRouter = router({
       : await getClientH2ScoreSummary(db, relatedClientIds);
 
     return {
-      enabled: true, client, loans: loansWithStatus, pixConfig,
+      enabled: true, client, loans: loansWithStatus, pixConfig, receiptPaymentMode,
       clientScore: { score, scorePct, scoreLabel, scoreColor },
       h2Score,
       nextInstallment,
@@ -2533,6 +2554,7 @@ export const loanRouter = router({
   })).mutation(async ({ input }) => {
     const db = await getDb() as any;
     await requireLoanRouteAccess(db, input.token);
+    await assertManualLoanPayment(db);
     const token = input.token.trim();
     const clients = await qRows(db, drizzleSql`SELECT * FROM loanClients WHERE spreadsheetToken=${token}`);
     if (!clients.length) throw new TRPCError({ code: "UNAUTHORIZED" });
@@ -2566,6 +2588,7 @@ export const loanRouter = router({
 
     await ensureLoanH2ScoreTables(db);
     const settlement = await withLoanPaymentTransaction(db, input.installmentId, async (db) => {
+      await assertManualLoanPayment(db);
       const inst = await qRows(db, drizzleSql`
         SELECT li.*, l.paymentType AS loanPaymentType, l.status AS loanStatus, l.pixSentAt AS loanPixSentAt FROM loanInstallments li
         JOIN loans l ON l.id = li.loanId
@@ -3422,9 +3445,8 @@ export const loanRouter = router({
     const db = await getDb() as any;
     const paidBy = ctx.user?.name || "admin";
     const instRows = await qRows(db, drizzleSql`
-      SELECT li.*, l.clientId, lc.name AS clientName, lc.phone AS clientPhone, NULL AS clientEmail FROM loanInstallments li
+      SELECT li.status, li.loanId, l.clientId FROM loanInstallments li
       JOIN loans l ON l.id = li.loanId
-      JOIN loanClients lc ON lc.id = l.clientId
       WHERE li.id=${input.installmentId}
     `);
     if (!instRows.length) throw new TRPCError({ code: 'NOT_FOUND' });
