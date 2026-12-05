@@ -6,10 +6,18 @@ import superjson from "superjson";
 import {Toaster} from "sonner";
 import {trpc} from "@/lib/trpc";
 import {LoanPixDialog} from "@/components/LoanPixDialog";
+import {LoanPixReconciliation} from "@/components/LoanPixReconciliation";
 import "./visual.css";
 
 const queryClient=new QueryClient({defaultOptions:{queries:{retry:false},mutations:{retry:false}}});
 const client=trpc.createClient({links:[httpLink({url:window.location.origin+"/mock-trpc",transformer:superjson})]});
+function AdminHarness(){
+  return <main className="mx-auto max-w-6xl space-y-4 p-3 sm:p-6">
+    <p className="text-xs text-muted-foreground">ADM — simulação visual com dados fictícios. Nenhuma operação bancária real.</p>
+    <LoanPixReconciliation/>
+    <Toaster/>
+  </main>;
+}
 function Harness(){
   const [open,setOpen]=useState(true);
   const [confirmed,setConfirmed]=useState(0);
@@ -24,5 +32,5 @@ function Harness(){
   </main>;
 }
 createRoot(document.getElementById("root")!).render(<trpc.Provider client={client} queryClient={queryClient}>
-  <QueryClientProvider client={queryClient}><Harness/></QueryClientProvider>
+  <QueryClientProvider client={queryClient}>{new URLSearchParams(window.location.search).get("view")==="admin"?<AdminHarness/>:<Harness/>}</QueryClientProvider>
 </trpc.Provider>);

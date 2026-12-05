@@ -135,12 +135,202 @@ async function scenario(name,width,height,{purpose="full",ttl=300000,transition=
     throw error;
   }finally{await context.close();}
 }
+
+// The actual ADM reconciliation component is mounted in the same isolated
+// Vite harness. Every tRPC request is intercepted. No real network or money.
+async function adminScenario(name,width,height,{ready=true,empty=false,failure=false}={}){
+  const context=await browser.newContext({viewport:{width,height},locale:"pt-BR",deviceScaleFactor:1});
+  const page=await context.newPage();
+  const errors=[],unexpected=[],requests=[],writes=[];
+  page.on("pageerror",error=>errors.push(error.message));
+  const sample=[
+    {category:"settled",state:"settled",purpose:"full",amountCents:15000,currentClientName:"Cliente Simulado Integral"},
+    {category:"pending",state:"pending",purpose:"interest",amountCents:3000,currentClientName:"Cliente Simulado Juros"},
+    {category:"review",state:"review",purpose:"full",amountCents:12500,currentClientName:"Cliente Simulado Divergência"},
+    {category:"released",state:"released",purpose:"full",amountCents:8000,currentClientName:"Cliente Simulado Encerrado"},
+  ].map((r,i)=>({...r,externalId:"loan_"+String(i+1).padStart(32,"0"),loanId:101+i,installmentId:201+i,installmentNumber:1,customerId:301+i,
+    installmentStatus:r.category==="settled"?"pago":"pendente",active:["pending","review"].includes(r.category),chargeId:"chg_"+String(i+1).padStart(32,"0"),
+    endToEndId:r.category==="settled"?"E_SIMULADO_012345678901234567890123456789":null,
+    providerPaidAt:r.category==="settled"?"2026-12-04T18:00:00Z":null,
+    reviewReason:r.category==="review"?"financial_quote_changed":null,reservedAt:"2026-12-04T17:55:00Z",
+    validUntil:"2026-12-04T18:05:00Z",updatedAt:"2026-12-04T18:00:00Z",recoveryFailures:r.category==="review"?2:0,
+    nextCheckAt:r.category==="pending"?"2026-12-04T18:05:00Z":null}));
+  // A second page is available on desktop, without changing fixture categories.
+  const all=empty?[]:width>=1000?[...sample,...Array.from({length:17},(_,i)=>({...sample[3],
+    externalId:"loan_"+String(100+i).padStart(32,"0"),loanId:500+i,installmentId:600+i,customerId:700+i,
+    currentClientName:"Cliente Histórico "+(i+1),amountCents:8000}))]:sample;
+  const summary=Object.fromEntries(["settled","pending","review","released"].map(category=>{
+    const subset=all.filter(a=>a.category===category);
+    return [category,{count:subset.length,amountCents:subset.reduce((sum,a)=>sum+a.amountCents,0)}];
+  }));
+  const mockPassword="senha-ficticia-visual";
+  let readinessChecks=0;
+  const mockError=(message,code="FORBIDDEN",httpStatus=403)=>JSON.stringify({error:{json:{message,code:-32003,data:{code,httpStatus}}}});
+  await context.route("**/*",async route=>{
+    const req=route.request(),url=new URL(req.url());
+    if(url.origin!==origin){unexpected.push("external request");return route.abort();}
+    if(!url.pathname.startsWith("/mock-trpc/"))return route.continue();
+    const method=url.pathname.split("/").pop();
+    let input;
+    try{input=JSON.parse(req.method()==="GET"?url.searchParams.get("input")||"{}":req.postData()||"{}").json||{};}
+    catch{unexpected.push("invalid request format");return route.abort();}
+    // Deliberately do not log or capture password values.
+    requests.push(method);
+    const ok=data=>route.fulfill({contentType:"application/json",body:response(data)});
+    if(method==="loans.listAdminLoanPix"&&req.method()==="GET"){
+      if(failure)return route.fulfill({status:503,contentType:"application/json",body:mockError("Consulta fictícia indisponível","INTERNAL_SERVER_ERROR",503)});
+      const filtered=all.filter(a=>(input.filter==="all"||a.category===input.filter)
+        &&(input.purpose==="all"||a.purpose===input.purpose)
+        &&(!input.search||String(a.loanId)===input.search||a.externalId===input.search||a.currentClientName.includes(input.search)));
+      return ok({summary,total:filtered.length,items:filtered.slice((input.page-1)*input.pageSize,input.page*input.pageSize),
+        page:input.page,pageSize:input.pageSize,automaticReady:ready,mode:"manual"});
+    }
+    if(method==="loans.getAdminLoanPixDetail"&&req.method()==="GET"){
+      const attempt=all.find(a=>a.externalId===input.externalId);
+      if(!attempt)return route.fulfill({status:404,contentType:"application/json",body:mockError("Registro fictício não encontrado","NOT_FOUND",404)});
+      return ok({attempt,events:[{id:"evt_simulado",type:"charge.paid",receivedAt:"2026-12-04T18:00:00Z"}],
+        notices:[{kind:"admin_review",state:"accepted",attempts:1,nextAttemptAt:null,acceptedAt:"2026-12-04T18:00:00Z"}]});
+    }
+    if(["loans.checkLoanPixReadiness","loans.inspectAdminLoanPixBank","loans.requestAdminLoanPixRecheck"].includes(method)&&req.method()==="POST"){
+      writes.push({method,externalId:input.externalId??null,authorized:input.editPassword===mockPassword});
+      if(input.editPassword!==mockPassword)return route.fulfill({status:403,contentType:"application/json",body:mockError("Senha interna inválida.")});
+      if(method==="loans.checkLoanPixReadiness"){
+        readinessChecks++;
+        const approved=readinessChecks===1;
+        return ok({ready:approved,chargesEnabled:true,validScopes:true,webhookConfigured:approved,checkedAt:now()});
+      }
+      if(!ready||input.externalId!==sample[2].externalId){unexpected.push("unauthorized or wrong reference");return route.fulfill({status:403,contentType:"application/json",body:mockError("Bloqueado")});}
+      if(method==="loans.inspectAdminLoanPixBank")return ok({status:"paid",paymentAmount:"125.00",amount:"125.00",refundedAmount:"0.00",assessment:"review",reason:"financial_quote_changed",checkedAt:now()});
+      return ok({queued:true,reason:"queued"});
+    }
+    unexpected.push(method);
+    return route.fulfill({status:404,body:"Unexpected ADM mock procedure"});
+  });
+  const heading=page.getByRole("heading",{name:"Conciliação bancária PIX"});
+  const details=page.getByRole("dialog",{name:"Detalhes da conciliação"});
+  const auth=page.getByRole("dialog",{name:"Autorizar conferência bancária"});
+  const client=(i)=>page.getByText(sample[i].currentClientName,{exact:true});
+  async function geometry(dialog){
+    await page.waitForTimeout(250);
+    const doc=await page.evaluate(()=>({w:document.documentElement.scrollWidth,v:innerWidth}));
+    assert.ok(doc.w<=doc.v+1,"ADM page horizontal overflow: "+JSON.stringify(doc));
+    if(dialog){
+      const box=await dialog.boundingBox();
+      assert.ok(box&&box.x>=-1&&box.y>=-1&&box.x+box.width<=width+1&&box.y+box.height<=height+1,"ADM dialog outside viewport "+JSON.stringify(box));
+      const sizes=await dialog.evaluate(el=>({scroll:el.scrollWidth,client:el.clientWidth}));
+      assert.ok(sizes.scroll<=sizes.client+1,"ADM dialog horizontal overflow "+JSON.stringify(sizes));
+    }
+  }
+  async function shot(suffix){await page.screenshot({path:path.join(shots,name+"-"+suffix+".png"),animations:"disabled"});}
+  async function authorize(value=mockPassword){
+    await auth.waitFor();await geometry(auth);
+    await auth.getByLabel("Senha interna").fill(value);
+    await auth.getByRole("button",{name:"Continuar",exact:true}).click();
+    await auth.waitFor({state:"hidden"});
+  }
+  async function openReview(){
+    await page.getByRole("button",{name:"Em análise",exact:true}).click();
+    await client(2).waitFor();
+    await page.getByRole("button",{name:"Detalhes",exact:true}).click();
+    await details.getByText("End-to-End",{exact:true}).waitFor();
+    await geometry(details);
+  }
+  try{
+    await page.goto(origin+"/?view=admin");
+    await heading.waitFor();
+    if(failure){
+      await page.getByRole("alert").waitFor();
+      assert.equal(await page.getByText("Valor liquidado registrado",{exact:true}).count(),0);
+      assert.equal(await page.getByText("Valor previsto, não receita",{exact:true}).count(),0);
+      await geometry();await shot("01-erro");
+    }else if(empty){
+      await page.getByText("Nenhuma cobrança encontrada.",{exact:true}).waitFor();
+      assert.equal(await page.getByRole("button",{name:"Detalhes",exact:true}).count(),0);
+      await geometry();await shot("01-vazio");
+    }else{
+      await client(0).waitFor();await client(3).waitFor();
+      assert.equal(await page.getByText("Valor liquidado registrado",{exact:true}).count(),1);
+      assert.equal(await page.getByText("Valor previsto, não receita",{exact:true}).count(),3);
+      await geometry();await shot("01-resumo");
+      if(width>=1000){
+        await page.getByRole("button",{name:"Próxima",exact:true}).click();
+        await page.getByText("Cliente Histórico 17",{exact:true}).waitFor();
+        await page.getByRole("button",{name:"Anterior",exact:true}).click();
+        await client(0).waitFor();
+      }
+      await page.getByLabel("Tipo de pagamento").selectOption("interest");
+      await client(1).waitFor();await client(0).waitFor({state:"hidden"});
+      await page.getByLabel("Tipo de pagamento").selectOption("all");
+      await client(0).waitFor();
+      const search=page.getByRole("textbox",{name:"Buscar cobrança"});
+      await search.fill("103");await page.getByRole("button",{name:"Buscar",exact:true}).click();
+      await client(2).waitFor();await client(0).waitFor({state:"hidden"});
+      await search.fill("");await page.getByRole("button",{name:"Buscar",exact:true}).click();
+      await client(0).waitFor();
+      await openReview();
+      await shot("02-divergencia");
+      assert.equal(await details.getByText(/charge.paid/).count(),1);
+      assert.equal(await details.getByText(/admin_review/).count(),1);
+      const inspectButton=details.getByRole("button",{name:"Consultar banco",exact:true});
+      const queueButton=details.getByRole("button",{name:"Solicitar nova conferência",exact:true});
+      if(!ready){
+        assert.ok(await inspectButton.isDisabled());assert.ok(await queueButton.isDisabled());
+        await details.getByRole("button",{name:"Close",exact:true}).click();
+        await details.waitFor({state:"hidden"});
+        await page.getByText(/Ativação automática bloqueada/).waitFor();
+      }else{
+        await inspectButton.click();await auth.waitFor();await geometry(auth);await shot("03-autorizacao");
+        assert.ok(await auth.getByRole("button",{name:"Continuar",exact:true}).isDisabled());
+        await auth.getByRole("button",{name:"Cancelar",exact:true}).click();
+        await auth.waitFor({state:"hidden"});await details.waitFor();
+        assert.equal(writes.length,0,"cancel must not issue requests");
+        await inspectButton.click();await authorize();
+        await details.getByText("Última consulta bancária",{exact:true}).waitFor();
+        await details.getByText("Consulta não altera a baixa.",{exact:true}).scrollIntoViewIfNeeded();
+        await geometry(details);await shot("04-consulta");
+        await queueButton.click();await authorize();
+        await page.getByText("Conferência solicitada. Aguarde a conciliação.",{exact:true}).waitFor();
+        assert.equal(writes.filter(x=>x.method==="loans.requestAdminLoanPixRecheck").length,1);
+        await details.getByRole("button",{name:"Close",exact:true}).click();await details.waitFor({state:"hidden"});
+      }
+      const check=page.getByRole("button",{name:"Verificar conexão ValidraPay",exact:true});
+      await check.click();await authorize("senha-incorreta-ficticia");
+      await page.getByText("Senha interna inválida.",{exact:true}).waitFor();
+      assert.equal(await page.getByText("Conexão bancária aprovada",{exact:true}).count(),0);
+      await check.click();await authorize();
+      await page.getByText("Conexão bancária aprovada",{exact:true}).waitFor();
+      await page.getByText("Conexão bancária aprovada",{exact:true}).scrollIntoViewIfNeeded();
+      await geometry();await shot("05-conexao-aprovada-simulada");
+      await check.click();await authorize();
+      await page.getByText("Conexão bancária não aprovada",{exact:true}).waitFor();
+      await geometry();await shot("06-conexao-reprovada-simulada");
+      assert.equal(readinessChecks,2);
+      assert.equal(writes.filter(x=>!x.authorized).length,1);
+    }
+    assert.deepEqual(unexpected,[]);
+    assert.deepEqual(errors,[]);
+    report.push({name,width,height,scope:"ADM",ready,empty,failure,status:"passed",queries:requests.filter(x=>x==="loans.listAdminLoanPix").length,
+      simulatedChecks:writes.length,unauthorizedRejected:writes.filter(x=>!x.authorized).length});
+  }catch(error){
+    // Clear password fields before saving a diagnostic image.
+    await page.locator('input[type="password"]').evaluateAll(elements=>elements.forEach(el=>{el.value="";})).catch(()=>{});
+    await shot("falha").catch(()=>{});
+    report.push({name,width,height,scope:"ADM",status:"failed",error:String(error)});
+    throw error;
+  }finally{await context.close();}
+}
+
 try{
   await scenario("desktop-integral",1280,900,{clipboard:true});
   await scenario("celular-juros",390,844,{purpose:"interest"});
   await scenario("celular-estreito",320,640,{transition:"review"});
   await scenario("celular-expiracao",360,740,{ttl:10000,transition:"expired"});
   await scenario("celular-mudanca-modo",390,844,{transition:"manual"});
+  await adminScenario("adm-desktop",1280,900);
+  await adminScenario("adm-celular",390,844);
+  await adminScenario("adm-celular-bloqueado",320,640,{ready:false});
+  await adminScenario("adm-vazio",390,844,{empty:true,ready:false});
+  await adminScenario("adm-falha-consulta",390,844,{failure:true,ready:false});
 }finally{
   await writeFile(path.join(shots,"resultado.json"),JSON.stringify(report,null,2));
   console.log(JSON.stringify(report,null,2));

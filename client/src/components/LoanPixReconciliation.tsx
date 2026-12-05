@@ -61,9 +61,9 @@ export function LoanPixReconciliation(){
     <div className="flex flex-wrap items-center justify-between gap-2">
       <div><h2 className="text-xl font-bold">Conciliação bancária PIX</h2>
       <p className="text-sm text-muted-foreground">Recebimentos automáticos de empréstimos · ValidraPay</p></div>
-      <div className="flex flex-wrap gap-2">
+      <div className="flex flex-wrap gap-2 min-w-0 max-w-full">
         <Button variant="outline" onClick={()=>void list.refetch()} disabled={list.isFetching}><RefreshCw className="mr-2 w-4 h-4"/>Atualizar</Button>
-        <Button variant="outline" disabled={pending} onClick={()=>{readiness.reset();setAction("readiness");}}>Verificar conexão ValidraPay</Button>
+        <Button variant="outline" className="max-w-full min-w-0 h-auto min-h-9 whitespace-normal" disabled={pending} onClick={()=>{readiness.reset();setAction("readiness");}}>Verificar conexão ValidraPay</Button>
       </div>
     </div>
     {data&&!data.automaticReady&&<p className="rounded-lg border border-amber-500/30 p-3 text-sm text-amber-400">Ativação automática bloqueada até a liberação final. Modo atual: {data.mode==="manual"?"manual":"automático"}.</p>}
@@ -77,24 +77,24 @@ export function LoanPixReconciliation(){
     {data&&<div className="grid grid-cols-2 lg:grid-cols-4 gap-2">
       {(["settled","pending","review","released"] as const).map(key=><Card key={key} className="p-3 min-w-0 gap-1">
         <p className="text-xs text-muted-foreground">{labels[key]}</p>
-        <p className="text-lg font-bold break-words">{money(data.summary[key].amountCents)}</p>
+        <p className="text-base sm:text-lg font-bold break-all tabular-nums">{money(data.summary[key].amountCents)}</p>
         <p className="text-xs">{data.summary[key].count} cobrança(s)</p>
         <p className="text-xs text-muted-foreground">{key==="settled"?"Valor liquidado registrado":"Valor previsto, não receita"}</p>
       </Card>)}
     </div>}
     <p className="text-xs text-muted-foreground">Resumo de todo o histórico. Valores previstos podem incluir tentativas anteriores da mesma parcela; não representam saldo a receber.</p>
-    <div className="flex flex-wrap gap-2">{filters.map(f=><Button key={f} size="sm" variant={filter===f?"default":"outline"} onClick={()=>{setFilter(f);setPage(1);}}>{labels[f]}</Button>)}</div>
+    <div className="flex flex-wrap gap-2">{filters.map(f=><Button key={f} size="sm" className="max-w-full min-w-0 h-auto min-h-8 whitespace-normal" variant={filter===f?"default":"outline"} onClick={()=>{setFilter(f);setPage(1);}}>{labels[f]}</Button>)}</div>
     <form className="flex flex-wrap items-center gap-2" onSubmit={e=>{e.preventDefault();setSearch(draft.trim());setPage(1);}}>
-      <Input className="flex-1 min-w-[150px]" aria-label="Buscar cobrança" placeholder="Cliente, contrato, parcela ou referência" maxLength={128} value={draft} onChange={e=>setDraft(e.target.value)}/>
+      <Input className="flex-1 min-w-[120px] max-w-full" aria-label="Buscar cobrança" placeholder="Cliente, contrato, parcela ou referência" maxLength={128} value={draft} onChange={e=>setDraft(e.target.value)}/>
       <Button type="submit" variant="outline"><Search className="w-4 h-4"/>Buscar</Button>
-      <select aria-label="Tipo de pagamento" className="rounded-md border bg-background p-2 text-sm" value={purpose} onChange={e=>{setPurpose(e.target.value as typeof purpose);setPage(1);}}>
+      <select aria-label="Tipo de pagamento" className="max-w-full rounded-md border bg-background p-2 text-sm" value={purpose} onChange={e=>{setPurpose(e.target.value as typeof purpose);setPage(1);}}>
         <option value="all">Todos os tipos</option><option value="full">Integral</option><option value="interest">Somente juros</option>
       </select>
     </form>
     {data&&data.items.length===0&&<Card className="p-6 text-center text-muted-foreground">Nenhuma cobrança encontrada.</Card>}
     {data?.items.map(row=><Card key={row.externalId} className="p-3 gap-3">
       <div className="flex flex-wrap items-start justify-between gap-2">
-        <div className="min-w-0"><p className="font-semibold break-words">{row.currentClientName||"Cliente ID "+row.customerId}</p>
+        <div className="min-w-0 max-w-full"><p className="font-semibold break-words">{row.currentClientName||"Cliente ID "+row.customerId}</p>
           <p className="text-xs text-muted-foreground">Contrato #{row.loanId} · Parcela {row.installmentNumber??"ID "+row.installmentId} · {row.purpose==="interest"?"Juros":"Integral"}</p></div>
         <div className="text-right"><p className="font-bold">{money(row.amountCents)}</p><p className={row.category==="settled"?"text-xs text-emerald-400":row.category==="review"?"text-xs text-amber-400":"text-xs text-muted-foreground"}>{labels[row.category]}</p></div>
       </div>
@@ -129,12 +129,12 @@ export function LoanPixReconciliation(){
           {current.notices.length===0?<p className="text-xs text-muted-foreground">Nenhuma notificação registrada.</p>:current.notices.map(n=><div key={n.kind} className="border rounded-md p-2 text-xs">{n.kind} · {n.state} · {n.attempts} tentativa(s)</div>)}
           {inspect.data&&<div className="rounded-lg border p-3 space-y-2"><h3 className="font-semibold">Última consulta bancária</h3><Field label="Situação no banco" value={inspect.data.status}/><Field label="Valor informado" value={inspect.data.paymentAmount??"Sem pagamento"}/><Field label="Valor devolvido (R$)" value={inspect.data.refundedAmount}/><Field label="Conferência" value={inspect.data.assessment}/><Field label="Consultado em" value={date(inspect.data.checkedAt)}/><p className="text-xs">Consulta não altera a baixa.</p></div>}
           <Button variant="outline" disabled={!canCheck||pending} onClick={()=>setAction("inspect")}>Consultar banco</Button>
-          <Button variant="outline" disabled={!canCheck||pending} onClick={()=>setAction("queue")}>Solicitar nova conferência</Button>
+          <Button variant="outline" className="min-w-0 h-auto min-h-9 whitespace-normal" disabled={!canCheck||pending} onClick={()=>setAction("queue")}>Solicitar nova conferência</Button>
           <p className="text-xs text-muted-foreground">Divergências permanecem em análise. Nenhuma ação nesta tela força pagamentos, estornos ou renovações.</p>
         </>}
       </DialogContent>
     </Dialog>
-    <AdminActionPasswordDialog open={!!action} title="Autorizar conferência bancária" description={action==="readiness"?"Confirme a senha interna para verificar a configuração bancária. Nenhuma cobrança será emitida.":"Confirme a senha interna para consultar ou solicitar a conferência do PIX."} isPending={pending}
+    <AdminActionPasswordDialog contentClassName="w-[calc(100%-1rem)] max-w-sm sm:max-w-sm max-h-[calc(100dvh-1rem)] min-w-0 overflow-y-auto p-4 sm:p-5 [&_[data-slot=dialog-title]]:pr-5" open={!!action} title="Autorizar conferência bancária" description={action==="readiness"?"Confirme a senha interna para verificar a configuração bancária. Nenhuma cobrança será emitida.":"Confirme a senha interna para consultar ou solicitar a conferência do PIX."} isPending={pending}
       onCancel={()=>{if(!pending)setAction(null);}} onConfirm={editPassword=>{if(pending)return;if(action==="readiness"){readiness.mutate({editPassword});return;}if(!selected||!canCheck)return;const input={externalId:selected,editPassword};if(action==="inspect")inspect.mutate(input);else if(action==="queue")queue.mutate(input);}}/>
   </section>;
 }

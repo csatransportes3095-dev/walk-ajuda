@@ -15,6 +15,7 @@ on:
       - 'tests/loan-pix-visual/**'
       - 'client/src/pages/AdminLoans.tsx'
       - 'client/src/components/LoanPixReconciliation.tsx'
+      - 'client/src/components/AdminActionPasswordDialog.tsx'
       - '.github/workflows/loan-pix-payment-validation.yml'
 
 permissions:
@@ -102,6 +103,7 @@ jobs:
             client/src/components/LoanPixDialog.tsx \
             client/src/lib/loanPixView.ts \
             client/src/components/LoanPixReconciliation.tsx \
+            client/src/components/AdminActionPasswordDialog.tsx \
             server/loans/validraAdmin.ts \
             client/src/pages/AdminLoans.tsx \
             --format=esm --target=es2022 --outbase=. \
@@ -112,7 +114,7 @@ jobs:
         run: |
           npm install --prefix "$RUNNER_TEMP/loan-pix-browser" --ignore-scripts --no-audit --no-fund --save-exact playwright@1.56.1
           node "$RUNNER_TEMP/loan-pix-browser/node_modules/playwright/cli.js" install --with-deps chromium
-      - name: Validar interface PIX no navegador com dados ficticios
+      - name: Validar interfaces PIX do cliente e ADM no navegador com dados ficticios
         env:
           LOAN_PIX_BROWSER: ${{ runner.temp }}/loan-pix-browser/node_modules/playwright
           LOAN_PIX_DIST: ${{ runner.temp }}/loan-pix-visual-dist
