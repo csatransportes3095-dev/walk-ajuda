@@ -11,6 +11,7 @@ import { spreadsheetSessions } from "../../drizzle/schema";
 import { eq, sql as drizzleSql } from "drizzle-orm";
 import { applyH2ScoreEventFromSubmission, approveH2ScoreSubmission, backfillLegacyH2ScoreEvents, getClientH2ScoreSummary, getCustomerH2ScoreHistory, getCustomerH2ScoreSummary, getH2ScoreCustomerDirectory, getH2ScoreSubmissionMap, getLoanH2ScoreConfig, registerH2ScoreSubmission, refuseH2ScoreSubmission, setCustomerH2ScoreExact } from "../loans/h2Score";
 import { calculateLateFeeDetailsForInstallment, calculateLateFeeForInstallment } from "../loans/lateFee";
+import { calculateFullInstallmentQuote, calculateInterestOnlyQuote, isSettledLoanInstallment, resolveEffectiveLateFee } from "../loans/paymentQuote";
 import { summarizeLoanDashboard } from "../loans/dashboardAccounting";
 import { isSystemRestoreLocked } from "../backupRestoreService";
 import { calculateParceladoFromAdminPlan } from "../loans/parcelado";
@@ -644,32 +645,6 @@ async function ensureLateFeeAdminOverrideColumns(db: any) {
     throw error;
   });
   return _lateFeeAdminOverridePromise;
-}
-
-function resolveEffectiveLateFee(row: any, automaticFee: number) {
-  const rawOverrideActive = Number(row?.lateFeeAdminOverrideActive || 0) === 1;
-  const overrideFee = Math.max(0, Number(row?.lateFeeAdminOverride || 0));
-  const storedFee = Math.max(0, Number(row?.feeApplied || 0));
-  const baselineRaw = row?.lateFeeAdminOverrideBaseline;
-  const baseline = baselineRaw == null ? null : Math.max(0, Number(baselineRaw || 0));
-
-  const positiveOverrideActive = rawOverrideActive && overrideFee > 0;
-  const zeroOverrideActive = rawOverrideActive
-    && overrideFee <= 0
-    && baseline != null
-    && automaticFee <= baseline;
-  const overrideActive = positiveOverrideActive || zeroOverrideActive;
-
-  return {
-    overrideActive,
-    overrideFee,
-    baseline,
-    fee: positiveOverrideActive
-      ? overrideFee
-      : zeroOverrideActive
-        ? 0
-        : Math.max(storedFee, automaticFee),
-  };
 }
 
 /**
@@ -1855,7 +1830,7 @@ export const loanRouter = router({
     `);
     if (!paymentRows.length) throw new TRPCError({ code: 'NOT_FOUND', message: 'Parcela não encontrada' });
     const paymentRow = paymentRows[0];
-    const wasAlreadyPaid = paymentRow.status === 'pago';
+    const wasAlreadyPaid = isSettledLoanInstallment(paymentRow.status);
     // Idempotent retry after network/email failures: never change paidAt,
     // loan score, late fees or paidBy again for an already settled installment.
     if (wasAlreadyPaid) {
@@ -1886,7 +1861,7 @@ export const loanRouter = router({
     const inst = await qRows(db, drizzleSql`SELECT loanId FROM loanInstallments WHERE id=${input.installmentId}`);
     if (inst.length) {
       const loanId = inst[0].loanId;
-      const pending = await qRows(db, drizzleSql`SELECT COUNT(*) as cnt FROM loanInstallments WHERE loanId=${loanId} AND status != 'pago'`);
+      const pending = await qRows(db, drizzleSql`SELECT COUNT(*) as cnt FROM loanInstallments WHERE loanId=${loanId} AND status NOT IN ('pago','pago_juros')`);
       if (parseInt(pending[0].cnt) === 0) {
         // Todas as parcelas pagas ââ€ â€™ empréstimo pago
         await db.execute(drizzleSql`UPDATE loans SET status='pago', paidAt=NOW(), paidBy=${paidBy} WHERE id=${loanId}`);
@@ -2495,27 +2470,21 @@ export const loanRouter = router({
     const scoreByInstallment = await getH2ScoreSubmissionMap(db, rawInstallments.map((i: any) => Number(i.id)));
     const configRows = await qRows(db, drizzleSql`SELECT * FROM loan_late_fee_config WHERE id=1 LIMIT 1`);
     const lateFeeConfig = configRows[0];
-    const isDailyLoan = String(loan.paymentType || '') === 'diario';
-
     const installments = rawInstallments.map((i: any) => {
-      const eligible = isDailyLoan
-        && !client.late_fee_disabled
-        && ["pendente", "atrasado", "em_analise"].includes(i.status);
-      const baseAmount = i.originalAmount != null ? Number(i.originalAmount || 0) : Number(i.amount || 0);
-      const storedFee = i.feeApplied != null ? Number(i.feeApplied || 0) : 0;
+      // A paid cycle (including interest only) is historical, not a new charge.
+      if (isSettledLoanInstallment(i.status)) {
+        return { ...i, h2ScoreSubmission: scoreByInstallment.get(Number(i.id)) || null, isOverdue: false };
+      }
       const feeClock = i.status === 'em_analise' && i.proofSentAt
         ? getBrazilClockFromStoredTimestamp(i.proofSentAt)
         : clock;
-      const automaticFee = eligible
-        ? calculateLateFeeForInstallment({ dueDate: i.dueDate, amount: baseAmount, config: lateFeeConfig, clock: feeClock })
-        : 0;
-      // Uma taxa manual maior nunca e reduzida. Se a regra automatica subir, o cliente
-      // ve imediatamente o maior valor, mesmo antes da persistencia no banco.
-      const resolvedFee = resolveEffectiveLateFee(i, automaticFee);
-      const effectiveFee = resolvedFee.fee;
-      const amountWithFee = effectiveFee > 0 || resolvedFee.overrideActive
-        ? Math.round((baseAmount + effectiveFee) * 100) / 100
-        : Number(i.amount || 0);
+      const { baseAmount, storedFee, automaticFee, resolvedFee, effectiveFee, amountWithFee } = calculateFullInstallmentQuote({
+        installment: i,
+        paymentType: loan.paymentType,
+        clientLateFeeDisabled: Boolean(client.late_fee_disabled),
+        config: lateFeeConfig,
+        clock: feeClock,
+      });
 
       return {
         ...i,
@@ -2561,6 +2530,9 @@ export const loanRouter = router({
     if (!inst.length) throw new TRPCError({ code: "NOT_FOUND" });
     if (inst[0].loanStatus === 'pendente' || (inst[0].loanStatus === 'aprovado' && !inst[0].loanPixSentAt)) {
       throw new TRPCError({ code: "BAD_REQUEST", message: "As parcelas ainda não estão ativas. Aguarde a liberação do PIX." });
+    }
+    if (isSettledLoanInstallment(inst[0].status)) {
+      throw new TRPCError({ code: "BAD_REQUEST", message: "Esta parcela já possui pagamento registrado." });
     }
     if (inst[0].status === 'em_analise' || inst[0].proofSentAt) {
       throw new TRPCError({ code: "BAD_REQUEST", message: "Já existe um comprovante em análise para esta parcela." });
@@ -3205,22 +3177,16 @@ export const loanRouter = router({
     const dueDate = typeof dueDateValue === 'string'
       ? dueDateValue.slice(0, 10)
       : new Date(dueDateValue).toISOString().slice(0, 10);
-    // O cliente pode antecipar somente os juros; multa continua aplicável apenas após vencer.
-    const isOverdue = dueDate < today;
-
-    const loanPrincipal = parseFloat(loan.amount);
-    const totalInstallments = parseInt(loan.installments);
-    const interestRate = parseFloat(loan.interestRate);
-    // Principal desta parcela = valor total do empréstimo / número de parcelas
-    const principalPerInstallment = Math.round((loanPrincipal / totalInstallments) * 100) / 100;
-    // Mesmo que uma taxa antiga exista no registro, ela nunca compõe o pagamento antecipado de juros.
-    const feeApplied = isOverdue ? parseFloat(inst.feeApplied || 0) : 0;
-    const interestOnPrincipal = Math.round(principalPerInstallment * (interestRate / 100) * 100) / 100;
-    const totalJuros = Math.round((interestOnPrincipal + feeApplied) * 100) / 100;
+    const { principalPerInstallment, feeApplied, interestOnPrincipal, totalJuros, newInstAmount, renewDays } = calculateInterestOnlyQuote({
+      loanPrincipal: parseFloat(loan.amount),
+      totalInstallments: parseInt(loan.installments),
+      interestRate: parseFloat(loan.interestRate),
+      storedFee: parseFloat(inst.feeApplied || 0),
+      dueDate,
+      today,
+      paymentType: String(loan.paymentType || ''),
+    });
     const paidBy = ctx.user?.name || "admin";
-
-    // Determina intervalo conforme periodicidade
-    const renewDays = loan.paymentType === "quinzenal" ? 15 : loan.paymentType === "semanal" ? 7 : 30;
 
     // Busca a última data de vencimento existente entre as parcelas pendentes (excluindo a atual)
     // para criar a nova parcela DEPOIS da última
@@ -3232,7 +3198,6 @@ export const loanRouter = router({
     const newDueDate = addDays(lastDueDate, renewDays);
 
     // Novo amount da parcela rolada = principal + juros novos (sem a taxa, que já foi cobrada)
-    const newInstAmount = Math.round((principalPerInstallment + interestOnPrincipal) * 100) / 100;
 
     // Próximo número de parcela (após o maior existente)
     const maxInstRow = await qRows(db, drizzleSql`SELECT MAX(installmentNumber) as maxNum FROM loanInstallments WHERE loanId=${input.loanId}`);
@@ -3417,7 +3382,7 @@ export const loanRouter = router({
     `);
     if (!instRows.length) throw new TRPCError({ code: 'NOT_FOUND' });
     const inst = instRows[0];
-    const wasAlreadyPaid = inst.status === 'pago';
+    const wasAlreadyPaid = isSettledLoanInstallment(inst.status);
     // A previous request may have saved the payment before optional email failed.
     // Do not insert a second installmentProofs record or apply H2 Score twice.
     if (wasAlreadyPaid) {
@@ -3459,7 +3424,7 @@ export const loanRouter = router({
       }
     }
     const loanId = inst.loanId;
-    const pending = await qRows(db, drizzleSql`SELECT COUNT(*) as cnt FROM loanInstallments WHERE loanId=${loanId} AND status != 'pago'`);
+    const pending = await qRows(db, drizzleSql`SELECT COUNT(*) as cnt FROM loanInstallments WHERE loanId=${loanId} AND status NOT IN ('pago','pago_juros')`);
     if (parseInt(pending[0].cnt) === 0) {
       await db.execute(drizzleSql`UPDATE loans SET status='pago', paidAt=NOW(), paidBy=${paidBy} WHERE id=${loanId}`);
     } else {

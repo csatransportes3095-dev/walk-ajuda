@@ -308,18 +308,19 @@ function InstallmentTimeline({
 
         <div className="space-y-2">
           {installments.map((inst, idx) => {
-            const isPaid = inst.status === "pago";
+            const isInterestPaid = inst.status === "pago_juros";
+            const isPaid = inst.status === "pago" || isInterestPaid;
             const isAnalysis = inst.status === "em_analise";
             const isRecused = inst.status === "recusado";
             const isOverdueInst = inst.isOverdue && !isPaid;
             const days = daysUntil(inst.dueDate);
             const isUrgentInst = !isPaid && !isOverdueInst && days !== null && days <= 2;
-            const isNext = !isPaid && !isAnalysis && installments.slice(0, idx).every((i) => i.status === "pago" || i.status === "em_analise");
+            const isNext = !isPaid && !isAnalysis && installments.slice(0, idx).every((i) => i.status === "pago" || i.status === "pago_juros" || i.status === "em_analise");
             const canSendProof = ["pendente", "atrasado"].includes(inst.status) && showSendProof;
             const canResend = isRecused && showSendProof;
             const feeAmount = Number(inst.feeApplied || 0);
             const originalAmount = inst.originalAmount != null ? Number(inst.originalAmount) : null;
-            const hasLateFee = originalAmount !== null && feeAmount > 0;
+            const hasLateFee = !isInterestPaid && originalAmount !== null && feeAmount > 0;
 
             // Cor do círculo
             const circleClass = isPaid
@@ -373,8 +374,9 @@ function InstallmentTimeline({
                           isUrgentInst ? "text-amber-300" :
                           "text-foreground"
                         }`}>
-                          {fmt(inst.amount)}
+                          {fmt(isInterestPaid ? inst.paidAmount ?? 0 : inst.amount)}
                         </span>
+                        {isInterestPaid && <span className="text-xs font-semibold text-amber-400">JUROS PAGOS — dívida renovada</span>}
                         {isNext && !isOverdueInst && (
                           <span className="text-xs bg-violet-500/30 text-violet-300 px-2 py-0.5 rounded-full font-bold border border-violet-500/40">
                             PRÓXIMA
@@ -413,7 +415,7 @@ function InstallmentTimeline({
                         <div className="flex items-center gap-1 mt-1">
                           <CheckCircle2 className="w-3 h-3 text-emerald-400" />
                           <span className="text-xs text-emerald-400 font-medium">
-                            Pago em {fmtDate(inst.paidAt)}
+                            {isInterestPaid ? "Juros pagos em" : "Pago em"} {fmtDate(inst.paidAt)}
                           </span>
                         </div>
                       )}
