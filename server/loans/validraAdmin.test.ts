@@ -7,8 +7,14 @@ import {buildLoanPixReservation,reserveLoanPixAttempt} from "./validraPayments";
 const enabled=process.env.LOAN_SETTLEMENT_TEST==="1";
 const db=enabled?drizzle("mysql://loan_ci:loan_ci_only@127.0.0.1:3306/loan_ci"):null;
 const run=(q:ReturnType<typeof sql>)=>db!.execute(q);
+// Fixture DDL is confined to the disposable localhost CI database.
+// Own the schema for this suite and clean it regardless of test order.
+const dropFixtures=async()=>{
+  await run(sql`DROP TABLE IF EXISTS loanInstallments, loans, loanClients, loan_pix_admin_checks`);
+};
 describe.runIf(enabled)("admin PIX reconciliation, disposable database",()=>{
   beforeAll(async()=>{
+    await dropFixtures();
     await ensureLoanPixRecoveryStorage(db);
     await run(sql`CREATE TABLE IF NOT EXISTS loans (id INT PRIMARY KEY,clientId INT) ENGINE=InnoDB`);
     await run(sql`CREATE TABLE IF NOT EXISTS loanClients (id INT PRIMARY KEY,name VARCHAR(100)) ENGINE=InnoDB`);
@@ -20,7 +26,7 @@ describe.runIf(enabled)("admin PIX reconciliation, disposable database",()=>{
     await run(sql`DELETE FROM loan_pix_webhook_inbox`);
     await run(sql`DELETE FROM loan_pix_notices`);
   });
-  afterAll(async()=>{if(db)await db.$client.end();});
+  afterAll(async()=>{if(db){try{await dropFixtures();}finally{await db.$client.end();}}});
   async function fixture(id:number){
     const now=new Date();
     const q=buildLoanPixReservation({customerId:42,loan:{id:1,clientId:7,status:"aprovado",pixSentAt:now,paymentType:"mensal",amount:1000,installments:1,interestRate:20,interestOnlyEnabled:1},installment:{id,loanId:1,amount:1200,dueDate:"2099-12-04",status:"pendente"},purpose:"full",clientLateFeeDisabled:false},now);

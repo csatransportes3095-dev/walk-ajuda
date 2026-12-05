@@ -11,7 +11,7 @@ const d = () => db!;
 const run = (query: ReturnType<typeof sql>) => d().execute(query);
 const drop = async () => {
   // This literal localhost-only CI database is disposable; never use DATABASE_URL.
-  await run(sql`DROP TABLE IF EXISTS installmentProofs, financialSales, loanInstallments, loans`);
+  await run(sql`DROP TABLE IF EXISTS installmentProofs, financialSales, loanInstallments, loans, loanClients`);
 };
 describe.runIf(enabled)("ValidraPay loan bank settlement (disposable database)", () => {
   beforeAll(async () => {
@@ -37,7 +37,7 @@ describe.runIf(enabled)("ValidraPay loan bank settlement (disposable database)",
       VALUES (1,1,1,'2099-12-04',1200,'pendente'),(2,1,2,'2099-11-04',100,'pago_juros')`);
   });
   afterAll(async () => {
-    if (db) { await drop(); await run(sql`DROP TABLE IF EXISTS loanClients`); await db.$client.end(); }
+    if (db) { try { await drop(); } finally { await db.$client.end(); } }
   });
   async function fixture(purpose:"full"|"interest"="full") {
     const now = new Date();

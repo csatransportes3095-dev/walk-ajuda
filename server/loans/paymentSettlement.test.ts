@@ -8,9 +8,15 @@ import { isSettledLoanInstallment } from "./paymentQuote";
 // Never read DATABASE_URL or accept a remote host.
 const enabled = process.env.LOAN_SETTLEMENT_TEST === "1";
 const db = enabled ? drizzle("mysql://loan_ci:loan_ci_only@127.0.0.1:3306/loan_ci") : null;
+// Only the literal localhost CI database above is used. Reset this suite's
+// fixture schema so another suite cannot leave incompatible mock columns.
+const dropFixtures=async()=>{
+  await db!.execute(sql`DROP TABLE IF EXISTS loan_ci_receipts, loanInstallments, loans`);
+};
 describe.runIf(enabled)("loan settlement with real MySQL row locks", () => {
   beforeAll(async () => {
     if (!db) throw new Error("Disposable database unavailable");
+    await dropFixtures();
     await db.execute(sql`CREATE TABLE IF NOT EXISTS loans (id INT PRIMARY KEY, status VARCHAR(32), renewals INT NOT NULL DEFAULT 0) ENGINE=InnoDB`);
     await db.execute(sql`CREATE TABLE IF NOT EXISTS loanInstallments (id INT AUTO_INCREMENT PRIMARY KEY, loanId INT NOT NULL, status VARCHAR(32), amount DECIMAL(10,2), INDEX(loanId)) ENGINE=InnoDB`);
     await db.execute(sql`CREATE TABLE IF NOT EXISTS loan_ci_receipts (installmentId INT NOT NULL PRIMARY KEY) ENGINE=InnoDB`);
@@ -22,7 +28,7 @@ describe.runIf(enabled)("loan settlement with real MySQL row locks", () => {
     await db!.execute(sql`INSERT INTO loans (id,status) VALUES (1,'aprovado')`);
     await db!.execute(sql`INSERT INTO loanInstallments (id,loanId,status,amount) VALUES (1,1,'pendente',1200),(2,1,'pago',100)`);
   });
-  afterAll(async () => { if (db) await db.$client.end(); });
+  afterAll(async () => { if (db) { try { await dropFixtures(); } finally { await db.$client.end(); } } });
   async function pay(kind: "pago" | "pago_juros", fail = false) {
     return withLoanPaymentTransaction(db, 1, async (tx, { installment }) => {
       if (isSettledLoanInstallment(installment.status)) return false;
