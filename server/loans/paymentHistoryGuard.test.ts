@@ -2,7 +2,8 @@ import {afterAll,beforeAll,beforeEach,describe,it,expect,vi} from "vitest";
 import {drizzle} from "drizzle-orm/mysql2";
 import {sql} from "drizzle-orm";
 import {ensureLoanPixAttemptStorage} from "./validraPayments";
-import {withLoanProtectedContractMutation,withLoanProtectedInstallmentMutation,runLoanFeeUpdateUnlessPixActive} from "./paymentHistoryGuard";
+import {withLoanProtectedContractMutation,withLoanProtectedInstallmentMutation,runLoanFeeUpdateUnlessPixActive,assertNoUnresolvedLoanBankPayment} from "./paymentHistoryGuard";
+import {withLoanPaymentTransaction} from "./paymentSettlement";
 const enabled=process.env.LOAN_SETTLEMENT_TEST==="1";
 const db=enabled?drizzle("mysql://loan_ci:loan_ci_only@127.0.0.1:3306/loan_ci"):null;
 const run=(q:ReturnType<typeof sql>)=>db!.execute(q);
@@ -24,6 +25,21 @@ describe.runIf(enabled)("bank history protections on disposable localhost databa
  });
  it("freezes persisted automatic fee while the bank charge is unresolved",async()=>{
  await attempt("pending",true);const work=vi.fn().mockResolvedValue(1);await expect(runLoanFeeUpdateUnlessPixActive(db,1,work)).resolves.toBeNull();expect(work).not.toHaveBeenCalled();await expect(runLoanFeeUpdateUnlessPixActive(db,2,work)).resolves.toBe(1);
+ });
+ it("blocks competing manual receipts while a bank attempt is unresolved, regardless of mode",async()=>{
+  const work=vi.fn();
+  await attempt("pending",true);
+  const manual=(id:number)=>withLoanPaymentTransaction(db,id,async tx=>{await assertNoUnresolvedLoanBankPayment(tx,id);work(id);});
+  await expect(manual(1)).rejects.toMatchObject({code:"CONFLICT"});
+  expect(work).not.toHaveBeenCalled();
+  await manual(2);expect(work).toHaveBeenCalledWith(2);
+  await run(sql`UPDATE loan_pix_attempts SET state='released',active_installment_id=NULL`);
+  await manual(1);expect(work).toHaveBeenCalledWith(1);
+ });
+ it("blocks competing manual receipts when late bank activity requires review",async()=>{
+  await attempt("released",false);
+  await run(sql`UPDATE loan_pix_attempts SET review_reason='bank_activity_after_release'`);
+  await expect(withLoanPaymentTransaction(db,1,tx=>assertNoUnresolvedLoanBankPayment(tx,1))).rejects.toMatchObject({code:"CONFLICT"});
  });
  it("keeps authorization toggle available after historical charges but not during active ones",async()=>{
  await attempt("pending",true);const work=vi.fn().mockResolvedValue(true);await expect(withLoanProtectedContractMutation(db,1,work,"active")).rejects.toMatchObject({code:"CONFLICT"});await run(sql`UPDATE loan_pix_attempts SET state='settled',active_installment_id=NULL`);await expect(withLoanProtectedContractMutation(db,1,work,"active")).resolves.toBe(true);
