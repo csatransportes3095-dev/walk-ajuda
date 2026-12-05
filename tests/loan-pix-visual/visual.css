@@ -1,0 +1,4 @@
+@import "../../client/src/index.css";
+@source "../../client/src/components/LoanPixDialog.tsx";
+@source "../../client/src/components/ui/dialog.tsx";
+@source "../../client/src/components/ui/button.tsx";

@@ -12,6 +12,7 @@ on:
       - 'client/src/pages/LoansTab.tsx'
       - 'client/src/components/LoanPixDialog.tsx'
       - 'client/src/lib/loanPixView.ts'
+      - 'tests/loan-pix-visual/**'
       - 'client/src/pages/AdminLoans.tsx'
       - '.github/workflows/loan-pix-payment-validation.yml'
 
@@ -95,3 +96,23 @@ jobs:
             client/src/pages/AdminLoans.tsx \
             --format=esm --target=es2022 --outbase=. \
             --outdir="$RUNNER_TEMP/h2-loan-compile"
+      - name: Compilar tela PIX real em ambiente de simulacao
+        run: pnpm exec vite build --config tests/loan-pix-visual/vite.config.ts --outDir "$RUNNER_TEMP/loan-pix-visual-dist"
+      - name: Preparar Chromium para validacao visual
+        run: |
+          npm install --prefix "$RUNNER_TEMP/loan-pix-browser" --ignore-scripts --no-audit --no-fund --save-exact playwright@1.56.1
+          node "$RUNNER_TEMP/loan-pix-browser/node_modules/playwright/cli.js" install --with-deps chromium
+      - name: Validar interface PIX no navegador com dados ficticios
+        env:
+          LOAN_PIX_BROWSER: ${{ runner.temp }}/loan-pix-browser/node_modules/playwright
+          LOAN_PIX_DIST: ${{ runner.temp }}/loan-pix-visual-dist
+          LOAN_PIX_SCREENSHOTS: ${{ runner.temp }}/loan-pix-screenshots
+        run: node tests/loan-pix-visual/browser.mjs
+      - name: Publicar capturas de tela da simulacao
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: emprestimos-pix-validacao-visual
+          path: ${{ runner.temp }}/loan-pix-screenshots/
+          if-no-files-found: warn
+          retention-days: 7
