@@ -22,7 +22,8 @@ permissions:
 jobs:
   validate-loans:
     name: Testes e compilacao isolada de emprestimos
-    runs-on: ubuntu-latest
+    # Playwright 1.56.1 supports Ubuntu 24.04; pin the runner for reproducible browser tests.
+    runs-on: ubuntu-24.04
     timeout-minutes: 20
     services:
       mysql:
