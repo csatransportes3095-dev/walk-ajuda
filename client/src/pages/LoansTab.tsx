@@ -7,6 +7,7 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
 import { toast } from "sonner";
+import { LoanPixDialog } from "@/components/LoanPixDialog";
 import {
   Banknote, Clock, CheckCircle2, XCircle, AlertTriangle, ChevronDown, ChevronUp,
   Upload, Copy, RefreshCw, Send, CalendarDays, Info, ClipboardCheck,
@@ -287,11 +288,13 @@ function LateFeePanel({ config, installmentAmount, paymentType }: { config: any;
 // ─── InstallmentTimeline ────────────────────────────────────────────────────
 
 function InstallmentTimeline({
-  installments, showSendProof, onUpload
+  installments, showSendProof, onUpload, showAutomaticPix, onPix
 }: {
   installments: any[];
   showSendProof: boolean;
   onUpload: (id: number) => void;
+  showAutomaticPix: boolean;
+  onPix: (id: number, installmentNumber: number) => void;
 }) {
   return (
     <div className="space-y-1 mt-3">
@@ -316,8 +319,10 @@ function InstallmentTimeline({
             const days = daysUntil(inst.dueDate);
             const isUrgentInst = !isPaid && !isOverdueInst && days !== null && days <= 2;
             const isNext = !isPaid && !isAnalysis && installments.slice(0, idx).every((i) => i.status === "pago" || i.status === "pago_juros" || i.status === "em_analise");
-            const canSendProof = ["pendente", "atrasado"].includes(inst.status) && showSendProof;
-            const canResend = isRecused && showSendProof;
+            const hasActivePix = inst.hasActivePixAttempt === true;
+            const canSendProof = ["pendente", "atrasado"].includes(inst.status) && showSendProof && !hasActivePix;
+            const canResend = isRecused && showSendProof && !hasActivePix;
+            const canPayPix = hasActivePix || (showAutomaticPix && ["pendente","atrasado"].includes(inst.status) && !inst.proofSentAt);
             const feeAmount = Number(inst.feeApplied || 0);
             const originalAmount = inst.originalAmount != null ? Number(inst.originalAmount) : null;
             const hasLateFee = !isInterestPaid && originalAmount !== null && feeAmount > 0;
@@ -434,6 +439,11 @@ function InstallmentTimeline({
                     </div>
                   </div>
 
+                  {canPayPix && <Button className="mt-2.5 w-full gap-2 bg-emerald-600 hover:bg-emerald-700 text-white"
+                    onClick={()=>onPix(Number(inst.id),Number(inst.installmentNumber))}>
+                    <CircleDollarSign className="w-4 h-4"/>{hasActivePix?"Consultar PIX anterior":"Pagar com PIX"}
+                  </Button>}
+                  {hasActivePix && showSendProof && <p className="mt-1 text-xs text-amber-400">Existe uma cobrança anterior em conciliação. Não faça outro pagamento.</p>}
                   {/* Botão enviar/reenviar */}
                   {(canSendProof || canResend) && (
                     <button
@@ -465,6 +475,7 @@ function InstallmentTimeline({
 
 export function LoansTab({ token }: LoansTabProps) {
   const [expandedLoan, setExpandedLoan] = useState<number | null>(null);
+  const [pixTarget,setPixTarget]=useState<{id:number;number:number}|null>(null);
   const [requestOpen, setRequestOpen] = useState(false);
   const [requestAmount, setRequestAmount] = useState("");
   const [paymentType, setPaymentType] = useState<LoanPaymentType>("diario");
@@ -676,6 +687,7 @@ export function LoansTab({ token }: LoansTabProps) {
 
   const { client, loans, pixConfig, receiptPaymentMode } = data;
   const manualReceiptEnabled = receiptPaymentMode === "manual";
+  const automaticReceiptEnabled=receiptPaymentMode==="automatic"&&data.automaticReady===true;
   const h2Score: any = (data as any).h2Score || {};
   const h2TotalPoints = Number(h2Score.account?.totalPoints ?? h2Score.totalPoints ?? 0);
   const h2Level = h2Score.level || { slug: 'bronze', label: 'Bronze', icon: '🥉', nextLevel: 'Prata', pointsToNext: Math.max(0, 60 - h2TotalPoints) };
@@ -974,7 +986,7 @@ export function LoansTab({ token }: LoansTabProps) {
       {receiptPaymentMode === "automatic" && hasReleasedLoan && (
         <div className="rounded-xl border border-emerald-500/30 bg-emerald-500/10 p-3 text-sm">
           <p className="font-semibold">PIX automático</p>
-          <p className="text-xs text-muted-foreground">Recebimento por cobrança individual. Consulte o ADM caso o pagamento ainda não esteja disponível.</p>
+          <p className="text-xs text-muted-foreground">Abra as parcelas e escolha Pagar com PIX. O banco confirma o pagamento automaticamente, sem envio de comprovante.</p>
         </div>
       )}
 
@@ -1195,6 +1207,8 @@ export function LoansTab({ token }: LoansTabProps) {
                         installments={instData.installments as any[]}
                         showSendProof={showSendProof}
                         onUpload={setUploadInstallmentId}
+                        showAutomaticPix={automaticReceiptEnabled && !["pago","cancelado","reprovado","pendente"].includes(loan.status) && !!loan.pixSentAt}
+                        onPix={(id,number)=>setPixTarget({id,number})}
                       />
                     </>
                   )}
@@ -1414,6 +1428,10 @@ export function LoansTab({ token }: LoansTabProps) {
           </DialogFooter>
         </DialogContent>
       </Dialog>
+
+      {pixTarget&&<LoanPixDialog key={token+":"+pixTarget.id} token={token} installmentId={pixTarget.id}
+        installmentNumber={pixTarget.number} onClose={()=>setPixTarget(null)}
+        onSettled={()=>{void refetchInst();void refetch();}}/>}
 
       {/* Dialog: Comprovante */}
       <Dialog open={manualReceiptEnabled && !!uploadInstallmentId} onOpenChange={(o) => { if (!o) { setUploadInstallmentId(null); setUploadFile(null); } }}>

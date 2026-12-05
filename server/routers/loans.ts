@@ -14,7 +14,7 @@ import { calculateLateFeeDetailsForInstallment, calculateLateFeeForInstallment }
 import { calculateFullInstallmentQuote, calculateInterestOnlyQuote, isSettledLoanInstallment, resolveEffectiveLateFee } from "../loans/paymentQuote";
 import { summarizeLoanDashboard } from "../loans/dashboardAccounting";
 import { withLoanPaymentTransaction } from "../loans/paymentSettlement";
-import { buildLoanPixReservation, ensureLoanPixAttemptStorage, reserveLoanPixAttempt, readActiveLoanPixAttempt, fetchOrCreateLoanPixCharge, quoteLoanPix, sameLoanPixQuote } from "../loans/validraPayments";
+import { buildLoanPixReservation, ensureLoanPixAttemptStorage, reserveLoanPixAttempt, readActiveLoanPixAttempt, readLoanPixAttempt, fetchOrCreateLoanPixCharge, quoteLoanPix, sameLoanPixQuote } from "../loans/validraPayments";
 import { ValidraPayClient } from "../validraPay";
 import { reconcileLoanPixPayment, LOAN_BANK_PAID_BY, type LoanPixSettlementHooks } from "../loans/validraSettlement";
 import { ensureLoanPixRecoveryStorage, runLoanPixRecovery, type LoanPixNotice } from "../loans/validraRecovery";
@@ -2395,7 +2395,7 @@ export const loanRouter = router({
       session = await requireLoanRouteAccess(db, input.token);
     } catch (error: any) {
       if (error?.message?.includes('Atualize foto')) {
-        return { enabled: false, profileIncomplete: true, message: error.message, client: null, loans: [], pixConfig: null, receiptPaymentMode: null };
+        return { enabled: false, profileIncomplete: true, message: error.message, client: null, loans: [], pixConfig: null, receiptPaymentMode: null, automaticReady: false };
       }
       throw error;
     }
@@ -2577,7 +2577,7 @@ export const loanRouter = router({
       : await getClientH2ScoreSummary(db, relatedClientIds);
 
     return {
-      enabled: true, client, loans: loansWithStatus, pixConfig, receiptPaymentMode,
+      enabled: true, client, loans: loansWithStatus, pixConfig, receiptPaymentMode, automaticReady: LOAN_AUTOMATIC_READY,
       clientScore: { score, scorePct, scoreLabel, scoreColor },
       h2Score,
       nextInstallment,
@@ -2614,10 +2614,17 @@ export const loanRouter = router({
     const scoreByInstallment = await getH2ScoreSubmissionMap(db, rawInstallments.map((i: any) => Number(i.id)));
     const configRows = await qRows(db, drizzleSql`SELECT * FROM loan_late_fee_config WHERE id=1 LIMIT 1`);
     const lateFeeConfig = configRows[0];
+    let activePixInstallments = new Set<number>();
+    if (LOAN_AUTOMATIC_READY) {
+      await ensureLoanPixAttemptStorage(db);
+      const activeRows = await qRows(db, drizzleSql`SELECT active_installment_id FROM loan_pix_attempts
+        WHERE loan_id=${input.loanId} AND active_installment_id IS NOT NULL`);
+      activePixInstallments = new Set(activeRows.map((r:any)=>Number(r.active_installment_id)));
+    }
     const installments = rawInstallments.map((i: any) => {
       // A paid cycle (including interest only) is historical, not a new charge.
       if (isSettledLoanInstallment(i.status)) {
-        return { ...i, h2ScoreSubmission: scoreByInstallment.get(Number(i.id)) || null, isOverdue: false };
+        return { ...i, hasActivePixAttempt: activePixInstallments.has(Number(i.id)), h2ScoreSubmission: scoreByInstallment.get(Number(i.id)) || null, isOverdue: false };
       }
       const feeClock = i.status === 'em_analise' && i.proofSentAt
         ? getBrazilClockFromStoredTimestamp(i.proofSentAt)
@@ -2632,6 +2639,7 @@ export const loanRouter = router({
 
       return {
         ...i,
+        hasActivePixAttempt: activePixInstallments.has(Number(i.id)),
         amount: amountWithFee,
         ...(effectiveFee > 0 ? {
           originalAmount: baseAmount.toFixed(2),
@@ -2649,6 +2657,54 @@ export const loanRouter = router({
 
   // The release gate remains closed until durable settlement/recovery are implemented.
   // This endpoint is authenticated independently from any signed provider event.
+  // Polling projects persisted state, never posts a bank charge.
+  getLoanPixStatus: publicProcedure.input(z.object({
+    token: z.string().min(1), installmentId: z.number().int().positive(),
+  })).query(async ({input})=>{
+    if (!LOAN_AUTOMATIC_READY || isSystemRestoreLocked()) throw new TRPCError({code:"PRECONDITION_FAILED"});
+    const db=await getDb() as any;
+    const session=await requireLoanRouteAccess(db,input.token);
+    const customer=await findMainCustomerByIdentity({phone:session.phone,cpf:session.cpf},db);
+    if (!customer || customer.blocked) throw new TRPCError({code:"FORBIDDEN"});
+    await ensureLoanPixAttemptStorage(db);
+    await ensureLateFeeAdminOverrideColumns(db);
+    return withLoanPaymentTransaction(db,input.installmentId,async(tx,{loan,installment})=>{
+      const owner=(await qRows(tx,drizzleSql`SELECT id,cpf,phone,status,late_fee_disabled FROM loanClients WHERE id=${loan.clientId} LIMIT 1`))[0];
+      const canonical=owner?await findMainCustomerByIdentity({phone:owner.phone,cpf:owner.cpf},tx):null;
+      if (!owner || !canonical || Number(canonical.id)!==Number(customer.id) ||
+          (onlyDigits(owner.cpf)&&onlyDigits(session.cpf)&&onlyDigits(owner.cpf)!==onlyDigits(session.cpf))) {
+        throw new TRPCError({code:"NOT_FOUND"});
+      }
+      const mode=await readLoanPaymentMode(tx);
+      const active=await readActiveLoanPixAttempt(tx,input.installmentId);
+      if (active && (active.quote.customerId!==Number(customer.id)||active.quote.loanId!==Number(loan.id))) {
+        throw new TRPCError({code:"CONFLICT",message:"Cobrança anterior requer análise do ADM."});
+      }
+      const last=active?[]:await qRows(tx,drizzleSql`SELECT external_id FROM loan_pix_attempts
+        WHERE installment_id=${input.installmentId} AND loan_id=${loan.id} AND customer_id=${customer.id}
+        ORDER BY created_at DESC,external_id DESC LIMIT 1`);
+      const latest=active||(last.length?await readLoanPixAttempt(tx,String(last[0].external_id)):null);
+      const config=(await qRows(tx,drizzleSql`SELECT * FROM loan_late_fee_config WHERE id=1 LIMIT 1`))[0];
+      const now=new Date();
+      const quotes:{full:number|null;interest:number|null}={full:null,interest:null};
+      let canResume=false;
+      if (mode==="automatic" && !["bloqueado","inativo"].includes(owner.status)) {
+        for (const purpose of ["full","interest"] as const) {
+          try {
+            const quote=quoteLoanPix({customerId:Number(customer.id),loan,installment,purpose,
+              clientLateFeeDisabled:Number(owner.late_fee_disabled||0)===1,config},now);
+            if (!active) quotes[purpose]=quote.amountCents;
+            else if (active.quote.purpose===purpose && sameLoanPixQuote(active.quote,quote)) canResume=true;
+          } catch { /* Ineligible purpose: do not offer it. */ }
+        }
+      }
+      return {mode,serverNow:now.toISOString(),installmentStatus:String(installment.status),
+        settled:isSettledLoanInstallment(installment.status),quotes,canResume,
+        attempt:latest?{externalId:latest.externalId,purpose:latest.quote.purpose,amountCents:latest.quote.amountCents,
+          state:latest.state,active:Boolean(active)}:null};
+    });
+  }),
+
   reconcileLoanPix: publicProcedure.input(z.object({
     token: z.string().min(1), installmentId: z.number().int().positive(),
   })).mutation(async ({ input }) => {
@@ -2669,6 +2725,7 @@ export const loanRouter = router({
     token: z.string().min(1),
     installmentId: z.number().int().positive(),
     purpose: z.enum(["full", "interest"]),
+    resumeExternalId: z.string().regex(/^loan_[a-f0-9]{32}$/).optional(),
   })).mutation(async ({ input }) => {
     if (!LOAN_AUTOMATIC_READY || isSystemRestoreLocked()) {
       throw new TRPCError({ code: "PRECONDITION_FAILED", message: "PIX automático ainda não liberado para empréstimos." });
@@ -2698,6 +2755,9 @@ export const loanRouter = router({
       const quoteInput = await readOwnedQuoteInput(tx, loan, installment);
       const now = new Date();
       const active = await readActiveLoanPixAttempt(tx, input.installmentId);
+      if (input.resumeExternalId && active?.externalId!==input.resumeExternalId) {
+        throw new TRPCError({code:"CONFLICT",message:"A cobrança foi atualizada. Consulte a situação antes de gerar outro PIX."});
+      }
       if (active) {
         if (!sameLoanPixQuote(active.quote, quoteLoanPix(quoteInput, now))) throw new TRPCError({ code: "CONFLICT", message: "Cobrança anterior aguarda conciliação." });
         return active;
@@ -2713,9 +2773,9 @@ export const loanRouter = router({
         try { return sameLoanPixQuote(result.attempt.quote, quoteLoanPix(await readOwnedQuoteInput(tx, loan, installment), new Date())); }
         catch { return false; }
       });
-      if (!stillPayable) return { status: "review" as const, amountCents: attempt.quote.amountCents, pixCopyPaste: null, qrCode: null, expiresAt: null };
+      if (!stillPayable) return { status: "review" as const, externalId:attempt.externalId, purpose:attempt.quote.purpose, serverNow:new Date().toISOString(), amountCents: attempt.quote.amountCents, pixCopyPaste: null, qrCode: null, expiresAt: null };
     }
-    return { status: result.attempt.state, amountCents: attempt.quote.amountCents,
+    return { status: result.attempt.state, externalId:attempt.externalId, purpose:attempt.quote.purpose, serverNow:new Date().toISOString(), amountCents: attempt.quote.amountCents,
       pixCopyPaste: result.charge?.pix_copy_paste ?? null,
       qrCode: result.charge?.qr_code_png_base64 ?? null,
       expiresAt: result.charge?.expires_at ?? null };
@@ -2731,6 +2791,7 @@ export const loanRouter = router({
     const db = await getDb() as any;
     await requireLoanRouteAccess(db, input.token);
     await assertManualLoanPayment(db);
+    if (LOAN_AUTOMATIC_READY) await ensureLoanPixAttemptStorage(db);
     const token = input.token.trim();
     const clients = await qRows(db, drizzleSql`SELECT * FROM loanClients WHERE spreadsheetToken=${token}`);
     if (!clients.length) throw new TRPCError({ code: "UNAUTHORIZED" });
@@ -2757,6 +2818,9 @@ export const loanRouter = router({
       throw new TRPCError({ code: "BAD_REQUEST", message: "Já existe um comprovante em análise para esta parcela." });
     }
 
+    if (LOAN_AUTOMATIC_READY && await readActiveLoanPixAttempt(db,input.installmentId)) {
+      throw new TRPCError({code:"CONFLICT",message:"A parcela possui um PIX anterior em conciliação. Não envie outro pagamento."});
+    }
     const receivedAt = new Date();
     const buffer = Buffer.from(input.fileBase64, "base64");
     const key = `loan-proofs/${client.id}/${input.installmentId}-${Date.now()}-${input.fileName}`;
@@ -2765,6 +2829,9 @@ export const loanRouter = router({
     await ensureLoanH2ScoreTables(db);
     const settlement = await withLoanPaymentTransaction(db, input.installmentId, async (db) => {
       await assertManualLoanPayment(db);
+      if (LOAN_AUTOMATIC_READY && await readActiveLoanPixAttempt(db,input.installmentId)) {
+        throw new TRPCError({code:"CONFLICT",message:"A parcela possui um PIX anterior em conciliação."});
+      }
       const inst = await qRows(db, drizzleSql`
         SELECT li.*, l.paymentType AS loanPaymentType, l.status AS loanStatus, l.pixSentAt AS loanPixSentAt FROM loanInstallments li
         JOIN loans l ON l.id = li.loanId
