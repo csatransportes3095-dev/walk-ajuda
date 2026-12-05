@@ -36,9 +36,13 @@ export function LoanPixReconciliation(){
   const [search,setSearch]=useState("");
   const [page,setPage]=useState(1);
   const [selected,setSelected]=useState<string|null>(null);
-  const [action,setAction]=useState<"inspect"|"queue"|null>(null);
+  const [action,setAction]=useState<"inspect"|"queue"|"readiness"|null>(null);
   const list=trpc.loans.listAdminLoanPix.useQuery({filter,purpose,search,page,pageSize:20},{retry:false,refetchInterval:30000});
   const detail=trpc.loans.getAdminLoanPixDetail.useQuery({externalId:selected||""},{enabled:!!selected,retry:false,refetchInterval:15000});
+  const readiness=trpc.loans.checkLoanPixReadiness.useMutation({
+    onSuccess:result=>{setAction(null);if(result.ready)toast.success("Conexão bancária verificada.");else toast.error("Configuração bancária não aprovada.");},
+    onError:e=>{setAction(null);toast.error(e.message);},
+  });
   const inspect=trpc.loans.inspectAdminLoanPixBank.useMutation({
     onSuccess:()=>{setAction(null);toast.success("Consulta bancária concluída. Nenhuma baixa realizada.");},
     onError:e=>{setAction(null);toast.error(e.message);},
@@ -52,14 +56,22 @@ export function LoanPixReconciliation(){
   const current=detail.isError?undefined:detail.data;
   const item=current?.attempt;
   const canCheck=!!item&&data?.automaticReady===true&&item.state!=="reserved"&&!(item.state==="released"&&!item.chargeId);
-  const pending=inspect.isPending||queue.isPending;
+  const pending=inspect.isPending||queue.isPending||readiness.isPending;
   return <section className="space-y-4 min-w-0">
     <div className="flex flex-wrap items-center justify-between gap-2">
       <div><h2 className="text-xl font-bold">Conciliação bancária PIX</h2>
       <p className="text-sm text-muted-foreground">Recebimentos automáticos de empréstimos · ValidraPay</p></div>
-      <Button variant="outline" onClick={()=>void list.refetch()} disabled={list.isFetching}><RefreshCw className="mr-2 w-4 h-4"/>Atualizar</Button>
+      <div className="flex flex-wrap gap-2">
+        <Button variant="outline" onClick={()=>void list.refetch()} disabled={list.isFetching}><RefreshCw className="mr-2 w-4 h-4"/>Atualizar</Button>
+        <Button variant="outline" disabled={pending} onClick={()=>{readiness.reset();setAction("readiness");}}>Verificar conexão ValidraPay</Button>
+      </div>
     </div>
     {data&&!data.automaticReady&&<p className="rounded-lg border border-amber-500/30 p-3 text-sm text-amber-400">Ativação automática bloqueada até a liberação final. Modo atual: {data.mode==="manual"?"manual":"automático"}.</p>}
+    {readiness.data&&<Card className="p-3 gap-2">
+      <p className="font-semibold">{readiness.data.ready?"Conexão bancária aprovada":"Conexão bancária não aprovada"}</p>
+      <p className="text-xs">Cobranças habilitadas: {readiness.data.chargesEnabled?"Sim":"Não"} · Permissões adequadas: {readiness.data.validScopes?"Sim":"Não"} · Webhook configurado: {readiness.data.webhookConfigured?"Sim":"Não"}</p>
+      <p className="text-xs text-muted-foreground">Consultado em {date(readiness.data.checkedAt)}. Consulta somente leitura; não ativa o PIX e não emite cobranças.</p>
+    </Card>}
     {list.isError&&<p role="alert" className="text-red-400">Não foi possível consultar os registros. Os valores não serão apresentados como zero.</p>}
     {list.isLoading&&<p role="status">Consultando registros...</p>}
     {data&&<div className="grid grid-cols-2 lg:grid-cols-4 gap-2">
@@ -122,7 +134,7 @@ export function LoanPixReconciliation(){
         </>}
       </DialogContent>
     </Dialog>
-    <AdminActionPasswordDialog open={!!action} title="Autorizar conferência bancária" description="Confirme a senha interna para consultar ou solicitar a conferência do PIX." isPending={pending}
-      onCancel={()=>{if(!pending)setAction(null);}} onConfirm={editPassword=>{if(!selected||!canCheck||pending)return;const input={externalId:selected,editPassword};if(action==="inspect")inspect.mutate(input);else if(action==="queue")queue.mutate(input);}}/>
+    <AdminActionPasswordDialog open={!!action} title="Autorizar conferência bancária" description={action==="readiness"?"Confirme a senha interna para verificar a configuração bancária. Nenhuma cobrança será emitida.":"Confirme a senha interna para consultar ou solicitar a conferência do PIX."} isPending={pending}
+      onCancel={()=>{if(!pending)setAction(null);}} onConfirm={editPassword=>{if(pending)return;if(action==="readiness"){readiness.mutate({editPassword});return;}if(!selected||!canCheck)return;const input={externalId:selected,editPassword};if(action==="inspect")inspect.mutate(input);else if(action==="queue")queue.mutate(input);}}/>
   </section>;
 }

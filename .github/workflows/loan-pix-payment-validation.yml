@@ -62,6 +62,8 @@ jobs:
             server/loans/paymentQuote.test.ts \
             server/loans/paymentSettlement.test.ts \
             server/loans/paymentHistoryGuard.test.ts \
+            server/loans/manualInterestReversal.test.ts \
+            server/loans/loanPixReadiness.test.ts \
             server/loans/paymentMode.test.ts \
             server/loans/validraPayments.test.ts \
             server/loans/validraPaymentsStorage.test.ts \
@@ -79,7 +81,7 @@ jobs:
           pnpm exec tsc --noEmit --strict --skipLibCheck \
             --target ES2022 --module ESNext --moduleResolution bundler \
             server/loans/paymentQuote.ts server/loans/lateFee.ts \
-            server/loans/parcelado.ts server/loans/dashboardAccounting.ts server/loans/paymentSettlement.ts server/loans/paymentHistoryGuard.ts server/loans/paymentMode.ts server/loans/validraPayments.ts server/loans/validraSettlement.ts server/loans/validraRecovery.ts server/loans/validraAdmin.ts server/loans/h2Score.ts client/src/lib/loanPixView.ts
+            server/loans/parcelado.ts server/loans/dashboardAccounting.ts server/loans/paymentSettlement.ts server/loans/paymentHistoryGuard.ts server/loans/manualInterestReversal.ts server/loans/paymentMode.ts server/loans/validraPayments.ts server/loans/validraSettlement.ts server/loans/validraRecovery.ts server/loans/validraAdmin.ts server/loans/h2Score.ts client/src/lib/loanPixView.ts
       - name: Compilacao isolada dos arquivos de emprestimos
         run: |
           pnpm exec esbuild \
@@ -87,6 +89,7 @@ jobs:
             server/loans/paymentQuote.ts \
             server/loans/paymentSettlement.ts \
             server/loans/paymentHistoryGuard.ts \
+            server/loans/manualInterestReversal.ts \
             server/loans/paymentMode.ts \
             server/loans/validraPayments.ts \
             server/loans/validraSettlement.ts \

@@ -1702,7 +1702,7 @@ function LoansTab() {
                             <div className="grid grid-cols-2 gap-2 pt-1 border-t border-border/30">
                               <button
                                 className="flex flex-col items-center justify-center gap-1 rounded-xl py-2.5 px-2 bg-orange-500/10 border border-orange-500/30 text-orange-400 hover:bg-orange-500/20 transition-all text-xs font-semibold active:scale-95"
-                                onClick={() => { if (confirm(`Desfazer cobrança de juros da parcela #${inst.installmentNumber}? Ela voltará para Pendente e a parcela rolada será removida.`)) undoInterestOnly.mutate({ loanId: loan.id, installmentId: inst.id }); }}
+                                onClick={() => { if (confirm(`Solicitar reversão dos juros da parcela #${inst.installmentNumber}? Somente uma renovação vinculada, ainda sem movimentação posterior, poderá ser revertida. O histórico financeiro será preservado.`)) undoInterestOnly.mutate({ loanId: loan.id, installmentId: inst.id }); }}
                                 disabled={undoInterestOnly.isPending}>
                                 <RotateCcw className="w-4 h-4" />
                                 Desfazer Juros

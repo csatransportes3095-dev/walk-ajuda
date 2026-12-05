@@ -14,6 +14,7 @@ import { calculateLateFeeDetailsForInstallment, calculateLateFeeForInstallment }
 import { calculateFullInstallmentQuote, calculateInterestOnlyQuote, isSettledLoanInstallment, resolveEffectiveLateFee } from "../loans/paymentQuote";
 import { summarizeLoanDashboard } from "../loans/dashboardAccounting";
 import { withLoanPaymentTransaction } from "../loans/paymentSettlement";
+import { ensureManualInterestJournal, recordManualInterestRenewal, reverseLinkedManualInterest } from "../loans/manualInterestReversal";
 import { withLoanProtectedContractMutation, withLoanProtectedInstallmentMutation, runLoanFeeUpdateUnlessPixActive } from "../loans/paymentHistoryGuard";
 import { buildLoanPixReservation, ensureLoanPixAttemptStorage, reserveLoanPixAttempt, readActiveLoanPixAttempt, readLoanPixAttempt, fetchOrCreateLoanPixCharge, quoteLoanPix, sameLoanPixQuote } from "../loans/validraPayments";
 import { ValidraPayClient } from "../validraPay";
@@ -1031,6 +1032,10 @@ export const loanRouter = router({
       throw new TRPCError({ code: "FORBIDDEN", message: "Senha interna inválida ou não configurada." });
     }
     const db = await getDb() as any;
+    if(input.mode==="automatic" && LOAN_AUTOMATIC_READY){
+      const ready=await new ValidraPayClient().checkReadiness().catch(()=>null);
+      if(!ready?.ready)throw new TRPCError({code:"PRECONDITION_FAILED",message:"Conexão bancária não aprovada."});
+    }
     return writeLoanPaymentMode(db, input.mode);
   }),
 
@@ -1066,6 +1071,17 @@ export const loanRouter = router({
     catch(error){
       if(error instanceof TRPCError)throw error;
       throw new TRPCError({code:"PRECONDITION_FAILED",message:"Não foi possível verificar a cobrança no banco. Confira a referência; nenhuma baixa foi realizada."});
+    }
+  }),
+
+  checkLoanPixReadiness: adminProcedure.input(z.object({editPassword:z.string().min(1)})).mutation(async({input})=>{
+    if(!isLoanEditPasswordValid(input.editPassword))throw new TRPCError({code:"FORBIDDEN",message:"Senha interna inválida."});
+    if(isSystemRestoreLocked())throw new TRPCError({code:"PRECONDITION_FAILED",message:"Verificação indisponível durante restauração."});
+    try {
+      const result=await new ValidraPayClient().checkReadiness();
+      return {...result,checkedAt:new Date().toISOString()};
+    } catch {
+      throw new TRPCError({code:"PRECONDITION_FAILED",message:"Não foi possível verificar a configuração bancária. Nenhuma cobrança foi emitida."});
     }
   }),
 
@@ -3538,6 +3554,7 @@ export const loanRouter = router({
     installmentId: z.number(), // ID da parcela pendente escolhida para pagar somente os juros
   })).mutation(async ({ ctx, input }) => {
     const db = await getDb() as any;
+    await ensureManualInterestJournal(db);
     const settlement = await withLoanPaymentTransaction(db, input.installmentId, async (db) => {
       const loans = await qRows(db, drizzleSql`SELECT * FROM loans WHERE id=${input.loanId}`);
       if (!loans.length) throw new TRPCError({ code: "NOT_FOUND", message: "Empréstimo não encontrado" });
@@ -3591,7 +3608,7 @@ export const loanRouter = router({
       `);
 
       // 2. Cria nova parcela com principal + juros novos (dívida rolada), vencendo após a última
-      await db.execute(drizzleSql`
+      const [renewalResult] = await db.execute(drizzleSql`
         INSERT INTO loanInstallments (loanId, installmentNumber, dueDate, amount, status, notes)
         VALUES (${input.loanId}, ${nextInstNum}, ${newDueDate}, ${newInstAmount}, 'pendente',
           ${'rolled_from_interest_only | origin_installment_id=' + inst.id + ' | Principal: R$ ' + principalPerInstallment.toFixed(2) + ' + Juros: R$ ' + interestOnPrincipal.toFixed(2)})
@@ -3614,7 +3631,7 @@ export const loanRouter = router({
           )
           WHERE lc.id=${loan.clientId} LIMIT 1`);
         const client = clientRows[0] || {};
-        await db.insert(financialSales).values({
+        const [saleResult] = await db.insert(financialSales).values({
           customerName: client.name || 'Cliente',
           customerPhone: (client.phone || '').replace(/\D/g, ''),
           productName: `Juros Empréstimo #EMP-${String(input.loanId).padStart(4,'0')}`,
@@ -3627,6 +3644,7 @@ export const loanRouter = router({
           receivedDate: Date.now(),
           notes: `Juros cobrados: R$ ${interestOnPrincipal.toFixed(2)} + Taxa: R$ ${feeApplied.toFixed(2)} | Principal rolado: R$ ${principalPerInstallment.toFixed(2)} | Nova parcela vence em ${newDueDate}`,
         });
+        await recordManualInterestRenewal(db,{loan,source:inst,renewalId:Number(renewalResult.insertId),saleId:Number(saleResult.insertId),amountCents:Math.round(totalJuros*100)});
       }
 
       return { loan, inst, today, paidBy, principalPerInstallment, feeApplied, interestOnPrincipal, totalJuros, newDueDate, renewDays };
@@ -3699,49 +3717,12 @@ export const loanRouter = router({
   undoInterestOnly: adminProcedure.input(z.object({
     loanId: z.number(),
     installmentId: z.number(), // ID da parcela com status pago_juros
-  })).mutation(async ({ input }) => {
-    const db = await getDb() as any;
-    return withLoanProtectedContractMutation(db, input.loanId, async (db) => {
-      // 1. Busca a parcela pago_juros
-      const instRows = await qRows(db, drizzleSql`SELECT * FROM loanInstallments WHERE id=${input.installmentId} AND loanId=${input.loanId}`);
-      if (!instRows.length) throw new TRPCError({ code: 'NOT_FOUND', message: 'Parcela não encontrada' });
-      const inst = instRows[0];
-      if (String(inst.paidBy || "") === LOAN_BANK_PAID_BY) throw new TRPCError({ code: "PRECONDITION_FAILED", message: "Juros confirmados pelo banco. É necessária conciliação financeira." });
-      if (inst.status !== 'pago_juros') throw new TRPCError({ code: 'BAD_REQUEST', message: 'Parcela não está com status pago_juros' });
-      // 2. Reverte a parcela para pendente
-      await db.execute(drizzleSql`
-        UPDATE loanInstallments
-        SET status='pendente', paidAt=NULL, paidBy=NULL,
-            notes=CONCAT(COALESCE(notes,''), ' | [Juros desfeitos]')
-        WHERE id=${input.installmentId}
-      `);
-      // 3. Deleta a parcela rolada (rolled_from_interest_only) criada após esta
-      // Busca a parcela com número maior que a atual e notes contendo rolled_from_interest_only
-      await db.execute(drizzleSql`
-        DELETE FROM loanInstallments
-        WHERE loanId=${input.loanId}
-          AND installmentNumber > ${inst.installmentNumber}
-          AND (notes LIKE '%rolled_from_interest_only%' OR status = 'pendente')
-          AND installmentNumber = (
-            SELECT maxNum FROM (
-              SELECT MAX(installmentNumber) as maxNum FROM loanInstallments
-              WHERE loanId=${input.loanId} AND notes LIKE '%rolled_from_interest_only%'
-            ) t
-          )
-      `);
-      // 4. Restaura o vencimento do empréstimo para a última parcela pendente restante
-      const lastPendRow = await qRows(db, drizzleSql`
-        SELECT MAX(dueDate) as lastDue FROM loanInstallments
-        WHERE loanId=${input.loanId} AND status='pendente'
-      `);
-      const newDueDate = lastPendRow[0]?.lastDue || inst.dueDate;
-      await db.execute(drizzleSql`
-        UPDATE loans SET dueDate=${newDueDate}, interestOnlyCount=GREATEST(0, interestOnlyCount-1),
-          status='aprovado'
-        WHERE id=${input.loanId}
-      `);
-      return { ok: true };
-    });
+  })).mutation(async ({input,ctx})=>{
+    const db=await getDb() as any;
+    await ensureManualInterestJournal(db);
+    return withLoanProtectedContractMutation(db,input.loanId,async(tx)=>
+      reverseLinkedManualInterest(tx,input.loanId,input.installmentId,ctx.user?.name||"admin"));
+  
   }),
 
   // ââ€â‚¬ââ€â‚¬ââ€â‚¬ COMPROVANTES DE PAGAMENTO (ADMIN) ââ€â‚¬ââ€â‚¬ââ€â‚¬ââ€â‚¬ââ€â‚¬ââ€â‚¬ââ€â‚¬ââ€â‚¬ââ€â‚¬ââ€â‚¬ââ€â‚¬ââ€â‚¬ââ€â‚¬ââ€â‚¬ââ€â‚¬ââ€â‚¬ââ€â‚¬ââ€â‚¬ââ€â‚¬ââ€â‚¬ââ€â‚¬ââ€â‚¬ââ€â‚¬ââ€â‚¬ââ€â‚¬ââ€â‚¬ââ€â‚¬ââ€â‚¬ââ€â‚¬ââ€â‚¬ââ€â‚¬ââ€â‚¬ââ€â‚¬ââ€â‚¬ââ€â‚¬ââ€â‚¬ââ€â‚¬ââ€â‚¬ââ€â‚¬
