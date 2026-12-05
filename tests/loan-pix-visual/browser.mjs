@@ -368,11 +368,11 @@ async function highlightsScenario(name,width,height,mode){
     await page.screenshot({path:path.join(shots,name+"-01-recolhido.png"),fullPage:true,animations:"disabled"});
     if(mode==="automatic"){
       await group.getByRole("button",{name:"Pagar com PIX",exact:true}).click();
-      await page.getByRole("dialog").getByText(/PIX automático/).waitFor();
+      await page.getByRole("dialog").getByRole("heading",{name:"PIX automático · Parcela #2",exact:true}).waitFor();
       await page.keyboard.press("Escape");
     }else{
       await group.getByRole("button",{name:"Enviar Comprovante",exact:true}).click();
-      await page.getByRole("dialog").getByText("Enviar Comprovante",{exact:true}).waitFor();
+      await page.getByRole("dialog").getByRole("heading",{name:"Enviar Comprovante",exact:true}).waitFor();
       await page.keyboard.press("Escape");
       assert.equal(await group.getByRole("button",{name:"Pagar com PIX",exact:true}).count(),0);
     }
