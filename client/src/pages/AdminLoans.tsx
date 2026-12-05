@@ -3,6 +3,7 @@ import { useState, useEffect, useRef, useCallback } from "react";
 import { trpc } from "@/lib/trpc";
 import AdminHeader from "@/components/AdminHeader";
 import AdminActionPasswordDialog from "@/components/AdminActionPasswordDialog";
+import { LoanPixReconciliation } from "@/components/LoanPixReconciliation";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
@@ -116,7 +117,7 @@ const INST_STATUS_COLORS: Record<string, string> = {
   pago_juros:  "bg-orange-500/20 text-orange-300 border-orange-400/50",
 };
 
-type TabId = "dashboard" | "loans" | "clients" | "profiles" | "pix" | "access" | "latefee" | "h2score" | "financeiro" | "proofhistory" | "parcelamento";
+type TabId = "dashboard" | "loans" | "clients" | "profiles" | "pix" | "access" | "latefee" | "h2score" | "financeiro" | "proofhistory" | "parcelamento" | "pixreconciliation";
 type EditableLoanStatus = "pendente" | "aprovado" | "reprovado" | "cancelado" | "pago";
 
 export default function AdminLoans() {
@@ -134,6 +135,7 @@ export default function AdminLoans() {
             ["access",    "🔐 Controle de Acesso"],
             ["profiles",  "⭐ Perfis"],
             ["pix",       "🏦 PIX"],
+            ["pixreconciliation", "🏦 Conciliação PIX"],
             ["latefee",   "⚠️ Taxas & Regras"],
             ["h2score", "⭐ H2 Score"],
             ["financeiro", "📈 Análise Financeira"],
@@ -154,6 +156,7 @@ export default function AdminLoans() {
         {tab === "access"    && <AccessControlTab />}
         {tab === "profiles"  && <ProfilesTab />}
         {tab === "pix"       && <PixTab />}
+        {tab === "pixreconciliation" && <LoanPixReconciliation />}
         {tab === "latefee"  && <LateFeeTab />}
         {tab === "h2score" && <H2ScoreTab />}
         {tab === "financeiro" && <FinanceiroTab />}

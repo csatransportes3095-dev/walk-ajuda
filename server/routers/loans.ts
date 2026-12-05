@@ -18,6 +18,7 @@ import { buildLoanPixReservation, ensureLoanPixAttemptStorage, reserveLoanPixAtt
 import { ValidraPayClient } from "../validraPay";
 import { reconcileLoanPixPayment, LOAN_BANK_PAID_BY, type LoanPixSettlementHooks } from "../loans/validraSettlement";
 import { ensureLoanPixRecoveryStorage, runLoanPixRecovery, type LoanPixNotice } from "../loans/validraRecovery";
+import { listAdminLoanPix, getAdminLoanPixDetail, requestAdminLoanPixRecheck, inspectAdminLoanPixBank, LOAN_PIX_ADMIN_FILTERS } from "../loans/validraAdmin";
 import { escapeLoanNoticeHtml } from "../loans/adminEmailOutbox";
 import { LOAN_AUTOMATIC_READY, readLoanPaymentMode, writeLoanPaymentMode, manualLoanPaymentVisible, assertManualLoanPayment } from "../loans/paymentMode";
 import { isSystemRestoreLocked } from "../backupRestoreService";
@@ -1026,6 +1027,41 @@ export const loanRouter = router({
     }
     const db = await getDb() as any;
     return writeLoanPaymentMode(db, input.mode);
+  }),
+
+  listAdminLoanPix: adminProcedure.input(z.object({
+    filter:z.enum(LOAN_PIX_ADMIN_FILTERS).default("all"),purpose:z.enum(["all","full","interest"]).default("all"),
+    search:z.string().max(128).default(""),page:z.number().int().min(1).max(10000).default(1),
+    pageSize:z.number().int().min(1).max(100).default(20),
+  })).query(async({input})=>{
+    const db=await getDb() as any;
+    return {...await listAdminLoanPix(db,input),mode:await readLoanPaymentMode(db),automaticReady:LOAN_AUTOMATIC_READY};
+  }),
+
+  getAdminLoanPixDetail: adminProcedure.input(z.object({externalId:z.string().regex(/^loan_[a-f0-9]{32}$/)}))
+    .query(async({input})=>getAdminLoanPixDetail(await getDb(),input.externalId)),
+
+  requestAdminLoanPixRecheck: adminProcedure.input(z.object({
+    externalId:z.string().regex(/^loan_[a-f0-9]{32}$/),editPassword:z.string().min(1),
+  })).mutation(async({input,ctx})=>{
+    if(!isLoanEditPasswordValid(input.editPassword))throw new TRPCError({code:"FORBIDDEN",message:"Senha interna inválida."});
+    if(!LOAN_AUTOMATIC_READY||isSystemRestoreLocked())throw new TRPCError({code:"PRECONDITION_FAILED",message:"Conciliação automática ainda não liberada."});
+    const actor=ctx.user?.role==="admin"?"admin:"+ctx.user.id:"admin-session";
+    return requestAdminLoanPixRecheck(await getDb(),input.externalId,actor);
+  }),
+
+  inspectAdminLoanPixBank: adminProcedure.input(z.object({
+    externalId:z.string().regex(/^loan_[a-f0-9]{32}$/),editPassword:z.string().min(1),
+  })).mutation(async({input})=>{
+    if(!isLoanEditPasswordValid(input.editPassword))throw new TRPCError({code:"FORBIDDEN",message:"Senha interna inválida."});
+    if(!LOAN_AUTOMATIC_READY||isSystemRestoreLocked())throw new TRPCError({code:"PRECONDITION_FAILED",message:"Consulta bancária ainda não liberada."});
+    const db=await getDb() as any;
+    await ensureLoanPixAttemptStorage(db);
+    try {return await inspectAdminLoanPixBank(db,input.externalId,new ValidraPayClient());}
+    catch(error){
+      if(error instanceof TRPCError)throw error;
+      throw new TRPCError({code:"PRECONDITION_FAILED",message:"Não foi possível verificar a cobrança no banco. Confira a referência; nenhuma baixa foi realizada."});
+    }
   }),
 
   getPixConfig: adminProcedure.query(async () => {
