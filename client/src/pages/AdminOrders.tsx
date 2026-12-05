@@ -1,3 +1,4 @@
+import CustomerRegistrationBadge from "@/components/CustomerRegistrationBadge";
 import { OrderLoginCopyButton } from "@/components/OrderLoginCopyButton";
 import { OrderAdditionalLoginsAdmin } from "@/components/OrderAdditionalLoginsAdmin";
 import CompactOrderStatusPicker from "@/components/CompactOrderStatusPicker";
@@ -506,9 +507,7 @@ function CustomFolderTab({ folderId, expandedId, setExpandedId, expandedCustomFo
                 <div className="flex-1 min-w-0">
                   <div className="flex items-center gap-1.5 flex-wrap">
                     {ar.customerNumber && (
-                      <span className="flex-shrink-0 text-[11px] font-mono font-bold text-cyan-400/80 bg-cyan-500/10 border border-cyan-500/20 rounded px-1.5 py-0.5 leading-none" title="Número de cadastro">
-                        *{ar.customerNumber}
-                      </span>
+                      <CustomerRegistrationBadge number={ar.customerNumber} size="compact" />
                     )}
                     <p className="text-sm font-semibold text-foreground truncate">{ar.customerName || 'Cliente'}</p>
                   </div>
@@ -3862,9 +3861,7 @@ export default function AdminOrders() {
                                 <p className="text-white font-bold text-xs truncate">{name}</p>
                                 <div className="flex items-center gap-1 mt-0.5">
                                   {order.customerNumber && (
-                                    <span className="flex-shrink-0 text-[10px] font-mono font-bold text-cyan-400 bg-cyan-500/15 border border-cyan-500/30 rounded px-1 py-0.5 leading-none" title="Número de cadastro">
-                                      *{order.customerNumber}
-                                    </span>
+                                    <CustomerRegistrationBadge number={order.customerNumber} size="compact" />
                                   )}
                                   {order.customerNumber && <span className="text-white/20 text-[10px]">·</span>}
                                   <p className={`${colorCfg.text} opacity-70 text-[11px] truncate`}>{order.phone}</p>
@@ -4307,9 +4304,7 @@ export default function AdminOrders() {
                                       </div>
                                       <div className="flex items-center gap-1 mt-0.5">
                                         {ar.customerNumber && (
-                                          <span className="flex-shrink-0 text-[11px] font-mono font-bold text-cyan-400 bg-cyan-500/15 border border-cyan-500/30 rounded px-1.5 py-0.5 leading-none" title="Número de cadastro">
-                                            *{ar.customerNumber}
-                                          </span>
+                                          <CustomerRegistrationBadge number={ar.customerNumber} size="compact" />
                                         )}
                                         {ar.customerNumber && <span className="text-muted-foreground/40 text-xs">·</span>}
                                         <span className="text-xs text-muted-foreground">{ar.customerPhone}</span>
@@ -4778,9 +4773,7 @@ export default function AdminOrders() {
                                                   </div>
                                                   <div className="flex items-center gap-1 mt-0.5">
                                                     {ar.customerNumber && (
-                                                      <span className="flex-shrink-0 text-[11px] font-mono font-bold text-cyan-400 bg-cyan-500/15 border border-cyan-500/30 rounded px-1.5 py-0.5 leading-none" title="Número de cadastro">
-                                                        *{ar.customerNumber}
-                                                      </span>
+                                                      <CustomerRegistrationBadge number={ar.customerNumber} size="compact" />
                                                     )}
                                                     {ar.customerNumber && <span className="text-muted-foreground/40 text-xs">·</span>}
                                                     <span className="text-xs text-muted-foreground">{ar.customerPhone}</span>
@@ -5894,9 +5887,7 @@ export default function AdminOrders() {
                       <div className="w-full min-w-0 flex-1">
                         <div className="flex items-center gap-1.5 flex-wrap">
                           {order.customerNumber && (
-                            <span className="flex-shrink-0 text-[11px] font-mono font-bold text-cyan-400/80 bg-cyan-500/10 border border-cyan-500/20 rounded px-1.5 py-0.5 leading-none" title="Número de cadastro">
-                              *{order.customerNumber}
-                            </span>
+                            <CustomerRegistrationBadge number={order.customerNumber} size="large" />
                           )}
                           <p className="font-semibold text-sm">{visibleOrderName(name, revealedOrderNames.has(getOrderKey(order)))}</p>
                           {hasOrderSurname(name) && (

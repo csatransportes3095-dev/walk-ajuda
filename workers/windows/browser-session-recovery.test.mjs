@@ -5,20 +5,35 @@ import { readFileSync } from "node:fs";
 
 const source = readFileSync(new URL("./browser-session.mjs", import.meta.url), "utf8");
 const recovery = source.slice(source.indexOf("async function resumeProxyTraffic()"), source.indexOf("async function reportObservedIp()"));
-function harness({ ip = "198.51.100.1", latched = false, probeError = false, routeError = false } = {}) {
+function harness({ ip = "198.51.100.1", latched = false, probeError = false, routeError = false, rotationMinutes = null, frontIp = ip, browserIp = ip } = {}) {
   const records = [];
   const state = {
+    Error,
+    browser: { pid: 12345, exitCode: null },
+    proxy: { host: "configured-proxy.example", protocol: "socks5", port: 1080, username: "test", password: "test", rotationMinutes },
+    instanceId: 1,
     networkSuspended: true, browserExitHandled: false, browserProbeInProgress: false, sessionIpChanged: latched,
     sessionLockedIp: "198.51.100.1", backendRelay: null, frontRelay: { port: 9000 },
     relayPort: 9000, activeBackendPort: undefined, probes: 0, records,
     suspendingProxyTraffic: null, browserProbeInProgress: false,
-    createBackendRelay: () => ({ port: 9001, listen: async () => {} }),
+    createBackendRelay: (...args) => {
+      assert.equal(args.length, 0, "recovery must use only the existing configured upstream");
+      return { port: 9001, listen: async () => {} };
+    },
     checkIpThroughPort: async () => { if (routeError) throw new Error("proxy_path_unverified"); return ip; },
     normalizeIp: (value) => value.trim().toLowerCase(),
     chromeExecutable: () => "chrome.exe",
-    verifyChromeProxyPath: async () => { state.probes++; if (probeError) throw new Error("exit_ip_mismatch"); return ip; },
+    verifyChromeProxyPath: async (_exe, port, expected) => {
+      state.probes++;
+      assert.equal(port, 9001);
+      assert.equal(expected, ip);
+      assert.equal(state.networkSuspended, true);
+      assert.equal(state.activeBackendPort, undefined);
+      if (probeError) throw new Error("exit_ip_mismatch");
+      return browserIp;
+    },
     createFrontRelay: () => ({ listen: async () => {} }),
-    checkIp: async () => ip,
+    checkIp: async () => frontIp,
     writeSession: (value) => records.push(value),
     syncPanelOpening: async () => {},
     post: async () => {},
@@ -93,6 +108,54 @@ test("new session can accept its own newly locked IP", async () => {
   assert.equal(state.activeBackendPort, 9001);
 });
 
+test("configured rotating route recovers through the same proxy without closing Chrome", async () => {
+  const state = harness({ ip: "198.51.100.2", rotationMinutes: 120 });
+  const browser = state.browser;
+  const proxy = state.proxy;
+  await state.resume();
+  assert.equal(state.browser, browser);
+  assert.equal(browser.exitCode, null);
+  assert.equal(state.proxy, proxy);
+  assert.equal(state.probes, 1);
+  assert.equal(state.sessionLockedIp, "198.51.100.2");
+  assert.equal(state.networkSuspended, false);
+  assert.equal(state.activeBackendPort, 9001);
+  assert.ok(state.records.some(row => row.networkState === "online" &&
+    row.previousSessionLockedIp === "198.51.100.1" && row.killSwitchReason === null));
+});
+test("a configured rotating route remains blocked when independent browser verification disagrees", async () => {
+  const state = harness({ ip: "198.51.100.2", browserIp: "198.51.100.3", rotationMinutes: 120 });
+  await state.resume();
+  assert.equal(state.networkSuspended, true);
+  assert.equal(state.activeBackendPort, undefined);
+  assert.equal(state.sessionLockedIp, "198.51.100.1");
+  assert.equal(state.browser.exitCode, null);
+});
+test("a further IP change at frontend verification never commits the candidate lock", async () => {
+  const state = harness({ ip: "198.51.100.2", frontIp: "198.51.100.3", rotationMinutes: 120 });
+  await state.resume();
+  assert.equal(state.networkSuspended, true);
+  assert.equal(state.activeBackendPort, undefined);
+  assert.equal(state.sessionLockedIp, "198.51.100.1");
+  assert.ok(!state.records.some(row => row.networkState === "online"));
+});
+test("invalid or absent rotation settings cannot relax the fixed route policy", async () => {
+  for (const rotationMinutes of [null, 0, -1, 1.5, 1441, "invalid"]) {
+    const state = harness({ ip: "198.51.100.2", rotationMinutes });
+    await state.resume();
+    assert.equal(state.networkSuspended, true);
+    assert.equal(state.activeBackendPort, undefined);
+    assert.equal(state.probes, 0);
+  }
+});
+test("configured rotating route with unreachable proxy never resumes direct traffic", async () => {
+  const state = harness({ ip: "198.51.100.2", rotationMinutes: 120, routeError: true });
+  await state.resume();
+  assert.equal(state.networkSuspended, true);
+  assert.equal(state.activeBackendPort, undefined);
+  assert.equal(state.browser.exitCode, null);
+});
+
 const suspensionSource = source.slice(source.indexOf("let suspendingProxyTraffic = null;"), source.indexOf("async function resumeProxyTraffic()"));
 function suspensionHarness({ failBind = false } = {}) {
   const records = [];
@@ -140,6 +203,7 @@ function ipCheckHarness({ primaryFails = false, secondaryFails = false, primaryI
       calls.push(args);
       const target = args.at(-1);
       assert.ok(args.includes("--proxy"), "probe must always use the proxy");
+      assert.equal(args[args.indexOf("--noproxy") + 1], "", "NO_PROXY must not bypass the configured proxy");
       assert.ok(args.includes("http://127.0.0.1:9001"), "probe must use the dedicated relay");
       if (target.includes("ipify.org")) {
         if (primaryFails) throw new Error("primary_ip_provider_down");
@@ -174,6 +238,72 @@ test("changed IP from fallback is not silently replaced by the original IP", asy
   const s = ipCheckHarness({ primaryFails: true, secondaryIp: "198.51.100.2" });
   assert.equal(await s.checkIp(9001), "198.51.100.2");
   assert.equal(s.calls.length, 2);
-  // Existing session IP lock in resumeProxyTraffic rejects this changed IP.
+  // Fixed routes still reject a changed IP; configured rotating routes require verification.
   assert.ok(recovery.includes("normalizeIp(observedIp) !== normalizeIp(sessionLockedIp)"));
+});
+
+const watchdogSource = source.slice(source.indexOf("async function reportObservedIp()"), source.indexOf("function escapeHtml("));
+function watchdogHarness() {
+  const records = [];
+  const events = [];
+  const state = {
+    // Match the Error realm used by the simulated asynchronous network failure.
+    Error,
+    browser: { exitCode: null }, relayPort: 9000, browserExitHandled: false,
+    rotationInProgress: false, ipCheckInProgress: false, killSwitchCheckInProgress: false,
+    networkSuspended: false, sessionIpChanged: false, sessionLockedIp: "198.51.100.1",
+    lastReportedIp: "198.51.100.1", instanceId: 1,
+    normalizeIp: value => String(value).trim().toLowerCase(),
+    checkIp: async () => "198.51.100.1",
+    writeSession: row => records.push(row),
+    suspendProxyTraffic: async reason => { state.networkSuspended = true; events.push(reason); },
+    resumeProxyTraffic: async () => {},
+    post: async () => {}, panelFailure: () => {},
+  };
+  vm.createContext(state);
+  vm.runInContext(watchdogSource + "\nthis.report = reportObservedIp; this.enforce = enforceKillSwitch;", state);
+  return { state, records, events };
+}
+test("telemetry never starts a competing probe while the safety watchdog is checking", async () => {
+  const { state, events } = watchdogHarness();
+  let calls = 0;
+  let finish;
+  state.checkIp = () => { calls++; return new Promise(resolve => { finish = resolve; }); };
+  const activeCheck = state.enforce();
+  assert.equal(state.killSwitchCheckInProgress, true);
+  await state.report();
+  assert.equal(calls, 1);
+  finish("198.51.100.1");
+  await activeCheck;
+  assert.equal(state.killSwitchCheckInProgress, false);
+  assert.deepEqual(events, []);
+});
+test("safety watchdog also waits for an active telemetry probe", async () => {
+  const { state, events } = watchdogHarness();
+  let calls = 0;
+  let finish;
+  state.checkIp = () => { calls++; return new Promise(resolve => { finish = resolve; }); };
+  const activeCheck = state.report();
+  assert.equal(state.ipCheckInProgress, true);
+  await state.enforce();
+  assert.equal(calls, 1);
+  finish("198.51.100.1");
+  await activeCheck;
+  assert.equal(state.ipCheckInProgress, false);
+  assert.deepEqual(events, []);
+});
+test("watchdog still suspends a genuinely changed session IP", async () => {
+  const { state, events } = watchdogHarness();
+  state.checkIp = async () => "198.51.100.2";
+  await state.enforce();
+  assert.equal(state.networkSuspended, true);
+  assert.equal(state.sessionLockedIp, "198.51.100.1");
+  assert.deepEqual(events, ["proxy_ip_changed_revalidating"]);
+});
+test("watchdog still suspends traffic when the route cannot be verified", async () => {
+  const { state, events } = watchdogHarness();
+  state.checkIp = async () => { throw new Error("proxy_tcp_timeout"); };
+  await state.enforce();
+  assert.equal(state.networkSuspended, true);
+  assert.deepEqual(events, ["proxy_tcp_timeout"]);
 });

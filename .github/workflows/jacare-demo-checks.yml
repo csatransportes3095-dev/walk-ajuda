@@ -1,0 +1,39 @@
+name: Jacare demo checks
+on:
+  pull_request:
+    branches: [feat/validrapay-commercial-direct-20261129, feat/jacare-dourado-demo-20261129]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  demo:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    services:
+      mysql:
+        image: mysql:8.4
+        env:
+          MYSQL_ROOT_PASSWORD: jacare-ci-root-only
+          MYSQL_DATABASE: jacare_ci
+          MYSQL_USER: jacare_ci
+          MYSQL_PASSWORD: jacare-ci-only
+        ports:
+          - 3306:3306
+        options: >-
+          --health-cmd="mysqladmin ping -h localhost"
+          --health-interval=5s
+          --health-timeout=5s
+          --health-retries=24
+    env:
+      JACARE_TEST_DATABASE_URL: mysql://jacare_ci:jacare-ci-only@127.0.0.1:3306/jacare_ci
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm exec vitest run --config vitest.jacare.config.ts
+      - run: pnpm exec vite build
+      - run: pnpm exec esbuild server/_core/index.ts --platform=node --packages=external --bundle --format=esm --outfile=/tmp/jacare-server-check.mjs

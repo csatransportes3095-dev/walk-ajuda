@@ -9,6 +9,7 @@ import { sql } from "drizzle-orm";
 import { getDb } from "./db";
 import { getAdminJwtSecret } from "./adminJwt";
 import { validSiteCode } from "../shared/siteAccessCodePolicy";
+import { decodeH2AutoDiagnostics } from "./h2-auto-diagnostics";
 
 const FLAG = "H2_AUTO_OTP_APK_ENABLED";
 const DEVICE = "H2_AUTO_OTP_DEVICE_ID";
@@ -45,8 +46,10 @@ async function ensure(db: any): Promise<void> {
 export function isH2AutoApkOtpConfigured(): boolean {
   return process.env[FLAG] === "true" && /^[a-f0-9]{24}$/.test(process.env[DEVICE] || "");
 }
-/** Only advertise the optional channel when its actual paired device exists.
- * Never expose the device identifier or token to the public login screen.
+/** A paired token alone does not establish WhatsApp readiness. The Android
+ * continuity watchdog normally reports diagnostics every two minutes.
+ * Allow five minutes of transport jitter; stale or disconnected devices
+ * keep email as the login channel. No diagnostic details are public.
  */
 export async function isH2AutoApkOtpReady(): Promise<boolean> {
   if (!isH2AutoApkOtpConfigured()) return false;
@@ -54,9 +57,14 @@ export async function isH2AutoApkOtpReady(): Promise<boolean> {
     const db: any = await getDb();
     if (!db) return false;
     const deviceId = process.env[DEVICE]!;
-    const result = await db.execute(sql`SELECT token_hash FROM h2_auto_devices
-      WHERE id=${deviceId} LIMIT 1`);
-    return /^[a-f0-9]{64}$/.test(String(result[0]?.[0]?.token_hash || ""));
+    const result = await db.execute(sql`SELECT d.token_hash,x.diagnostics_json,x.received_at
+      FROM h2_auto_devices d LEFT JOIN h2_auto_diagnostics x ON x.device_id=d.id
+      WHERE d.id=${deviceId} LIMIT 1`);
+    const row = result[0]?.[0];
+    if (!/^[a-f0-9]{64}$/.test(String(row?.token_hash || ""))) return false;
+    const age = Date.now() - Number(row?.received_at || 0);
+    if (!Number.isFinite(age) || age < 0 || age > 5 * 60_000) return false;
+    return decodeH2AutoDiagnostics(row.diagnostics_json)?.listenerConnected === true;
   } catch {
     return false;
   }

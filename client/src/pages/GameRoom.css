@@ -1,0 +1,59 @@
+/* Shared architectural skin; Blackjack's camera scene is isolated in BlackjackTable.css. */
+.gr-page{background:radial-gradient(ellipse at 50% 0,#3d3828 0%,#15231f 25%,#09120f 58%,#080e0c 100%);position:relative;isolation:isolate}
+.gr-page:before{content:"";position:absolute;inset:0;pointer-events:none;z-index:-1;background:linear-gradient(90deg,#070c0b 0%,transparent 18%,transparent 82%,#070c0b 100%),repeating-linear-gradient(90deg,#bf9e6620 0 1px,#1c2822 1px 4px,transparent 4px 16.66%);opacity:.45}
+.gr-page .bj-shell,.gr-page .jd-shell,.gr-page .bj-hub-shell{position:relative;z-index:1}
+.gr-head-actions{display:flex;align-items:center;gap:3px}
+.gr-page .bj-head .gr-audio{width:40px;height:44px;justify-content:center}
+.gr-page .bj-head .gr-audio[aria-pressed=true]{color:#e9d5a4}
+.gr-page .bj-head h1{font-size:clamp(17px,4.8vw,25px)}
+.gr-page .bj-wallet,.gr-page .jd-wallet,.gr-page .jd-daily{background:linear-gradient(160deg,#23362c,#0d1a15 72%);border-color:#85734d;box-shadow:inset 0 1px #c8b27b28,0 3px 8px #0004}
+.gr-page .bj-controls-dock,.gr-page .jd-console{background:linear-gradient(145deg,#22332a,#111e17 48%,#0a130f);border:1px solid #81704a;box-shadow:inset 0 1px #d2b47b25,0 5px 10px #0004}
+.gr-page .bj-round-status,.gr-page .jd-prize-card{background:#0e1c16;border-color:#86734b}
+.gr-page .bj-primary,.gr-page .bj-actions button:first-child,.gr-page .jd-spin{background:linear-gradient(#e4d4ac,#c6a56b);border:1px solid #dbc795;color:#18231b;box-shadow:0 2px 0 #645032}
+.gr-page button:disabled{box-shadow:none;cursor:not-allowed}
+.gr-page button:focus-visible,.gr-page a:focus-visible{outline:2px solid #fff0c8;outline-offset:2px}
+.gr-slot .gr-cabinet{border:3px solid #9a8256;padding:8px;border-radius:21px;background:linear-gradient(110deg,#5f4e38 0%,#272e27 6%,#111e18 24%,#25382a 72%,#342d21 94%,#6d5a3c 100%);box-shadow:0 5px 0 #282017,0 9px 0 #100e0a,0 14px 19px #0006,inset 0 0 0 2px #d3b781}
+.gr-slot .jd-machine-top{padding:2px 4px 7px;color:#f2e1b4}
+.gr-slot .jd-stage{padding:5px;border:1px solid #d6bc89;background:linear-gradient(155deg,#d8c191,#665237 25%,#a28958 55%,#3e3323);box-shadow:inset 0 2px 6px #000a,0 4px 6px #0007}
+.gr-slot .jd-reels{--cell-h:clamp(55px,18vw,94px);gap:4px;background:#342e1d}
+.gr-slot .jd-reel{background:linear-gradient(#07130e,#1a3123,#07130e)}
+.gr-slot .jd-animal-name{font-size:clamp(10px,2.8vw,13px);letter-spacing:0}
+.gr-slot .jd-reel-moving .jd-animal{filter:none}
+.gr-slot .jd-reel-moving .jd-turtle{filter:none}
+.gr-slot .jd-reel-strip{animation-duration:.65s;will-change:transform}
+.gr-slot .jd-prize-card{margin:6px 0;padding:7px 9px;min-height:54px}
+.gr-slot .jd-console{padding:7px}
+.gr-slot .jd-spin{min-height:58px}
+.gr-slot .jd-odds-row{margin-top:4px;font-size:13px}
+.gr-slot .jd-details{margin-top:2px}
+.gr-lobby .bj-game-card{border:1px solid #ad9363;background:linear-gradient(145deg,#273c31,#111f18 58%);box-shadow:0 5px 0 #100f0b,0 8px 15px #0005}
+.gr-lobby .bj-game-art{background:radial-gradient(ellipse at 50% 35%,#4c6547,#10271c 70%);border:1px solid #8c785130}
+@media(max-width:390px){
+ .gr-page .bj-head .bj-rules-trigger span{display:none}
+ .gr-page .bj-head .bj-rules-trigger{width:34px;justify-content:center}
+ .gr-page .bj-head .gr-audio{width:36px}
+ .gr-page .bj-head h1{font-size:clamp(16px,4.6vw,22px)}
+}
+@media(min-width:580px){
+ .gr-slot .jd-reels{--cell-h:94px}
+}
+@media(prefers-reduced-motion:reduce){.gr-page *{animation:none!important;transition:none!important}}
+
+.gr-slot .jd-cinema{border:3px solid #b59c70;border-radius:22px;padding:8px;background:linear-gradient(90deg,#362b24,#79603d 2%,#19211d 5%,#101916 50%,#19211d 95%,#79603d 98%,#362b24);box-shadow:0 6px 0 #33271c,0 11px 13px #0008}
+.jd-cabinet-brand{display:grid;grid-template-columns:auto 1fr;column-gap:6px;align-items:center;line-height:1.1}
+.jd-cabinet-brand>span{grid-row:span 2;font:900 24px Georgia,serif;color:#ddc393;border:1px solid #927c57;padding:4px;border-radius:4px}
+.jd-cabinet-brand>strong{font:800 19px Georgia,serif;letter-spacing:.04em;color:#e8d6af}
+.jd-cabinet-brand>small{font-size:10px;color:#c7c2ae}
+.jd-cabinet-screen{padding:4px;background:linear-gradient(135deg,#141411,#77613c 30%,#231e18 55%,#a68b5e);border:1px solid #bfa575;border-radius:10px;box-shadow:inset 0 2px 4px #0008}
+.gr-slot .jd-cabinet-screen .jd-stage{padding:3px;border-radius:7px;background:#0c100e}
+.gr-slot .jd-cabinet-screen .jd-reels{--cell-h:clamp(62px,19vw,108px);gap:3px;isolation:isolate}
+.gr-slot .jd-cabinet-screen .jd-reel{contain:layout paint;overflow:hidden}
+.gr-slot .jd-cabinet-screen .jd-live-strip{height:calc(var(--cell-h)*12);animation:jd-visible-spin .58s linear infinite;will-change:transform}
+.gr-slot .jd-live-strip>.jd-animal{height:var(--cell-h);flex:0 0 var(--cell-h);filter:none}
+.gr-slot .jd-cabinet-screen .jd-reel:after{box-shadow:inset 0 16px 16px -9px #000d,inset 0 -16px 16px -9px #000d}
+@keyframes jd-visible-spin{from{transform:translate3d(0,0,0)}to{transform:translate3d(0,-50%,0)}}
+.gr-slot .jd-cabinet-screen .jd-reel-moving:nth-child(2) .jd-live-strip{animation-duration:.62s}
+.gr-slot .jd-cabinet-screen .jd-reel-moving:nth-child(3) .jd-live-strip{animation-duration:.66s}
+.gr-slot .jd-cabinet-screen .jd-reel-moving:nth-child(4) .jd-live-strip{animation-duration:.70s}
+@media(prefers-reduced-motion:reduce){.gr-slot .jd-live-strip{animation:none!important}}
+@media(min-width:580px){.gr-slot .jd-cabinet-screen .jd-reels{--cell-h:105px}}

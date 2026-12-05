@@ -7,6 +7,8 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
 import { toast } from "sonner";
+import { LoanPixDialog } from "@/components/LoanPixDialog";
+import {highlightDate,highlightToday,highlightPaid,highlightTime,selectHighlights} from "@/lib/loanInstallmentHighlights";
 import {
   Banknote, Clock, CheckCircle2, XCircle, AlertTriangle, ChevronDown, ChevronUp,
   Upload, Copy, RefreshCw, Send, CalendarDays, Info, ClipboardCheck,
@@ -287,11 +289,13 @@ function LateFeePanel({ config, installmentAmount, paymentType }: { config: any;
 // ─── InstallmentTimeline ────────────────────────────────────────────────────
 
 function InstallmentTimeline({
-  installments, showSendProof, onUpload
+  installments, showSendProof, onUpload, showAutomaticPix, onPix
 }: {
   installments: any[];
   showSendProof: boolean;
   onUpload: (id: number) => void;
+  showAutomaticPix: boolean;
+  onPix: (id: number, installmentNumber: number) => void;
 }) {
   return (
     <div className="space-y-1 mt-3">
@@ -308,18 +312,17 @@ function InstallmentTimeline({
 
         <div className="space-y-2">
           {installments.map((inst, idx) => {
-            const isPaid = inst.status === "pago";
+            const isInterestPaid = inst.status === "pago_juros";
+            const isPaid = inst.status === "pago" || isInterestPaid;
             const isAnalysis = inst.status === "em_analise";
             const isRecused = inst.status === "recusado";
             const isOverdueInst = inst.isOverdue && !isPaid;
             const days = daysUntil(inst.dueDate);
             const isUrgentInst = !isPaid && !isOverdueInst && days !== null && days <= 2;
-            const isNext = !isPaid && !isAnalysis && installments.slice(0, idx).every((i) => i.status === "pago" || i.status === "em_analise");
-            const canSendProof = ["pendente", "atrasado"].includes(inst.status) && showSendProof;
-            const canResend = isRecused && showSendProof;
+            const isNext = !isPaid && !isAnalysis && installments.slice(0, idx).every((i) => i.status === "pago" || i.status === "pago_juros" || i.status === "em_analise");
             const feeAmount = Number(inst.feeApplied || 0);
             const originalAmount = inst.originalAmount != null ? Number(inst.originalAmount) : null;
-            const hasLateFee = originalAmount !== null && feeAmount > 0;
+            const hasLateFee = !isInterestPaid && originalAmount !== null && feeAmount > 0;
 
             // Cor do círculo
             const circleClass = isPaid
@@ -373,8 +376,9 @@ function InstallmentTimeline({
                           isUrgentInst ? "text-amber-300" :
                           "text-foreground"
                         }`}>
-                          {fmt(inst.amount)}
+                          {fmt(isInterestPaid ? inst.paidAmount ?? 0 : inst.amount)}
                         </span>
+                        {isInterestPaid && <span className="text-xs font-semibold text-amber-400">JUROS PAGOS — dívida renovada</span>}
                         {isNext && !isOverdueInst && (
                           <span className="text-xs bg-violet-500/30 text-violet-300 px-2 py-0.5 rounded-full font-bold border border-violet-500/40">
                             PRÓXIMA
@@ -413,7 +417,7 @@ function InstallmentTimeline({
                         <div className="flex items-center gap-1 mt-1">
                           <CheckCircle2 className="w-3 h-3 text-emerald-400" />
                           <span className="text-xs text-emerald-400 font-medium">
-                            Pago em {fmtDate(inst.paidAt)}
+                            {isInterestPaid ? "Juros pagos em" : "Pago em"} {highlightTime(inst.paidAt)}
                           </span>
                         </div>
                       )}
@@ -432,6 +436,29 @@ function InstallmentTimeline({
                     </div>
                   </div>
 
+                  <InstallmentActions inst={inst} showSendProof={showSendProof} showAutomaticPix={showAutomaticPix} onUpload={onUpload} onPix={onPix}/>
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      </div>
+    </div>
+  );
+}
+
+type InstallmentActionProps={showSendProof:boolean;showAutomaticPix:boolean;onUpload:(id:number)=>void;onPix:(id:number,number:number)=>void};
+function InstallmentActions({inst,showSendProof,showAutomaticPix,onUpload,onPix}:InstallmentActionProps&{inst:any}){
+            const hasActivePix = inst.hasActivePixAttempt === true;
+            const canSendProof = ["pendente", "atrasado"].includes(inst.status) && showSendProof && !hasActivePix;
+            const canResend = inst.status === "recusado" && showSendProof && !hasActivePix;
+            const canPayPix = hasActivePix || (showAutomaticPix && ["pendente","atrasado"].includes(inst.status) && !inst.proofSentAt);
+
+return <>                  {canPayPix && <Button className="mt-2.5 w-full gap-2 bg-emerald-600 hover:bg-emerald-700 text-white"
+                    onClick={()=>onPix(Number(inst.id),Number(inst.installmentNumber))}>
+                    <CircleDollarSign className="w-4 h-4"/>{hasActivePix?"Consultar PIX anterior":"Pagar com PIX"}
+                  </Button>}
+                  {hasActivePix && showSendProof && <p className="mt-1 text-xs text-amber-400">Existe uma cobrança anterior em conciliação. Não faça outro pagamento.</p>}
                   {/* Botão enviar/reenviar */}
                   {(canSendProof || canResend) && (
                     <button
@@ -449,20 +476,52 @@ function InstallmentTimeline({
                       )}
                     </button>
                   )}
-                </div>
-              </div>
-            );
-          })}
-        </div>
-      </div>
-    </div>
-  );
+</>;
+}
+export function LoanInstallmentHighlights({installments,now=new Date(),...actions}:InstallmentActionProps&{installments:any[];now?:Date}){
+  const today=highlightToday(now);
+  const {due,overdue,next,last,undated}=selectHighlights(installments,today);
+  const renderCard=(inst:any,label:string)=>{
+    const paid=highlightPaid(inst),interest=inst.status==="pago_juros",analysis=inst.status==="em_analise";
+    const date=highlightDate(inst.dueDate);
+    const days=Math.round((Date.parse(date+"T00:00:00Z")-Date.parse(today+"T00:00:00Z"))/86400000);
+    const tone=paid?"border-emerald-500/60 bg-emerald-950/50 text-emerald-300":analysis?"border-violet-500/50 bg-violet-950/40 text-violet-300":"border-red-500/50 bg-red-950/40 text-red-300";
+    return <article key={inst.id} data-testid="loan-highlight-card" data-tone={paid?"paid":analysis?"analysis":"open"} className={`min-w-0 rounded-xl border p-3 space-y-1.5 ${tone}`}>
+      <div className="flex items-center justify-between gap-2"><span className="text-xs font-black uppercase tracking-wide">{label}{last?.id===inst.id&&label!=="Última parcela paga"?" · Última paga":""}</span>{paid?<CheckCircle2 className="w-5 h-5 shrink-0"/>:<Clock className="w-4 h-4 shrink-0"/>}</div>
+      <div className="flex flex-wrap items-center justify-between gap-2"><span className="text-sm font-bold text-foreground">Parcela nº {inst.installmentNumber}</span><span className="text-lg font-black">{fmt(paid?(inst.paidAmount??(interest?0:inst.amount)):inst.amount)}</span></div>
+      <p className="text-xs text-muted-foreground">Vencimento: {fmtDate(date)}{!paid&&Number.isFinite(days)?" · "+(days<0?Math.abs(days)+" dia(s) de atraso":days===0?"hoje":days===1?"amanhã":days+" dias"):""}</p>
+      {paid&&<p className="text-xs font-semibold">{interest?"Juros pagos em":"Pago em"} {highlightTime(inst.paidAt)}</p>}
+      <p className="text-xs font-bold">{paid?(interest?"Juros pagos — dívida renovada":"Pagamento confirmado"):analysis?"Comprovante em análise":inst.status==="recusado"?"Comprovante recusado":days<0?"Atrasada":days===0?"Vence hoje":"A vencer"}</p>
+      {!paid&&Number(inst.feeApplied)>0&&inst.originalAmount!=null&&<p className="text-xs text-amber-200">Parcela {fmt(inst.originalAmount)} + taxa {fmt(inst.feeApplied)} (incluída no total acima)</p>}
+      <InstallmentActions inst={inst} {...actions}/>
+    </article>;
+  };
+  return <section aria-label="Parcelas em destaque" className="mb-4 space-y-2.5">
+    <div className="flex items-center gap-2 text-sm font-black text-violet-300"><CalendarDays className="w-4 h-4"/> Parcelas em destaque</div>
+    {due.length?due.map(i=>renderCard(i,"Parcela de hoje")):<div className="rounded-xl border border-white/10 bg-white/5 p-3"><p className="text-xs font-bold text-muted-foreground">Parcela de hoje · {fmtDate(today)}</p><p className="text-sm font-semibold text-emerald-300">Nenhuma parcela vence hoje</p></div>}
+    {overdue.length>0&&<>{renderCard(overdue[0],"Parcela em atraso")}{overdue.length>1&&<p className="text-xs text-red-300">Mais {overdue.length-1} parcela(s) em atraso na lista completa.</p>}</>}
+    {next.map((i,n)=>renderCard(i,n===0?"Próximo vencimento":"Segundo vencimento"))}
+    {last&&!due.some(i=>i.id===last.id)&&renderCard(last,"Última parcela paga")}
+    {!last&&undated&&<p className="text-xs text-emerald-300">Há parcela(s) paga(s) sem data e horário registrados no histórico.</p>}
+  </section>;
+}
+function LoanInstallmentsSection({loan,token,isExpanded,showHighlights,children,...actions}:InstallmentActionProps&{loan:any;token:string;isExpanded:boolean;showHighlights:boolean;children:React.ReactNode}){
+  const q=trpc.loans.getClientInstallments.useQuery({token,loanId:Number(loan.id)},{enabled:showHighlights||isExpanded,refetchOnMount:"always",refetchOnWindowFocus:true,refetchInterval:showHighlights||isExpanded?15000:false});
+  const installments=q.data&&Number(q.data.loan.id)===Number(loan.id)?q.data.installments as any[]:null;
+  return <>
+    {showHighlights&&installments&&<LoanInstallmentHighlights installments={installments} {...actions}/>}
+    {showHighlights&&!installments&&<p className="mb-3 text-xs text-muted-foreground">{q.isError?"Não foi possível carregar os destaques.":"Carregando parcelas em destaque..."}</p>}
+    {children}
+    {isExpanded&&installments&&<><DatesPanel loan={loan} installments={installments}/><InstallmentTimeline installments={installments} {...actions}/></>}
+    {isExpanded&&!installments&&<p className="mt-3 text-xs text-muted-foreground">{q.isError?"Não foi possível carregar as parcelas.":"Carregando parcelas..."}</p>}
+  </>;
 }
 
 // ─── Main Component ──────────────────────────────────────────────────────────
 
 export function LoansTab({ token }: LoansTabProps) {
   const [expandedLoan, setExpandedLoan] = useState<number | null>(null);
+  const [pixTarget,setPixTarget]=useState<{id:number;number:number}|null>(null);
   const [requestOpen, setRequestOpen] = useState(false);
   const [requestAmount, setRequestAmount] = useState("");
   const [paymentType, setPaymentType] = useState<LoanPaymentType>("diario");
@@ -520,16 +579,8 @@ export function LoansTab({ token }: LoansTabProps) {
     }
   );
 
-  const { data: instData, refetch: refetchInst } = trpc.loans.getClientInstallments.useQuery(
-    { token, loanId: expandedLoan! },
-    {
-      enabled: !!expandedLoan,
-      // Mantém o total da parcela aberto sincronizado com a regra de horário e com ações do ADM.
-      refetchOnMount: "always",
-      refetchOnWindowFocus: true,
-      refetchInterval: 15000,
-    }
-  );
+  const utils = trpc.useUtils();
+  const refetchInst = () => utils.loans.getClientInstallments.invalidate();
 
   const { data: lateFeeConfig } = trpc.loans.getLateFeeConfig.useQuery();
 
@@ -601,6 +652,7 @@ export function LoansTab({ token }: LoansTabProps) {
   });
 
   const handleSendProof = async () => {
+    if (data?.receiptPaymentMode !== "manual") { toast.error("O recebimento manual não está disponível."); return; }
     if (!uploadFile || !uploadInstallmentId) return;
     if (uploadFile.size > 16 * 1024 * 1024) { toast.error("Arquivo muito grande. Máximo 16MB."); return; }
     const reader = new FileReader();
@@ -671,7 +723,9 @@ export function LoansTab({ token }: LoansTabProps) {
     );
   }
 
-  const { client, loans, pixConfig } = data;
+  const { client, loans, pixConfig, receiptPaymentMode } = data;
+  const manualReceiptEnabled = receiptPaymentMode === "manual";
+  const automaticReceiptEnabled=receiptPaymentMode==="automatic"&&data.automaticReady===true;
   const h2Score: any = (data as any).h2Score || {};
   const h2TotalPoints = Number(h2Score.account?.totalPoints ?? h2Score.totalPoints ?? 0);
   const h2Level = h2Score.level || { slug: 'bronze', label: 'Bronze', icon: '🥉', nextLevel: 'Prata', pointsToNext: Math.max(0, 60 - h2TotalPoints) };
@@ -943,7 +997,7 @@ export function LoansTab({ token }: LoansTabProps) {
       })()}
 
       {/* PIX para pagamento */}
-      {pixConfig && hasReleasedLoan && (
+      {manualReceiptEnabled && pixConfig && hasReleasedLoan && (
         <div className="relative overflow-hidden rounded-2xl border-2 border-cyan-300/70 bg-gradient-to-br from-cyan-950/90 via-blue-950/80 to-violet-950/90 p-4 shadow-[0_14px_38px_rgba(34,211,238,0.22)] backdrop-blur-xl">
           <div className="pointer-events-none absolute -right-8 -top-8 h-28 w-28 rounded-full bg-cyan-300/20 blur-2xl" aria-hidden="true" />
           <div className="relative flex items-center justify-between gap-3 mb-3">
@@ -967,9 +1021,11 @@ export function LoansTab({ token }: LoansTabProps) {
         </div>
       )}
 
-      {/* Regras de atraso — destaque */}
-      {lateFeeConfig?.enabled && !hasActive && (
-        <LateFeePanel config={lateFeeConfig} paymentType="diario" />
+      {receiptPaymentMode === "automatic" && hasReleasedLoan && (
+        <div className="rounded-xl border border-emerald-500/30 bg-emerald-500/10 p-3 text-sm">
+          <p className="font-semibold">PIX automático</p>
+          <p className="text-xs text-muted-foreground">Abra as parcelas e escolha Pagar com PIX. O banco confirma o pagamento automaticamente, sem envio de comprovante.</p>
+        </div>
       )}
 
       {/* Lista de empréstimos */}
@@ -1000,7 +1056,7 @@ export function LoansTab({ token }: LoansTabProps) {
             const isExpanded = expandedLoan === loan.id;
             const isPreRelease = loan.status === "pendente" || (loan.status === "aprovado" && !loan.pixSentAt);
             const plannedReleaseAt = loan.plannedReleaseAt || null;
-            const showSendProof = !["pago", "cancelado", "reprovado"].includes(loan.status) && !!loan.pixSentAt;
+            const showSendProof = manualReceiptEnabled && !["pago", "cancelado", "reprovado"].includes(loan.status) && !!loan.pixSentAt;
             const paidCount = parseInt(loan.paidInstallments || 0);
             const totalCount = parseInt(loan.totalInstallments || 1);
             const totalAmt = parseFloat(loan.totalAmount || 0);
@@ -1134,13 +1190,10 @@ export function LoansTab({ token }: LoansTabProps) {
                   {/* Progresso financeiro só depois da liberação */}
                   {!isPreRelease && <ProgressPanel paidCount={paidCount} totalCount={totalCount} totalAmount={totalAmt} />}
 
-                  {/* Regras de atraso dentro do empréstimo ativo */}
-                  {lateFeeConfig?.enabled && !isPreRelease && !["pago", "cancelado", "reprovado"].includes(loan.status) && (
-                    <LateFeePanel config={lateFeeConfig} installmentAmount={totalAmt / Math.max(totalCount, 1)} paymentType={loan.paymentType} />
-                  )}
-
-                  {/* Botão ver parcelas */}
-                  {!isPreRelease && <button
+                  {!isPreRelease && <LoanInstallmentsSection loan={loan} token={token} isExpanded={isExpanded} showHighlights={!isHistoryLoan && !!loan.pixSentAt}
+                    showSendProof={showSendProof} showAutomaticPix={automaticReceiptEnabled && !["pago","cancelado","reprovado","pendente"].includes(loan.status) && !!loan.pixSentAt}
+                    onUpload={setUploadInstallmentId} onPix={(id,number)=>setPixTarget({id,number})}>
+                  <button
                     onClick={() => setExpandedLoan(isExpanded ? null : loan.id)}
                     className={`w-full flex items-center justify-center gap-3 py-4 rounded-xl border font-bold text-sm transition-all active:scale-95 relative overflow-hidden ${
                       isPaidLoan
@@ -1174,25 +1227,26 @@ export function LoansTab({ token }: LoansTabProps) {
                         <span className="eq-bar eq-bar-1" style={{height:"8px",background:"rgba(167,139,250,0.9)"}}></span>
                       </span>
                     )}
-                  </button>}
+                  </button>
+                  </LoanInstallmentsSection>}
 
-                  {/* Parcelas expandidas */}
-                  {!isPreRelease && isExpanded && instData && instData.loan.id === loan.id && (
-                    <>
-                      <DatesPanel loan={loan} installments={instData.installments as any[]} />
-                      <InstallmentTimeline
-                        installments={instData.installments as any[]}
-                        showSendProof={showSendProof}
-                        onUpload={setUploadInstallmentId}
-                      />
-                    </>
+                  {/* Regras de atraso dentro do empréstimo ativo */}
+                  {lateFeeConfig?.enabled && !isPreRelease && !["pago", "cancelado", "reprovado"].includes(loan.status) && (
+                    <LateFeePanel config={lateFeeConfig} installmentAmount={totalAmt / Math.max(totalCount, 1)} paymentType={loan.paymentType} />
                   )}
+
+
                 </div>
               </div>
               </div>
             );
           })}
         </div>
+      )}
+
+      {/* Regras de atraso — destaque */}
+      {lateFeeConfig?.enabled && !hasActive && (
+        <LateFeePanel config={lateFeeConfig} paymentType="diario" />
       )}
 
       {/* Dialog: Solicitar */}
@@ -1404,8 +1458,12 @@ export function LoansTab({ token }: LoansTabProps) {
         </DialogContent>
       </Dialog>
 
+      {pixTarget&&<LoanPixDialog key={token+":"+pixTarget.id} token={token} installmentId={pixTarget.id}
+        installmentNumber={pixTarget.number} onClose={()=>setPixTarget(null)}
+        onSettled={()=>{void refetchInst();void refetch();}}/>}
+
       {/* Dialog: Comprovante */}
-      <Dialog open={!!uploadInstallmentId} onOpenChange={(o) => { if (!o) { setUploadInstallmentId(null); setUploadFile(null); } }}>
+      <Dialog open={manualReceiptEnabled && !!uploadInstallmentId} onOpenChange={(o) => { if (!o) { setUploadInstallmentId(null); setUploadFile(null); } }}>
         <DialogContent className="max-w-sm max-h-[calc(100dvh-1rem)] overflow-y-auto p-0 gap-0">
           <DialogHeader className="px-5 pt-5 pb-3">
             <DialogTitle className="flex items-center gap-2">

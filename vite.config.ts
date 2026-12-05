@@ -15,6 +15,13 @@ const PROJECT_ROOT = import.meta.dirname;
 const LOG_DIR = path.join(PROJECT_ROOT, ".manus-logs");
 const MAX_LOG_SIZE_BYTES = 1 * 1024 * 1024;
 const TRIM_TARGET_BYTES = Math.floor(MAX_LOG_SIZE_BYTES * 0.6);
+const LOCAL_BLACKJACK_SOURCE_MEDIA = [
+  "5920606-uhd_4096_2160_25fps.mp4",
+  "5920617-uhd_4096_2160_25fps.mp4",
+  "6665483-uhd_3840_2160_30fps.mp4",
+  "6665530-uhd_3840_2160_30fps.mp4",
+  "6665613-uhd_3840_2160_30fps.mp4",
+] as const;
 
 type LogSource = "browserConsole" | "networkRequests" | "sessionReplay";
 
@@ -102,8 +109,21 @@ function manusRuntimeDevOnly(): Plugin {
   };
 }
 
+function vitePluginExcludeLocalBlackjackSourceMedia(): Plugin {
+  return {
+    name: "exclude-local-blackjack-source-media",
+    apply: "build",
+    closeBundle() {
+      const mediaDir = path.resolve(PROJECT_ROOT, "dist", "public", "blackjack-media");
+      for (const fileName of LOCAL_BLACKJACK_SOURCE_MEDIA) {
+        fs.rmSync(path.join(mediaDir, fileName), { force: true });
+      }
+    },
+  };
+}
+
 const isDev = process.env.NODE_ENV !== 'production';
-const plugins = [react(), tailwindcss(), ...(isDev ? [jsxLocPlugin()] : []), manusRuntimeDevOnly(), vitePluginManusDebugCollector()];
+const plugins = [react(), tailwindcss(), ...(isDev ? [jsxLocPlugin()] : []), manusRuntimeDevOnly(), vitePluginManusDebugCollector(), vitePluginExcludeLocalBlackjackSourceMedia()];
 
 export default defineConfig({
   plugins,

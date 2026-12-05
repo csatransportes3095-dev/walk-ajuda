@@ -1,4 +1,4 @@
-import { type FormEvent, type ReactNode, useMemo, useState } from "react";
+import { type FormEvent, type ReactNode, useEffect, useMemo, useRef, useState } from "react";
 import { Link, useLocation } from "wouter";
 import { toast } from "sonner";
 import { Activity, ArrowDown, ArrowLeft, ArrowUp, ArrowUpDown, CheckCircle2, ChevronDown, ChevronRight, Copy, Eye, EyeOff, FolderPlus, KeyRound, Layers3, LockKeyhole, Monitor, Network, Pencil, Play, Plus, RefreshCw, Search, ShieldCheck, Square, Trash2, Wifi, WifiOff, X } from "lucide-react";
@@ -149,6 +149,13 @@ export default function H2Ads() {
   const [workerForm, setWorkerForm] = useState<WorkerForm | null>(null);
   const [pairingCode, setPairingCode] = useState<{ code: string; expiresAt: Date } | null>(null);
   const [instanceAction, setInstanceAction] = useState<Record<number, string>>({});
+  const [closeActions, setCloseActions] = useState<Record<number, string>>({});
+  const closeInFlight = useRef(new Set<number>());
+  const closePageActive = useRef(true);
+  useEffect(() => {
+    closePageActive.current = true;
+    return () => { closePageActive.current = false; };
+  }, []);
   const [visualColors, setVisualColors] = useState<VisualColors>(() => readVisualColors());
   const [expandedGroups, setExpandedGroups] = useState<Set<number>>(() => new Set());
   const [orderingGroups, setOrderingGroups] = useState(false);
@@ -215,14 +222,24 @@ export default function H2Ads() {
     for (const delay of [120, 300, 600, 1_000, 1_500, 2_200, 3_200, 4_800, 6_500]) window.setTimeout(() => { void refresh(); }, delay);
     window.setTimeout(() => setAction(instanceId, null), 7_000);
   };
-  const refreshBulkCommandState = (instanceIds: number[]) => {
-    void refresh();
-    for (const delay of [120, 300, 600, 1_000, 1_500, 2_200, 3_200, 4_800, 6_500]) window.setTimeout(() => { void refresh(); }, delay);
-    window.setTimeout(() => setInstanceAction(current => {
+  // A timeout ends only the UI wait, never a local Windows process or command.
+  const boundedCloseRequest = async <T,>(request: Promise<T>, timeoutMs: number): Promise<T> => {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      return await Promise.race([request, new Promise<never>((_, reject) => {
+        timer = setTimeout(() => reject(new Error("Tempo limite da comunicação com o painel.")), timeoutMs);
+      })]);
+    } finally {
+      if (timer !== undefined) clearTimeout(timer);
+    }
+  };
+  const setCloseAction = (instanceId: number, label: string | null) => {
+    if (!closePageActive.current) return;
+    setCloseActions(current => {
       const next = { ...current };
-      for (const instanceId of instanceIds) delete next[instanceId];
+      if (label) next[instanceId] = label; else delete next[instanceId];
       return next;
-    }), 7_000);
+    });
   };
 
   const toggleGroup = (groupId: number) => setExpandedGroups(current => {
@@ -476,46 +493,80 @@ export default function H2Ads() {
     } catch (error) { setAction(instanceId, null); toast.error(errorText(error, "Não foi possível solicitar a abertura do browser.")); }
   };
 
-  const requestBrowserClose = async (instanceId: number) => {
-    setAction(instanceId, "Encerrando browser...");
+  const requestBrowserClose = async (instanceId: number, quiet = false): Promise<boolean> => {
+    if (closeInFlight.current.has(instanceId)) return false;
+    closeInFlight.current.add(instanceId);
+    setCloseAction(instanceId, "Encerrando browser · enviando comando...");
     try {
-      await closeBrowser.mutateAsync({ instanceId });
-      toast.success("Comando de encerramento enviado.");
-      refreshCommandState(instanceId);
-    } catch (error) { setAction(instanceId, null); toast.error(errorText(error, "Não foi possível solicitar o encerramento do browser.")); }
+      const result = await boundedCloseRequest(closeBrowser.mutateAsync({ instanceId }), 15_000);
+      if (!closePageActive.current) return false;
+      // 30s to claim + 90s to finish; allow a small margin for network jitter.
+      const deadline = Date.now() + 125_000;
+      setCloseAction(instanceId, "Encerrando browser · aguardando Worker...");
+      while (closePageActive.current && Date.now() < deadline) {
+        let status;
+        try {
+          status = await boundedCloseRequest(utils.h2Ads.closeCommandStatus.fetch({ instanceId, commandId: result.commandId }, { staleTime: 0, retry: false }), 8_000);
+        } catch {
+          setCloseAction(instanceId, "Encerrando browser · reconectando ao painel...");
+          await new Promise<void>(resolve => window.setTimeout(resolve, 2_000));
+          continue;
+        }
+        if (!closePageActive.current) return false;
+        if (!status) throw new Error("Comando não localizado. Confira a sessão antes de tentar novamente.");
+        if (status.status === "succeeded") {
+          if (status.state !== "closed") throw new Error("O Worker respondeu, mas a sessão não está confirmada como encerrada.");
+          if (!quiet) toast.success("Browser encerrado. Perfil local preservado.");
+          return true;
+        }
+        if (status.status === "failed" || status.status === "cancelled") {
+          if (status.state === "closed") {
+            if (!quiet) toast.success("Sessão encerrada, conforme estado confirmado pelo Worker.");
+            return true;
+          }
+          const message = status.errorCategory === "close_process_still_running"
+            ? "O browser ou processo auxiliar continua aberto no Windows."
+            : status.errorCategory === "close_verification_failed"
+            ? "O Worker não conseguiu verificar o fechamento."
+            : "O Worker não confirmou o encerramento. Confira o computador e tente fechar novamente.";
+          throw new Error(message);
+        }
+        setCloseAction(instanceId, status.status === "claimed" ? "Encerrando browser · Worker executando..." : "Encerrando browser · aguardando Worker...");
+        await new Promise<void>(resolve => window.setTimeout(resolve, 2_000));
+      }
+      if (closePageActive.current) throw new Error("Não houve confirmação no prazo. Confira o Worker e tente novamente. Nenhum novo fechamento foi disparado automaticamente.");
+      return false;
+    } catch (error) {
+      if (closePageActive.current && !quiet) toast.error(errorText(error, "Não foi possível confirmar o encerramento do browser."));
+      return false;
+    } finally {
+      closeInFlight.current.delete(instanceId);
+      setCloseAction(instanceId, null);
+      if (closePageActive.current) void refresh().catch(() => undefined);
+    }
   };
 
   const requestCloseAllBrowsers = async () => {
-    const instanceIds = [...activeBrowserInstanceIds];
-    if (!instanceIds.length) { toast.info("Nenhuma instância ativa para fechar."); return; }
+    const instanceIds = activeBrowserInstanceIds.filter(id => !closeInFlight.current.has(id));
+    if (!instanceIds.length) { toast.info("Nenhuma instância disponível para fechar."); return; }
     if (!window.confirm(`Fechar ${instanceIds.length} instância(s) ativa(s)?
 
 Isso encerra somente os browsers abertos. Grupos, clientes vinculados, proxies e configurações serão mantidos.`)) return;
-
     setClosingAllBrowsers(true);
-    for (const instanceId of instanceIds) setAction(instanceId, "Encerrando browser...");
-
     let closedCount = 0;
-    const failedIds: number[] = [];
+    let failedCount = 0;
     try {
+      // Wait for each result instead of filling the queue with expiring closes.
       for (const instanceId of instanceIds) {
-        try {
-          await closeBrowser.mutateAsync({ instanceId });
-          closedCount += 1;
-        } catch {
-          failedIds.push(instanceId);
-          setAction(instanceId, null);
-        }
+        if (!closePageActive.current) return;
+        if (await requestBrowserClose(instanceId, true)) closedCount += 1;
+        else failedCount += 1;
       }
-
-      const successfulIds = instanceIds.filter(instanceId => !failedIds.includes(instanceId));
-      if (successfulIds.length) refreshBulkCommandState(successfulIds);
-      else await refresh();
-
-      if (!failedIds.length) toast.success(`${closedCount} instância(s) ativa(s) receberam o comando de fechamento.`);
-      else toast.error(`${closedCount} fechada(s); ${failedIds.length} falharam. As configurações foram preservadas.`);
+      if (!closePageActive.current) return;
+      if (failedCount) toast.error(`${closedCount} encerrada(s) com confirmação; ${failedCount} sem confirmação. Confira os Workers.`);
+      else toast.success(`${closedCount} instância(s) encerrada(s) com confirmação.`);
     } finally {
-      setClosingAllBrowsers(false);
+      if (closePageActive.current) setClosingAllBrowsers(false);
     }
   };
 
@@ -679,7 +730,7 @@ Isso encerra somente os browsers abertos. Grupos, clientes vinculados, proxies e
             </div>
           </div>
         </div>
-        <div className="p-4 sm:p-6">{dashboard.isLoading && <div className="grid min-h-48 place-items-center text-sm text-slate-400">Carregando instâncias H2 Ads...</div>}{!dashboard.isLoading && groups.length === 0 && <EmptyState />}{!dashboard.isLoading && groups.length > 0 && instanceSearchKey && masterSearchMatchCount === 0 && <div className="mb-4 rounded-2xl border border-dashed border-[#F5B800]/30 bg-[#F5B800]/[0.06] p-5 text-center"><p className="font-black text-[#FFE37A]">Nenhuma instância encontrada.</p><p className="mt-1 text-xs text-slate-400">Tente outro nome. A pesquisa verifica todos os grupos.</p></div>}{visibleGroups.map(group => <GroupSection key={group.id} group={group} instances={visibleInstancesByGroup.get(group.id) ?? []} profileByInstance={profileByInstance} credentialByInstance={credentialByInstance} workerById={workerById} assignmentByInstance={assignmentByInstance} browserRunByInstance={browserRunByInstance} workers={browserWorkers} groups={activeGroups} busy={saving} visualColors={visualColors} onVisualColor={setVisualColor} onEditGroup={() => setGroupForm({ id: group.id, name: group.name, description: group.description ?? "", status: group.status, cardColor: group.cardColor || INSTANCE_DEFAULT_COLOR })} onNewInstance={() => newInstance(group.id)} onEditInstance={instance => setInstanceForm({ id: instance.id, groupId: String(instance.groupId), name: instance.name, notes: instance.notes ?? "", status: instance.status })} onEditRoute={openRouteEditor} onAssignWorker={updateInstanceWorker} onPrepareBrowser={requestBrowserPreparation} onRotateProxy={requestLiveProxySwap} onLaunchBrowser={requestBrowserLaunch} onCloseBrowser={requestBrowserClose} onMoveInstanceGroup={moveInstanceToGroup} onDeleteInstance={removeInstance} instanceAction={instanceAction} expanded={instanceSearchKey ? true : expandedGroups.has(group.id)} onToggle={() => toggleGroup(group.id)} ordering={orderingGroups && !instanceSearchKey} canMoveUp={groups.indexOf(group) > 0} canMoveDown={groups.indexOf(group) < groups.length - 1} onMoveUp={() => void moveGroup(group.id, -1)} onMoveDown={() => void moveGroup(group.id, 1)} onDeleteGroup={() => void removeGroup(group.id, group.name)} />)}</div>
+        <div className="p-4 sm:p-6">{dashboard.isLoading && <div className="grid min-h-48 place-items-center text-sm text-slate-400">Carregando instâncias H2 Ads...</div>}{!dashboard.isLoading && groups.length === 0 && <EmptyState />}{!dashboard.isLoading && groups.length > 0 && instanceSearchKey && masterSearchMatchCount === 0 && <div className="mb-4 rounded-2xl border border-dashed border-[#F5B800]/30 bg-[#F5B800]/[0.06] p-5 text-center"><p className="font-black text-[#FFE37A]">Nenhuma instância encontrada.</p><p className="mt-1 text-xs text-slate-400">Tente outro nome. A pesquisa verifica todos os grupos.</p></div>}{visibleGroups.map(group => <GroupSection key={group.id} group={group} instances={visibleInstancesByGroup.get(group.id) ?? []} profileByInstance={profileByInstance} credentialByInstance={credentialByInstance} workerById={workerById} assignmentByInstance={assignmentByInstance} browserRunByInstance={browserRunByInstance} workers={browserWorkers} groups={activeGroups} busy={saving} visualColors={visualColors} onVisualColor={setVisualColor} onEditGroup={() => setGroupForm({ id: group.id, name: group.name, description: group.description ?? "", status: group.status, cardColor: group.cardColor || INSTANCE_DEFAULT_COLOR })} onNewInstance={() => newInstance(group.id)} onEditInstance={instance => setInstanceForm({ id: instance.id, groupId: String(instance.groupId), name: instance.name, notes: instance.notes ?? "", status: instance.status })} onEditRoute={openRouteEditor} onAssignWorker={updateInstanceWorker} onPrepareBrowser={requestBrowserPreparation} onRotateProxy={requestLiveProxySwap} onLaunchBrowser={requestBrowserLaunch} onCloseBrowser={instanceId => { void requestBrowserClose(instanceId); }} onMoveInstanceGroup={moveInstanceToGroup} onDeleteInstance={removeInstance} instanceAction={{...instanceAction, ...closeActions}} expanded={instanceSearchKey ? true : expandedGroups.has(group.id)} onToggle={() => toggleGroup(group.id)} ordering={orderingGroups && !instanceSearchKey} canMoveUp={groups.indexOf(group) > 0} canMoveDown={groups.indexOf(group) < groups.length - 1} onMoveUp={() => void moveGroup(group.id, -1)} onMoveDown={() => void moveGroup(group.id, 1)} onDeleteGroup={() => void removeGroup(group.id, group.name)} />)}</div>
       </section>
     </main>
     {groupForm && <Modal title={groupForm.id ? "Editar grupo" : "Novo grupo"} subtitle="Organização interna do H2 Ads." onClose={() => setGroupForm(null)}><form onSubmit={saveGroup} className="grid gap-4"><Field label="Nome do grupo"><input required minLength={H2ADS_NAME_MIN_LENGTH} value={groupForm.name} onChange={event => setGroupForm({ ...groupForm, name: event.target.value })} placeholder="Ex.: Operação São Paulo" /></Field><Field label="Descrição"><textarea value={groupForm.description} onChange={event => setGroupForm({ ...groupForm, description: event.target.value })} placeholder="Opcional" /></Field><Field label="Cor dos cards das instâncias"><div className="flex items-center gap-3"><input type="color" value={groupForm.cardColor} onChange={event => setGroupForm({ ...groupForm, cardColor: event.target.value.toUpperCase() })} className="h-11 w-16 cursor-pointer rounded-lg border border-white/10 bg-black/20 p-1" /><div className="flex-1 rounded-lg border border-white/10 px-3 py-2 text-xs font-bold text-slate-300" style={{ backgroundColor: colorBackground(groupForm.cardColor), borderColor: groupForm.cardColor }}>{groupForm.cardColor} · todas as instâncias deste grupo</div></div></Field><Field label="Estado"><select value={groupForm.status} onChange={event => setGroupForm({ ...groupForm, status: event.target.value as GroupForm["status"] })}><option value="active">Ativo</option><option value="archived">Arquivado</option></select></Field><ActionBar saving={saving} label="Salvar grupo" onCancel={() => setGroupForm(null)} /></form></Modal>}

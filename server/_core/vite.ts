@@ -6,6 +6,7 @@ import path from "path";
 import { createServer as createViteServer } from "vite";
 import viteConfig from "../../vite.config";
 import { getSettings } from "../db";
+import { registerChassiCoreDocument } from "../chassiCoreDocument";
 import { getSharePreviewProfile, isSharePreviewProfileId, sharePreviewProfileForPath, sharePreviewProxyPath } from "../sharePreviewProfiles";
 import { ENV } from "./env";
 import { publicSiteUrl } from "../../shared/publicLinks";
@@ -348,6 +349,8 @@ export async function serveStatic(app: Express) {
       if (error && !res.headersSent) res.status(500).end();
     });
   });
+
+  registerChassiCoreDocument(app, distPath);
 
   app.use(express.static(distPath, {
     // A raiz precisa chegar ao fallback abaixo para receber og:title/og:image dinâmicos.

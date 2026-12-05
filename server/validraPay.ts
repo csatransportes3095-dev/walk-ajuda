@@ -110,7 +110,7 @@ export class ValidraPayClient {
     return charge;
   }
 
-  async createCharge(attempt: ValidraAttempt, expiresIn = 1800): Promise<ValidraCharge> {
+  async createCharge(attempt: ValidraAttempt, expiresIn = 300): Promise<ValidraCharge> {
     const externalId = externalIdSchema.parse(attempt.externalId);
     if (!Number.isInteger(expiresIn) || expiresIn < 300 || expiresIn > 86400) throw new Error("validra_invalid_expiry");
     const amount = validraAmount(attempt.amountCents);

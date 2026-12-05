@@ -165,4 +165,26 @@ describe("endpoints do Browser Worker H2 Ads", () => {
     expect(recordH2AdsBrowserRuntimeState).toHaveBeenCalledWith({ workerId: 7, instanceId: 32, state: "closed" });
     expect(closed.state.statusCode).toBe(204);
   });
+  it("validates reboot recovery timestamps and preserves the authenticated worker scope", async () => {
+    authenticateH2AdsWorker.mockResolvedValue({ id: 7, workerKey: "h2w_synthetic", name: "Windows", status: "active", capacity: 1 });
+    recordH2AdsBrowserRuntimeState.mockResolvedValue(true);
+    const route = setupRoutes()["POST /api/h2ads/worker/runs/:instanceId/state"];
+    const request = (recoveryBootAt: unknown) => ({ params: { instanceId: "32" }, body: { state: "closed", recoveryBootAt }, header: (name: string) => workerHeader(name) });
+    for (const invalid of ["not-a-date", null, 123, "2999-01-01T00:00:00Z"]) {
+      const rejected = response();
+      await route(request(invalid), rejected.res);
+      expect(rejected.state.statusCode).toBe(400);
+    }
+    expect(recordH2AdsBrowserRuntimeState).not.toHaveBeenCalled();
+    const accepted = response();
+    const boot = "2025-01-01T00:00:00.000Z";
+    await route(request(boot), accepted.res);
+    expect(recordH2AdsBrowserRuntimeState).toHaveBeenCalledWith({ workerId: 7, instanceId: 32, state: "closed", recoveryBootAt: new Date(boot) });
+    expect(accepted.state.statusCode).toBe(204);
+    recordH2AdsBrowserRuntimeState.mockResolvedValue(false);
+    const stale = response();
+    await route(request(boot), stale.res);
+    expect(stale.state.statusCode).toBe(409);
+  });
+
 });

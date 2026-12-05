@@ -50,6 +50,7 @@ import AdminCoupons from "./pages/AdminCoupons";
 import AdminGlobalPromotion from "./pages/AdminGlobalPromotion";
 import AdminProducts from "./pages/AdminProducts";
 import AdminSettings from "./pages/AdminSettings";
+import JacareDemo from "./pages/JacareDemo";
 import AdminVip from "./pages/AdminVip";
 import AdminBackup from "./pages/AdminBackup";
 import AdminCustomers from "./pages/AdminCustomers";
@@ -250,7 +251,7 @@ function Router() {
         <AdminGuard><AdminSiteSecurity /></AdminGuard>
       </Route>
       <Route path={"/admin/codes"}>
-        <AdminGuard><AdminCodes /></AdminGuard>
+        <AdminGuard><div className="mx-auto max-w-4xl px-4 pt-4"><a href="/adm/chassicore" className="block rounded-xl border border-red-800 bg-[#240909] p-4 text-white"><strong>CHASSICORE</strong><span className="block text-xs text-white/70">Administração exclusiva</span></a></div><AdminCodes /></AdminGuard>
       </Route>
       <Route path={"/admin/promocao-geral"}>
         <AdminGuard><AdminGlobalPromotion /></AdminGuard>
@@ -481,6 +482,7 @@ function AppContent() {
   const isConsultarCadastroRoute = location === "/consultar-cadastro";
   const isAtualizarCadastroRoute = location === "/atualizarcadastro";
   const isLocadoraRoute = location === "/locadora" || location === "/locadora/";
+  const isJacareRoute = (() => { try { return /^\/jacar[ée]\/?$/i.test(decodeURIComponent(location)); } catch { return false; } })();
   const isLocadoraBrandRoute = location === "/locadora" || location.startsWith("/locadora/") || location.startsWith("/admin/locadora");
   const maintenanceManifestQuery = trpc.maintenanceManifest.get.useQuery(undefined, {
     enabled: !isAdminRoute && !isH2AdsRoute && !isSimilarityRoute && !isDirectPublicTokenRoute,
@@ -567,7 +569,7 @@ function AppContent() {
   }
 
   // Redirect de rotas com maiúsculas para minúsculas (DEVE ficar após todos os hooks)
-  if (location !== location.toLowerCase() && !isAdminRoute) {
+  if (location !== location.toLowerCase() && !isAdminRoute && !isJacareRoute) {
     return <Redirect to={location.toLowerCase()} />;
   }
 
@@ -604,6 +606,9 @@ function AppContent() {
   if (showMaintenanceManifest && maintenanceManifest) {
     return <MaintenanceManifestGate config={maintenanceManifest} />;
   }
+
+  // Recreational demo, subject to the existing site gateway and maintenance gate.
+  if (isJacareRoute) return <JacareDemo />;
 
   // Public landing page: keep the service entry routes visible at the root.
   if (location === "/") {
