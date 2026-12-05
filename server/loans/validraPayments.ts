@@ -10,7 +10,7 @@ type LoanTerms = {
   id: number; clientId: number; status: string; pixSentAt: unknown; paymentType: string;
   amount: unknown; installments: unknown; interestRate: unknown; interestOnlyEnabled?: unknown;
 };
-type QuoteInput = {
+export type LoanPixQuoteInput = {
   customerId: number; loan: LoanTerms; installment: InstallmentQuoteRow & { id: number; loanId: number; proofSentAt?: unknown };
   purpose: LoanPixPurpose; clientLateFeeDisabled: boolean; config?: LateFeeConfigLike | null;
 };
@@ -44,7 +44,7 @@ function dateOnly(value: unknown) {
   return date;
 }
 
-export function quoteLoanPix(input: QuoteInput, now: Date): LoanPixQuote {
+export function quoteLoanPix(input: LoanPixQuoteInput, now: Date): LoanPixQuote {
   const { loan, installment, purpose, customerId } = input;
   for (const id of [customerId, Number(loan.id), Number(installment.id)]) {
     if (!Number.isSafeInteger(id) || id <= 0) throw new Error("loan_pix_invalid_identity");
@@ -91,7 +91,7 @@ export function sameLoanPixQuote(a: LoanPixQuote, b: LoanPixQuote) {
 
 // A five-minute provider charge must not straddle a price change. An extra
 // 30 seconds covers request latency; no rounding or rate rule is changed.
-export function buildLoanPixReservation(input: QuoteInput, now: Date) {
+export function buildLoanPixReservation(input: LoanPixQuoteInput, now: Date) {
   const quote = quoteLoanPix(input, now);
   const validUntil = new Date(now.getTime() + QUOTE_WINDOW_MS);
   if (!sameLoanPixQuote(quote, quoteLoanPix(input, validUntil))) {

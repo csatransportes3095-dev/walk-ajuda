@@ -53,12 +53,13 @@ jobs:
         run: pnpm install --frozen-lockfile --ignore-scripts
       - name: Testes exclusivos de emprestimos
         run: |
-          pnpm exec vitest run \
+          pnpm exec vitest run --no-file-parallelism \
             server/loans/paymentQuote.test.ts \
             server/loans/paymentSettlement.test.ts \
             server/loans/paymentMode.test.ts \
             server/loans/validraPayments.test.ts \
             server/loans/validraPaymentsStorage.test.ts \
+            server/loans/validraSettlement.test.ts \
             server/loans/lateFee.test.ts \
             server/loans/parcelado.test.ts \
             server/loans/dashboardAccounting.test.ts \
@@ -69,7 +70,7 @@ jobs:
           pnpm exec tsc --noEmit --strict --skipLibCheck \
             --target ES2022 --module ESNext --moduleResolution bundler \
             server/loans/paymentQuote.ts server/loans/lateFee.ts \
-            server/loans/parcelado.ts server/loans/dashboardAccounting.ts server/loans/paymentSettlement.ts server/loans/paymentMode.ts server/loans/validraPayments.ts
+            server/loans/parcelado.ts server/loans/dashboardAccounting.ts server/loans/paymentSettlement.ts server/loans/paymentMode.ts server/loans/validraPayments.ts server/loans/validraSettlement.ts server/loans/h2Score.ts
       - name: Compilacao isolada dos arquivos de emprestimos
         run: |
           pnpm exec esbuild \
@@ -78,6 +79,8 @@ jobs:
             server/loans/paymentSettlement.ts \
             server/loans/paymentMode.ts \
             server/loans/validraPayments.ts \
+            server/loans/validraSettlement.ts \
+            server/loans/h2Score.ts \
             server/loans/lateFee.ts \
             client/src/pages/LoansTab.tsx \
             client/src/pages/AdminLoans.tsx \

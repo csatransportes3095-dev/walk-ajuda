@@ -16,6 +16,7 @@ import { summarizeLoanDashboard } from "../loans/dashboardAccounting";
 import { withLoanPaymentTransaction } from "../loans/paymentSettlement";
 import { buildLoanPixReservation, ensureLoanPixAttemptStorage, reserveLoanPixAttempt, readActiveLoanPixAttempt, fetchOrCreateLoanPixCharge, quoteLoanPix, sameLoanPixQuote } from "../loans/validraPayments";
 import { ValidraPayClient } from "../validraPay";
+import { reconcileLoanPixPayment, LOAN_BANK_PAID_BY, type LoanPixSettlementHooks } from "../loans/validraSettlement";
 import { LOAN_AUTOMATIC_READY, readLoanPaymentMode, writeLoanPaymentMode, manualLoanPaymentVisible, assertManualLoanPayment } from "../loans/paymentMode";
 import { isSystemRestoreLocked } from "../backupRestoreService";
 import { calculateParceladoFromAdminPlan } from "../loans/parcelado";
@@ -487,6 +488,31 @@ async function qRows(db: any, query: ReturnType<typeof drizzleSql>): Promise<any
   const result = await db.execute(query);
   return (result[0] || result) as any[];
 }
+
+/** Shared by client reconciliation and the dedicated recovery worker. */
+const loanPixSettlementHooks: LoanPixSettlementHooks = {
+  async loadQuote(tx, attempt, loan, installment) {
+    const owner = (await qRows(tx, drizzleSql`SELECT id,cpf,phone,late_fee_disabled FROM loanClients WHERE id=${loan.clientId} LIMIT 1`))[0];
+    if (!owner) return null;
+    const customer = await findMainCustomerByIdentity({phone:owner.phone,cpf:owner.cpf},tx);
+    if (!customer || Number(customer.id) !== attempt.quote.customerId ||
+      (onlyDigits(owner.cpf) && onlyDigits(customer.cpf) && onlyDigits(owner.cpf) !== onlyDigits(customer.cpf))) return null;
+    const config = (await qRows(tx, drizzleSql`SELECT * FROM loan_late_fee_config WHERE id=1 LIMIT 1`))[0];
+    return {customerId:Number(customer.id),loan,installment,purpose:attempt.quote.purpose,
+      clientLateFeeDisabled:Number(owner.late_fee_disabled || 0) === 1,config};
+  },
+  async scoreFull(tx, input) {
+    // Reuse the existing score rules at the bank timestamp, with no fabricated proof.
+    await qRows(tx, drizzleSql`SELECT id FROM customers WHERE id=${input.customerId} FOR UPDATE`);
+    const previous = await qRows(tx, drizzleSql`SELECT id FROM loanH2ScoreSubmissions
+      WHERE installmentId=${input.installmentId} AND status='aprovado' LIMIT 1`);
+    if (previous.length) return;
+    await registerH2ScoreSubmission(tx,{installmentId:input.installmentId,loanId:input.loanId,
+      clientId:input.clientId,dueDate:input.dueDate,proofUrl:null,submittedAt:input.paidAt});
+    const approved = await approveH2ScoreSubmission(tx,input.installmentId,LOAN_BANK_PAID_BY);
+    if (approved) await applyH2ScoreEventFromSubmission(tx,input.installmentId,"PIX confirmado pelo ValidraPay");
+  },
+};
 
 // ── Chave PIX do cliente ────────────────────────────────────────────────────
 // O sistema já teve dois grupos de colunas para o PIX. Estes auxiliares tratam
@@ -1962,6 +1988,9 @@ export const loanRouter = router({
   })).mutation(async ({ input }) => {
     const db = await getDb() as any;
     await withLoanPaymentTransaction(db, input.installmentId, async (db, { installment }) => {
+      if (String(installment.paidBy || "") === LOAN_BANK_PAID_BY) {
+        throw new TRPCError({ code: "PRECONDITION_FAILED", message: "Pagamento bancário confirmado. É necessária conciliação financeira; a baixa não pode ser desfeita diretamente." });
+      }
       if (installment.status !== 'pago') {
         throw new TRPCError({ code: "BAD_REQUEST", message: "Somente uma parcela integralmente paga pode ter a baixa desfeita." });
       }
@@ -2548,6 +2577,23 @@ export const loanRouter = router({
   }),
 
   // The release gate remains closed until durable settlement/recovery are implemented.
+  // This endpoint is authenticated independently from any signed provider event.
+  reconcileLoanPix: publicProcedure.input(z.object({
+    token: z.string().min(1), installmentId: z.number().int().positive(),
+  })).mutation(async ({ input }) => {
+    if (!LOAN_AUTOMATIC_READY || isSystemRestoreLocked()) throw new TRPCError({ code: "PRECONDITION_FAILED" });
+    const db = await getDb() as any;
+    const session = await requireLoanRouteAccess(db, input.token);
+    const customer = await findMainCustomerByIdentity({ phone: session.phone, cpf: session.cpf }, db);
+    if (!customer) throw new TRPCError({ code: "FORBIDDEN" });
+    await ensureLoanPixAttemptStorage(db);
+    await ensureLateFeeAdminOverrideColumns(db);
+    await ensureLoanH2ScoreTables(db);
+    const attempt = await readActiveLoanPixAttempt(db, input.installmentId);
+    if (!attempt || attempt.quote.customerId !== Number(customer.id)) throw new TRPCError({ code: "NOT_FOUND" });
+    return reconcileLoanPixPayment(db, attempt.externalId, new ValidraPayClient(), loanPixSettlementHooks);
+  }),
+
   createLoanPix: publicProcedure.input(z.object({
     token: z.string().min(1),
     installmentId: z.number().int().positive(),
@@ -3452,6 +3498,7 @@ export const loanRouter = router({
     const instRows = await qRows(db, drizzleSql`SELECT * FROM loanInstallments WHERE id=${input.installmentId} AND loanId=${input.loanId}`);
     if (!instRows.length) throw new TRPCError({ code: 'NOT_FOUND', message: 'Parcela não encontrada' });
     const inst = instRows[0];
+    if (String(inst.paidBy || "") === LOAN_BANK_PAID_BY) throw new TRPCError({ code: "PRECONDITION_FAILED", message: "Juros confirmados pelo banco. É necessária conciliação financeira." });
     if (inst.status !== 'pago_juros') throw new TRPCError({ code: 'BAD_REQUEST', message: 'Parcela não está com status pago_juros' });
     // 2. Reverte a parcela para pendente
     await db.execute(drizzleSql`
