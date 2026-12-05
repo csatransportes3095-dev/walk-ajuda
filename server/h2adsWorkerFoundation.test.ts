@@ -172,6 +172,7 @@ describe("fundação multi-Worker H2 Ads", () => {
     const sandbox: Record<string, any> = {
       browser: { exitCode: null }, relayPort: 9876,
       rotationInProgress: false, ipCheckInProgress: false, networkSuspended: false, browserExitHandled: false,
+      killSwitchCheckInProgress: false, sessionLockedIp: "198.51.100.11", normalizeIp: (ip: string) => ip.trim().toLowerCase(),
       lastReportedIp: "198.51.100.10",
       checkIp: async () => "198.51.100.11",
       writeSession: () => undefined,
@@ -195,6 +196,7 @@ describe("fundação multi-Worker H2 Ads", () => {
     const sandbox: Record<string, any> = {
       browser: { exitCode: null }, relayPort: 9876,
       rotationInProgress: false, ipCheckInProgress: false, networkSuspended: false, browserExitHandled: false,
+      killSwitchCheckInProgress: false, sessionLockedIp: "198.51.100.11", normalizeIp: (ip: string) => ip.trim().toLowerCase(),
       checkIp: async () => { throw new Error("proxy_tcp_timeout"); },
       suspendProxyTraffic: async () => { events.push("proxy_suspended"); },
       post: async () => { events.push("panel_post"); },

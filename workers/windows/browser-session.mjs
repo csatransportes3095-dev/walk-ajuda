@@ -555,7 +555,9 @@ async function syncCurrentProxyCredential() {
 }
 
 async function reportObservedIp() {
-  if (!browser || browser.exitCode !== null || !relayPort || rotationInProgress || ipCheckInProgress || networkSuspended || browserExitHandled) return;
+  // The safety watchdog owns the tunnel while it checks or restores it.
+  // Telemetry must not start a competing check against a stale relay.
+  if (!browser || browser.exitCode !== null || !relayPort || rotationInProgress || ipCheckInProgress || networkSuspended || browserExitHandled || killSwitchCheckInProgress) return;
   ipCheckInProgress = true;
   let observedIp;
   try {

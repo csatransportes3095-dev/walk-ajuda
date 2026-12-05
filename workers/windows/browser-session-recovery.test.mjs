@@ -177,3 +177,67 @@ test("changed IP from fallback is not silently replaced by the original IP", asy
   // Existing session IP lock in resumeProxyTraffic rejects this changed IP.
   assert.ok(recovery.includes("normalizeIp(observedIp) !== normalizeIp(sessionLockedIp)"));
 });
+
+const watchdogSource = source.slice(source.indexOf("async function reportObservedIp()"), source.indexOf("function escapeHtml("));
+function watchdogHarness() {
+  const records = [];
+  const events = [];
+  const state = {
+    browser: { exitCode: null }, relayPort: 9000, browserExitHandled: false,
+    rotationInProgress: false, ipCheckInProgress: false, killSwitchCheckInProgress: false,
+    networkSuspended: false, sessionIpChanged: false, sessionLockedIp: "198.51.100.1",
+    lastReportedIp: "198.51.100.1", instanceId: 1,
+    normalizeIp: value => String(value).trim().toLowerCase(),
+    checkIp: async () => "198.51.100.1",
+    writeSession: row => records.push(row),
+    suspendProxyTraffic: async reason => { state.networkSuspended = true; events.push(reason); },
+    resumeProxyTraffic: async () => {},
+    post: async () => {}, panelFailure: () => {},
+  };
+  vm.createContext(state);
+  vm.runInContext(watchdogSource + "\nthis.report = reportObservedIp; this.enforce = enforceKillSwitch;", state);
+  return { state, records, events };
+}
+test("telemetry never starts a competing probe while the safety watchdog is checking", async () => {
+  const { state, events } = watchdogHarness();
+  let calls = 0;
+  let finish;
+  state.checkIp = () => { calls++; return new Promise(resolve => { finish = resolve; }); };
+  const activeCheck = state.enforce();
+  assert.equal(state.killSwitchCheckInProgress, true);
+  await state.report();
+  assert.equal(calls, 1);
+  finish("198.51.100.1");
+  await activeCheck;
+  assert.equal(state.killSwitchCheckInProgress, false);
+  assert.deepEqual(events, []);
+});
+test("safety watchdog also waits for an active telemetry probe", async () => {
+  const { state, events } = watchdogHarness();
+  let calls = 0;
+  let finish;
+  state.checkIp = () => { calls++; return new Promise(resolve => { finish = resolve; }); };
+  const activeCheck = state.report();
+  assert.equal(state.ipCheckInProgress, true);
+  await state.enforce();
+  assert.equal(calls, 1);
+  finish("198.51.100.1");
+  await activeCheck;
+  assert.equal(state.ipCheckInProgress, false);
+  assert.deepEqual(events, []);
+});
+test("watchdog still suspends a genuinely changed session IP", async () => {
+  const { state, events } = watchdogHarness();
+  state.checkIp = async () => "198.51.100.2";
+  await state.enforce();
+  assert.equal(state.networkSuspended, true);
+  assert.equal(state.sessionLockedIp, "198.51.100.1");
+  assert.deepEqual(events, ["proxy_ip_changed_revalidating"]);
+});
+test("watchdog still suspends traffic when the route cannot be verified", async () => {
+  const { state, events } = watchdogHarness();
+  state.checkIp = async () => { throw new Error("proxy_tcp_timeout"); };
+  await state.enforce();
+  assert.equal(state.networkSuspended, true);
+  assert.deepEqual(events, ["proxy_tcp_timeout"]);
+});
