@@ -73,7 +73,12 @@ export async function reconcileLoanPixPayment(db: any, externalId: string, provi
         review_reason=NULL WHERE external_id=${externalId} AND state IN ('posting','pending')`);
       return { status: "released" };
     }
-    if (currentAssessment.state === "pending") return { status: "pending" };
+    if (currentAssessment.state === "pending" || currentAssessment.state === "posting") {
+      if (attempt.state === "awaiting_settlement") return review(tx, externalId, "unpaid_after_paid_observation");
+      await tx.execute(sql`UPDATE loan_pix_attempts SET charge_id=${charge.id},state=${currentAssessment.state},review_reason=${currentAssessment.reason}
+        WHERE external_id=${externalId} AND (charge_id IS NULL OR charge_id=${charge.id}) AND state IN ('posting','pending')`);
+      return { status: "pending" };
+    }
     const payment = charge.payment;
     if (!payment || !/^[A-Za-z0-9_-]{1,128}$/.test(payment.end_to_end_id)) {
       return review(tx, externalId, "invalid_bank_identifier");

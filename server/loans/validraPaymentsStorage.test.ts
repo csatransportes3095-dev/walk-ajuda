@@ -60,6 +60,28 @@ describe.runIf(enabled)("isolated loan PIX durable attempts", () => {
     expect(provider.createCharge).toHaveBeenCalledTimes(1);
     expect(provider.getChargeByExternalId).toHaveBeenCalledTimes(1);
   });
+  it("recovers a delayed QR from the same bank reference using GET, without repeating POST",async()=>{
+    const {now,reservation}=fixture();
+    const attempt=await reserveLoanPixAttempt(db,reservation,now);
+    const charge=mockCharge(attempt.externalId,now);
+    const provider={createCharge:vi.fn().mockResolvedValue({...charge,pix_copy_paste:null}),getCharge:vi.fn().mockResolvedValue(charge),getChargeByExternalId:vi.fn()};
+    const result=await fetchOrCreateLoanPixCharge(db,attempt.externalId,provider,now);
+    expect(result.attempt.state).toBe("pending");
+    expect(result.charge?.pix_copy_paste).toBe("mock-pix");
+    expect(provider.createCharge).toHaveBeenCalledTimes(1);
+    expect(provider.getCharge).toHaveBeenCalledTimes(1);
+  });
+  it("keeps an unpaid charge without QR recoverable if the bank lookup fails",async()=>{
+    const {now,reservation}=fixture();
+    const attempt=await reserveLoanPixAttempt(db,reservation,now);
+    const charge=mockCharge(attempt.externalId,now);
+    const provider={createCharge:vi.fn().mockResolvedValue({...charge,pix_copy_paste:null}),getCharge:vi.fn().mockRejectedValueOnce(new Error("timeout")).mockResolvedValue(charge),getChargeByExternalId:vi.fn()};
+    const first=await fetchOrCreateLoanPixCharge(db,attempt.externalId,provider,now);
+    expect(first.attempt.state).toBe("posting");expect(first.attempt.chargeId).toBe(charge.id);expect(first.charge).toBeNull();
+    const resumed=await fetchOrCreateLoanPixCharge(db,attempt.externalId,provider,now);
+    expect(resumed.attempt.state).toBe("pending");expect(resumed.charge?.pix_copy_paste).toBe("mock-pix");
+    expect(provider.createCharge).toHaveBeenCalledTimes(1);
+  });
   it("recovers the same charge by external ID after an ambiguous POST failure",async()=>{
     const {now,reservation}=fixture();
     const attempt=await reserveLoanPixAttempt(db,reservation,now);

@@ -51,6 +51,27 @@ describe.runIf(enabled)("loan recovery and durable notices on disposable CI data
       expect(verifiedUnpaidLoanPixTerminal(f.attempt,c,new Date())).toBe(false);
     }
   });
+  it("releases the legacy issuance review only after exact unpaid expiry, retaining the bank record",async()=>{
+    const f=await fixture(-360000);
+    await run(sql`UPDATE loan_pix_attempts SET state='review',charge_id=${f.charge.id},review_reason='provider_status_requires_review' WHERE external_id=${f.attempt.externalId}`);
+    await run(sql`INSERT INTO loan_pix_recovery_jobs(external_id,next_check_at) VALUES(${f.attempt.externalId},NULL)`);
+    await runLoanPixRecovery(db,f.provider,f.hooks);
+    const a=await readLoanPixAttempt(db,f.attempt.externalId);
+    expect(a.state).toBe("released");expect(a.chargeId).toBe(f.charge.id);
+    const [result]=await run(sql`SELECT active_installment_id,review_reason FROM loan_pix_attempts WHERE external_id=${f.attempt.externalId}`);
+    expect((result as any[])[0]).toMatchObject({active_installment_id:null,review_reason:"verified_unpaid_after_review"});
+    expect(f.hooks.scoreFull).not.toHaveBeenCalled();
+  });
+  it("preserves a reviewed charge with evidence of payment or a financial divergence",async()=>{
+    const f=await fixture(-360000);
+    await run(sql`UPDATE loan_pix_attempts SET state='review',charge_id=${f.charge.id},review_reason='provider_status_requires_review',paid_end_to_end_id='E_RECORDED' WHERE external_id=${f.attempt.externalId}`);
+    await runLoanPixRecovery(db,f.provider,f.hooks);
+    expect((await readLoanPixAttempt(db,f.attempt.externalId)).state).toBe("review");
+    await run(sql`UPDATE loan_pix_attempts SET paid_end_to_end_id=NULL,review_reason='financial_quote_changed' WHERE external_id=${f.attempt.externalId}`);
+    await enqueueVerifiedLoanPixEvent(db,{eventId:"evt_"+"b".repeat(26),externalId:f.attempt.externalId,chargeId:f.charge.id,eventType:"charge.expired"});
+    await runLoanPixRecovery(db,f.provider,f.hooks);
+    expect((await readLoanPixAttempt(db,f.attempt.externalId)).state).toBe("review");
+  });
   it("retries ambiguous bank lookups without releasing the installment",async()=>{
     const f=await fixture(-360000);
     await run(sql`UPDATE loan_pix_attempts SET state='posting' WHERE external_id=${f.attempt.externalId}`);

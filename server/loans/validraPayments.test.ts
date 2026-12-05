@@ -54,6 +54,18 @@ describe("loan-only PIX quote and bank verification", () => {
       expect(assessLoanPixCharge(attempt,{...charge,...wrong},now).state).toBe("review");
     }
   });
+  it("allows early payment at the original price and waits for delayed PIX data", () => {
+    const now=at("17:00:00");
+    const q=quoteLoanPix({...input,installment:{...input.installment,amount:3.25,dueDate:"2026-12-07"}},now);
+    expect(q.amountCents).toBe(325);expect(q.feeCents).toBe(0);
+    const f=fixture();
+    expect(assessLoanPixCharge(f.attempt,{...f.charge,pix_copy_paste:null},f.now)).toEqual({state:"posting",reason:"provider_pix_not_ready"});
+    expect(assessLoanPixCharge(f.attempt,{...f.charge,status:"processing"},f.now).state).toBe("posting");
+    expect(assessLoanPixCharge(f.attempt,{...f.charge,status:"processing",amount_refunded:"1.00"},f.now).state).toBe("review");
+    expect(assessLoanPixCharge(f.attempt,{...f.charge,status:"paid",pix_copy_paste:null},f.now).state).toBe("review");
+    expect(assessLoanPixCharge(f.attempt,f.charge,new Date(f.now.getTime()+310000))).toEqual({state:"posting",reason:"provider_terminal_not_confirmed"});
+    expect(assessLoanPixCharge(f.attempt,f.charge,f.now).state).toBe("pending");
+  });
   it("identifies bank-confirmed full value without marking the installment paid", () => {
     const { now, attempt, charge } = fixture();
     const payment = {end_to_end_id:"E_TEST",amount:"50.00",paid_at:now.toISOString()};

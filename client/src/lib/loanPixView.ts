@@ -31,7 +31,7 @@ export function loanPixStatusText(status:LoanPixViewStatus|undefined) {
   if (status.attempt?.state==="review") return "Recebimento em análise financeira";
   if (status.settled) return status.attempt?.state==="settled" ? "Pagamento confirmado pelo banco" : "Pagamento registrado";
   switch (status.attempt?.state) {
-    case "reserved":case "posting": return "Recuperando cobrança anterior";
+    case "reserved":case "posting": return "Preparando código PIX no banco";
     case "pending": return "Aguardando confirmação bancária";
     case "awaiting_settlement":return "Recebido pelo banco — concluindo a baixa";
     case "settled":return "Histórico bancário registrado — consulte o ADM";

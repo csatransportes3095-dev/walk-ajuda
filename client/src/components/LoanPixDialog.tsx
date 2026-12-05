@@ -78,7 +78,7 @@ export function LoanPixDialog({token,installmentId,installmentNumber,onClose,onS
           {paid?<CheckCircle2 className="w-5 h-5 text-emerald-400"/>:inReview?<AlertTriangle className="w-5 h-5 text-amber-400"/>:<Clock className="w-5 h-5"/>}
           {statusQuery.isError?"Não foi possível confirmar a situação":loanPixStatusText(status)}
         </div>
-        {inReview&&<p className="mt-2 text-xs">Não faça outro pagamento. O ADM precisa conferir o recebimento anterior.</p>}
+        {inReview&&<p className="mt-2 text-xs">O banco ainda não confirmou uma situação segura para este PIX. Não faça outro pagamento até a conferência.</p>}
         {paid&&<p className="mt-2 text-xs">{status?.installmentStatus==="pago_juros"?"Juros registrados; a dívida renovada aparece no seu contrato.":"A parcela foi atualizada no seu contrato."}</p>}
         {!paid&&!inReview&&<p className="mt-2 text-xs text-muted-foreground">A confirmação é feita pelo banco. Não é necessário enviar comprovante para um PIX automático.</p>}
         {active&&!paid&&!inReview&&status?.mode==="automatic"&&!status.canResume&&
@@ -99,6 +99,7 @@ export function LoanPixDialog({token,installmentId,installmentNumber,onClose,onS
         {loanPixCanStart(status,"full")&&<Button className="w-full min-w-0 min-h-10 h-auto whitespace-normal" disabled={!canGenerate} onClick={()=>issue("full")}>Gerar PIX integral · {money(status.quotes.full!)}</Button>}
         {loanPixCanStart(status,"interest")&&<Button variant="outline" className="w-full min-w-0 min-h-10 h-auto whitespace-normal" disabled={!canGenerate} onClick={()=>issue("interest")}>Pagar somente juros · {money(status.quotes.interest!)}</Button>}
         {loanPixCanStart(status,"interest")&&<p className="text-xs text-muted-foreground">O principal não é quitado: uma nova parcela será criada conforme as condições do contrato.</p>}
+        {active&&status?.attempt?.state==="posting"&&!showCode&&<p className="text-xs text-muted-foreground">A cobrança foi solicitada. Recupere o código da mesma cobrança, sem criar outra.</p>}
         {active&&!showCode&&!expired&&loanPixCanResume(status)&&<Button variant="outline" className="w-full min-w-0 min-h-10 h-auto whitespace-normal" disabled={!canGenerate}
           onClick={()=>issue(status.attempt!.purpose,status.attempt!.externalId)}>Recuperar PIX anterior · {money(status.attempt!.amountCents)}</Button>}
       </>}
