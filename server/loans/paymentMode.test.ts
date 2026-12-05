@@ -15,12 +15,13 @@ describe("loan receipt mode, isolated release gate", () => {
     expect(manualLoanPaymentVisible("manual")).toBe(true);
     expect(manualLoanPaymentVisible("automatic")).toBe(false);
   });
-  it("rejects automatic activation on the server before completing the integration", async () => {
-    expect(LOAN_AUTOMATIC_READY).toBe(false);
-    expect(() => assertLoanPaymentModeAvailable("automatic")).toThrow();
-    const db = { execute: vi.fn() };
-    await expect(writeLoanPaymentMode(db, "automatic")).rejects.toThrow();
-    expect(db.execute).not.toHaveBeenCalled();
+  it("allows an explicit automatic selection without changing the manual default", async () => {
+    expect(LOAN_AUTOMATIC_READY).toBe(true);
+    expect(parseLoanPaymentMode(undefined)).toBe("manual");
+    expect(() => assertLoanPaymentModeAvailable("automatic")).not.toThrow();
+    const db = { execute: vi.fn().mockResolvedValue([{}]) };
+    await expect(writeLoanPaymentMode(db, "automatic")).resolves.toEqual({mode:"automatic",automaticReady:true});
+    expect(db.execute).toHaveBeenCalledTimes(1);
   });
   it("reads the mode without silently falling back on database failure", async () => {
     await expect(readLoanPaymentMode({ execute: vi.fn().mockResolvedValue([[]]) })).resolves.toBe("manual");
@@ -33,8 +34,7 @@ describe("loan receipt mode, isolated release gate", () => {
     const worker=source.slice(start,end);
     expect(worker).toContain("runLoanPixRecovery");
     expect(worker).not.toContain("readLoanPaymentMode");
-    // The release build is manual only. After the later activation build, keep
-    // that build running while draining existing attempts in manual mode.
+    // Keep the activation build running while draining existing attempts in manual mode.
     expect(worker).toContain("LOAN_AUTOMATIC_READY");
   });
   it("blocks new public manual proofs in automatic mode", async () => {
@@ -43,7 +43,7 @@ describe("loan receipt mode, isolated release gate", () => {
   });
   it("writes only the isolated setting, without touching contracts or keys", async () => {
     const db = { execute: vi.fn().mockResolvedValue([{}]) };
-    await expect(writeLoanPaymentMode(db, "manual")).resolves.toEqual({ mode: "manual", automaticReady: false });
+    await expect(writeLoanPaymentMode(db, "manual")).resolves.toEqual({ mode: "manual", automaticReady: true });
     expect(db.execute).toHaveBeenCalledTimes(1);
   });
   it("keeps both administrative payment procedures independent of the mode and protects mode writes with the internal password", () => {
@@ -51,10 +51,14 @@ describe("loan receipt mode, isolated release gate", () => {
     const setter = source.slice(source.indexOf("  setPaymentMode:"), source.indexOf("  getPixConfig:"));
     expect(setter).toContain("adminProcedure");
     expect(setter.indexOf("isLoanEditPasswordValid")).toBeLessThan(setter.indexOf("return writeLoanPaymentMode"));
+    expect(setter.indexOf(".checkReadiness()")).toBeLessThan(setter.indexOf("return writeLoanPaymentMode"));
+    expect(setter.indexOf("await ensureLoanPixRecoveryStorage(db)")).toBeLessThan(setter.indexOf("return writeLoanPaymentMode"));
+    expect(setter).toContain("isSystemRestoreLocked()");
     for (const [start, end] of [["confirmInstallmentPayment","refuseInstallmentPayment"], ["confirmInstallmentPaymentWithProof","getProofsByLoan"], ["payInterestOnly","getInterestOnlyHistory"]]) {
       const block = source.slice(source.indexOf("  "+start+":"), source.indexOf("  "+end+":"));
       expect(block).toContain("adminProcedure");
       expect(block).not.toContain("assertManualLoanPayment");
+      expect(block).toContain("await assertNoUnresolvedLoanBankPayment(db, input.installmentId)");
     }
     expect(source).toContain("const pixRows = manualLoanPaymentVisible(receiptPaymentMode)");
     const publicProof = source.slice(source.indexOf("  submitInstallmentProof:"), source.indexOf("  simulateLoan:"));

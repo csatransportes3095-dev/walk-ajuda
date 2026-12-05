@@ -15,7 +15,7 @@ import { calculateFullInstallmentQuote, calculateInterestOnlyQuote, isSettledLoa
 import { summarizeLoanDashboard } from "../loans/dashboardAccounting";
 import { withLoanPaymentTransaction } from "../loans/paymentSettlement";
 import { ensureManualInterestJournal, recordManualInterestRenewal, reverseLinkedManualInterest } from "../loans/manualInterestReversal";
-import { withLoanProtectedContractMutation, withLoanProtectedInstallmentMutation, runLoanFeeUpdateUnlessPixActive } from "../loans/paymentHistoryGuard";
+import { withLoanProtectedContractMutation, withLoanProtectedInstallmentMutation, runLoanFeeUpdateUnlessPixActive, assertNoUnresolvedLoanBankPayment } from "../loans/paymentHistoryGuard";
 import { buildLoanPixReservation, ensureLoanPixAttemptStorage, reserveLoanPixAttempt, readActiveLoanPixAttempt, readLoanPixAttempt, fetchOrCreateLoanPixCharge, quoteLoanPix, sameLoanPixQuote } from "../loans/validraPayments";
 import { ValidraPayClient } from "../validraPay";
 import { reconcileLoanPixPayment, LOAN_BANK_PAID_BY, type LoanPixSettlementHooks } from "../loans/validraSettlement";
@@ -1033,8 +1033,13 @@ export const loanRouter = router({
     }
     const db = await getDb() as any;
     if(input.mode==="automatic" && LOAN_AUTOMATIC_READY){
+      if(isSystemRestoreLocked())throw new TRPCError({code:"PRECONDITION_FAILED",message:"Ativação indisponível durante restauração."});
+      await ensureLoanPixRecoveryStorage(db);
+      await ensureLateFeeAdminOverrideColumns(db);
+      await ensureLoanH2ScoreTables(db);
       const ready=await new ValidraPayClient().checkReadiness().catch(()=>null);
       if(!ready?.ready)throw new TRPCError({code:"PRECONDITION_FAILED",message:"Conexão bancária não aprovada."});
+      if(isSystemRestoreLocked())throw new TRPCError({code:"PRECONDITION_FAILED",message:"Ativação indisponível durante restauração."});
     }
     return writeLoanPaymentMode(db, input.mode);
   }),
@@ -2004,6 +2009,7 @@ export const loanRouter = router({
     await ensureLateFeeAdminOverrideColumns(db);
     const paidBy = ctx.user?.name || "admin";
     await ensureLoanH2ScoreTables(db);
+    await ensureLoanPixAttemptStorage(db);
     const settlement = await withLoanPaymentTransaction(db, input.installmentId, async (db) => {
       const paymentRows = await qRows(db, drizzleSql`
         SELECT li.*, l.paymentType AS loanPaymentType, lc.late_fee_disabled AS clientLateFeeDisabled,
@@ -2022,6 +2028,7 @@ export const loanRouter = router({
       if (wasAlreadyPaid) {
         return { alreadyPaid: true as const };
       }
+      await assertNoUnresolvedLoanBankPayment(db, input.installmentId);
       if (String(paymentRow.loanPaymentType || '') === 'diario' && Number(paymentRow.clientLateFeeDisabled || 0) !== 1) {
         const cfgRows = await qRows(db, drizzleSql`SELECT * FROM loan_late_fee_config WHERE id=1 LIMIT 1`);
         const baseAmount = paymentRow.originalAmount != null ? Number(paymentRow.originalAmount || 0) : Number(paymentRow.amount || 0);
@@ -2110,10 +2117,12 @@ export const loanRouter = router({
     const db = await getDb() as any;
     const refusedBy = ctx.user?.name || 'admin';
     await ensureLoanH2ScoreTables(db);
+    await ensureLoanPixAttemptStorage(db);
     await withLoanPaymentTransaction(db, input.installmentId, async (db, { installment }) => {
       if (isSettledLoanInstallment(installment.status)) {
         throw new TRPCError({ code: "BAD_REQUEST", message: "Parcela já liquidada. Não é possível recusar o comprovante." });
       }
+      await assertNoUnresolvedLoanBankPayment(db, input.installmentId);
       await refuseH2ScoreSubmission(db, input.installmentId, refusedBy);
       await db.execute(drizzleSql`UPDATE loanInstallments SET status='pendente', proofUrl=NULL, proofSentAt=NULL WHERE id=${input.installmentId}`);
     });
@@ -2806,7 +2815,7 @@ export const loanRouter = router({
     const db = await getDb() as any;
     const session = await requireLoanRouteAccess(db, input.token);
     const customer = await findMainCustomerByIdentity({ phone: session.phone, cpf: session.cpf }, db);
-    if (!customer) throw new TRPCError({ code: "FORBIDDEN" });
+    if (!customer || customer.blocked) throw new TRPCError({ code: "FORBIDDEN" });
     if (await readLoanPaymentMode(db) !== "automatic") throw new TRPCError({ code: "PRECONDITION_FAILED", message: "Modo automático não está ativo." });
     await ensureLateFeeAdminOverrideColumns(db);
     await ensureLoanPixAttemptStorage(db);
@@ -3555,6 +3564,7 @@ export const loanRouter = router({
   })).mutation(async ({ ctx, input }) => {
     const db = await getDb() as any;
     await ensureManualInterestJournal(db);
+    await ensureLoanPixAttemptStorage(db);
     const settlement = await withLoanPaymentTransaction(db, input.installmentId, async (db) => {
       const loans = await qRows(db, drizzleSql`SELECT * FROM loans WHERE id=${input.loanId}`);
       if (!loans.length) throw new TRPCError({ code: "NOT_FOUND", message: "Empréstimo não encontrado" });
@@ -3568,6 +3578,7 @@ export const loanRouter = router({
       if (!instRows.length) throw new TRPCError({ code: "NOT_FOUND", message: "Parcela não encontrada" });
       const inst = instRows[0];
       if (inst.status !== 'pendente') throw new TRPCError({ code: "BAD_REQUEST", message: "Parcela não está pendente" });
+      await assertNoUnresolvedLoanBankPayment(db, input.installmentId);
       const dueDateValue = inst.dueDate;
       const dueDate = typeof dueDateValue === 'string'
         ? dueDateValue.slice(0, 10)
@@ -3766,6 +3777,7 @@ export const loanRouter = router({
       hasProof = 1;
     }
     await ensureLoanH2ScoreTables(db);
+    await ensureLoanPixAttemptStorage(db);
     const settlement = await withLoanPaymentTransaction(db, input.installmentId, async (db) => {
       const currentRows = await qRows(db, drizzleSql`
         SELECT li.*, l.clientId, lc.name AS clientName, lc.phone AS clientPhone, NULL AS clientEmail FROM loanInstallments li
@@ -3777,6 +3789,7 @@ export const loanRouter = router({
       const inst = currentRows[0];
       const wasAlreadyPaid = isSettledLoanInstallment(inst.status);
       if (wasAlreadyPaid) return { alreadyPaid: true as const };
+      await assertNoUnresolvedLoanBankPayment(db, input.installmentId);
       // Se a data selecionada for hoje, usa a hora atual (NOW()). Para datas passadas, usa meio-dia BRT (15:00 UTC = 12:00 BRT)
       const today = getBrazilToday();
       let paidAtDate: Date;

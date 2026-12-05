@@ -3,9 +3,9 @@ import { sql } from "drizzle-orm";
 
 export type LoanPaymentMode = "manual" | "automatic";
 
-// Do not enable before the charge, reconciliation and recovery flows are complete.
-// This is a code-level release gate, not an administrator or environment override.
-export const LOAN_AUTOMATIC_READY: boolean = false;
+// Release permits the ADM to select automatic after a fresh bank readiness check.
+// The persisted setting still defaults to manual, and recovery stays enabled in both modes.
+export const LOAN_AUTOMATIC_READY: boolean = true;
 export const LOAN_PAYMENT_MODE_KEY = "loan_receipt_payment_mode_v1";
 
 export function parseLoanPaymentMode(value: unknown): LoanPaymentMode {

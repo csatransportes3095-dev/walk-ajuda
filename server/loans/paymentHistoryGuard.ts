@@ -35,3 +35,14 @@ export async function runLoanFeeUpdateUnlessPixActive<T>(db:any,installmentId:nu
     return update(tx);
   });
 }
+
+/** Called while holding the same contract/installment locks used by PIX reservation.
+ * Manual settlement remains available in either mode, but a bank payment that can
+ * still settle must be reconciled before a competing payment is recorded.
+ */
+export async function assertNoUnresolvedLoanBankPayment(tx:any,installmentId:number):Promise<void>{
+  const [pending]=await tx.execute(sql`SELECT external_id FROM loan_pix_attempts WHERE installment_id=${installmentId}
+    AND (active_installment_id IS NOT NULL OR state IN ('reserved','posting','pending','awaiting_settlement','review')
+      OR review_reason IN ('bank_activity_after_release','bank_activity_after_settlement')) LIMIT 1`);
+  if(pending.length)throw new TRPCError({code:"CONFLICT",message:"Esta parcela possui PIX bancário em conciliação. Confira a cobrança no ADM antes de registrar outro pagamento."});
+}
