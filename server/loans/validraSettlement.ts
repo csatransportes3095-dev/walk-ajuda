@@ -16,7 +16,7 @@ export type LoanPixSettlementHooks = {
   // Same transaction, no DDL, network or asynchronous side effects.
   scoreFull: (tx: any, input: { installmentId: number; loanId: number; clientId: number; dueDate: string; paidAt: Date; customerId: number }) => Promise<void>;
 };
-type Outcome = { status: "settled" | "pending" | "review" | "reserved"; alreadySettled?: boolean; reason?: string; newDueDate?: string };
+type Outcome = { status: "settled" | "pending" | "review" | "reserved" | "released"; alreadySettled?: boolean; reason?: string; newDueDate?: string };
 
 async function rows(db: any, query: ReturnType<typeof sql>): Promise<any[]> {
   return (await db.execute(query))[0] as any[];
@@ -47,6 +47,7 @@ export async function reconcileLoanPixPayment(db: any, externalId: string, provi
   if (before.state === "settled") return { status: "settled", alreadySettled: true };
   if (before.state === "review") return { status: "review" };
   if (before.state === "reserved") return { status: "reserved" };
+  if (before.state === "released") return { status: "released" };
   const binding = { externalId, amountCents: before.quote.amountCents };
   const charge: ValidraCharge = before.chargeId
     ? await provider.getCharge({ ...binding, chargeId: before.chargeId })
@@ -60,10 +61,17 @@ export async function reconcileLoanPixPayment(db: any, externalId: string, provi
     if (attempt.state === "settled") return { status: "settled", alreadySettled: true };
     if (attempt.state === "review") return { status: "review" };
     if (attempt.state === "reserved") return { status: "reserved" };
+    if (attempt.state === "released") return { status: "released" };
     if (!sameLoanPixQuote(attempt.quote, before.quote)) return review(tx, externalId, "snapshot_changed");
     const currentAssessment = assessLoanPixCharge(attempt, charge, checkedAt);
     if (assessment.state === "review" || currentAssessment.state === "review") {
       return review(tx, externalId, currentAssessment.reason || assessment.reason || "provider_review");
+    }
+    if (currentAssessment.state === "released") {
+      if (attempt.state === "awaiting_settlement") return review(tx, externalId, "terminal_after_paid_observation");
+      await tx.execute(sql`UPDATE loan_pix_attempts SET charge_id=${charge.id},state='released',active_installment_id=NULL,
+        review_reason=NULL WHERE external_id=${externalId} AND state IN ('posting','pending')`);
+      return { status: "released" };
     }
     if (currentAssessment.state === "pending") return { status: "pending" };
     const payment = charge.payment;

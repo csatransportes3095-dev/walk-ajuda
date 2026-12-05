@@ -26,7 +26,7 @@ import { registerH2AutoAccessRoutes } from "../h2-auto-access";
 import { registerH2AutoCodeJobRoutes } from "../h2-auto-code-jobs";
 import { registerUnifiedCustomerSessionRoutes } from "../unifiedCustomerSessionRoutes";
 import { appRouter } from "../routers";
-import { reconcileDailyLoanLateFees } from "../routers/loans";
+import { reconcileDailyLoanLateFees, startLoanPixRecoveryWorker } from "../routers/loans";
 import { startLoanAdminEmailWorker } from "../loans/adminEmailOutbox";
 import { createContext } from "./context";
 import { isAdminJwtValid } from "./trpc";
@@ -774,6 +774,7 @@ async function startServer() {
     }
     // Notificações de empréstimos: filas persistentes e reenvio sem alterar pagamentos.
     startLoanAdminEmailWorker();
+    startLoanPixRecoveryWorker();
     // In-process caller reuses the original procedure; there is no HTTP
     // endpoint that can supply the trusted recovery context.
     startValidraRecoveryWorker(async recovery=>{

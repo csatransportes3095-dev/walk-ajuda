@@ -17,6 +17,8 @@ import { withLoanPaymentTransaction } from "../loans/paymentSettlement";
 import { buildLoanPixReservation, ensureLoanPixAttemptStorage, reserveLoanPixAttempt, readActiveLoanPixAttempt, fetchOrCreateLoanPixCharge, quoteLoanPix, sameLoanPixQuote } from "../loans/validraPayments";
 import { ValidraPayClient } from "../validraPay";
 import { reconcileLoanPixPayment, LOAN_BANK_PAID_BY, type LoanPixSettlementHooks } from "../loans/validraSettlement";
+import { ensureLoanPixRecoveryStorage, runLoanPixRecovery, type LoanPixNotice } from "../loans/validraRecovery";
+import { escapeLoanNoticeHtml } from "../loans/adminEmailOutbox";
 import { LOAN_AUTOMATIC_READY, readLoanPaymentMode, writeLoanPaymentMode, manualLoanPaymentVisible, assertManualLoanPayment } from "../loans/paymentMode";
 import { isSystemRestoreLocked } from "../backupRestoreService";
 import { calculateParceladoFromAdminPlan } from "../loans/parcelado";
@@ -513,6 +515,75 @@ const loanPixSettlementHooks: LoanPixSettlementHooks = {
     if (approved) await applyH2ScoreEventFromSubmission(tx,input.installmentId,"PIX confirmado pelo ValidraPay");
   },
 };
+
+async function deliverLoanPixNotice(db:any, notice:LoanPixNotice):Promise<"accepted"|"skipped"> {
+  const {quote:q}=notice.attempt;
+  const escape=escapeLoanNoticeHtml;
+  const isReview=notice.kind==="admin_review";
+  const paid=notice.providerPaidAt ? new Date(notice.providerPaidAt) : null;
+  const amount=(q.amountCents/100).toLocaleString("pt-BR",{style:"currency",currency:"BRL"});
+  const kind=q.purpose==="interest" ? "Juros" : "Parcela integral";
+  if (notice.kind==="client_settled") {
+    if (notice.attempt.state!=="settled" || !paid || !Number.isFinite(paid.getTime())) throw new Error("loan_notice_not_settled");
+    const info=(await qRows(db,drizzleSql`SELECT li.installmentNumber,lc.name,lc.cpf,lc.phone
+      FROM loanInstallments li JOIN loans l ON l.id=li.loanId JOIN loanClients lc ON lc.id=l.clientId
+      WHERE li.id=${q.installmentId} AND l.id=${q.loanId} AND li.paidBy=${LOAN_BANK_PAID_BY}
+      AND li.status IN ('pago','pago_juros') LIMIT 1`))[0];
+    if (!info) throw new Error("loan_notice_history_changed");
+    const owner=await findMainCustomerByIdentity({cpf:info.cpf,phone:info.phone},db);
+    if (!owner || Number(owner.id)!==q.customerId ||
+        (onlyDigits(info.cpf)&&onlyDigits(owner.cpf)&&onlyDigits(info.cpf)!==onlyDigits(owner.cpf))) throw new Error("loan_notice_owner_changed");
+    const email=String(owner.email||"").trim();
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) return "skipped";
+    const receiptNumber=(q.purpose==="interest"?"JUR-":"REC-")+String(q.loanId).padStart(4,"0")+"-"+String(info.installmentNumber).padStart(3,"0")+"-"+notice.externalId.slice(-12);
+    const next=q.purpose==="interest"?(await qRows(db,drizzleSql`SELECT dueDate FROM loanInstallments
+      WHERE loanId=${q.loanId} AND notes LIKE ${"%validra_external_id="+notice.externalId+"%"} LIMIT 1`))[0]?.dueDate:undefined;
+    const pdf=await generateReceiptPdf({receiptNumber,clientName:String(info.name||"Cliente"),clientCpf:info.cpf||undefined,
+      installmentNumber:Number(info.installmentNumber),totalInstallments:q.originalInstallments,
+      amountPaid:(q.amountCents/100).toFixed(2),paidAt:getBrazilClock(paid).today,
+      confirmedBy:LOAN_BANK_PAID_BY,emittedAt:brazilDateTime(new Date()),
+      originalAmount:(q.baseCents/100).toFixed(2),feeApplied:q.feeCents>0?(q.feeCents/100).toFixed(2):undefined,
+      nextDueDate:next?String(next).slice(0,10):undefined,isInterestOnly:q.purpose==="interest"});
+    await sendMailDirect({to:email,subject:"PIX confirmado - "+receiptNumber,
+      html:"<p>Olá, "+escape(info.name||"Cliente")+".</p><p>Seu pagamento de "+escape(amount)+" foi confirmado pelo ValidraPay.</p><p>Segue o recibo bancário do empréstimo #"+q.loanId+".</p>",
+      attachments:[{filename:"recibo-"+receiptNumber+".pdf",content:pdf,contentType:"application/pdf"}]});
+    return "accepted";
+  }
+  const configured=String((await getSetting("contact_email"))||(await getSetting("email_to"))||"").trim();
+  const to=/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(configured)?configured:"h2@h2colombiano.com";
+  const subject=isReview?"[EMPRÉSTIMOS] PIX em análise":"[EMPRÉSTIMOS] PIX confirmado";
+  await sendMailDirect({to,subject:subject+" #"+q.loanId,
+    html:"<p>"+escape(subject)+"</p><p>Contrato #"+q.loanId+" | Parcela ID "+q.installmentId+" | "+escape(kind)+"</p>"+
+      "<p>Valor previsto: "+escape(amount)+"</p><p>Referência: "+escape(notice.externalId)+"</p>"+
+      (isReview?"<p>Motivo: "+escape(notice.reviewReason||"revisão necessária")+". Não considerar como nova baixa.</p>":
+        "<p>Recebido pelo banco: "+escape(paid?brazilDateTime(paid):"consulte o registro")+"</p>")});
+  return "accepted";
+}
+
+let loanPixWorkerStarted=false;
+export function startLoanPixRecoveryWorker():void {
+  if (loanPixWorkerStarted || !LOAN_AUTOMATIC_READY) return;
+  loanPixWorkerStarted=true;
+  let running=false;
+  const tick=async()=>{
+    if (running || isSystemRestoreLocked()) return;
+    running=true;
+    try {
+      const db=await getDb() as any;
+      if (!db) return;
+      await ensureLoanPixRecoveryStorage(db);
+      await ensureLateFeeAdminOverrideColumns(db);
+      await ensureLoanH2ScoreTables(db);
+      await runLoanPixRecovery(db,new ValidraPayClient(),{
+        ...loanPixSettlementHooks,shouldPause:isSystemRestoreLocked,
+        deliverNotice:notice=>deliverLoanPixNotice(db,notice)
+      });
+    } catch { console.error("[LoanPixRecovery] execução indisponível; fila preservada"); }
+    finally {running=false;}
+  };
+  const timer=setInterval(()=>{void tick();},30_000);timer.unref?.();
+  void tick();
+}
 
 // ── Chave PIX do cliente ────────────────────────────────────────────────────
 // O sistema já teve dois grupos de colunas para o PIX. Estes auxiliares tratam

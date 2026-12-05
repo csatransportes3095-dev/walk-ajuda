@@ -100,7 +100,7 @@ export function buildLoanPixReservation(input: LoanPixQuoteInput, now: Date) {
   return { quote, validUntil: validUntil.toISOString() };
 }
 
-export type LoanPixState = "reserved" | "posting" | "pending" | "awaiting_settlement" | "review" | "settled";
+export type LoanPixState = "reserved" | "posting" | "pending" | "awaiting_settlement" | "review" | "settled" | "released";
 export type LoanPixAttempt = {
   externalId: string; quote: LoanPixQuote; validUntil: string;
   chargeId: string | null; state: LoanPixState;
@@ -174,6 +174,16 @@ function strictProviderDate(value: string | null | undefined) {
   return Date.parse(value);
 }
 
+export function verifiedUnpaidLoanPixTerminal(attempt: LoanPixAttempt, charge: ValidraCharge, now: Date): boolean {
+  if (charge.external_id !== attempt.externalId || charge.amount !== validraAmount(attempt.quote.amountCents) ||
+      (attempt.chargeId && attempt.chargeId !== charge.id) || !["expired","cancelled"].includes(charge.status) ||
+      charge.payment !== null || charge.amount_refunded !== "0.00" ||
+      charge.paid_after_expiration || charge.paid_after_cancellation) return false;
+  const expiry = strictProviderDate(charge.expires_at);
+  return Number.isFinite(expiry) && expiry > Date.parse(attempt.reservedAt) &&
+    expiry <= Date.parse(attempt.validUntil) && (charge.status === "cancelled" || expiry <= now.getTime());
+}
+
 export function assessLoanPixCharge(attempt: LoanPixAttempt, charge: ValidraCharge, now: Date) {
   if (charge.external_id !== attempt.externalId || charge.amount !== validraAmount(attempt.quote.amountCents) ||
       (attempt.chargeId && attempt.chargeId !== charge.id)) return { state: "review" as const, reason: "provider_binding_mismatch" };
@@ -183,6 +193,7 @@ export function assessLoanPixCharge(attempt: LoanPixAttempt, charge: ValidraChar
   if (!Number.isFinite(expiry) || !Number.isFinite(limit) || !Number.isFinite(start) || expiry > limit || expiry <= start) {
     return { state: "review" as const, reason: "provider_expiry_mismatch" };
   }
+  if (verifiedUnpaidLoanPixTerminal(attempt, charge, now)) return { state: "released" as const, reason: null };
   if (validraChargeIsPaid(charge, { externalId: attempt.externalId, amountCents: attempt.quote.amountCents })) {
     const paid = strictProviderDate(charge.payment?.paid_at);
     if (!Number.isFinite(paid) || paid < start || paid > expiry || paid > now.getTime() + 30_000) {
@@ -200,13 +211,17 @@ export function assessLoanPixCharge(attempt: LoanPixAttempt, charge: ValidraChar
 /** A network failure never authorizes a second POST. Later calls use the same external ID. */
 export async function fetchOrCreateLoanPixCharge(db: any, externalId: string, provider: Provider, now = new Date()) {
   let attempt = await readLoanPixAttempt(db, externalId);
-  if (["settled", "review", "awaiting_settlement"].includes(attempt.state)) return { attempt, charge: null };
+  if (["settled", "review", "awaiting_settlement", "released"].includes(attempt.state)) return { attempt, charge: null };
   if (attempt.state === "reserved" && now.getTime() + LOAN_PIX_EXPIRY_SECONDS * 1000 > Date.parse(attempt.validUntil)) {
-    await db.execute(sql`UPDATE loan_pix_attempts SET state='review',review_reason='quote_expired_before_post' WHERE external_id=${externalId} AND state='reserved'`);
+    await db.execute(sql`UPDATE loan_pix_attempts SET state='released',active_installment_id=NULL,review_reason='quote_expired_before_post' WHERE external_id=${externalId} AND state='reserved'`);
     return { attempt: await readLoanPixAttempt(db, externalId), charge: null };
   }
   const [claim] = await db.execute(sql`UPDATE loan_pix_attempts SET state='posting'
     WHERE external_id=${externalId} AND state='reserved'`);
+  if (Number(claim.affectedRows) !== 1) {
+    attempt = await readLoanPixAttempt(db, externalId);
+    if (["settled","review","awaiting_settlement","released","reserved"].includes(attempt.state)) return { attempt, charge:null };
+  }
   const binding = { externalId, amountCents: attempt.quote.amountCents };
   const charge = Number(claim.affectedRows) === 1
     ? await provider.createCharge(binding, LOAN_PIX_EXPIRY_SECONDS)
@@ -221,7 +236,9 @@ export async function fetchOrCreateLoanPixCharge(db: any, externalId: string, pr
       WHERE external_id=${externalId} AND state IN ('posting','pending')`);
     return { attempt: await readLoanPixAttempt(db, externalId), charge: null };
   }
-  await db.execute(sql`UPDATE loan_pix_attempts SET charge_id=${charge.id},state=${assessment.state},review_reason=${assessment.reason}
+  // Release posted charges only through reconciliation, under the installment lock.
+  const nextState = assessment.state === "released" ? "pending" : assessment.state;
+  await db.execute(sql`UPDATE loan_pix_attempts SET charge_id=${charge.id},state=${nextState},review_reason=${assessment.reason}
     WHERE external_id=${externalId} AND (charge_id IS NULL OR charge_id=${charge.id}) AND state IN ('posting','pending')`);
   const current = await readLoanPixAttempt(db, externalId);
   return { attempt: current, charge: current.state === "pending" && assessment.state === "pending" ? charge : null };
