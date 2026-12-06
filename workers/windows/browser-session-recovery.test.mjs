@@ -31,7 +31,7 @@ function harness({ ip = "8.8.8.8", frontIp = ip, browserIp = ip, latched = false
       assert.equal(port, 9001);
       assert.equal(state.networkSuspended, true);
       assert.equal(state.activeBackendPort, undefined);
-      assert.equal(expectedIp, proxyMode === "fixed" ? ip : undefined);
+      assert.equal(expectedIp, undefined);
       state.expectedIp = expectedIp;
       if (probeError) throw new Error("exit_ip_mismatch");
       return browserIp;
@@ -56,17 +56,15 @@ test("same session IP resumes only after Chrome verification", async () => {
   assert.equal(state.networkSuspended, false);
   assert.equal(state.activeBackendPort, 9001);
 });
-test("changed IP after outage stays blocked before any Chrome probe", async () => {
+test("fixed-mode recovery accepts a changed public IP after route and Chrome checks", async () => {
   const state = harness({ ip: "1.1.1.1" });
   await state.resume();
-  assert.equal(state.sessionIpChanged, true);
-  assert.equal(state.networkSuspended, true);
-  assert.equal(state.activeBackendPort, undefined);
-  assert.equal(state.probes, 0);
-  assert.ok(state.records.some((row) => row.killSwitchReason === "session_ip_changed"));
-  await state.resume();
-  assert.equal(state.probes, 0);
-  assert.equal(state.activeBackendPort, undefined);
+  assert.equal(state.sessionIpChanged, false);
+  assert.equal(state.networkSuspended, false);
+  assert.equal(state.activeBackendPort, 9001);
+  assert.equal(state.sessionLockedIp, "1.1.1.1");
+  assert.equal(state.probes, 1);
+  assert.ok(state.records.some((row) => row.networkState === "online" && row.previousSessionLockedIp === "8.8.8.8"));
 });
 test("latched session resumes only when the originally locked IP returns", async () => {
   const state = harness({ latched: true });
@@ -76,13 +74,14 @@ test("latched session resumes only when the originally locked IP returns", async
   assert.equal(state.sessionIpChanged, false);
   assert.equal(state.probes, 1);
 });
-test("latched session refuses a different exit IP before Chrome verification", async () => {
+test("latched session accepts a different public exit IP after Chrome verification", async () => {
   const state = harness({ latched: true, ip: "1.1.1.1" });
   await state.resume();
-  assert.equal(state.networkSuspended, true);
-  assert.equal(state.sessionIpChanged, true);
-  assert.equal(state.activeBackendPort, undefined);
-  assert.equal(state.probes, 0);
+  assert.equal(state.networkSuspended, false);
+  assert.equal(state.sessionIpChanged, false);
+  assert.equal(state.sessionLockedIp, "1.1.1.1");
+  assert.equal(state.activeBackendPort, 9001);
+  assert.equal(state.probes, 1);
 });
 test("recovery waits for an already running Chrome probe", async () => {
   const state = harness();
@@ -128,29 +127,30 @@ test("configured rotating route recovers through the same proxy without closing 
   assert.ok(state.records.some(row => row.networkState === "online" &&
     row.previousSessionLockedIp === "8.8.8.8" && row.killSwitchReason === null));
 });
-test("a fixed route remains blocked when independent browser verification disagrees", async () => {
-  const state = harness({ ip: "198.51.100.2", browserIp: "198.51.100.3" });
+test("fixed-mode recovery accepts different public IPs across independent proxy checks", async () => {
+  const state = harness({ ip: "1.1.1.1", browserIp: "9.9.9.9", frontIp: "8.8.8.8" });
   await state.resume();
-  assert.equal(state.networkSuspended, true);
-  assert.equal(state.activeBackendPort, undefined);
+  assert.equal(state.networkSuspended, false);
+  assert.equal(state.activeBackendPort, 9001);
   assert.equal(state.sessionLockedIp, "8.8.8.8");
   assert.equal(state.browser.exitCode, null);
 });
-test("a fixed route never commits a different frontend IP", async () => {
-  const state = harness({ ip: "198.51.100.2", frontIp: "198.51.100.3" });
+test("fixed-mode recovery records the frontend IP after validating its proxy route", async () => {
+  const state = harness({ ip: "1.1.1.1", browserIp: "9.9.9.9", frontIp: "8.8.8.8" });
   await state.resume();
-  assert.equal(state.networkSuspended, true);
-  assert.equal(state.activeBackendPort, undefined);
+  assert.equal(state.networkSuspended, false);
+  assert.equal(state.activeBackendPort, 9001);
   assert.equal(state.sessionLockedIp, "8.8.8.8");
-  assert.ok(!state.records.some(row => row.networkState === "online"));
+  assert.ok(state.records.some(row => row.networkState === "online"));
 });
-test("rotation intervals cannot relax the fixed route policy", async () => {
-  for (const rotationMinutes of [null, 0, -1, 1.5, 1441, "invalid", 120]) {
-    const state = harness({ ip: "198.51.100.2", rotationMinutes });
+test("fixed and rotating policies both accept IP changes regardless of reconnect schedule", async () => {
+  for (const [proxyMode, rotationMinutes] of [["fixed", null], ["fixed", 120], ["rotating", null], ["rotating", 120]]) {
+    const state = harness({ ip: "1.1.1.1", rotationMinutes, proxyMode });
     await state.resume();
-    assert.equal(state.networkSuspended, true);
-    assert.equal(state.activeBackendPort, undefined);
-    assert.equal(state.probes, 0);
+    assert.equal(state.networkSuspended, false);
+    assert.equal(state.activeBackendPort, 9001);
+    assert.equal(state.sessionLockedIp, "1.1.1.1");
+    assert.equal(state.probes, 1);
   }
 });
 test("explicit rotating mode accepts a changed IP without a scheduled interval", async () => {
@@ -262,8 +262,6 @@ test("changed IP from fallback is not silently replaced by the original IP", asy
   const s = ipCheckHarness({ primaryFails: true, secondaryIp: "1.1.1.1" });
   assert.equal(await s.checkIp(9001), "1.1.1.1");
   assert.equal(s.calls.length, 2);
-  // Fixed routes still reject a changed IP; configured rotating routes require verification.
-  assert.ok(recovery.includes("normalizeIp(observedIp) !== normalizeIp(sessionLockedIp)"));
 });
 
 test("an invalid IP response falls back to the next verifier instead of locking it", async () => {
@@ -326,13 +324,24 @@ test("safety watchdog also waits for an active telemetry probe", async () => {
   assert.equal(state.ipCheckInProgress, false);
   assert.deepEqual(events, []);
 });
-test("watchdog still suspends a genuinely changed session IP", async () => {
-  const { state, events } = watchdogHarness();
-  state.checkIp = async () => "198.51.100.2";
+test("IP telemetry records a changed provider IP without suspending fixed mode", async () => {
+  const { state, events, records } = watchdogHarness();
+  state.checkIp = async () => "1.1.1.1";
+  await state.report();
+  assert.equal(state.networkSuspended, false);
+  assert.equal(state.sessionLockedIp, "1.1.1.1");
+  assert.equal(state.sessionIpChanged, false);
+  assert.deepEqual(events, []);
+  assert.ok(records.some(row => row.proxyIpChangedAt));
+});
+test("watchdog records a changed public IP without suspending fixed mode", async () => {
+  const { state, events, records } = watchdogHarness();
+  state.checkIp = async () => "1.1.1.1";
   await state.enforce();
-  assert.equal(state.networkSuspended, true);
-  assert.equal(state.sessionLockedIp, "198.51.100.1");
-  assert.deepEqual(events, ["proxy_ip_changed_revalidating"]);
+  assert.equal(state.networkSuspended, false);
+  assert.equal(state.sessionLockedIp, "1.1.1.1");
+  assert.deepEqual(events, []);
+  assert.ok(records.some(row => row.proxyIpChangedAt));
 });
 test("watchdog still suspends traffic when the route cannot be verified", async () => {
   const { state, events } = watchdogHarness();

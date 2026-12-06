@@ -111,13 +111,24 @@ test("staged candidate is confirmed only after both proxy and Chrome probes", as
   assert.equal(state.proxy.host, "new.example");
 });
 
-test("staged candidate with a different validated IP never activates", async () => {
-  const { state, next } = makeHarness({ activationPoolId: 55, expectedIp: "9.9.9.9" });
+test("staged fixed candidate accepts a changed public IP after Worker and Chrome checks", async () => {
+  const { state, next } = makeHarness({
+    activationPoolId: 55,
+    expectedIp: "8.8.8.8",
+    candidateIp: "1.1.1.1",
+    browserIp: "9.9.9.9",
+    frontIp: "8.8.8.8",
+  });
   await state.apply(next);
-  assert.equal(state.proxy.host, "old.example");
-  assert.equal(state.activeBackendPort, 8000);
+  const confirmation = state.events.find(event => event?.route?.endsWith("/confirm"));
+  const chromeProbe = state.events.find(event => event && Object.hasOwn(event, "chromeExpectedIp"));
+  assert.ok(confirmation);
+  assert.equal(confirmation.body.observedIp, "9.9.9.9");
+  assert.equal(chromeProbe.chromeExpectedIp, undefined);
+  assert.equal(state.proxy.host, "new.example");
+  assert.equal(state.activeBackendPort, 8001);
+  assert.equal(state.sessionLockedIp, "8.8.8.8");
   assert.equal(state.networkSuspended, false);
-  assert.equal(state.events.some((event) => event?.route?.endsWith("/confirm")), false);
 });
 
 test("rejected staged confirmation preserves the active route", async () => {

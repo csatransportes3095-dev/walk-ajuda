@@ -101,7 +101,7 @@ const browserErrorName = (category: string | null | undefined) => ({
   leak_protection_failed: "Proteção contra vazamento não confirmada",
   browser_proxy_unverified: "Chrome não confirmou a saída pelo proxy",
   exit_ip_mismatch: "IP do Chrome diferente do IP validado",
-  session_ip_changed: "IP mudou no modo fixo; tráfego suspenso",
+  session_ip_changed: "IP de saída do proxy mudou",
   invalid_exit_ip: "A rota retornou um IP não público",
   browser_probe_invalid_response: "Chrome retornou um IP de saída inválido",
   route_unavailable: "Rota protegida indisponível",
@@ -842,8 +842,8 @@ function RouteEditor({ instance, profile, hasCredential, form, setForm, proxyCon
   const parsedRoute = useMemo(() => { if (!proxyConfig.trim()) return null; try { return parseH2AdsProxyInput(proxyConfig, proxyProtocol); } catch { return null; } }, [proxyConfig, proxyProtocol]);
   const protocols: { value: H2AdsProxyProtocol; label: string }[] = [{ value: "http", label: "HTTP" }, { value: "https", label: "HTTPS" }, { value: "socks5", label: "SOCKS5" }];
   const proxyModes: { value: H2AdsProxyMode; label: string; description: string }[] = [
-    { value: "fixed", label: "IP fixo", description: "Se o IP mudar, o tráfego é suspenso até a rota fixa ser confirmada novamente." },
-    { value: "rotating", label: "IP rotativo", description: "Mudanças de IP são aceitas somente após confirmar um IP público pelo proxy e pelo Chrome." },
+    { value: "fixed", label: "IP fixo", description: "Mudanças de IP do fornecedor não bloqueiam a sessão; a saída continua sendo verificada pelo proxy." },
+    { value: "rotating", label: "IP rotativo", description: "Mudanças de IP do fornecedor não bloqueiam a sessão; reconexões programadas seguem o intervalo configurado." },
   ];
   const rotationNumber = rotationMinutes.trim() ? Number(rotationMinutes) : null;
   const rotationValid = rotationNumber === null || (Number.isInteger(rotationNumber) && rotationNumber >= 1 && rotationNumber <= 1_440);
@@ -907,7 +907,7 @@ function RuntimeDiagnostic({ data, worker }: { data?: H2AdsRuntimeDiagnostic | n
   const healthyReported = verifiedRecently && data.networkState === "online" && data.browserVerification === "verified" && data.firewallRulesReported === true;
   const reportedState = data ? ({ online: "Online informado", suspended: "Suspenso", blocked: "Bloqueado", closed: "Encerrado", unknown: "Desconhecido" }[data.networkState]) : "Sem dados";
   const policy =
-    data?.rotationPolicy === "fixed_ip" ? "IP fixo" :
+    data?.rotationPolicy === "fixed_ip" ? "IP fixo (sem bloqueio por mudança)" :
       data?.rotationPolicy === "provider_managed_rotating" ? "Rotativo do provedor" :
         data?.rotationPolicy === "provider_managed_verified_recovery" ? "Recuperação configurada" :
           data?.rotationPolicy === "provider_managed_between_sessions" || data?.rotationPolicy === "between_sessions_only" ? "Entre sessões" : "Não identificada";

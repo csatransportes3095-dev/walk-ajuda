@@ -5,14 +5,15 @@ import { describe, expect, it } from "vitest";
 const source = fs.readFileSync(path.resolve(process.cwd(), "workers/windows/browser-session.mjs"), "utf8");
 
 describe("H2ADS proxy rotation guard", () => {
-  it("mantém a estabilidade obrigatória no modo de IP fixo", () => {
+  it("não bloqueia a sessão somente porque o IP do fornecedor mudou", () => {
     expect(source).toContain("browserExitHandled || browserProbeInProgress");
-    expect(source).toContain('getProxyMode() === "fixed"');
-    expect(source).toContain('if (fixedIp && sessionLockedIp && normalizeIp(observedIp) !== normalizeIp(sessionLockedIp))');
-    expect(source).toContain('killSwitchReason: "session_ip_changed"');
+    expect(source).not.toContain('if (fixedIp && sessionLockedIp && normalizeIp(observedIp) !== normalizeIp(sessionLockedIp))');
+    expect(source).not.toContain('killSwitchReason: "session_ip_changed"');
+    expect(source).toContain("isPublicExitIp(browserIp)");
+    expect(source).toContain('if (ipChanged) {');
   });
 
-  it("aceita IP variável somente no modo rotativo e só agenda reconexão configurada", () => {
+  it("preserva proteção de egress e só agenda reconexão configurada", () => {
     expect(source).toContain('proxyMode: getProxyMode()');
     expect(source).toContain('proxyRotationPolicy: getProxyMode() === "fixed" ? "fixed_ip" : "provider_managed_rotating"');
     expect(source).toContain("if (rotationMinutes === null || !browser || browser.exitCode !== null || browserExitHandled) return");

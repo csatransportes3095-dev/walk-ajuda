@@ -174,7 +174,6 @@ export function registerH2AdsWorkerRoute(app: Express): void {
         ...route.proxy,
         ...(route.pendingActivation ? {
           activationPoolId: route.pendingActivation.poolId,
-          expectedIp: route.pendingActivation.expectedIp,
         } : {}),
       },
     });

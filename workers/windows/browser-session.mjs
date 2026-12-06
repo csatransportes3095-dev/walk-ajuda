@@ -300,7 +300,7 @@ async function checkIp() {
   return checkIpThroughPort(relayPort);
 }
 
-async function verifyChromeProxyPath(executable, localPort, expectedIp) {
+async function verifyChromeProxyPath(executable, localPort) {
   if (browserProbeInProgress) throw new Error("browser_probe_busy");
   browserProbeInProgress = true;
   const probeProfile = mkdtempSync(join(tmpdir(), `h2ads-chrome-probe-${instanceId}-`));
@@ -315,9 +315,6 @@ async function verifyChromeProxyPath(executable, localPort, expectedIp) {
     if (!match) throw Object.assign(new Error("verifier_unavailable"), { category: "verifier_unavailable" });
     const browserIp = match[1].trim();
     if (!isPublicExitIp(browserIp)) throw Object.assign(new Error("browser_probe_invalid_response"), { category: "browser_probe_invalid_response" });
-    if (expectedIp && normalizeIp(browserIp) !== normalizeIp(expectedIp)) {
-      throw Object.assign(new Error("exit_ip_mismatch"), { category: "exit_ip_mismatch" });
-    }
     return browserIp;
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
@@ -358,9 +355,9 @@ async function privacyGuardPreflight() {
   return { observedIp };
 }
 
-async function verifyChromeProxyAfterLaunch(executable, expectedIp) {
+async function verifyChromeProxyAfterLaunch(executable) {
   try {
-    const browserObservedIp = await verifyChromeProxyPath(executable, relayPort, expectedIp);
+    const browserObservedIp = await verifyChromeProxyPath(executable, relayPort);
     if (browserExitHandled || !browser || browser.exitCode !== null) return;
     sessionLockedIp = browserObservedIp;
     lastReportedIp = browserObservedIp;
@@ -540,40 +537,22 @@ async function suspendProxyTraffic(reason = "proxy_path_unverified") {
 }
 
 async function resumeProxyTraffic() {
-  // Keep the browser open during an outage. Fixed-IP routes retain the
-  // original session lock. A provider-managed rotating route can recover
-  // only through the same configured upstream and independent verification.
+  // Keep the browser open during an outage. Revalidate the configured upstream
+  // and Chrome path; provider exit IPs may change under either saved policy.
   // Never substitute credentials, bypass the proxy, reload tabs or interact
   // with a destination site's authentication or security challenges.
   if (!networkSuspended || browserExitHandled || browserProbeInProgress || Date.now() < nextVerifierRetryAt) return;
   if (suspendingProxyTraffic) await suspendingProxyTraffic;
   if (!networkSuspended || browserExitHandled) return;
   try {
-    const fixedIp = getProxyMode() === "fixed";
     if (!backendRelay) {
       backendRelay = createBackendRelay();
       await backendRelay.listen();
     }
-    const observedIp = await checkIpThroughPort(backendRelay.port);
-    if (fixedIp && sessionLockedIp && normalizeIp(observedIp) !== normalizeIp(sessionLockedIp)) {
-      sessionIpChanged = true;
-      writeSession({
-        networkState: "blocked",
-        privacyGuard: "blocked",
-        sessionIpChanged: true,
-        sessionIpChangedAt: new Date().toISOString(),
-        sessionLockedIp,
-        observedIp,
-        killSwitch: "triggered",
-        killSwitchReason: "session_ip_changed",
-      });
-      await suspendProxyTraffic("session_ip_changed");
-      return;
-    }
+    await checkIpThroughPort(backendRelay.port);
     const executable = chromeExecutable();
     if (!executable) throw new Error("browser_not_found");
-    const browserObservedIp = await verifyChromeProxyPath(executable, backendRelay.port, fixedIp ? observedIp : undefined);
-    if (fixedIp && normalizeIp(browserObservedIp) !== normalizeIp(observedIp)) throw new Error("exit_ip_mismatch");
+    const browserObservedIp = await verifyChromeProxyPath(executable, backendRelay.port);
     if (browserExitHandled) return;
 
     if (!frontRelay) {
@@ -592,9 +571,6 @@ async function resumeProxyTraffic() {
     nextVerifierRetryAt = 0;
 
     const frontIp = await checkIp();
-    if (fixedIp && normalizeIp(frontIp) !== normalizeIp(observedIp)) {
-      throw Object.assign(new Error("exit_ip_mismatch"), { category: "exit_ip_mismatch" });
-    }
     sessionLockedIp = frontIp;
     sessionIpChanged = false;
     if (browserExitHandled) return;
@@ -660,25 +636,18 @@ async function applyVerifiedManualProxySwap(next) {
     const hasActivation = next.activationPoolId !== undefined && next.activationPoolId !== null;
     const activationPoolId = Number(next.activationPoolId);
     const candidateMode = getProxyMode(next);
-    if (hasActivation && (!Number.isSafeInteger(activationPoolId) || activationPoolId < 1 ||
-        (candidateMode === "fixed" && typeof next.expectedIp !== "string") ||
-        (candidateMode === "rotating" && next.expectedIp !== null && typeof next.expectedIp !== "string"))) {
+    if (hasActivation && (!Number.isSafeInteger(activationPoolId) || activationPoolId < 1)) {
       throw new Error("proxy_activation_invalid");
     }
-    const { activationPoolId: _activationPoolId, expectedIp, ...candidateProxy } = next;
+    const candidateProxy = { ...next };
+    delete candidateProxy.activationPoolId;
+    delete candidateProxy.expectedIp;
     candidateBackend = createBackendRelay(0, candidateProxy);
     await candidateBackend.listen();
-    const candidateIp = await checkIpThroughPort(candidateBackend.port);
-    if (hasActivation && candidateMode === "fixed" && normalizeIp(candidateIp) !== normalizeIp(expectedIp)) {
-      throw Object.assign(new Error("exit_ip_mismatch"), { category: "exit_ip_mismatch" });
-    }
+    await checkIpThroughPort(candidateBackend.port);
     const executable = chromeExecutable();
     if (!executable) throw new Error("browser_not_found");
-    const browserObservedIp = await verifyChromeProxyPath(
-      executable,
-      candidateBackend.port,
-      candidateMode === "fixed" ? candidateIp : undefined,
-    );
+    const browserObservedIp = await verifyChromeProxyPath(executable, candidateBackend.port);
 
     if (hasActivation) {
       await post("/api/h2ads/worker/proxy/" + instanceId + "/confirm", {
@@ -698,9 +667,6 @@ async function applyVerifiedManualProxySwap(next) {
     configureProxyRotationTimer();
     const frontIp = await checkIp();
     const previousIp = sessionLockedIp;
-    if (candidateMode === "fixed" && normalizeIp(frontIp) !== normalizeIp(candidateIp)) {
-      throw Object.assign(new Error("exit_ip_mismatch"), { category: "exit_ip_mismatch" });
-    }
     sessionLockedIp = frontIp;
     sessionIpChanged = false; // only after both candidate and front relay verified
     lastReportedIp = frontIp;
@@ -789,19 +755,6 @@ async function reportObservedIp() {
   }
   try {
     const previousLockedIp = sessionLockedIp;
-    if (getProxyMode() === "fixed" && previousLockedIp && normalizeIp(observedIp) !== normalizeIp(previousLockedIp)) {
-      sessionIpChanged = true;
-      writeSession({
-        sessionLockedIp: previousLockedIp,
-        observedIp,
-        sessionIpChangedAt: new Date().toISOString(),
-        networkState: "blocked",
-        killSwitch: "triggered",
-        killSwitchReason: "session_ip_changed",
-      });
-      await suspendProxyTraffic("session_ip_changed");
-      return;
-    }
     const ipChanged = Boolean(previousLockedIp && normalizeIp(previousLockedIp) !== normalizeIp(observedIp));
     sessionLockedIp = observedIp;
     sessionIpChanged = false;
@@ -843,19 +796,6 @@ async function enforceKillSwitch() {
       const observedIp = await checkIp();
       const previousLockedIp = sessionLockedIp;
       const ipChanged = Boolean(previousLockedIp && normalizeIp(previousLockedIp) !== normalizeIp(observedIp));
-      if (getProxyMode() === "fixed" && ipChanged) {
-        sessionIpChanged = true;
-        writeSession({
-          previousSessionLockedIp: previousLockedIp,
-          observedIp,
-          sessionIpChangedAt: new Date().toISOString(),
-          networkState: "suspended",
-          killSwitch: "armed",
-          killSwitchReason: "proxy_ip_changed_revalidating",
-        });
-        await suspendProxyTraffic("proxy_ip_changed_revalidating");
-        return;
-      }
       sessionLockedIp = observedIp;
       sessionIpChanged = false;
       if (ipChanged) {
@@ -947,21 +887,14 @@ async function rotateRelay() {
   try {
     candidateBackend = createBackendRelay();
     await candidateBackend.listen();
-    const candidateIp = await checkIpThroughPort(candidateBackend.port);
+    await checkIpThroughPort(candidateBackend.port);
     const executable = chromeExecutable();
     if (!executable) throw new Error("browser_not_found");
-    const browserObservedIp = await verifyChromeProxyPath(
-      executable,
-      candidateBackend.port,
-      fixedIp ? candidateIp : undefined,
-    );
+    const browserObservedIp = await verifyChromeProxyPath(executable, candidateBackend.port);
     backendRelay = candidateBackend;
     activeBackendPort = candidateBackend.port;
     candidateActivated = true;
     const observedIp = await checkIp();
-    if (fixedIp && normalizeIp(observedIp) !== normalizeIp(candidateIp)) {
-      throw Object.assign(new Error("exit_ip_mismatch"), { category: "exit_ip_mismatch" });
-    }
     const previousIp = previousLockedIp;
     sessionLockedIp = observedIp;
     sessionIpChanged = false;
@@ -985,18 +918,11 @@ async function rotateRelay() {
       activeBackendPort = previousBackendPort;
       sessionLockedIp = previousLockedIp;
       try {
-        const fallbackIp = await checkIpThroughPort(previousBackendPort);
+        await checkIpThroughPort(previousBackendPort);
         const executable = chromeExecutable();
         if (!executable) throw new Error("browser_not_found");
-        const fallbackBrowserIp = await verifyChromeProxyPath(
-          executable,
-          previousBackendPort,
-          fixedIp ? sessionLockedIp : undefined,
-        );
+        const fallbackBrowserIp = await verifyChromeProxyPath(executable, previousBackendPort);
         const frontIp = await checkIp();
-        if (fixedIp && normalizeIp(frontIp) !== normalizeIp(fallbackIp)) {
-          throw Object.assign(new Error("exit_ip_mismatch"), { category: "exit_ip_mismatch" });
-        }
         sessionLockedIp = frontIp;
         lastReportedIp = frontIp;
         writeSession({
@@ -1228,10 +1154,7 @@ async function run() {
     void startNativePhoneVisual(browser.pid).catch(() => undefined);
     // Do not make the user wait for a second headless Chrome before seeing the real window.
     // Direct egress remains blocked by Windows Firewall; verification runs asynchronously.
-    void verifyChromeProxyAfterLaunch(
-      executable,
-      getProxyMode() === "fixed" ? initial.observedIp : undefined,
-    );
+    void verifyChromeProxyAfterLaunch(executable);
     ipTimer = setInterval(() => { void reportObservedIp(); }, IP_CHECK_INTERVAL_MS);
     ipTimer.unref?.();
     killSwitchTimer = setInterval(() => { void enforceKillSwitch(); }, KILL_SWITCH_CHECK_INTERVAL_MS);

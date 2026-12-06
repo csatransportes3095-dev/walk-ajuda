@@ -161,7 +161,7 @@ describe("endpoints do Browser Worker H2 Ads", () => {
     h2AdsRemoteOwnerForOpenInstance.mockResolvedValue(7);
     getH2AdsProxyForLiveWorker.mockResolvedValue({
       proxy: { protocol: "http", host: "candidate.example", port: 3128, username: "worker", password: "secret", rotationMinutes: null, proxyMode: "fixed" },
-      pendingActivation: { poolId: 55, expectedIp: "203.0.113.9" },
+      pendingActivation: { poolId: 55 },
     });
     const routes = setupRoutes();
     const current = response();
@@ -179,7 +179,6 @@ describe("endpoints do Browser Worker H2 Ads", () => {
         rotationMinutes: null,
         proxyMode: "fixed",
         activationPoolId: 55,
-        expectedIp: "203.0.113.9",
       },
     });
   });
