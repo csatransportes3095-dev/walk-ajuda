@@ -21,7 +21,6 @@ import type { H2AdsProxyMode } from "../shared/h2adsProxyInput";
 export type H2AdsPendingProxyForWorker = {
   proxy: H2AdsProtectedProxy;
   activationPoolId: number;
-  expectedIp: string | null;
 } | null;
 
 function parseActivationValue(value: unknown): Record<string, unknown> | null {
@@ -75,19 +74,8 @@ export function parseH2AdsProxyActivationPolicy(
   return { proxyMode, rotationMinutes };
 }
 
-export function matchesH2AdsProxyActivationIp(expectedIp: unknown, observedIp: unknown): boolean {
-  if (!isH2AdsPublicIpAddress(expectedIp) || !isH2AdsPublicIpAddress(observedIp)) return false;
-  return expectedIp.trim().toLowerCase() === observedIp.trim().toLowerCase();
-}
-
-export function acceptsH2AdsProxyActivationIp(
-  proxyMode: H2AdsProxyMode,
-  expectedIp: unknown,
-  observedIp: unknown,
-): boolean {
-  if (!isH2AdsPublicIpAddress(observedIp)) return false;
-  if (proxyMode === "rotating") return true;
-  return proxyMode === "fixed" && matchesH2AdsProxyActivationIp(expectedIp, observedIp);
+export function acceptsH2AdsProxyActivationIp(observedIp: unknown): boolean {
+  return isH2AdsPublicIpAddress(observedIp);
 }
 
 async function requireDb() {
@@ -154,7 +142,7 @@ export async function stageH2AdsProxyActivation(input: {
 
 export async function getH2AdsProxyForLiveWorker(instanceId: number): Promise<{
   proxy: H2AdsProtectedProxy;
-  pendingActivation: { poolId: number; expectedIp: string | null } | null;
+  pendingActivation: { poolId: number } | null;
 } | null> {
   const db = await requireDb();
   const pendingRows = await db.select({
@@ -189,7 +177,6 @@ export async function getH2AdsProxyForLiveWorker(instanceId: number): Promise<{
         proxy: { ...candidateProxy, ...policy },
         pendingActivation: {
           poolId: pending.poolId,
-          expectedIp: policy.proxyMode === "fixed" ? validation.ip : null,
         },
       };
     }
@@ -253,8 +240,7 @@ export async function confirmH2AdsProxyActivation(input: {
     const validation = parseH2AdsProxyActivationValidation(pending.validationResult);
     const candidateProxy = decryptH2AdsProxy(pending.encryptedPayload);
     const policy = parseH2AdsProxyActivationPolicy(pending.validationResult, candidateProxy);
-    if (!validation || !policy ||
-        !acceptsH2AdsProxyActivationIp(policy.proxyMode, validation.ip, input.observedIp)) return false;
+    if (!validation || !policy || !acceptsH2AdsProxyActivationIp(input.observedIp)) return false;
 
     const profiles = await tx.select({
       id: h2AdsInstanceNetworkProfiles.id,
