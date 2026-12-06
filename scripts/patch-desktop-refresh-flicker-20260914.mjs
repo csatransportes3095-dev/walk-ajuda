@@ -27,6 +27,8 @@ function replaceOnce(source, oldText, newText, label) {
 {
   const file = 'client/src/pages/AdminOrders.tsx';
   let source = fs.readFileSync(file, 'utf8');
+  const lineEnding = source.includes('\r\n') ? '\r\n' : '\n';
+  source = source.replace(/\r\n/g, '\n');
   source = replaceOnce(
     source,
     `  const ordersQuery = trpc.orderStatus.listOrders.useQuery(undefined, {
@@ -64,7 +66,7 @@ function replaceOnce(source, oldText, newText, label) {
     'bg-card border rounded-xl overflow-hidden transition-colors ${',
   );
 
-  fs.writeFileSync(file, source, 'utf8');
+  fs.writeFileSync(file, source.replace(/\n/g, lineEnding), 'utf8');
 }
 
 // O ScheduleStatusBadge agora já nasce estável no código-fonte: mantém o último

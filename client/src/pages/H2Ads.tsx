@@ -8,6 +8,7 @@ import H2AdsOrderLinkControl from "@/components/H2AdsOrderLinkControl";
 import H2AdsNewInstanceOrderPicker, { suggestedH2AdsInstanceName, type H2AdsPendingOrderLink } from "@/components/H2AdsNewInstanceOrderPicker";
 import { H2ADS_NAME_MIN_LENGTH, validateH2AdsName } from "@shared/h2adsValidation";
 import { parseH2AdsProxyInput, type H2AdsProxyMode, type H2AdsProxyProtocol } from "@shared/h2adsProxyInput";
+import { buildH2AdsAppointmentByInstance, h2AdsAppointmentSortValue, matchesH2AdsScheduleFilter, type H2AdsAppointmentLike, type H2AdsOrderLinkLike, type H2AdsScheduleFilter } from "@shared/h2adsSchedule";
 
 const H2ADS_LOGO = "https://files.manuscdn.com/user_upload_by_module/session_file/310519663911003862/NUtvqlTplGBXXVCr.png";
 const H2ADS_VISUAL_COLORS_KEY = "h2ads.visual-colors.v1";
@@ -144,6 +145,8 @@ export default function H2Ads() {
   const utils = trpc.useUtils();
   const dashboard = trpc.h2Ads.listDashboard.useQuery(undefined, { retry: false, staleTime: 0, refetchInterval: 1_000, refetchIntervalInBackground: true, refetchOnWindowFocus: true });
   const proxySecurityStatus = trpc.h2Ads.proxySecurityStatus.useQuery(undefined, { retry: false });
+  const scheduleLinksQuery = trpc.h2Ads.listOrderLinks.useQuery(undefined, { staleTime: 0, refetchOnWindowFocus: true });
+  const scheduleAppointmentsQuery = trpc.schedule.listAppointments.useQuery(undefined, { staleTime: 0, refetchOnWindowFocus: true, refetchInterval: 15_000, refetchIntervalInBackground: false });
   const startupSites = trpc.h2Ads.startupSites.useQuery(undefined, { retry: false });
   const addStartupSite = trpc.h2Ads.addStartupSite.useMutation();
   const toggleStartupSite = trpc.h2Ads.toggleStartupSite.useMutation();
@@ -201,6 +204,7 @@ export default function H2Ads() {
   const [orderingGroups, setOrderingGroups] = useState(false);
   const [instanceSearch, setInstanceSearch] = useState("");
   const [closingAllBrowsers, setClosingAllBrowsers] = useState(false);
+  const [scheduleFilter, setScheduleFilter] = useState<H2AdsScheduleFilter>("all");
   const [proxyPoolText, setProxyPoolText] = useState("");
   const [proxyPoolProtocol, setProxyPoolProtocol] = useState<H2AdsProxyProtocol>("http");
 
@@ -242,6 +246,25 @@ export default function H2Ads() {
   const workerById = useMemo(() => new Map(browserWorkers.map(worker => [worker.id, worker])), [browserWorkers]);
   const assignmentByInstance = useMemo(() => new Map(workerAssignments.map(assignment => [assignment.instanceId, assignment])), [workerAssignments]);
   const browserRunByInstance = useMemo(() => new Map(browserRuns.map(run => [run.instanceId, run])), [browserRuns]);
+  const appointmentByInstance = useMemo(() => buildH2AdsAppointmentByInstance(
+    (scheduleLinksQuery.data ?? []) as H2AdsOrderLinkLike[],
+    (scheduleAppointmentsQuery.data ?? []) as H2AdsAppointmentLike[],
+  ), [scheduleLinksQuery.data, scheduleAppointmentsQuery.data]);
+  const confirmedScheduleCount = useMemo(() => instances.filter(instance => appointmentByInstance.get(instance.id)?.status === "confirmed").length, [instances, appointmentByInstance]);
+  const pendingScheduleCount = useMemo(() => instances.filter(instance => appointmentByInstance.get(instance.id)?.status === "pending").length, [instances, appointmentByInstance]);
+  const scheduleFilteredInstances = useMemo(() => {
+    if (scheduleFilter === "all") return [] as typeof instances;
+    return instances
+      .filter(instance => matchesH2AdsScheduleFilter(appointmentByInstance.get(instance.id), scheduleFilter))
+      .filter(instance => !instanceSearchKey || normalizeH2AdsSearch(instance.name).includes(instanceSearchKey))
+      .sort((a, b) => {
+        const appointmentA = appointmentByInstance.get(a.id);
+        const appointmentB = appointmentByInstance.get(b.id);
+        const byDateTime = h2AdsAppointmentSortValue(appointmentA).localeCompare(h2AdsAppointmentSortValue(appointmentB));
+        if (byDateTime !== 0) return byDateTime;
+        return a.name.localeCompare(b.name, "pt-BR", { sensitivity: "base" });
+      });
+  }, [instances, appointmentByInstance, scheduleFilter, instanceSearchKey]);
   const selectedInstance = networkForm ? instances.find(instance => instance.id === networkForm.instanceId) : undefined;
   const encryptionReady = proxySecurityStatus.data?.encryptionReady === true;
   const saving = createGroup.isPending || updateGroup.isPending || deleteGroup.isPending || createInstance.isPending || createInstanceLinkedOrder.isPending || updateInstance.isPending || deleteInstance.isPending || saveNetworkProfile.isPending || saveProxyCredential.isPending || updateProxyRotation.isPending || validateProxy.isPending || createWorkerPairing.isPending || assignWorker.isPending || revokeWorker.isPending || importProxyPool.isPending;
@@ -761,6 +784,19 @@ Isso encerra somente os browsers abertos. Grupos, clientes vinculados, proxies e
         </div>
       </details>
       <section className="mt-4 overflow-hidden rounded-2xl border border-white/10 bg-[#0D1016]/90 shadow-[0_18px_50px_rgba(0,0,0,0.25)]"><header className="flex flex-col gap-3 border-b border-white/10 px-4 py-3 sm:flex-row sm:items-center sm:justify-between"><div><p className="text-xs font-black uppercase tracking-[0.18em] text-[#FFE37A]">GRUPOS E INSTÂNCIAS</p></div><div className="flex flex-wrap gap-2"><button type="button" onClick={() => void requestCloseAllBrowsers()} disabled={closingAllBrowsers || activeBrowserInstanceIds.length === 0} title={activeBrowserInstanceIds.length ? "Fecha somente os browsers atualmente abertos; grupos, vínculos, proxies e configurações permanecem." : "Nenhuma instância com browser aberto"} className="inline-flex items-center gap-2 rounded-xl border border-rose-400/40 bg-rose-500/15 px-4 py-2.5 text-sm font-black text-rose-100 transition hover:border-rose-300/70 hover:bg-rose-500/25 disabled:cursor-not-allowed disabled:opacity-40"><Square className="h-4 w-4 fill-current" />{closingAllBrowsers ? "FECHANDO..." : `FECHAR TODAS ATIVAS${activeBrowserInstanceIds.length ? ` (${activeBrowserInstanceIds.length})` : ""}`}</button><button type="button" onClick={() => setOrderingGroups(value => !value)} disabled={Boolean(instanceSearchKey)} title={instanceSearchKey ? "Limpe a pesquisa para ordenar os grupos" : undefined} className={`inline-flex items-center gap-2 rounded-xl border px-4 py-2.5 text-sm font-black disabled:cursor-not-allowed disabled:opacity-40 ${orderingGroups ? "border-[#148CFF]/40 bg-[#148CFF]/15 text-[#8CC8FF]" : "border-white/10 bg-white/[0.03] text-slate-300"}`}><ArrowUpDown className="h-4 w-4" />{orderingGroups ? "Concluir ordem" : "Ordenar grupos"}</button><button type="button" onClick={() => setGroupForm({ ...emptyGroup })} className="inline-flex items-center gap-2 rounded-xl border border-[#F5B800]/30 bg-[#F5B800]/10 px-4 py-2.5 text-sm font-black text-[#FFE37A]"><FolderPlus className="h-4 w-4" />Novo grupo</button><button type="button" onClick={() => newInstance()} className="inline-flex items-center gap-2 rounded-xl bg-[#F5B800] px-4 py-2.5 text-sm font-black text-[#171003]"><Plus className="h-4 w-4" />Nova instância</button></div></header>
+        <div className="border-b border-white/10 bg-[#081018] px-4 py-3 sm:px-6" data-h2ads-schedule-topbar>
+          <div className="flex flex-col gap-2 xl:flex-row xl:items-center xl:justify-between">
+            <div className="min-w-0">
+              <p className="text-[10px] font-black uppercase tracking-[0.14em] text-cyan-200">Agendamentos H2ADS</p>
+              <p className="mt-0.5 text-[9px] font-semibold text-slate-500">Filtro preso à barra superior · não cobre os grupos nem as instâncias.</p>
+            </div>
+            <div className="flex flex-wrap gap-1.5">
+              <button type="button" onClick={() => setScheduleFilter("all")} className={`rounded-lg border px-3 py-2 text-[10px] font-black transition-colors ${scheduleFilter === "all" ? "border-white/25 bg-white/15 text-white" : "border-white/10 bg-white/[0.03] text-slate-300 hover:bg-white/[0.08]"}`}>TODOS ({instances.length})</button>
+              <button type="button" onClick={() => { setScheduleFilter("confirmed"); if (orderingGroups) setOrderingGroups(false); }} className={`rounded-lg border px-3 py-2 text-[10px] font-black transition-colors ${scheduleFilter === "confirmed" ? "border-cyan-300/60 bg-cyan-400 text-[#031018]" : "border-cyan-400/20 bg-cyan-400/[0.06] text-cyan-100 hover:bg-cyan-400/[0.12]"}`}>AGENDAMENTOS CONFIRMADOS ({confirmedScheduleCount})</button>
+              <button type="button" onClick={() => { setScheduleFilter("pending"); if (orderingGroups) setOrderingGroups(false); }} className={`rounded-lg border px-3 py-2 text-[10px] font-black transition-colors ${scheduleFilter === "pending" ? "border-amber-300/60 bg-amber-400 text-[#1A1000]" : "border-amber-400/20 bg-amber-400/[0.06] text-amber-100 hover:bg-amber-400/[0.12]"}`}>AGUARDANDO AGENDAMENTO ({pendingScheduleCount})</button>
+            </div>
+          </div>
+        </div>
         <div className="border-b border-white/10 bg-black/20 px-4 py-4 sm:px-6">
           <div className="flex flex-col gap-3 lg:flex-row lg:items-center">
             <div className="relative flex-1">
@@ -769,57 +805,27 @@ Isso encerra somente os browsers abertos. Grupos, clientes vinculados, proxies e
               {instanceSearch && <button type="button" onClick={() => setInstanceSearch("")} className="absolute right-3 top-1/2 grid h-8 w-8 -translate-y-1/2 place-items-center rounded-lg text-slate-400 hover:bg-white/5 hover:text-white" aria-label="Limpar pesquisa"><X className="h-4 w-4" /></button>}
             </div>
             <div className={`rounded-xl border px-4 py-3 text-xs font-black ${instanceSearchKey ? "border-[#148CFF]/30 bg-[#148CFF]/10 text-[#8CC8FF]" : "border-white/10 bg-white/[0.03] text-slate-400"}`}>
-              {instanceSearchKey ? `${masterSearchMatchCount} instância(s) encontrada(s) em ${masterSearchResults.length} grupo(s)` : "Filtro mestre · busca em todos os grupos"}
+              {instanceSearchKey ? (scheduleFilter === "all" ? `${masterSearchMatchCount} instância(s) encontrada(s) em ${masterSearchResults.length} grupo(s)` : `${scheduleFilteredInstances.length} instância(s) no filtro selecionado`) : "Filtro mestre · busca em todos os grupos"}
             </div>
           </div>
         </div>
         <div className="p-4 sm:p-6">
           {dashboard.isLoading && <div className="grid min-h-48 place-items-center text-sm text-slate-400">Carregando instâncias H2 Ads...</div>}
           {!dashboard.isLoading && groups.length === 0 && <EmptyState />}
-          {!dashboard.isLoading && groups.length > 0 && instanceSearchKey && masterSearchMatchCount === 0 && (
-            <div className="mb-4 rounded-2xl border border-dashed border-[#F5B800]/30 bg-[#F5B800]/[0.06] p-5 text-center">
-              <p className="font-black text-[#FFE37A]">Nenhuma instância encontrada.</p>
-              <p className="mt-1 text-xs text-slate-400">Tente outro nome. A pesquisa verifica todos os grupos.</p>
-            </div>
-          )}
-          {visibleGroups.map(group => (
-            <GroupSection
-              key={group.id}
-              group={group}
-              instances={visibleInstancesByGroup.get(group.id) ?? []}
-              profileByInstance={profileByInstance}
-              credentialByInstance={credentialByInstance}
-              pendingProxyActivationByInstance={pendingProxyActivationByInstance}
-              workerById={workerById}
-              assignmentByInstance={assignmentByInstance}
-              browserRunByInstance={browserRunByInstance}
-              workers={browserWorkers}
-              groups={activeGroups}
-              busy={saving}
-              visualColors={visualColors}
-              onVisualColor={setVisualColor}
-              onEditGroup={() => setGroupForm({ id: group.id, name: group.name, description: group.description ?? "", status: group.status, cardColor: group.cardColor || INSTANCE_DEFAULT_COLOR })}
-              onNewInstance={() => newInstance(group.id)}
-              onEditInstance={instance => setInstanceForm({ id: instance.id, groupId: String(instance.groupId), name: instance.name, notes: instance.notes ?? "", status: instance.status })}
-              onEditRoute={openRouteEditor}
-              onAssignWorker={updateInstanceWorker}
-              onPrepareBrowser={requestBrowserPreparation}
-              onRotateProxy={requestLiveProxySwap}
-              onLaunchBrowser={requestBrowserLaunch}
-              onCloseBrowser={instanceId => { void requestBrowserClose(instanceId); }}
-              onMoveInstanceGroup={moveInstanceToGroup}
-              onDeleteInstance={removeInstance}
-              instanceAction={{ ...instanceAction, ...closeActions }}
-              expanded={instanceSearchKey ? true : expandedGroups.has(group.id)}
-              onToggle={() => toggleGroup(group.id)}
-              ordering={orderingGroups && !instanceSearchKey}
-              canMoveUp={groups.indexOf(group) > 0}
-              canMoveDown={groups.indexOf(group) < groups.length - 1}
-              onMoveUp={() => void moveGroup(group.id, -1)}
-              onMoveDown={() => void moveGroup(group.id, 1)}
-              onDeleteGroup={() => void removeGroup(group.id, group.name)}
-            />
-          ))}
+          {!dashboard.isLoading && groups.length > 0 && scheduleFilter !== "all" && <section className="overflow-hidden rounded-2xl border border-cyan-400/20 bg-black/20">
+            <header className="border-b border-white/8 px-4 py-3">
+              <p className="text-[10px] font-black uppercase tracking-[0.14em] text-cyan-200">{scheduleFilter === "confirmed" ? "Agendamentos confirmados" : "Aguardando agendamento"}</p>
+              <p className="mt-1 text-xs font-semibold text-slate-400">Visualização de agenda · grupos e configurações originais continuam preservados.</p>
+            </header>
+            {scheduleFilteredInstances.length === 0 ? <div className="p-6 text-center"><p className="font-black text-slate-300">Nenhuma instância neste filtro.</p><p className="mt-1 text-xs text-slate-500">Clique em TODOS para voltar aos grupos.</p></div> : <div className="grid grid-cols-1 gap-4 p-3 md:grid-cols-2 xl:grid-cols-4">{scheduleFilteredInstances.map(instance => {
+              const group = groups.find(item => item.id === instance.groupId);
+              const groupColor = group?.cardColor || visualColors[visualColorKey("group", instance.groupId)] || INSTANCE_DEFAULT_COLOR;
+              const assignment = assignmentByInstance.get(instance.id);
+              return <InstanceCard key={instance.id} instance={instance} profile={profileByInstance.get(instance.id)} hasCredential={credentialByInstance.has(instance.id)} proxyActivationPending={pendingProxyActivationByInstance.has(instance.id)} assignment={assignment} browserRun={browserRunByInstance.get(instance.id)} worker={assignment ? workerById.get(assignment.workerId) : undefined} workers={browserWorkers} busy={saving} visualColor={groupColor} actionState={closeActions[instance.id] ?? instanceAction[instance.id]} onAssignWorker={updateInstanceWorker} onPrepareBrowser={requestBrowserPreparation} onRotateProxy={requestLiveProxySwap} onLaunchBrowser={requestBrowserLaunch} onCloseBrowser={instanceId => { void requestBrowserClose(instanceId); }} groups={activeGroups} onMoveGroup={moveInstanceToGroup} onDelete={() => removeInstance(instance.id, instance.name)} onEditInstance={() => setInstanceForm({ id: instance.id, groupId: String(instance.groupId), name: instance.name, notes: instance.notes ?? "", status: instance.status })} onEditRoute={() => openRouteEditor(instance.id)} />;
+            })}</div>}
+          </section>}
+          {!dashboard.isLoading && groups.length > 0 && scheduleFilter === "all" && instanceSearchKey && masterSearchMatchCount === 0 && <div className="mb-4 rounded-2xl border border-dashed border-[#F5B800]/30 bg-[#F5B800]/[0.06] p-5 text-center"><p className="font-black text-[#FFE37A]">Nenhuma instância encontrada.</p><p className="mt-1 text-xs text-slate-400">Tente outro nome. A pesquisa verifica todos os grupos.</p></div>}
+          {scheduleFilter === "all" && visibleGroups.map(group => <GroupSection key={group.id} group={group} instances={visibleInstancesByGroup.get(group.id) ?? []} profileByInstance={profileByInstance} credentialByInstance={credentialByInstance} pendingProxyActivationByInstance={pendingProxyActivationByInstance} workerById={workerById} assignmentByInstance={assignmentByInstance} browserRunByInstance={browserRunByInstance} workers={browserWorkers} groups={activeGroups} busy={saving} visualColors={visualColors} onVisualColor={setVisualColor} onEditGroup={() => setGroupForm({ id: group.id, name: group.name, description: group.description ?? "", status: group.status, cardColor: group.cardColor || INSTANCE_DEFAULT_COLOR })} onNewInstance={() => newInstance(group.id)} onEditInstance={instance => setInstanceForm({ id: instance.id, groupId: String(instance.groupId), name: instance.name, notes: instance.notes ?? "", status: instance.status })} onEditRoute={openRouteEditor} onAssignWorker={updateInstanceWorker} onPrepareBrowser={requestBrowserPreparation} onRotateProxy={requestLiveProxySwap} onLaunchBrowser={requestBrowserLaunch} onCloseBrowser={instanceId => { void requestBrowserClose(instanceId); }} onMoveInstanceGroup={moveInstanceToGroup} onDeleteInstance={removeInstance} instanceAction={{...instanceAction, ...closeActions}} expanded={instanceSearchKey ? true : expandedGroups.has(group.id)} onToggle={() => toggleGroup(group.id)} ordering={orderingGroups && !instanceSearchKey} canMoveUp={groups.indexOf(group) > 0} canMoveDown={groups.indexOf(group) < groups.length - 1} onMoveUp={() => void moveGroup(group.id, -1)} onMoveDown={() => void moveGroup(group.id, 1)} onDeleteGroup={() => void removeGroup(group.id, group.name)} />)}
         </div>
       </section>
     </main>
@@ -872,8 +878,8 @@ function WorkerPresence({ worker }: { worker: BrowserWorker }) { const present =
 
 function GroupSection({ group, instances, profileByInstance, credentialByInstance, pendingProxyActivationByInstance, workerById, assignmentByInstance, browserRunByInstance, workers, groups, busy, visualColors, onVisualColor, onEditGroup, onNewInstance, onEditInstance, onEditRoute, onAssignWorker, onPrepareBrowser, onRotateProxy, onLaunchBrowser, onCloseBrowser, onMoveInstanceGroup, onDeleteInstance, instanceAction, expanded, onToggle, ordering, canMoveUp, canMoveDown, onMoveUp, onMoveDown, onDeleteGroup }: { group: { id: number; name: string; description: string | null; status: "active" | "archived"; cardColor: string; sortOrder: number }; instances: { id: number; groupId: number; name: string; notes: string | null; status: "draft" | "paused" | "archived" }[]; profileByInstance: Map<number, NetworkProfile>; credentialByInstance: Map<number, unknown>; pendingProxyActivationByInstance: Set<number>; workerById: Map<number, BrowserWorker>; assignmentByInstance: Map<number, WorkerAssignment>; browserRunByInstance: Map<number, BrowserRun>; workers: BrowserWorker[]; groups: { id: number; name: string; status: "active" | "archived" }[]; busy: boolean; visualColors: VisualColors; onVisualColor: (kind: "group" | "instance", id: number, color: string) => void; onEditGroup: () => void; onNewInstance: () => void; onEditInstance: (instance: { id: number; groupId: number; name: string; notes: string | null; status: "draft" | "paused" | "archived" }) => void; onEditRoute: (id: number) => void; onAssignWorker: (instanceId: number, workerId: string) => void; onPrepareBrowser: (instanceId: number) => void; onRotateProxy: (instanceId: number) => void; onLaunchBrowser: (instanceId: number) => void; onCloseBrowser: (instanceId: number) => void; onMoveInstanceGroup: (instanceId: number, targetGroupId: number) => void; onDeleteInstance: (instanceId: number, instanceName: string) => void; instanceAction: Record<number, string>; expanded: boolean; onToggle: () => void; ordering: boolean; canMoveUp: boolean; canMoveDown: boolean; onMoveUp: () => void; onMoveDown: () => void; onDeleteGroup: () => void }) {
   const groupColor = group.cardColor || INSTANCE_DEFAULT_COLOR;
-  return <section className="mb-4 overflow-hidden rounded-2xl border border-white/10 bg-black/20">
-    <header className={`flex flex-col gap-3 p-4 sm:flex-row sm:items-start sm:justify-between ${expanded ? "border-b border-white/8" : ""}`}>
+  return <section className="mb-4 overflow-visible rounded-2xl border border-white/10 bg-black/20">
+    <header className={`z-20 flex flex-col gap-3 rounded-t-2xl p-4 sm:flex-row sm:items-start sm:justify-between ${expanded ? "sticky top-0 border-b border-white/8 bg-[#0D1016]/95 shadow-[0_8px_30px_rgba(0,0,0,0.35)] backdrop-blur-xl" : ""}`}>
       <div className="min-w-0"><div className="flex flex-wrap items-center gap-2">
         <button type="button" onClick={onToggle} className="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-white/10 bg-white/[0.03] text-slate-300" title={expanded ? "Recolher grupo" : "Abrir grupo"}>{expanded ? <ChevronDown className="h-4 w-4" /> : <ChevronRight className="h-4 w-4" />}</button>
         <h4 className="rounded-lg border px-2.5 py-1 text-lg font-black text-white xl:text-xl" style={{ borderColor: groupColor, backgroundColor: colorBackground(groupColor) }}>{group.name}</h4>
@@ -889,7 +895,7 @@ function GroupSection({ group, instances, profileByInstance, credentialByInstanc
         <button type="button" disabled={busy || instances.length > 0} onClick={onDeleteGroup} title={instances.length > 0 ? "Mova ou exclua as instâncias antes de apagar o grupo" : "Excluir grupo"} className="inline-flex items-center gap-1.5 rounded-lg border border-rose-400/20 bg-rose-400/[0.06] px-3 py-2 text-xs font-bold text-rose-300 disabled:cursor-not-allowed disabled:opacity-35"><Trash2 className="h-3.5 w-3.5" />Excluir</button>
       </div>
     </header>
-    {expanded && <div className="grid grid-cols-1 gap-4 p-3 md:grid-cols-2 xl:grid-cols-4">{instances.length === 0 ? <p className="px-1 py-2 text-xs text-slate-500">Nenhuma instância cadastrada neste grupo.</p> : instances.map(instance => <InstanceCard key={instance.id} instance={instance} profile={profileByInstance.get(instance.id)} hasCredential={credentialByInstance.has(instance.id)} proxyActivationPending={pendingProxyActivationByInstance.has(instance.id)} assignment={assignmentByInstance.get(instance.id)} browserRun={browserRunByInstance.get(instance.id)} worker={assignmentByInstance.get(instance.id) ? workerById.get(assignmentByInstance.get(instance.id)!.workerId) : undefined} workers={workers} busy={busy} visualColor={groupColor} actionState={instanceAction[instance.id]} onAssignWorker={onAssignWorker} onPrepareBrowser={onPrepareBrowser} onRotateProxy={onRotateProxy} onLaunchBrowser={onLaunchBrowser} onCloseBrowser={onCloseBrowser} groups={groups} onMoveGroup={onMoveInstanceGroup} onDelete={() => onDeleteInstance(instance.id, instance.name)} onEditInstance={() => onEditInstance(instance)} onEditRoute={() => onEditRoute(instance.id)} />)}</div>}
+    {expanded && <div className="grid grid-cols-1 gap-4 overflow-hidden rounded-b-2xl p-3 md:grid-cols-2 xl:grid-cols-4">{instances.length === 0 ? <p className="px-1 py-2 text-xs text-slate-500">Nenhuma instância cadastrada neste grupo.</p> : instances.map(instance => <InstanceCard key={instance.id} instance={instance} profile={profileByInstance.get(instance.id)} hasCredential={credentialByInstance.has(instance.id)} proxyActivationPending={pendingProxyActivationByInstance.has(instance.id)} assignment={assignmentByInstance.get(instance.id)} browserRun={browserRunByInstance.get(instance.id)} worker={assignmentByInstance.get(instance.id) ? workerById.get(assignmentByInstance.get(instance.id)!.workerId) : undefined} workers={workers} busy={busy} visualColor={groupColor} actionState={instanceAction[instance.id]} onAssignWorker={onAssignWorker} onPrepareBrowser={onPrepareBrowser} onRotateProxy={onRotateProxy} onLaunchBrowser={onLaunchBrowser} onCloseBrowser={onCloseBrowser} groups={groups} onMoveGroup={onMoveInstanceGroup} onDelete={() => onDeleteInstance(instance.id, instance.name)} onEditInstance={() => onEditInstance(instance)} onEditRoute={() => onEditRoute(instance.id)} />)}</div>}
   </section>;
 }
 
