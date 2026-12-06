@@ -47,7 +47,7 @@ export function recordH2AdsDiagnosticBatch(workerId: number, input: unknown, all
       networkState: oneOf(row.networkState, ["online", "suspended", "blocked", "closed", "unknown"] as const, "unknown"),
       failure,
       browserVerification: oneOf(row.browserVerification, ["verified", "pending", "failed", "unknown"] as const, "unknown"),
-      rotationPolicy: oneOf(row.rotationPolicy, ["provider_managed_verified_recovery", "provider_managed_between_sessions", "between_sessions_only", "unknown"] as const, "unknown"),
+      rotationPolicy: oneOf(row.rotationPolicy, ["fixed_ip", "provider_managed_rotating", "provider_managed_verified_recovery", "provider_managed_between_sessions", "between_sessions_only", "unknown"] as const, "unknown"),
       browserConfirmed: row.browserConfirmed === true,
       runnerConfirmed: row.runnerConfirmed === true,
       firewallRulesReported: typeof row.firewallRulesReported === "boolean" ? row.firewallRulesReported : null,

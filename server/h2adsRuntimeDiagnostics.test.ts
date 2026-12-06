@@ -23,4 +23,12 @@ describe("H2 Ads read-only runtime diagnostics", () => {
     recordH2AdsDiagnosticBatch(31, [{ instanceId: 1, startedAt: at(-180000), recordAt: at(-100000), networkState: "suspended", networkFailureCategory: "local_relay_down" }], new Set([1]), now);
     expect(getH2AdsRuntimeDiagnostic(31, 1, now)).toMatchObject({ recordFresh: false, networkState: "suspended", failure: "local_relay_down" });
   });
+  it("preserves explicit fixed and rotating proxy policies", () => {
+    recordH2AdsDiagnosticBatch(41, [
+      { instanceId: 1, rotationPolicy: "fixed_ip" },
+      { instanceId: 2, rotationPolicy: "provider_managed_rotating" },
+    ], new Set([1, 2]), now);
+    expect(getH2AdsRuntimeDiagnostic(41, 1, now)?.rotationPolicy).toBe("fixed_ip");
+    expect(getH2AdsRuntimeDiagnostic(41, 2, now)?.rotationPolicy).toBe("provider_managed_rotating");
+  });
 });

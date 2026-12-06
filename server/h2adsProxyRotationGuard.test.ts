@@ -5,14 +5,19 @@ import { describe, expect, it } from "vitest";
 const source = fs.readFileSync(path.resolve(process.cwd(), "workers/windows/browser-session.mjs"), "utf8");
 
 describe("H2ADS proxy rotation guard", () => {
-  it("mantem a trava de IP original em rotas fixas e revalida as rotativas configuradas", () => {
+  it("mantém a estabilidade obrigatória no modo de IP fixo", () => {
     expect(source).toContain("browserExitHandled || browserProbeInProgress");
-    expect(source).toContain("!providerManagedRotation && sessionLockedIp && normalizeIp(observedIp) !== normalizeIp(sessionLockedIp)");
+    expect(source).toContain('getProxyMode() === "fixed"');
+    expect(source).toContain('if (fixedIp && sessionLockedIp && normalizeIp(observedIp) !== normalizeIp(sessionLockedIp))');
     expect(source).toContain('killSwitchReason: "session_ip_changed"');
   });
 
-  it("distingue rotas configuradas para rotacao sem forcar trocas programadas", () => {
-    expect(source).toContain('proxyRotationPolicy: rotationMinutes ? "provider_managed_verified_recovery" : "provider_managed_between_sessions"');
-    expect(source).not.toContain("rotationMinutes * 60_000");
+  it("aceita IP variável somente no modo rotativo e só agenda reconexão configurada", () => {
+    expect(source).toContain('proxyMode: getProxyMode()');
+    expect(source).toContain('proxyRotationPolicy: getProxyMode() === "fixed" ? "fixed_ip" : "provider_managed_rotating"');
+    expect(source).toContain("if (rotationMinutes === null || !browser || browser.exitCode !== null || browserExitHandled) return");
+    expect(source).toContain("rotationMinutes * 60_000");
+    expect(source).toContain("isPublicExitIp");
+    expect(source).toContain("directBrowserEgress: \"blocked_by_windows_firewall\"");
   });
 });

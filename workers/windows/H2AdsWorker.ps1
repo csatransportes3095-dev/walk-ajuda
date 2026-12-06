@@ -16,6 +16,8 @@ $ConfigPath = Join-Path $WorkerDirectory "worker.json"
 $InstalledScriptPath = Join-Path $WorkerDirectory "H2AdsWorker.ps1"
 $RunnerPath = Join-Path $WorkerDirectory "browser-runner.mjs"
 $SessionRunnerPath = Join-Path $WorkerDirectory "browser-session.mjs"
+$SessionJsonIoPath = Join-Path $WorkerDirectory "session-json-io.mjs"
+$CurrentWorkerScriptPath = if ($PSCommandPath) { $PSCommandPath } else { $InstalledScriptPath }
 $MobileRemotePath = Join-Path $WorkerDirectory "mobile-remote.mjs"
 $PhoneWindowPath = Join-Path $WorkerDirectory "h2ads-phone-window.ps1"
 $ProfilesDirectory = Join-Path $WorkerDirectory "profiles"
@@ -260,12 +262,32 @@ function Get-WorkerToken([object]$Config) {
   return $credential.GetNetworkCredential().Password
 }
 
-function Get-WorkerHeaders([object]$Config) {
+function Get-WorkerComponentHashes {
+  $agentPath = if (Test-Path -LiteralPath $CurrentWorkerScriptPath) { $CurrentWorkerScriptPath } else { $InstalledScriptPath }
+  $agentScriptHash = if (Test-Path -LiteralPath $agentPath) { (Get-FileHash -Algorithm SHA256 -LiteralPath $agentPath).Hash.ToLowerInvariant() } else { $null }
+  $runnerScriptHash = if (Test-Path -LiteralPath $RunnerPath) { (Get-FileHash -Algorithm SHA256 -LiteralPath $RunnerPath).Hash.ToLowerInvariant() } else { $null }
+  $sessionScriptHash = if (Test-Path -LiteralPath $SessionRunnerPath) { (Get-FileHash -Algorithm SHA256 -LiteralPath $SessionRunnerPath).Hash.ToLowerInvariant() } else { $null }
+  $sessionIoScriptHash = if (Test-Path -LiteralPath $SessionJsonIoPath) { (Get-FileHash -Algorithm SHA256 -LiteralPath $SessionJsonIoPath).Hash.ToLowerInvariant() } else { $null }
   return @{
+    agentScriptHash = $agentScriptHash
+    runnerScriptHash = $runnerScriptHash
+    sessionScriptHash = $sessionScriptHash
+    sessionIoScriptHash = $sessionIoScriptHash
+  }
+}
+
+function Get-WorkerHeaders([object]$Config) {
+  $hashes = Get-WorkerComponentHashes
+  $headers = @{
     Authorization = "Bearer $(Get-WorkerToken $Config)"
     "X-H2ADS-Worker-Key" = $Config.workerKey
     "X-H2ADS-Agent-Version" = $AgentVersion
   }
+  if ($hashes.agentScriptHash) { $headers["X-H2ADS-Agent-Script-SHA256"] = $hashes.agentScriptHash }
+  if ($hashes.runnerScriptHash) { $headers["X-H2ADS-Runner-Script-SHA256"] = $hashes.runnerScriptHash }
+  if ($hashes.sessionScriptHash) { $headers["X-H2ADS-Session-Script-SHA256"] = $hashes.sessionScriptHash }
+  if ($hashes.sessionIoScriptHash) { $headers["X-H2ADS-Session-IO-Script-SHA256"] = $hashes.sessionIoScriptHash }
+  return $headers
 }
 
 # Read existing session records only. No browser commands, proxy changes or firewall changes.
@@ -332,7 +354,15 @@ function Get-H2AdsRuntimeDiagnostics {
 }
 
 function Invoke-WorkerHeartbeat([object]$Config) {
-  $payload = @{ computerName = Get-ComputerLabel; agentVersion = $AgentVersion }
+  $hashes = Get-WorkerComponentHashes
+  $payload = @{
+    computerName = Get-ComputerLabel
+    agentVersion = $AgentVersion
+    agentScriptHash = $hashes.agentScriptHash
+    runnerScriptHash = $hashes.runnerScriptHash
+    sessionScriptHash = $hashes.sessionScriptHash
+    sessionIoScriptHash = $hashes.sessionIoScriptHash
+  }
   try { $payload.diagnostics = @(Get-H2AdsRuntimeDiagnostics) } catch { }
   $body = $payload | ConvertTo-Json -Depth 5 -Compress
   Invoke-WebRequest -UseBasicParsing -Method Post -Uri "$($Config.panelUrl)/api/h2ads/worker/heartbeat" -Headers (Get-WorkerHeaders $Config) -ContentType "application/json" -Body $body | Out-Null
@@ -343,6 +373,7 @@ function Ensure-BrowserPreparationComponent([object]$Config) {
   if (!(Get-Command npm.cmd -ErrorAction SilentlyContinue)) { throw "npm não está disponível neste Worker." }
   Invoke-WebRequest -UseBasicParsing -Uri "$($Config.panelUrl)/api/h2ads/worker/windows-browser-runner.mjs" -OutFile $RunnerPath
   Invoke-WebRequest -UseBasicParsing -Uri "$($Config.panelUrl)/api/h2ads/worker/windows-browser-session.mjs" -OutFile $SessionRunnerPath
+  Invoke-WebRequest -UseBasicParsing -Uri "$($Config.panelUrl)/api/h2ads/worker/windows-session-json-io.mjs" -OutFile $SessionJsonIoPath
   Invoke-WebRequest -UseBasicParsing -Uri "$($Config.panelUrl)/api/h2ads/worker/windows-extension-sync.mjs" -OutFile (Join-Path $WorkerDirectory "h2ads-extension-sync.mjs")
   Invoke-WebRequest -UseBasicParsing -Uri "$($Config.panelUrl)/api/h2ads/worker/windows-mobile-remote.mjs" -OutFile $MobileRemotePath
   # Cosmetic companion only: failure to download never blocks preparation or Chrome.
@@ -573,6 +604,12 @@ function Invoke-BrowserSession([object]$Config, [object]$Payload) {
   $env:H2ADS_INSTANCE_ID = [string]$Payload.command.instanceId
   $env:H2ADS_COMMAND_ID = [string]$Payload.command.id
   $env:H2ADS_PROXY_JSON = ($Payload.proxy | ConvertTo-Json -Compress)
+  $componentHashes = Get-WorkerComponentHashes
+  $env:H2ADS_AGENT_VERSION = [string]$AgentVersion
+  $env:H2ADS_AGENT_SCRIPT_SHA256 = [string]$componentHashes.agentScriptHash
+  $env:H2ADS_RUNNER_SCRIPT_SHA256 = [string]$componentHashes.runnerScriptHash
+  $env:H2ADS_SESSION_SCRIPT_SHA256 = [string]$componentHashes.sessionScriptHash
+  $env:H2ADS_SESSION_IO_SCRIPT_SHA256 = [string]$componentHashes.sessionIoScriptHash
   $env:H2ADS_PROFILE_DIRECTORY = $profileDirectory
   if (!(Test-H2AdsBrowserFirewall)) { throw "Chrome H2ADS sem kill switch verificado. Nao abrir instancia." }
   $env:H2ADS_BROWSER_EXECUTABLE = $DedicatedChromePath
@@ -583,7 +620,7 @@ function Invoke-BrowserSession([object]$Config, [object]$Payload) {
   try {
     Start-Process -FilePath "node.exe" -ArgumentList "`"$SessionRunnerPath`"" -WindowStyle Hidden | Out-Null
   } finally {
-    Remove-Item Env:H2ADS_PANEL_URL, Env:H2ADS_WORKER_KEY, Env:H2ADS_WORKER_TOKEN, Env:H2ADS_INSTANCE_ID, Env:H2ADS_COMMAND_ID, Env:H2ADS_PROXY_JSON, Env:H2ADS_PROFILE_DIRECTORY, Env:H2ADS_BROWSER_EXECUTABLE, Env:H2ADS_REMOTE_DEBUG -ErrorAction SilentlyContinue
+    Remove-Item Env:H2ADS_PANEL_URL, Env:H2ADS_WORKER_KEY, Env:H2ADS_WORKER_TOKEN, Env:H2ADS_INSTANCE_ID, Env:H2ADS_COMMAND_ID, Env:H2ADS_PROXY_JSON, Env:H2ADS_AGENT_VERSION, Env:H2ADS_AGENT_SCRIPT_SHA256, Env:H2ADS_RUNNER_SCRIPT_SHA256, Env:H2ADS_SESSION_SCRIPT_SHA256, Env:H2ADS_SESSION_IO_SCRIPT_SHA256, Env:H2ADS_PROFILE_DIRECTORY, Env:H2ADS_BROWSER_EXECUTABLE, Env:H2ADS_REMOTE_DEBUG -ErrorAction SilentlyContinue
   }
 }
 
@@ -1218,10 +1255,11 @@ if ($Run) {
   $nextSnapshotQueueCheckAt = Get-Date
   $nextSessionReconciliationAt = Get-Date
   try {
+    Ensure-BrowserPreparationComponent $config
     while ($true) {
       $now = Get-Date
       if ($now -ge $nextHeartbeatAt) {
-        try { Invoke-WorkerHeartbeat $config } catch { }
+        try { Invoke-WorkerHeartbeat $config } catch { Write-Warning "Heartbeat H2 Ads falhou; os hashes serão enviados na próxima tentativa." }
         $nextHeartbeatAt = $now.AddSeconds(20)
       }
       # A exclusão tem prioridade sobre o disparo de novos backups.

@@ -1,26 +1,33 @@
 import fs from "node:fs";
 import path from "node:path";
 import { spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-const { authenticateH2AdsWorker, claimH2AdsWorker, claimNextH2AdsWorkerCommand, completeH2AdsWorkerBrowserCommand, completeH2AdsWorkerPreparation, expireH2AdsStalledPreparationsForWorker, decryptH2AdsProxy, getH2AdsInstance, getH2AdsPreparedObservedIp, getH2AdsProxyCredential, recordH2AdsBrowserRuntimeState, recordH2AdsWorkerHeartbeat, getDb } = vi.hoisted(() => ({
+const { authenticateH2AdsWorker, claimH2AdsWorker, claimNextH2AdsWorkerCloseCommand, claimNextH2AdsWorkerCommand, completeH2AdsWorkerBrowserCommand, completeH2AdsWorkerPreparation, confirmH2AdsProxyActivation, expireH2AdsStalledPreparationsForWorker, decryptH2AdsProxy, getH2AdsInstance, getH2AdsPreparedObservedIp, getH2AdsProxyCredential, getH2AdsProxyForLiveWorker, h2AdsRemoteOwnerForOpenInstance, recordH2AdsBrowserRuntimeState, recordH2AdsWorkerHeartbeat, getDb } = vi.hoisted(() => ({
   authenticateH2AdsWorker: vi.fn(),
   claimH2AdsWorker: vi.fn(),
+  claimNextH2AdsWorkerCloseCommand: vi.fn(),
   claimNextH2AdsWorkerCommand: vi.fn(),
   completeH2AdsWorkerBrowserCommand: vi.fn(),
   completeH2AdsWorkerPreparation: vi.fn(),
+  confirmH2AdsProxyActivation: vi.fn(),
   expireH2AdsStalledPreparationsForWorker: vi.fn(),
   decryptH2AdsProxy: vi.fn(),
   getH2AdsInstance: vi.fn(),
   getH2AdsPreparedObservedIp: vi.fn(),
   getH2AdsProxyCredential: vi.fn(),
+  getH2AdsProxyForLiveWorker: vi.fn(),
+  h2AdsRemoteOwnerForOpenInstance: vi.fn(),
   recordH2AdsBrowserRuntimeState: vi.fn(),
   recordH2AdsWorkerHeartbeat: vi.fn(),
   getDb: vi.fn(),
 }));
 
-vi.mock("./h2ads", () => ({ authenticateH2AdsWorker, claimH2AdsWorker, claimNextH2AdsWorkerCommand, completeH2AdsWorkerBrowserCommand, completeH2AdsWorkerPreparation, expireH2AdsStalledPreparationsForWorker, getH2AdsInstance, getH2AdsPreparedObservedIp, getH2AdsProxyCredential, recordH2AdsBrowserRuntimeState, recordH2AdsWorkerHeartbeat }));
+vi.mock("./h2ads", () => ({ authenticateH2AdsWorker, claimH2AdsWorker, claimNextH2AdsWorkerCloseCommand, claimNextH2AdsWorkerCommand, completeH2AdsWorkerBrowserCommand, completeH2AdsWorkerPreparation, expireH2AdsStalledPreparationsForWorker, getH2AdsInstance, getH2AdsPreparedObservedIp, getH2AdsProxyCredential, recordH2AdsBrowserRuntimeState, recordH2AdsWorkerHeartbeat }));
 vi.mock("./h2adsProxySecurity", () => ({ decryptH2AdsProxy }));
+vi.mock("./h2adsProxyActivation", () => ({ confirmH2AdsProxyActivation, getH2AdsProxyForLiveWorker }));
+vi.mock("./h2adsMobileRemoteOwner", () => ({ h2AdsRemoteOwnerForOpenInstance }));
 vi.mock("./db", () => ({ getDb }));
 
 import { registerH2AdsWorkerRoute } from "./h2adsWorkerRoute";
@@ -50,11 +57,21 @@ function response() {
   return { res, state };
 }
 
+const workerHashHeaders = Object.fromEntries([
+  ["x-h2ads-agent-script-sha256", "H2AdsWorker.ps1"],
+  ["x-h2ads-runner-script-sha256", "browser-runner.mjs"],
+  ["x-h2ads-session-script-sha256", "browser-session.mjs"],
+  ["x-h2ads-session-io-script-sha256", "session-json-io.mjs"],
+].map(([header, file]) => [
+  header,
+  createHash("sha256").update(fs.readFileSync(path.resolve(process.cwd(), "workers", "windows", file))).digest("hex"),
+]));
+
 function workerHeader(name: string, includeVersion = true) {
   if (name === "authorization") return "Bearer h2wt_synthetic";
   if (name === "x-h2ads-worker-key") return "h2w_synthetic";
-  if (name === "x-h2ads-agent-version" && includeVersion) return "1.4.3";
-  return undefined;
+  if (name === "x-h2ads-agent-version" && includeVersion) return "1.4.6";
+  return workerHashHeaders[name];
 }
 
 describe("endpoints do Browser Worker H2 Ads", () => {
@@ -91,8 +108,30 @@ describe("endpoints do Browser Worker H2 Ads", () => {
 
     recordH2AdsWorkerHeartbeat.mockResolvedValue(true);
     const accepted = response();
-    await routes["POST /api/h2ads/worker/heartbeat"]({ body: { computerName: "WORKSTATION", agentVersion: "1.3.0" }, header: (name: string) => workerHeader(name) }, accepted.res);
-    expect(recordH2AdsWorkerHeartbeat).toHaveBeenCalledWith({ workerKey: "h2w_synthetic", workerToken: "h2wt_synthetic", computerName: "WORKSTATION", agentVersion: "1.3.0" });
+    const componentHashes = {
+      agentScriptHash: workerHashHeaders["x-h2ads-agent-script-sha256"],
+      runnerScriptHash: workerHashHeaders["x-h2ads-runner-script-sha256"],
+      sessionScriptHash: workerHashHeaders["x-h2ads-session-script-sha256"],
+      sessionIoScriptHash: workerHashHeaders["x-h2ads-session-io-script-sha256"],
+    };
+    await routes["POST /api/h2ads/worker/heartbeat"]({
+      body: {
+        computerName: "WORKSTATION",
+        agentVersion: "1.3.0",
+        agentScriptHash: componentHashes.agentScriptHash,
+        runnerScriptHash: componentHashes.runnerScriptHash,
+        sessionScriptHash: componentHashes.sessionScriptHash,
+        sessionIoScriptHash: componentHashes.sessionIoScriptHash,
+      },
+      header: (name: string) => workerHeader(name),
+    }, accepted.res);
+    expect(recordH2AdsWorkerHeartbeat).toHaveBeenCalledWith({
+      workerKey: "h2w_synthetic",
+      workerToken: "h2wt_synthetic",
+      computerName: "WORKSTATION",
+      agentVersion: "1.3.0",
+      componentHashes,
+    });
     expect(accepted.state.statusCode).toBe(204);
     expect(accepted.state.ended).toBe(true);
   });
@@ -107,12 +146,79 @@ describe("endpoints do Browser Worker H2 Ads", () => {
 
   it("impede agente antigo de capturar comandos de navegador", async () => {
     authenticateH2AdsWorker.mockResolvedValue({ id: 7, workerKey: "h2w_synthetic", name: "Windows", status: "active", capacity: 1 });
+    claimNextH2AdsWorkerCloseCommand.mockResolvedValue(null);
     const routes = setupRoutes();
     const outdated = response();
     await routes["POST /api/h2ads/worker/commands/next"]({ body: {}, header: (name: string) => workerHeader(name, false) }, outdated.res);
     expect(outdated.state.statusCode).toBe(426);
-    expect(outdated.state.body).toEqual({ error: "Atualize o agente H2 Ads para a versão 1.4.3 ou superior." });
+    expect(outdated.state.body).toEqual({ error: "Atualize o Worker H2 Ads para a versão 1.4.6 e baixe os componentes atuais." });
+    expect(claimNextH2AdsWorkerCloseCommand).toHaveBeenCalledWith(7);
     expect(claimNextH2AdsWorkerCommand).not.toHaveBeenCalled();
+  });
+
+  it("entrega uma rota candidata sem substituir a credencial ativa no servidor", async () => {
+    authenticateH2AdsWorker.mockResolvedValue({ id: 7, workerKey: "h2w_synthetic", name: "Windows", status: "active", capacity: 1 });
+    h2AdsRemoteOwnerForOpenInstance.mockResolvedValue(7);
+    getH2AdsProxyForLiveWorker.mockResolvedValue({
+      proxy: { protocol: "http", host: "candidate.example", port: 3128, username: "worker", password: "secret", rotationMinutes: null, proxyMode: "fixed" },
+      pendingActivation: { poolId: 55, expectedIp: "203.0.113.9" },
+    });
+    const routes = setupRoutes();
+    const current = response();
+
+    await routes["GET /api/h2ads/worker/proxy/:instanceId/current"]({ params: { instanceId: "32" }, header: (name: string) => workerHeader(name) }, current.res);
+
+    expect(current.state.statusCode).toBe(200);
+    expect(current.state.body).toEqual({
+      proxy: {
+        protocol: "http",
+        host: "candidate.example",
+        port: 3128,
+        username: "worker",
+        password: "secret",
+        rotationMinutes: null,
+        proxyMode: "fixed",
+        activationPoolId: 55,
+        expectedIp: "203.0.113.9",
+      },
+    });
+  });
+
+  it("promove a candidata somente com confirmação do Worker atualizado", async () => {
+    authenticateH2AdsWorker.mockResolvedValue({ id: 7, workerKey: "h2w_synthetic", name: "Windows", status: "active", capacity: 1 });
+    confirmH2AdsProxyActivation.mockResolvedValue(true);
+    const routes = setupRoutes();
+    const confirmed = response();
+
+    await routes["POST /api/h2ads/worker/proxy/:instanceId/confirm"]({
+      params: { instanceId: "32" },
+      body: { activationPoolId: 55, observedIp: "203.0.113.9" },
+      header: (name: string) => workerHeader(name),
+    }, confirmed.res);
+
+    expect(confirmH2AdsProxyActivation).toHaveBeenCalledWith({
+      instanceId: 32,
+      workerId: 7,
+      poolId: 55,
+      observedIp: "203.0.113.9",
+    });
+    expect(confirmed.state.statusCode).toBe(204);
+    expect(confirmed.state.ended).toBe(true);
+  });
+
+  it("nega confirmação de proxy a um Worker com revisão antiga", async () => {
+    authenticateH2AdsWorker.mockResolvedValue({ id: 7, workerKey: "h2w_synthetic", name: "Windows", status: "active", capacity: 1 });
+    const routes = setupRoutes();
+    const outdated = response();
+
+    await routes["POST /api/h2ads/worker/proxy/:instanceId/confirm"]({
+      params: { instanceId: "32" },
+      body: { activationPoolId: 55, observedIp: "203.0.113.9" },
+      header: (name: string) => workerHeader(name, false),
+    }, outdated.res);
+
+    expect(outdated.state.statusCode).toBe(426);
+    expect(confirmH2AdsProxyActivation).not.toHaveBeenCalled();
   });
 
   it("envia o nome da instância junto da rota protegida para rotular a janela do browser", async () => {

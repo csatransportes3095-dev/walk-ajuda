@@ -11,19 +11,22 @@ import {
   recordH2AdsNetworkValidation,
   requestH2AdsBrowserPreparation,
   saveH2AdsNetworkProfile,
+  getH2AdsProxyCredential,
   saveH2AdsProxyCredential,
 } from "./h2ads";
 import { assignH2AdsInstanceWorkerPortable } from "./h2adsProfilePortability";
-import { decryptH2AdsProxy } from "./h2adsProxySecurity";
+import { decryptH2AdsProxy, encryptH2AdsProxy } from "./h2adsProxySecurity";
 import { classifyH2AdsRouteFailure, getH2AdsRouteMismatches, validateH2AdsProxyRoute } from "./h2adsProxyValidation";
+import { stageH2AdsProxyActivation } from "./h2adsProxyActivation";
 import {
   markH2AdsProxyFailed,
   markH2AdsOtherAssignedProxiesUsed,
+  markH2AdsProxyVerificationPending,
   reserveH2AdsProxyForInstance,
 } from "./h2adsProxyPool";
 
 export type H2AdsAutoProvisionResult = {
-  status: "preparing" | "reconnecting" | "awaiting_proxy" | "proxy_failed" | "worker_unavailable";
+  status: "preparing" | "reconnecting" | "awaiting_proxy" | "proxy_failed" | "verifier_unavailable" | "worker_unavailable";
   instanceId: number;
   proxyPoolId?: number;
   workerId?: number;
@@ -95,9 +98,7 @@ async function resetPreparationState(instanceId: number) {
     .where(eq(h2AdsInstanceBrowserRuns.instanceId, instanceId));
 }
 
-async function attachAndValidateReservedProxy(instanceId: number, reserved: { id: number; encryptedPayload: string }) {
-  // The current browser route and network metadata remain unchanged until
-  // the replacement proxy passes independent network validation.
+async function validateReservedProxy(instanceId: number, reserved: { id: number; encryptedPayload: string }) {
   const profile = await getH2AdsNetworkProfile(instanceId);
   let observed;
   try {
@@ -108,14 +109,37 @@ async function attachAndValidateReservedProxy(instanceId: number, reserved: { id
     });
     if (mismatches.length) {
       await markH2AdsProxyFailed(reserved.id, "route_mismatch");
-      return { ok: false as const, error: "O novo proxy divergiu da rota esperada." };
+      return { ok: false as const, category: "route_mismatch", error: "O novo proxy divergiu da rota esperada." };
     }
   } catch (error) {
     const failure = classifyH2AdsRouteFailure(error);
-    await markH2AdsProxyFailed(reserved.id, failure.code || "proxy_unavailable");
-    return { ok: false as const, error: failure.message };
+    if (failure.code === "verifier_unavailable") {
+      await markH2AdsProxyVerificationPending(reserved.id);
+    } else {
+      await markH2AdsProxyFailed(reserved.id, failure.code);
+    }
+    return { ok: false as const, category: failure.code, error: failure.message };
   }
-  await saveH2AdsProxyCredential(instanceId, reserved.encryptedPayload);
+  return { ok: true as const, observed };
+}
+
+async function getInstanceProxyPolicy(instanceId: number) {
+  const encryptedPayload = await getH2AdsProxyCredential(instanceId);
+  if (!encryptedPayload) return { proxyMode: "fixed" as const, rotationMinutes: null };
+  const proxy = decryptH2AdsProxy(encryptedPayload);
+  return { proxyMode: proxy.proxyMode, rotationMinutes: proxy.rotationMinutes };
+}
+
+async function attachAndValidateReservedProxy(instanceId: number, reserved: { id: number; encryptedPayload: string }) {
+  const checked = await validateReservedProxy(instanceId, reserved);
+  if (!checked.ok) return checked;
+  const { observed } = checked;
+  const policy = await getInstanceProxyPolicy(instanceId);
+  const candidateProxy = decryptH2AdsProxy(reserved.encryptedPayload);
+  await saveH2AdsProxyCredential(
+    instanceId,
+    encryptH2AdsProxy(candidateProxy, policy.rotationMinutes, policy.proxyMode),
+  );
   await saveH2AdsNetworkProfile(instanceId, {
     providerName: "Fila H2ADS",
     routeLabel: `POOL-${reserved.id}`,
@@ -131,7 +155,7 @@ async function attachAndValidateReservedProxy(instanceId: number, reserved: { id
     latencyMs: observed.latencyMs,
     lastCheckMessage: "Novo proxy validado. Sincronizando com o Worker.",
   });
-  return { ok: true as const };
+  return { ok: true as const, observed };
 }
 
 export async function autoProvisionH2AdsInstance(instanceId: number): Promise<H2AdsAutoProvisionResult> {
@@ -147,10 +171,12 @@ export async function autoProvisionH2AdsInstance(instanceId: number): Promise<H2
   const checked = await attachAndValidateReservedProxy(instanceId, reserved);
   if (!checked.ok) {
     return {
-      status: "proxy_failed",
+      status: checked.category === "verifier_unavailable" ? "verifier_unavailable" : "proxy_failed",
       instanceId,
       proxyPoolId: reserved.id,
-      message: checked.error,
+      message: checked.category === "verifier_unavailable"
+        ? `${checked.error} O proxy foi preservado para nova verificação.`
+        : checked.error,
     };
   }
 
@@ -199,7 +225,7 @@ export async function rotateH2AdsInstanceProxy(instanceId: number): Promise<H2Ad
     }
   }
 
-  const reserved = await reserveH2AdsProxyForInstance(instanceId, true);
+  const reserved = await reserveH2AdsProxyForInstance(instanceId, true, browserAlreadyOpen);
   if (!reserved) {
     return {
       status: "awaiting_proxy",
@@ -208,18 +234,32 @@ export async function rotateH2AdsInstanceProxy(instanceId: number): Promise<H2Ad
     };
   }
 
-  const checked = await attachAndValidateReservedProxy(instanceId, reserved);
+  const checked = browserAlreadyOpen
+    ? await validateReservedProxy(instanceId, reserved)
+    : await attachAndValidateReservedProxy(instanceId, reserved);
   if (!checked.ok) {
     return {
-      status: "proxy_failed",
+      status: checked.category === "verifier_unavailable" ? "verifier_unavailable" : "proxy_failed",
       instanceId,
       proxyPoolId: reserved.id,
-      message: checked.error,
+      message: checked.category === "verifier_unavailable"
+        ? `${checked.error} O proxy foi preservado para nova verificação.`
+        : checked.error,
     };
   }
 
-  await markH2AdsOtherAssignedProxiesUsed(instanceId, reserved.id);
-  if (!browserAlreadyOpen) await resetPreparationState(instanceId);
+  if (browserAlreadyOpen) {
+    const policy = await getInstanceProxyPolicy(instanceId);
+    await stageH2AdsProxyActivation({
+      instanceId,
+      poolId: reserved.id,
+      validation: checked.observed,
+      ...policy,
+    });
+  } else {
+    await markH2AdsOtherAssignedProxiesUsed(instanceId, reserved.id);
+    await resetPreparationState(instanceId);
+  }
 
   const worker = await resolveWalk1Worker();
   if (!worker || !worker.online) {
@@ -228,15 +268,15 @@ export async function rotateH2AdsInstanceProxy(instanceId: number): Promise<H2Ad
       instanceId,
       proxyPoolId: reserved.id,
       workerId: worker?.id,
-      message: worker ? "Novo proxy validado, mas WALK1 está offline." : "Novo proxy validado, mas WALK1 não foi encontrado.",
+      message: browserAlreadyOpen
+        ? `A nova rota foi validada e aguarda confirmação; a rota atual permanece ativa. ${worker ? "WALK1 está offline." : "Worker WALK1 não foi encontrado."}`
+        : worker ? "Novo proxy validado, mas WALK1 está offline." : "Novo proxy validado, mas WALK1 não foi encontrado.",
     };
   }
 
-  await assignH2AdsInstanceWorkerPortable(instanceId, worker.id);
-
   if (browserAlreadyOpen) {
-    // Sessão aberta: não derrubar estado nem enviar preparação.
-    // O browser-session consulta a credencial atual e aplica o hot swap no relay.
+    // Keep the current credential and pool assignment until the live Worker
+    // verifies this candidate through its relay and Chrome.
     await db
       .update(h2AdsInstanceBrowserRuns)
       .set({
@@ -251,10 +291,11 @@ export async function rotateH2AdsInstanceProxy(instanceId: number): Promise<H2Ad
       instanceId,
       proxyPoolId: reserved.id,
       workerId: worker.id,
-      message: "Proxy trocado e validado. A sessão aberta está sincronizando a nova rota sem fechar.",
+      message: "Novo proxy validado pelo servidor. A rota atual permanece ativa até o Worker e o Chrome confirmarem a troca.",
     };
   }
 
+  await assignH2AdsInstanceWorkerPortable(instanceId, worker.id);
   await requestH2AdsBrowserPreparation(instanceId);
 
   return {

@@ -171,8 +171,10 @@ describe("fundação multi-Worker H2 Ads", () => {
     const events: string[] = [];
     const sandbox: Record<string, any> = {
       browser: { exitCode: null }, relayPort: 9876,
-      rotationInProgress: false, ipCheckInProgress: false, networkSuspended: false, browserExitHandled: false,
-      killSwitchCheckInProgress: false, sessionLockedIp: "198.51.100.11", normalizeIp: (ip: string) => ip.trim().toLowerCase(),
+      rotationInProgress: false, ipCheckInProgress: false, killSwitchCheckInProgress: false,
+      browserProbeInProgress: false, networkSuspended: false, browserExitHandled: false,
+      sessionLockedIp: "198.51.100.11", normalizeIp: (ip: string) => ip.trim().toLowerCase(),
+      getProxyMode: () => "fixed",
       lastReportedIp: "198.51.100.10",
       checkIp: async () => "198.51.100.11",
       writeSession: () => undefined,
@@ -195,8 +197,10 @@ describe("fundação multi-Worker H2 Ads", () => {
     const events: string[] = [];
     const sandbox: Record<string, any> = {
       browser: { exitCode: null }, relayPort: 9876,
-      rotationInProgress: false, ipCheckInProgress: false, networkSuspended: false, browserExitHandled: false,
-      killSwitchCheckInProgress: false, sessionLockedIp: "198.51.100.11", normalizeIp: (ip: string) => ip.trim().toLowerCase(),
+      rotationInProgress: false, ipCheckInProgress: false, killSwitchCheckInProgress: false,
+      browserProbeInProgress: false, networkSuspended: false, browserExitHandled: false,
+      sessionLockedIp: "198.51.100.11", normalizeIp: (ip: string) => ip.trim().toLowerCase(),
+      getProxyMode: () => "fixed",
       checkIp: async () => { throw new Error("proxy_tcp_timeout"); },
       suspendProxyTraffic: async () => { events.push("proxy_suspended"); },
       post: async () => { events.push("panel_post"); },
@@ -208,7 +212,7 @@ describe("fundação multi-Worker H2 Ads", () => {
     expect(sandbox.browser.exitCode).toBeNull();
   });
 
-  it("suspensao desliga relays antigos e conserva a porta local bloqueada", async () => {
+  it("suspende o upstream e preserva o relay local saudavel", async () => {
     const session = read("workers/windows/browser-session.mjs");
     const start = session.indexOf("async function suspendProxyTraffic(");
     const end = session.indexOf("async function resumeProxyTraffic()", start);
@@ -221,20 +225,22 @@ describe("fundação multi-Worker H2 Ads", () => {
       suspendingProxyTraffic: null,
       frontRelay: { kind: "front" }, backendRelay: { kind: "backend" },
       classifyNetworkError: () => "proxy_tcp_timeout",
+      verifyLocalRelay: async (port: number) => { expect(port).toBe(4567); },
       closeRelay: async (relay: { kind: string }) => { events.push("close_" + relay.kind); },
       createFrontRelay: (port: number) => ({
         kind: "front_blocked", port, listen: async () => { events.push("rebind_front"); },
       }),
       writeSession: (status: Record<string, string>) => { events.push(status.networkState); },
+      reportRuntimeTelemetry: () => undefined,
     };
     runInNewContext(session.slice(start, end), sandbox);
     await sandbox.suspendProxyTraffic("proxy_tcp_timeout");
     expect(sandbox.networkSuspended).toBe(true);
     expect(sandbox.activeBackendPort).toBeUndefined();
-    expect(sandbox.frontRelay.port).toBe(4567);
+    expect(sandbox.frontRelay.kind).toBe("front");
     expect(sandbox.backendRelay).toBeUndefined();
     expect(browser.pid).toBe(12345);
-    expect(events).toEqual(["close_front", "close_backend", "rebind_front", "suspended"]);
+    expect(events).toEqual(["close_backend", "suspended"]);
   });
 
   it("nao reabre trafego durante recuperacao se a verificacao do proxy falha", async () => {
@@ -245,9 +251,12 @@ describe("fundação multi-Worker H2 Ads", () => {
     expect(end).toBeGreaterThan(start);
     const events: string[] = [];
     const sandbox: Record<string, any> = {
-      networkSuspended: true, browserExitHandled: false, browserProbeInProgress: false, sessionIpChanged: false, activeBackendPort: undefined,
+      networkSuspended: true, browserExitHandled: false, browserProbeInProgress: false,
+      verifierRetryCount: 0, nextVerifierRetryAt: 0, sessionIpChanged: false, activeBackendPort: undefined,
       suspendingProxyTraffic: null,
       backendRelay: undefined, frontRelay: { kind: "front_blocked" }, relayPort: 9876,
+      getProxyMode: () => "fixed",
+      classifyNetworkError: (error: Error) => error.message,
       createBackendRelay: () => ({ port: 6543, listen: async () => undefined }),
       checkIpThroughPort: async () => { throw new Error("proxy_tcp_timeout"); },
       suspendProxyTraffic: async () => { events.push("keep_blocked"); },

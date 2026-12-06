@@ -33,7 +33,7 @@ import {
 } from "../h2ads";
 import { adminProcedure } from "../_core/trpc";
 import { assertH2AdsInstanceNotDeleting } from "../h2adsDeletionState";
-import { decryptH2AdsProxy, encryptH2AdsProxy, H2ADS_PROXY_ROTATION_MINUTES_MAX, H2ADS_PROXY_ROTATION_MINUTES_MIN, isH2AdsProxyEncryptionReady, parseH2AdsProxyInput, proxyCredentialSummary } from "../h2adsProxySecurity";
+import { decryptH2AdsProxy, encryptH2AdsProxy, H2ADS_PROXY_ROTATION_MINUTES_MAX, H2ADS_PROXY_ROTATION_MINUTES_MIN, isH2AdsProxyEncryptionReady, parseH2AdsProxyInput, proxyCredentialSummary, type H2AdsProxyMode } from "../h2adsProxySecurity";
 import { classifyH2AdsRouteFailure, getH2AdsRouteMismatches, validateH2AdsProxyRoute } from "../h2adsProxyValidation";
 import { h2AdsOrderLinkRouterPart } from "../h2adsOrderLinkRouter";
 import { listH2AdsOrderLinks, setH2AdsOrderLink } from "../h2adsOrderLink";
@@ -128,11 +128,13 @@ export const h2AdsSaveProxyCredentialSchema = z.object({
   proxyConfig: z.string().trim().min(8).max(2_048),
   proxyProtocol: z.enum(["http", "https", "socks5"]).default("http"),
   rotationMinutes: z.number().int().min(H2ADS_PROXY_ROTATION_MINUTES_MIN).max(H2ADS_PROXY_ROTATION_MINUTES_MAX).nullable().optional(),
+  proxyMode: z.enum(["fixed", "rotating"]).optional(),
 }).strict();
 
 export const h2AdsUpdateProxyRotationSchema = z.object({
   instanceId: z.number().int().positive(),
   rotationMinutes: z.number().int().min(H2ADS_PROXY_ROTATION_MINUTES_MIN).max(H2ADS_PROXY_ROTATION_MINUTES_MAX).nullable(),
+  proxyMode: z.enum(["fixed", "rotating"]).optional(),
 }).strict();
 
 export const h2AdsValidateProxySchema = z.object({
@@ -512,13 +514,18 @@ export const h2AdsRouter = {
   saveProxyCredential: adminProcedure.input(h2AdsSaveProxyCredentialSchema).mutation(async ({ input }) => {
     await requireConfigurableInstance(input.instanceId);
     try {
-      const encryptedPayload = encryptH2AdsProxy(parseH2AdsProxyInput(input.proxyConfig, input.proxyProtocol), input.rotationMinutes ?? null);
+      const proxyMode: H2AdsProxyMode = input.proxyMode ?? "fixed";
+      const encryptedPayload = encryptH2AdsProxy(
+        parseH2AdsProxyInput(input.proxyConfig, input.proxyProtocol),
+        input.rotationMinutes ?? null,
+        proxyMode,
+      );
       await saveH2AdsProxyCredential(input.instanceId, encryptedPayload);
     } catch (error) {
       const message = error instanceof Error ? error.message : "Não foi possível proteger a configuração de proxy.";
       throw new TRPCError({ code: "BAD_REQUEST", message });
     }
-    return { success: true, summary: proxyCredentialSummary(), rotationMinutes: input.rotationMinutes ?? null };
+    return { success: true, summary: proxyCredentialSummary(), rotationMinutes: input.rotationMinutes ?? null, proxyMode: input.proxyMode ?? "fixed" };
   }),
 
 updateProxyRotation: adminProcedure.input(h2AdsUpdateProxyRotationSchema).mutation(async ({ input }) => {
@@ -527,10 +534,11 @@ updateProxyRotation: adminProcedure.input(h2AdsUpdateProxyRotationSchema).mutati
   if (!encryptedPayload) throw new TRPCError({ code: "NOT_FOUND", message: "Nenhuma credencial protegida foi configurada para esta instância." });
   try {
     const protectedProxy = decryptH2AdsProxy(encryptedPayload);
-    await saveH2AdsProxyCredential(input.instanceId, encryptH2AdsProxy(protectedProxy, input.rotationMinutes));
-    return { success: true, rotationMinutes: input.rotationMinutes };
+    const proxyMode = input.proxyMode ?? protectedProxy.proxyMode;
+    await saveH2AdsProxyCredential(input.instanceId, encryptH2AdsProxy(protectedProxy, input.rotationMinutes, proxyMode));
+    return { success: true, rotationMinutes: input.rotationMinutes, proxyMode };
   } catch (error) {
-    const message = error instanceof Error ? error.message : "Não foi possível atualizar o tempo de rotação.";
+    const message = error instanceof Error ? error.message : "Não foi possível atualizar a política do proxy.";
     throw new TRPCError({ code: "BAD_REQUEST", message });
   }
 }),
@@ -563,6 +571,18 @@ validateProxy: adminProcedure.input(h2AdsValidateProxySchema).mutation(async ({ 
     } catch (error) {
       if (error instanceof TRPCError) throw error;
       const failure = classifyH2AdsRouteFailure(error);
+      if (failure.code === "verifier_unavailable") {
+        const previousFailure = profile?.healthStatus === "blocked" || profile?.healthStatus === "failed"
+          ? profile.healthStatus
+          : null;
+        await saveH2AdsNetworkProfile(input.instanceId, {
+          healthStatus: previousFailure ?? "degraded",
+          setupStatus: previousFailure ? "blocked" : "metadata_ready",
+          lastCheckedAt: new Date(),
+          lastCheckMessage: failure.message,
+        });
+        throw new TRPCError({ code: "SERVICE_UNAVAILABLE", message: failure.message });
+      }
       await recordH2AdsNetworkValidation(input.instanceId, {
         healthStatus: "failed",
         observedIp: null,
