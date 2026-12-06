@@ -1,8 +1,9 @@
-import { type FormEvent, type ReactNode, useMemo, useState } from "react";
+import { type FormEvent, type ReactNode, useEffect, useMemo, useRef, useState } from "react";
 import { Link, useLocation } from "wouter";
 import { toast } from "sonner";
 import { Activity, ArrowDown, ArrowLeft, ArrowUp, ArrowUpDown, CheckCircle2, ChevronDown, ChevronRight, Copy, Eye, EyeOff, FolderPlus, KeyRound, Layers3, LockKeyhole, Monitor, Network, Pencil, Play, Plus, RefreshCw, Search, ShieldCheck, Square, Trash2, Wifi, WifiOff, X } from "lucide-react";
 import { trpc } from "@/lib/trpc";
+import type { H2AdsRuntimeDiagnostic } from "@shared/h2adsRuntimeDiagnostics";
 import H2AdsOrderLinkControl from "@/components/H2AdsOrderLinkControl";
 import H2AdsNewInstanceOrderPicker, { suggestedH2AdsInstanceName, type H2AdsPendingOrderLink } from "@/components/H2AdsNewInstanceOrderPicker";
 import { H2ADS_NAME_MIN_LENGTH, validateH2AdsName } from "@shared/h2adsValidation";
@@ -42,7 +43,7 @@ type NetworkProfile = {
 type WorkerForm = { name: string; capacity: string };
 type BrowserWorker = { id: number; workerKey: string; name: string; operatingSystem: "windows"; status: "active" | "revoked"; capacity: number; computerName: string | null; agentVersion: string | null; lastSeenAt: Date | null; connectionStatus: "online" | "offline" | "revoked" };
 type WorkerAssignment = { instanceId: number; workerId: number; profileState: "not_started" | "local_only" | "snapshot_ready" | "transferring" | "restore_failed"; profileVersion: number; lastSnapshotAt: Date | null };
-type BrowserRun = { instanceId: number; workerId: number; state: "not_prepared" | "queued" | "preparing" | "proxy_verified" | "blocked" | "browser_open" | "closed"; observedIp: string | null; lastErrorCategory: string | null; preparedAt: Date | null };
+type BrowserRun = { instanceId: number; workerId: number; state: "not_prepared" | "queued" | "preparing" | "proxy_verified" | "blocked" | "browser_open" | "closed"; observedIp: string | null; lastErrorCategory: string | null; preparedAt: Date | null; runtimeDiagnostic?: H2AdsRuntimeDiagnostic | null };
 
 const emptyGroup: GroupForm = { name: "", description: "", status: "active", cardColor: INSTANCE_DEFAULT_COLOR };
 const emptyInstance: InstanceForm = { groupId: "", name: "", notes: "", status: "draft" };
@@ -64,6 +65,9 @@ const isWorkerVersionAtLeast = (version: string | null | undefined, minimum = "1
   return true;
 };
 const browserErrorName = (category: string | null | undefined) => ({
+  session_ip_changed: "Mudança de IP registrada",
+  proxy_ip_changed_revalidating: "Rota em revalidação",
+  proxy_path_unverified: "Rota não confirmada",
   proxy_auth_407: "Autenticação do proxy recusada (407)",
   proxy_dns_failed: "DNS do proxy falhou",
   proxy_dns_timeout: "DNS do proxy expirou",
@@ -149,6 +153,13 @@ export default function H2Ads() {
   const [workerForm, setWorkerForm] = useState<WorkerForm | null>(null);
   const [pairingCode, setPairingCode] = useState<{ code: string; expiresAt: Date } | null>(null);
   const [instanceAction, setInstanceAction] = useState<Record<number, string>>({});
+  const [closeActions, setCloseActions] = useState<Record<number, string>>({});
+  const closeInFlight = useRef(new Set<number>());
+  const closePageActive = useRef(true);
+  useEffect(() => {
+    closePageActive.current = true;
+    return () => { closePageActive.current = false; };
+  }, []);
   const [visualColors, setVisualColors] = useState<VisualColors>(() => readVisualColors());
   const [expandedGroups, setExpandedGroups] = useState<Set<number>>(() => new Set());
   const [orderingGroups, setOrderingGroups] = useState(false);
@@ -215,14 +226,24 @@ export default function H2Ads() {
     for (const delay of [120, 300, 600, 1_000, 1_500, 2_200, 3_200, 4_800, 6_500]) window.setTimeout(() => { void refresh(); }, delay);
     window.setTimeout(() => setAction(instanceId, null), 7_000);
   };
-  const refreshBulkCommandState = (instanceIds: number[]) => {
-    void refresh();
-    for (const delay of [120, 300, 600, 1_000, 1_500, 2_200, 3_200, 4_800, 6_500]) window.setTimeout(() => { void refresh(); }, delay);
-    window.setTimeout(() => setInstanceAction(current => {
+  // A timeout ends only the UI wait, never a local Windows process or command.
+  const boundedCloseRequest = async <T,>(request: Promise<T>, timeoutMs: number): Promise<T> => {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      return await Promise.race([request, new Promise<never>((_, reject) => {
+        timer = setTimeout(() => reject(new Error("Tempo limite da comunicação com o painel.")), timeoutMs);
+      })]);
+    } finally {
+      if (timer !== undefined) clearTimeout(timer);
+    }
+  };
+  const setCloseAction = (instanceId: number, label: string | null) => {
+    if (!closePageActive.current) return;
+    setCloseActions(current => {
       const next = { ...current };
-      for (const instanceId of instanceIds) delete next[instanceId];
+      if (label) next[instanceId] = label; else delete next[instanceId];
       return next;
-    }), 7_000);
+    });
   };
 
   const toggleGroup = (groupId: number) => setExpandedGroups(current => {
@@ -476,46 +497,80 @@ export default function H2Ads() {
     } catch (error) { setAction(instanceId, null); toast.error(errorText(error, "Não foi possível solicitar a abertura do browser.")); }
   };
 
-  const requestBrowserClose = async (instanceId: number) => {
-    setAction(instanceId, "Encerrando browser...");
+  const requestBrowserClose = async (instanceId: number, quiet = false): Promise<boolean> => {
+    if (closeInFlight.current.has(instanceId)) return false;
+    closeInFlight.current.add(instanceId);
+    setCloseAction(instanceId, "Encerrando browser · enviando comando...");
     try {
-      await closeBrowser.mutateAsync({ instanceId });
-      toast.success("Comando de encerramento enviado.");
-      refreshCommandState(instanceId);
-    } catch (error) { setAction(instanceId, null); toast.error(errorText(error, "Não foi possível solicitar o encerramento do browser.")); }
+      const result = await boundedCloseRequest(closeBrowser.mutateAsync({ instanceId }), 15_000);
+      if (!closePageActive.current) return false;
+      // 30s to claim + 90s to finish; allow a small margin for network jitter.
+      const deadline = Date.now() + 125_000;
+      setCloseAction(instanceId, "Encerrando browser · aguardando Worker...");
+      while (closePageActive.current && Date.now() < deadline) {
+        let status;
+        try {
+          status = await boundedCloseRequest(utils.h2Ads.closeCommandStatus.fetch({ instanceId, commandId: result.commandId }, { staleTime: 0, retry: false }), 8_000);
+        } catch {
+          setCloseAction(instanceId, "Encerrando browser · reconectando ao painel...");
+          await new Promise<void>(resolve => window.setTimeout(resolve, 2_000));
+          continue;
+        }
+        if (!closePageActive.current) return false;
+        if (!status) throw new Error("Comando não localizado. Confira a sessão antes de tentar novamente.");
+        if (status.status === "succeeded") {
+          if (status.state !== "closed") throw new Error("O Worker respondeu, mas a sessão não está confirmada como encerrada.");
+          if (!quiet) toast.success("Browser encerrado. Perfil local preservado.");
+          return true;
+        }
+        if (status.status === "failed" || status.status === "cancelled") {
+          if (status.state === "closed") {
+            if (!quiet) toast.success("Sessão encerrada, conforme estado confirmado pelo Worker.");
+            return true;
+          }
+          const message = status.errorCategory === "close_process_still_running"
+            ? "O browser ou processo auxiliar continua aberto no Windows."
+            : status.errorCategory === "close_verification_failed"
+            ? "O Worker não conseguiu verificar o fechamento."
+            : "O Worker não confirmou o encerramento. Confira o computador e tente fechar novamente.";
+          throw new Error(message);
+        }
+        setCloseAction(instanceId, status.status === "claimed" ? "Encerrando browser · Worker executando..." : "Encerrando browser · aguardando Worker...");
+        await new Promise<void>(resolve => window.setTimeout(resolve, 2_000));
+      }
+      if (closePageActive.current) throw new Error("Não houve confirmação no prazo. Confira o Worker e tente novamente. Nenhum novo fechamento foi disparado automaticamente.");
+      return false;
+    } catch (error) {
+      if (closePageActive.current && !quiet) toast.error(errorText(error, "Não foi possível confirmar o encerramento do browser."));
+      return false;
+    } finally {
+      closeInFlight.current.delete(instanceId);
+      setCloseAction(instanceId, null);
+      if (closePageActive.current) void refresh().catch(() => undefined);
+    }
   };
 
   const requestCloseAllBrowsers = async () => {
-    const instanceIds = [...activeBrowserInstanceIds];
-    if (!instanceIds.length) { toast.info("Nenhuma instância ativa para fechar."); return; }
+    const instanceIds = activeBrowserInstanceIds.filter(id => !closeInFlight.current.has(id));
+    if (!instanceIds.length) { toast.info("Nenhuma instância disponível para fechar."); return; }
     if (!window.confirm(`Fechar ${instanceIds.length} instância(s) ativa(s)?
 
 Isso encerra somente os browsers abertos. Grupos, clientes vinculados, proxies e configurações serão mantidos.`)) return;
-
     setClosingAllBrowsers(true);
-    for (const instanceId of instanceIds) setAction(instanceId, "Encerrando browser...");
-
     let closedCount = 0;
-    const failedIds: number[] = [];
+    let failedCount = 0;
     try {
+      // Wait for each result instead of filling the queue with expiring closes.
       for (const instanceId of instanceIds) {
-        try {
-          await closeBrowser.mutateAsync({ instanceId });
-          closedCount += 1;
-        } catch {
-          failedIds.push(instanceId);
-          setAction(instanceId, null);
-        }
+        if (!closePageActive.current) return;
+        if (await requestBrowserClose(instanceId, true)) closedCount += 1;
+        else failedCount += 1;
       }
-
-      const successfulIds = instanceIds.filter(instanceId => !failedIds.includes(instanceId));
-      if (successfulIds.length) refreshBulkCommandState(successfulIds);
-      else await refresh();
-
-      if (!failedIds.length) toast.success(`${closedCount} instância(s) ativa(s) receberam o comando de fechamento.`);
-      else toast.error(`${closedCount} fechada(s); ${failedIds.length} falharam. As configurações foram preservadas.`);
+      if (!closePageActive.current) return;
+      if (failedCount) toast.error(`${closedCount} encerrada(s) com confirmação; ${failedCount} sem confirmação. Confira os Workers.`);
+      else toast.success(`${closedCount} instância(s) encerrada(s) com confirmação.`);
     } finally {
-      setClosingAllBrowsers(false);
+      if (closePageActive.current) setClosingAllBrowsers(false);
     }
   };
 
@@ -679,7 +734,7 @@ Isso encerra somente os browsers abertos. Grupos, clientes vinculados, proxies e
             </div>
           </div>
         </div>
-        <div className="p-4 sm:p-6">{dashboard.isLoading && <div className="grid min-h-48 place-items-center text-sm text-slate-400">Carregando instâncias H2 Ads...</div>}{!dashboard.isLoading && groups.length === 0 && <EmptyState />}{!dashboard.isLoading && groups.length > 0 && instanceSearchKey && masterSearchMatchCount === 0 && <div className="mb-4 rounded-2xl border border-dashed border-[#F5B800]/30 bg-[#F5B800]/[0.06] p-5 text-center"><p className="font-black text-[#FFE37A]">Nenhuma instância encontrada.</p><p className="mt-1 text-xs text-slate-400">Tente outro nome. A pesquisa verifica todos os grupos.</p></div>}{visibleGroups.map(group => <GroupSection key={group.id} group={group} instances={visibleInstancesByGroup.get(group.id) ?? []} profileByInstance={profileByInstance} credentialByInstance={credentialByInstance} workerById={workerById} assignmentByInstance={assignmentByInstance} browserRunByInstance={browserRunByInstance} workers={browserWorkers} groups={activeGroups} busy={saving} visualColors={visualColors} onVisualColor={setVisualColor} onEditGroup={() => setGroupForm({ id: group.id, name: group.name, description: group.description ?? "", status: group.status, cardColor: group.cardColor || INSTANCE_DEFAULT_COLOR })} onNewInstance={() => newInstance(group.id)} onEditInstance={instance => setInstanceForm({ id: instance.id, groupId: String(instance.groupId), name: instance.name, notes: instance.notes ?? "", status: instance.status })} onEditRoute={openRouteEditor} onAssignWorker={updateInstanceWorker} onPrepareBrowser={requestBrowserPreparation} onRotateProxy={requestLiveProxySwap} onLaunchBrowser={requestBrowserLaunch} onCloseBrowser={requestBrowserClose} onMoveInstanceGroup={moveInstanceToGroup} onDeleteInstance={removeInstance} instanceAction={instanceAction} expanded={instanceSearchKey ? true : expandedGroups.has(group.id)} onToggle={() => toggleGroup(group.id)} ordering={orderingGroups && !instanceSearchKey} canMoveUp={groups.indexOf(group) > 0} canMoveDown={groups.indexOf(group) < groups.length - 1} onMoveUp={() => void moveGroup(group.id, -1)} onMoveDown={() => void moveGroup(group.id, 1)} onDeleteGroup={() => void removeGroup(group.id, group.name)} />)}</div>
+        <div className="p-4 sm:p-6">{dashboard.isLoading && <div className="grid min-h-48 place-items-center text-sm text-slate-400">Carregando instâncias H2 Ads...</div>}{!dashboard.isLoading && groups.length === 0 && <EmptyState />}{!dashboard.isLoading && groups.length > 0 && instanceSearchKey && masterSearchMatchCount === 0 && <div className="mb-4 rounded-2xl border border-dashed border-[#F5B800]/30 bg-[#F5B800]/[0.06] p-5 text-center"><p className="font-black text-[#FFE37A]">Nenhuma instância encontrada.</p><p className="mt-1 text-xs text-slate-400">Tente outro nome. A pesquisa verifica todos os grupos.</p></div>}{visibleGroups.map(group => <GroupSection key={group.id} group={group} instances={visibleInstancesByGroup.get(group.id) ?? []} profileByInstance={profileByInstance} credentialByInstance={credentialByInstance} workerById={workerById} assignmentByInstance={assignmentByInstance} browserRunByInstance={browserRunByInstance} workers={browserWorkers} groups={activeGroups} busy={saving} visualColors={visualColors} onVisualColor={setVisualColor} onEditGroup={() => setGroupForm({ id: group.id, name: group.name, description: group.description ?? "", status: group.status, cardColor: group.cardColor || INSTANCE_DEFAULT_COLOR })} onNewInstance={() => newInstance(group.id)} onEditInstance={instance => setInstanceForm({ id: instance.id, groupId: String(instance.groupId), name: instance.name, notes: instance.notes ?? "", status: instance.status })} onEditRoute={openRouteEditor} onAssignWorker={updateInstanceWorker} onPrepareBrowser={requestBrowserPreparation} onRotateProxy={requestLiveProxySwap} onLaunchBrowser={requestBrowserLaunch} onCloseBrowser={instanceId => { void requestBrowserClose(instanceId); }} onMoveInstanceGroup={moveInstanceToGroup} onDeleteInstance={removeInstance} instanceAction={{...instanceAction, ...closeActions}} expanded={instanceSearchKey ? true : expandedGroups.has(group.id)} onToggle={() => toggleGroup(group.id)} ordering={orderingGroups && !instanceSearchKey} canMoveUp={groups.indexOf(group) > 0} canMoveDown={groups.indexOf(group) < groups.length - 1} onMoveUp={() => void moveGroup(group.id, -1)} onMoveDown={() => void moveGroup(group.id, 1)} onDeleteGroup={() => void removeGroup(group.id, group.name)} />)}</div>
       </section>
     </main>
     {groupForm && <Modal title={groupForm.id ? "Editar grupo" : "Novo grupo"} subtitle="Organização interna do H2 Ads." onClose={() => setGroupForm(null)}><form onSubmit={saveGroup} className="grid gap-4"><Field label="Nome do grupo"><input required minLength={H2ADS_NAME_MIN_LENGTH} value={groupForm.name} onChange={event => setGroupForm({ ...groupForm, name: event.target.value })} placeholder="Ex.: Operação São Paulo" /></Field><Field label="Descrição"><textarea value={groupForm.description} onChange={event => setGroupForm({ ...groupForm, description: event.target.value })} placeholder="Opcional" /></Field><Field label="Cor dos cards das instâncias"><div className="flex items-center gap-3"><input type="color" value={groupForm.cardColor} onChange={event => setGroupForm({ ...groupForm, cardColor: event.target.value.toUpperCase() })} className="h-11 w-16 cursor-pointer rounded-lg border border-white/10 bg-black/20 p-1" /><div className="flex-1 rounded-lg border border-white/10 px-3 py-2 text-xs font-bold text-slate-300" style={{ backgroundColor: colorBackground(groupForm.cardColor), borderColor: groupForm.cardColor }}>{groupForm.cardColor} · todas as instâncias deste grupo</div></div></Field><Field label="Estado"><select value={groupForm.status} onChange={event => setGroupForm({ ...groupForm, status: event.target.value as GroupForm["status"] })}><option value="active">Ativo</option><option value="archived">Arquivado</option></select></Field><ActionBar saving={saving} label="Salvar grupo" onCancel={() => setGroupForm(null)} /></form></Modal>}
@@ -740,6 +795,32 @@ function GroupSection({ group, instances, profileByInstance, credentialByInstanc
   </section>;
 }
 
+function RuntimeDiagnostic({ data, worker }: { data?: H2AdsRuntimeDiagnostic | null; worker?: BrowserWorker }) {
+  const formatAt = (at: number | null) => at === null ? "Não informado" : new Date(at).toLocaleString("pt-BR");
+  const fresh = !!data && data.recordFresh && worker?.connectionStatus === "online";
+  const processesConfirmed = fresh && data.browserConfirmed && data.runnerConfirmed;
+  const verifiedRecently = processesConfirmed && data.lastVerifiedAt !== null && Math.abs(data.reportedAt - data.lastVerifiedAt) <= 90_000;
+  const healthyReported = verifiedRecently && data.networkState === "online" && data.browserVerification === "verified" && data.firewallRulesReported === true;
+  const reportedState = data ? ({ online: "Online informado", suspended: "Suspenso", blocked: "Bloqueado", closed: "Encerrado", unknown: "Desconhecido" }[data.networkState]) : "Sem dados";
+  const policy = data?.rotationPolicy === "provider_managed_verified_recovery" ? "Recuperação configurada" : data?.rotationPolicy === "provider_managed_between_sessions" || data?.rotationPolicy === "between_sessions_only" ? "Entre sessões" : "Não identificada";
+  return <details className="mt-2 rounded-lg border border-white/10 bg-black/30 p-2 text-[11px] text-slate-300" open>
+    <summary className="cursor-pointer font-black text-slate-100">Diagnóstico da conexão</summary>
+    {!data ? <p className="mt-2 text-amber-200">Sem telemetria recente. Worker 1.4.8 ou superior necessário para o diagnóstico.</p> : <>
+      <p className={`mt-2 font-black ${healthyReported ? "text-emerald-200" : "text-amber-200"}`}>{!fresh ? "Registro desatualizado" : !processesConfirmed ? "Processos não confirmados" : healthyReported ? "Última verificação aprovada" : "Conexão não confirmada"}</p>
+      <dl className="mt-2 grid gap-1.5">
+        <div><dt className="text-slate-400">Estado informado</dt><dd>{reportedState}</dd></div>
+        <div><dt className="text-slate-400">Navegador / componente local</dt><dd>{fresh && data.browserConfirmed ? "Navegador confirmado" : "Navegador não confirmado"} · {fresh && data.runnerConfirmed ? "Componente confirmado" : "Componente não confirmado"}</dd></div>
+        <div><dt className="text-slate-400">Motivo registrado</dt><dd>{data.failure ? browserErrorName(data.failure) : "Nenhum motivo informado"}</dd></div>
+        <div><dt className="text-slate-400">Última verificação da rota</dt><dd>{formatAt(data.lastVerifiedAt)}</dd></div>
+        <div><dt className="text-slate-400">Última leitura recebida</dt><dd>{formatAt(data.reportedAt)}</dd></div>
+        <div><dt className="text-slate-400">Política do componente</dt><dd>{policy}</dd></div>
+        <div><dt className="text-slate-400">Firewall IPv4/IPv6</dt><dd>{fresh && data.firewallRulesReported === true ? "Regras de bloqueio reportadas pelo Worker" : "Regras não confirmadas"} </dd></div>
+      </dl>
+      <p className="mt-2 text-[10px] text-slate-400">Leitura operacional; não comprova ausência de vazamento nem altera a sessão.</p>
+    </>}
+  </details>;
+}
+
 function InstanceCard({ instance, profile, hasCredential, assignment, browserRun, worker, workers, groups, busy, visualColor, actionState, onAssignWorker, onPrepareBrowser, onRotateProxy, onLaunchBrowser, onCloseBrowser, onMoveGroup, onDelete, onEditInstance, onEditRoute }: { instance: { id: number; groupId: number; name: string; notes: string | null; status: "draft" | "paused" | "archived" }; profile?: NetworkProfile; hasCredential: boolean; assignment?: WorkerAssignment; browserRun?: BrowserRun; worker?: BrowserWorker; workers: BrowserWorker[]; groups: { id: number; name: string; status: "active" | "archived" }[]; busy: boolean; visualColor: string; actionState?: string; onAssignWorker: (instanceId: number, workerId: string) => void; onPrepareBrowser: (instanceId: number) => void; onRotateProxy: (instanceId: number) => void; onLaunchBrowser: (instanceId: number) => void; onCloseBrowser: (instanceId: number) => void; onMoveGroup: (instanceId: number, targetGroupId: number) => void; onDelete: () => void; onEditInstance: () => void; onEditRoute: () => void }) {
   const observedLocation = [profile?.observedCountryCode, profile?.observedCity].filter(Boolean).join(" · ");
   const isArchived = instance.status === "archived";
@@ -758,7 +839,7 @@ function InstanceCard({ instance, profile, hasCredential, assignment, browserRun
     <div className="mt-4 grid grid-cols-2 gap-3 rounded-xl border border-white/8 bg-black/20 p-3 text-xs"><div><p className="font-semibold text-slate-400">Rota</p><p className={`mt-1 font-black ${hasCredential ? "text-emerald-200" : "text-slate-400"}`}>{hasCredential ? "Vinculada" : "Não configurada"}</p></div><div><p className="font-semibold text-slate-400">Último teste</p><p className={`mt-1 font-black ${healthClass(profile?.healthStatus ?? "not_checked")}`}>{healthName(profile?.healthStatus ?? "not_checked")}</p></div>{profile?.observedIp && <div className="col-span-2 border-t border-white/8 pt-2"><p className="font-semibold text-slate-400">Resultado</p><p className="mt-1 break-words font-bold text-slate-100">IP {profile.observedIp}{observedLocation ? ` · ${observedLocation}` : ""}{profile.latencyMs !== null ? ` · ${profile.latencyMs} ms` : ""}</p></div>}</div>
     <H2AdsOrderLinkControl instanceId={instance.id} currentGroupId={instance.groupId} groups={groups} onMoveGroup={targetGroupId => onMoveGroup(instance.id, targetGroupId)} />
     <div className="mt-3 rounded-xl border border-[#148CFF]/15 bg-[#148CFF]/[0.04] p-3"><div className="flex items-center justify-between gap-2"><p className="text-[10px] font-black uppercase tracking-[0.12em] text-[#8CC8FF]">Worker</p>{worker && <WorkerPresence worker={worker} />}</div><select disabled={busy || isArchived} value={assignment?.workerId ? String(assignment.workerId) : ""} onChange={event => onAssignWorker(instance.id, event.target.value)} className="mt-2 h-9 w-full rounded-lg border border-white/10 bg-black/20 px-2 text-xs font-bold text-slate-100 disabled:opacity-50"><option value="">{workers.length ? "Selecione um Worker" : "Cadastre um Worker"}</option>{workers.filter(item => item.status === "active").map(item => <option key={item.id} value={item.id}>{item.name} · {item.connectionStatus === "online" ? "online" : "offline"}</option>)}</select><p className="mt-2 text-[10px] font-medium text-slate-400">{assignment ? `Perfil: ${assignment.profileState.replace("_", " ")} · v${assignment.profileVersion}` : "Sem Worker atribuído."}</p>{worker && <p className={`mt-1 text-[10px] font-bold ${workerVersionOk ? "text-emerald-200" : "text-rose-200"}`}>{workerVersionOk ? `Worker ${worker.agentVersion ?? ""} · compatível` : `Worker ${worker.agentVersion ?? "sem versão"} · atualizar para 1.4.3+`}</p>}</div>
-    <div className="mt-3 rounded-xl border border-emerald-400/15 bg-emerald-400/[0.035] p-3"><p className="text-[10px] font-black uppercase tracking-[0.12em] text-emerald-200">Sessão local</p><p className={`mt-1 text-xs font-semibold leading-5 ${browserRun?.state === "blocked" ? "text-rose-200" : browserRun?.state === "browser_open" ? "text-emerald-100" : "text-slate-400"}`}>{visibleActionState || browserState}{browserRun?.observedIp ? ` · IP ${browserRun.observedIp}` : ""}</p>{(browserRun?.state === "proxy_verified" || browserRun?.state === "browser_open" || browserRun?.state === "closed") && <div className="mt-2 grid grid-cols-2 gap-1.5 text-[10px] font-bold"><span className="rounded-md border border-emerald-400/20 bg-emerald-400/10 px-2 py-1 text-emerald-100">IPv4 direto bloqueado</span><span className="rounded-md border border-emerald-400/20 bg-emerald-400/10 px-2 py-1 text-emerald-100">IPv6 direto bloqueado</span><span className="rounded-md border border-emerald-400/20 bg-emerald-400/10 px-2 py-1 text-emerald-100">WebRTC protegido</span><span className="rounded-md border border-emerald-400/20 bg-emerald-400/10 px-2 py-1 text-emerald-100">Proxy/relay confirmado</span></div>}<div className="mt-2 flex flex-wrap gap-1.5"><button type="button" disabled={instanceBusy || !canPrepare || browserRun?.state === "queued" || browserRun?.state === "preparing" || browserRun?.state === "browser_open"} onClick={() => onPrepareBrowser(instance.id)} title={browserRun?.state === "browser_open" ? "Com Chrome aberto, use Trocar proxy sem fechar" : "Preparar o perfil e validar a rota"} className="inline-flex items-center gap-1 rounded-lg border border-emerald-400/30 bg-emerald-400/10 px-2 py-1.5 text-[11px] font-black text-emerald-100 disabled:cursor-not-allowed disabled:opacity-45"><ShieldCheck className="h-3 w-3" />Preparar</button><button type="button" disabled={instanceBusy || !canSwapProxy} onClick={() => onRotateProxy(instance.id)} className="inline-flex items-center gap-1 rounded-lg border border-cyan-400/40 bg-cyan-400/10 px-2 py-1.5 text-[11px] font-black text-cyan-200 disabled:cursor-not-allowed disabled:opacity-45" title="Trocar por proxy validado da fila mantendo o Chrome aberto"><RefreshCw className="h-3 w-3" />Trocar proxy</button><button type="button" disabled={instanceBusy || !canLaunch} onClick={() => onLaunchBrowser(instance.id)} className="inline-flex items-center gap-1 rounded-lg bg-[#F5B800] px-2 py-1.5 text-[11px] font-black text-[#171003] disabled:cursor-not-allowed disabled:opacity-45"><Play className="h-3 w-3" />Abrir</button><button type="button" disabled={instanceBusy || !canClose} onClick={() => onCloseBrowser(instance.id)} className="inline-flex items-center gap-1 rounded-lg border border-rose-400/30 bg-rose-400/10 px-2 py-1.5 text-[11px] font-black text-rose-100 disabled:cursor-not-allowed disabled:opacity-45"><Square className="h-3 w-3" />Fechar</button></div></div>
+    <div className="mt-3 rounded-xl border border-emerald-400/15 bg-emerald-400/[0.035] p-3"><p className="text-[10px] font-black uppercase tracking-[0.12em] text-emerald-200">Sessão local</p><p className={`mt-1 text-xs font-semibold leading-5 ${browserRun?.state === "blocked" ? "text-rose-200" : browserRun?.state === "browser_open" ? "text-emerald-100" : "text-slate-400"}`}>{visibleActionState || browserState}{browserRun?.observedIp ? ` · IP ${browserRun.observedIp}` : ""}</p>{browserRun?.state === "browser_open" && <RuntimeDiagnostic data={browserRun.runtimeDiagnostic} worker={worker} />}{(browserRun?.state === "proxy_verified" || browserRun?.state === "closed") && <div className="mt-2 grid grid-cols-2 gap-1.5 text-[10px] font-bold"><span className="rounded-md border border-emerald-400/20 bg-emerald-400/10 px-2 py-1 text-emerald-100">IPv4 direto bloqueado</span><span className="rounded-md border border-emerald-400/20 bg-emerald-400/10 px-2 py-1 text-emerald-100">IPv6 direto bloqueado</span><span className="rounded-md border border-emerald-400/20 bg-emerald-400/10 px-2 py-1 text-emerald-100">WebRTC protegido</span><span className="rounded-md border border-emerald-400/20 bg-emerald-400/10 px-2 py-1 text-emerald-100">Proxy/relay confirmado</span></div>}<div className="mt-2 flex flex-wrap gap-1.5"><button type="button" disabled={instanceBusy || !canPrepare || browserRun?.state === "queued" || browserRun?.state === "preparing" || browserRun?.state === "browser_open"} onClick={() => onPrepareBrowser(instance.id)} title={browserRun?.state === "browser_open" ? "Com Chrome aberto, use Trocar proxy sem fechar" : "Preparar o perfil e validar a rota"} className="inline-flex items-center gap-1 rounded-lg border border-emerald-400/30 bg-emerald-400/10 px-2 py-1.5 text-[11px] font-black text-emerald-100 disabled:cursor-not-allowed disabled:opacity-45"><ShieldCheck className="h-3 w-3" />Preparar</button><button type="button" disabled={instanceBusy || !canSwapProxy} onClick={() => onRotateProxy(instance.id)} className="inline-flex items-center gap-1 rounded-lg border border-cyan-400/40 bg-cyan-400/10 px-2 py-1.5 text-[11px] font-black text-cyan-200 disabled:cursor-not-allowed disabled:opacity-45" title="Trocar por proxy validado da fila mantendo o Chrome aberto"><RefreshCw className="h-3 w-3" />Trocar proxy</button><button type="button" disabled={instanceBusy || !canLaunch} onClick={() => onLaunchBrowser(instance.id)} className="inline-flex items-center gap-1 rounded-lg bg-[#F5B800] px-2 py-1.5 text-[11px] font-black text-[#171003] disabled:cursor-not-allowed disabled:opacity-45"><Play className="h-3 w-3" />Abrir</button><button type="button" disabled={instanceBusy || !canClose} onClick={() => onCloseBrowser(instance.id)} className="inline-flex items-center gap-1 rounded-lg border border-rose-400/30 bg-rose-400/10 px-2 py-1.5 text-[11px] font-black text-rose-100 disabled:cursor-not-allowed disabled:opacity-45"><Square className="h-3 w-3" />Fechar</button></div></div>
     <div className="mt-3 flex items-center justify-between gap-2"><p className="min-w-0 truncate text-[10px] font-medium text-slate-400">{profile?.lastCheckMessage || "Nenhuma validação executada."}</p><div className="flex shrink-0 items-center gap-2"><button type="button" onClick={onEditInstance} className="text-xs font-bold text-slate-300 hover:text-white">Editar</button><button type="button" disabled={instanceBusy || browserRun?.state === "browser_open"} onClick={onDelete} className="inline-flex items-center gap-1 text-xs font-bold text-rose-300 hover:text-rose-200 disabled:cursor-not-allowed disabled:opacity-35" title={browserRun?.state === "browser_open" ? "Encerre o browser antes de excluir" : "Excluir instância"}><Trash2 className="h-3 w-3" />Excluir</button></div></div>
   </article>;
 }

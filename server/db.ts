@@ -1,5 +1,6 @@
 import { emailBelongsToAnotherCustomer, CUSTOMER_EMAIL_IN_USE_MESSAGE } from "./customerEmailOwnership";
 import { couponAppliesToProductIds, couponAppliesToOptionIds } from "../shared/couponProductScope";
+import { couponOwnerAllows, type AutomaticCoupon } from "../shared/automaticCouponPolicy";
 import { normalizeCustomerText } from "../shared/customerTextNormalization";
 import { TRPCError } from "@trpc/server";
 import { ensureStatusScopeSchema, withStatusScopeLock, archiveScopeDefinition, assertStatusCanBeRemoved, assertNotInitialStatus, scopeRows } from "./orderStatusScope";
@@ -377,6 +378,13 @@ async function ensureCouponScheduleInfrastructure(): Promise<void> {
           throw error;
         }
       }
+      try {
+        await db.execute(sql`ALTER TABLE coupons ADD COLUMN assignedCustomerId INT NULL AFTER optionId`);
+      } catch (error) {
+        const outer = error as { code?: string; errno?: number; cause?: unknown };
+        const cause = (outer?.cause || {}) as { code?: string; errno?: number };
+        if ((outer?.code || cause?.code) !== "ER_DUP_FIELDNAME" && (outer?.errno || cause?.errno) !== 1060) throw error;
+      }
     })().catch((error) => {
       couponScheduleInfrastructurePromise = null;
       throw error;
@@ -385,11 +393,16 @@ async function ensureCouponScheduleInfrastructure(): Promise<void> {
   return couponScheduleInfrastructurePromise;
 }
 
-export async function createCoupon(data: { code: string; discountType: 'percentage' | 'fixed'; discountValue: number; productId?: number | null; optionId?: number | null; maxUses?: number; startsAt?: Date | null; expiresAt?: Date | null; }): Promise<Coupon> {
+export async function createCoupon(data: { code: string; discountType: 'percentage' | 'fixed'; discountValue: number; productId?: number | null; optionId?: number | null; assignedCustomerId?: number | null; maxUses?: number; startsAt?: Date | null; expiresAt?: Date | null; }): Promise<Coupon> {
   const db = await getDb();
   if (!db) throw new Error('Database not available');
   await ensureCouponScheduleInfrastructure();
-  await db.insert(coupons).values({ code: data.code.toUpperCase(), discountType: data.discountType, discountValue: data.discountValue, productId: data.productId ?? null, optionId: data.optionId ?? null, maxUses: data.maxUses || 1, currentUses: 0, startsAt: data.startsAt || null, expiresAt: data.expiresAt || null, status: 'active' });
+  if (data.assignedCustomerId != null) {
+    const [owner] = await db.select({ id: customers.id, blocked: customers.blocked, deletedAt: customers.deletedAt })
+      .from(customers).where(eq(customers.id, data.assignedCustomerId)).limit(1);
+    if (!owner || owner.deletedAt || owner.blocked) throw new Error("Cliente destinatário não encontrado ou indisponível.");
+  }
+  await db.insert(coupons).values({ code: data.code.toUpperCase(), discountType: data.discountType, discountValue: data.discountValue, productId: data.productId ?? null, optionId: data.optionId ?? null, assignedCustomerId: data.assignedCustomerId ?? null, maxUses: data.maxUses || 1, currentUses: 0, startsAt: data.startsAt || null, expiresAt: data.expiresAt || null, status: 'active' });
   const result = await db.select().from(coupons).where(eq(coupons.code, data.code.toUpperCase())).limit(1);
   return result[0];
 }
@@ -413,13 +426,14 @@ export async function toggleCoupon(id: number, status: 'active' | 'disabled'): P
   await db.update(coupons).set({ status }).where(eq(coupons.id, id));
 }
 
-export async function validateCoupon(code: string, productIds?: readonly number[], optionIds?: readonly number[]): Promise<{ valid: boolean; coupon?: Coupon; reason?: string; discountType?: 'percentage' | 'fixed'; discountValue?: number; productId?: number | null; productName?: string | null; optionId?: number | null; optionName?: string | null; }> {
+export async function validateCoupon(code: string, productIds?: readonly number[], optionIds?: readonly number[], authenticatedCustomerId?: number): Promise<{ valid: boolean; coupon?: Coupon; reason?: string; discountType?: 'percentage' | 'fixed'; discountValue?: number; productId?: number | null; productName?: string | null; optionId?: number | null; optionName?: string | null; }> {
   const db = await getDb();
   if (!db) return { valid: false, reason: 'Banco de dados indisponível' };
   await ensureCouponScheduleInfrastructure();
   const results = await db.select().from(coupons).where(eq(coupons.code, code.toUpperCase())).limit(1);
   if (results.length === 0) return { valid: false, reason: 'Cupom não encontrado' };
   const coupon = results[0];
+  if (!couponOwnerAllows(coupon.assignedCustomerId, authenticatedCustomerId)) return { valid: false, reason: 'Cupom não encontrado' };
   if (coupon.startsAt && new Date() < coupon.startsAt) return { valid: false, reason: 'Este cupom ainda não iniciou' };
   if (coupon.status === 'disabled') return { valid: false, reason: 'Este cupom está desativado' };
   if (coupon.status === 'used') return { valid: false, reason: 'Este cupom já foi utilizado' };
@@ -463,6 +477,26 @@ export async function validateCoupon(code: string, productIds?: readonly number[
   };
 }
 
+/** Only call after verifying the customer session. Do not expose global or other customers' coupons. */
+export async function listAssignedCouponsForPhone(verifiedPhone:string):Promise<AutomaticCoupon[]> {
+  const db=await getDb();
+  if (!db) throw new Error("Banco de dados indisponível");
+  await ensureCouponScheduleInfrastructure();
+  const [customer]=await db.select({id:customers.id,blocked:customers.blocked,deletedAt:customers.deletedAt})
+    .from(customers).where(eq(customers.phone,verifiedPhone)).limit(1);
+  if (!customer||customer.deletedAt||customer.blocked) return [];
+  const rows=await db.select().from(coupons).where(and(eq(coupons.assignedCustomerId,customer.id),eq(coupons.status,"active")));
+  const result:AutomaticCoupon[]=[];
+  for (const row of rows) {
+    const check=await validateCoupon(row.code,undefined,undefined,customer.id);
+    if (!check.valid||!check.discountType||check.discountValue==null) continue;
+    result.push({id:row.id,code:row.code,discountType:check.discountType,discountValue:check.discountValue,
+      productId:check.productId??null,productName:check.productName??null,optionId:check.optionId??null,optionName:check.optionName??null,
+      expiresAt:row.expiresAt?new Date(row.expiresAt).toISOString():null});
+  }
+  return result;
+}
+
 export async function consumeCoupon(code: string, usedBy?: string): Promise<void> {
   const db = await getDb();
   if (!db) return;
@@ -470,6 +504,8 @@ export async function consumeCoupon(code: string, usedBy?: string): Promise<void
   const results = await db.select().from(coupons).where(eq(coupons.code, code.toUpperCase())).limit(1);
   if (results.length === 0) return;
   const coupon = results[0];
+  // Private coupons are reserved/consumed only by the authenticated Validra checkout transaction.
+  if (coupon.assignedCustomerId != null) return;
   const newUses = (coupon.currentUses || 0) + 1;
   const newStatus = coupon.maxUses && newUses >= coupon.maxUses ? 'used' as const : 'active' as const;
   await db.update(coupons).set({ currentUses: newUses, usedAt: new Date(), usedBy: usedBy || null, status: newStatus }).where(eq(coupons.id, coupon.id));

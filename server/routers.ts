@@ -1,6 +1,7 @@
 import { reserveValidraRecovery,loadOwnedValidraRecovery,completeValidraRecovery,type ValidraRecoverySnapshot,type ValidraPricing } from "./validraPaymentRecovery";
 import { getStatusVisibilityRule, listStatusVisibilityRules, saveStatusVisibilityRule, getOrderStatusVisibilityForClient } from "./orderStatusVisibility";
 import { siteSecurityRouter } from "./siteSecurityRouter";
+import { jacareDemoRouter } from "./routers/jacareDemo";
 import { vinRegistryRouter } from "./routers/vinRegistry";
 import { vehicleUsageRouter } from "./routers/vehicleUsage";
 import { cpfVaultRouter } from "./routers/cpfVault";
@@ -165,7 +166,7 @@ import {
   validateAccessCode, createAccessCode, listAccessCodes, toggleAccessCode,
   deleteAccessCode, renewAccessCode, checkAccessCodeCanSubmit, consumeAccessCode,
   listAccessCodePhones, listAllAccessCodePhones,
-  createCoupon, listCoupons, deleteCoupon, toggleCoupon, validateCoupon, consumeCoupon,
+  createCoupon, listCoupons, deleteCoupon, toggleCoupon, validateCoupon, consumeCoupon, listAssignedCouponsForPhone,
   createProduct, listProducts, listActiveProducts, updateProduct, deleteProduct, toggleProduct, cloneProductComplete,
   listHomeButtons, listActiveHomeButtons, createHomeButton, updateHomeButton, deleteHomeButton, reorderHomeButtons,
   listProductOptions, createProductOption, updateProductOption, deleteProductOption,
@@ -227,6 +228,7 @@ import { r2DeleteObjects, r2GetObjectBuffer } from "./r2Storage";
 import { getAdminJwtSecret } from "./adminJwt";
 import { configureRaffleAutomation, performRaffleDraw, updateRafflePrizeStatus } from "./raffleAutomation";
 import { requireCustomerSession } from "./customerSession";
+import { authorizeValidraCart,validraCartPrepareInput,validraCartSubmitInput,validraCartDocumentInput,validraCartAudioInput } from "./validraCartApi";
 import { clientReferralsRouter } from "./clientReferralsRouter";
 import { resolveReferralDeclaration, restrictedReferralAccessError } from "./referral";
 import {
@@ -292,6 +294,22 @@ function inspectQuestionAudio(buffer: Buffer, declaredMime: string): { mimeType:
   if (isMp4 && (declaredMime === 'audio/mp4' || declaredMime === '')) return { mimeType: 'audio/mp4', ext: 'm4a' };
   if (isMp3 && (declaredMime === 'audio/mpeg' || declaredMime === '')) return { mimeType: 'audio/mpeg', ext: 'mp3' };
   return null;
+}
+
+async function authorizeValidraCartRequest(input:{cpToken:string;phone:string},operation:"start"|"resume",req:import("express").Request){
+  const {VALIDRA_CART_READY,VALIDRA_EXCLUSIVE_READY}=await import("./checkoutPaymentProvider");
+  const {commercialCheckoutMode}=await import("./validraCommercial");
+  return authorizeValidraCart(input,operation,{
+    cartReady:VALIDRA_CART_READY,exclusiveReady:VALIDRA_EXCLUSIVE_READY,
+    requireSession:requireCustomerSession,
+    getMode:commercialCheckoutMode,
+    assertAccess:async(phone)=>{
+      const clientIp=(String(req.headers["x-forwarded-for"]||"")).split(",")[0].trim()||req.socket?.remoteAddress||"unknown";
+      if(clientIp!=="unknown"&&await isIpBlocked(clientIp))throw new TRPCError({code:"FORBIDDEN",message:"Acesso bloqueado."});
+      if((await checkPhoneBlockedAndBlockIp(phone,clientIp,"fazer_pedido")).blocked)
+        throw new TRPCError({code:"FORBIDDEN",message:"Acesso bloqueado."});
+    },
+  });
 }
 
 async function validateQuestionAudioAccess(input: { phone?: string; accessCode?: string; cpToken?: string }): Promise<{ phone: string }> {
@@ -460,6 +478,7 @@ async function withResolvedRaffleWinnerPhoto<T extends any>(raffle: T): Promise<
 
 export const appRouter = router({
   siteSecurity: siteSecurityRouter,
+  jacareDemo: jacareDemoRouter,
   colombiaBotDiagnostics: colombiaBotDiagnosticsRouter,
   vinRegistry: vinRegistryRouter,
   vehicleUsage: vehicleUsageRouter,
@@ -652,6 +671,7 @@ export const appRouter = router({
         discountValue: z.number().min(1),
         productId: z.number().int().positive().nullable().optional(),
         optionId: z.number().int().positive().nullable().optional(),
+        assignedCustomerId: z.number().int().positive().nullable().optional(),
         maxUses: z.number().min(1).default(1),
         startsAt: z.string().optional(),
         expiresAt: z.string().optional(),
@@ -683,7 +703,7 @@ export const appRouter = router({
           }
           const coupon = await createCoupon({
             code: input.code, productId: input.productId ?? null, optionId: input.optionId ?? null, discountType: input.discountType,
-            discountValue: input.discountValue, maxUses: input.maxUses,
+            discountValue: input.discountValue, maxUses: input.maxUses, assignedCustomerId: input.assignedCustomerId ?? null,
             startsAt, expiresAt,
           });
           return { success: true, coupon };
@@ -701,6 +721,13 @@ export const appRouter = router({
             message: cause?.message || outer?.message || 'Erro ao criar cupom.',
           };
         }
+      }),
+
+    findGiftRecipient: adminProcedure
+      .input(z.object({phone:z.string().regex(/^\d{10,13}$/)}))
+      .mutation(async ({input})=>{
+        const c=await getCustomerByPhone(input.phone);
+        return c&&!c.blocked&&!c.deletedAt?{id:c.id,name:c.name,phone:c.phone}:null;
       }),
 
     products: adminProcedure.query(async () => {
@@ -736,6 +763,14 @@ export const appRouter = router({
     toggle: adminProcedure
       .input(z.object({ id: z.number(), status: z.enum(['active', 'disabled']) }))
       .mutation(async ({ input }) => { await toggleCoupon(input.id, input.status); return { success: true }; }),
+
+    // POST: the customer session token is never placed in a GET URL.
+    myAutomatic: publicProcedure
+      .input(z.object({cpToken:z.string().min(32).max(512),phone:z.string().max(32).optional()}))
+      .mutation(async ({input}) => {
+        const identity=await requireCustomerSession(input.cpToken,input.phone);
+        return listAssignedCouponsForPhone(identity.phone);
+      }),
 
     validate: publicProcedure
       .input(z.object({
@@ -1547,6 +1582,7 @@ export const appRouter = router({
           const paymentProvider = VALIDRA_CHECKOUT_READY ? parseCheckoutProvider(await getSystemConfig(CHECKOUT_PROVIDER_KEY)) : "manual";
           const usingValidra = paymentProvider === "validrapay" || Boolean(input.validraAttemptId);
           const pilot = !VALIDRA_CHECKOUT_READY && Boolean(input.validraAttemptId);
+          if(!usingValidra && !(await (await import("./validraCommercial")).manualCheckoutAllowed())) return {success:false,message:"PIX manual desativado. Consulte o pagamento anterior ou fale com o suporte."};
           if (usingValidra && !input.validraAttemptId) {
             return { success: false, message: "Checkout ValidraPay ainda não disponível. Nenhuma cobrança foi criada." };
           }
@@ -1561,6 +1597,7 @@ export const appRouter = router({
             const prior=await loadOwnedValidraRecovery(input.validraAttemptId,identity.phone);
             if(pilot&&prior&&!(await (await import("./validraPilot")).hasOwnedValidraPilotAttempt(input.validraAttemptId,identity.phone)))
               return {success:false,message:"Tentativa não autorizada no piloto."};
+            if(prior?.kind==="terminal")return {success:false,validraExpired:true,message:"Pix vencido sem pagamento. Inicie uma nova compra."};
             if(prior?.kind==="consumed"){
               if(!prior.complete)return {success:false,pendingReview:true,message:"Pagamento recebido. Consulte seu pedido; não pague novamente."};
               return {success:true,persisted:true,registrationId:prior.registrationId,message:"Pedido já registrado."};
@@ -1687,7 +1724,7 @@ export const appRouter = router({
           }
           // Cupom: o servidor é a fonte oficial do valor final.
           // Nunca confia no desconto calculado pelo navegador.
-          if (!globalPromotionOverridesIndividual(globalPromo) && input.couponCode) {
+          if (!usingValidra && !globalPromotionOverridesIndividual(globalPromo) && input.couponCode) {
             // Mesmo que o navegador omita o produto, um cupom restrito nao passa.
             const couponCheck = await validateCoupon(input.couponCode, [input.productId || 0], [input.optionId || 0]);
             if (!couponCheck.valid || !couponCheck.discountType || couponCheck.discountValue == null) {
@@ -1761,6 +1798,15 @@ export const appRouter = router({
             input.service = validraContext.service;
             input.nameOption = validraContext.nameOption;
             input.price = validraContext.price;
+            if (validraContext.coupon) {
+              input.couponCode = validraContext.coupon.code;
+              input.originalPrice = "R$ " + (validraContext.coupon.baseCents / 100).toFixed(2).replace(".", ",");
+              input.cartTotal = validraContext.coupon.baseCents / 100;
+              input.cartCouponCode = validraContext.coupon.code;
+              input.cartCouponDiscount = validraContext.coupon.discountCents / 100;
+              couponAppliedAtCheckout = true;
+              promotionalOrderAtCheckout = true;
+            }
             input.paymentProof = undefined;
             input.paymentProofUrl = undefined;
             input.paymentProofMime = undefined;
@@ -1974,13 +2020,14 @@ export const appRouter = router({
                 }
                 const purchaseDigest=await reserveValidraRecovery(recoverySnapshot,VALIDRA_CHECKOUT_READY&&paymentProvider==="validrapay"&&!ctx.validraRecovery,pilot);
                 const paymentInput={
-                  externalId:input.validraAttemptId,customerId:validraContext.customerId,purchaseDigest,amountCents:validraContext.amountCents,
+                  externalId:input.validraAttemptId,customerId:validraContext.customerId,purchaseDigest,amountCents:validraContext.amountCents,coupon:validraContext.coupon,
                   order:{effectivePhone,clientName:input.clientName,serviceName:input.service,serviceOption:input.nameOption,productId:input.productId,answers:input.answers},
                 };
                 const outcome=ctx.validraRecovery?await (async()=>{
                   const paid=await (await import("./validraOrderPersistence")).persistPaidValidraOrder(paymentInput,undefined,ctx.validraRecovery!.charge);
                   return paid.duplicate?{kind:"duplicate" as const,registrationId:paid.registrationId}:{kind:"persisted" as const,order:paid};
                 })():await runValidraCheckout(paymentInput,VALIDRA_CHECKOUT_READY&&paymentProvider==="validrapay",undefined,pilot);
+                if(outcome.kind==="terminal")return {success:false,validraExpired:true,message:"Pix vencido sem pagamento. Inicie uma nova compra."};
                 if(outcome.kind==="payment")return {success:false,message:"Aguardando confirmação do PIX.",validraPayment:outcome.payment};
                 if(outcome.kind==="duplicate")return {success:false,pendingReview:true,message:"Pagamento recebido. Consulte o pedido; não pague novamente."};
                 persistedOrder=outcome.order;
@@ -2016,6 +2063,7 @@ export const appRouter = router({
             }
           } catch (e) {
             console.error('[OrderStatus] Erro ao persistir pedido antes das notificações:', e);
+            if (validraContext?.coupon && ["validra_coupon_unavailable","validra_coupon_terminal"].includes(String((e as Error)?.message))) return { success:false, validraCouponRetry:true as const, message:"Cupom indisponível ou PIX expirado/cancelado. Revise o cupom antes de iniciar uma nova tentativa." };
             if (validraContext) return { success: false, message: String((e as Error)?.message) === "validra_wait_before_retry" ? "Aguarde 5 segundos para consultar novamente." : "Não foi possível confirmar esta tentativa. Não faça outro PIX; consulte novamente ou fale com o suporte." };
           }
           if (!isPersistedPublicOrder(persistedOrder)) {
@@ -2385,7 +2433,7 @@ export const appRouter = router({
               }
             } catch (e) { console.error('[Customer] Erro ao salvar dados do cliente:', e); }
           }
-          if (input.couponCode) {
+          if (input.couponCode && !validraContext?.coupon) {
             const isSingleOrder = !input.cartGroupId;
             const isLastCartItem = !!input.cartGroupId
               && Number(input.cartItemCount || 0) > 0
@@ -8956,16 +9004,63 @@ export const appRouter = router({
   // === CONTAS PIX ===
   pix: router({
     checkoutProvider: publicProcedure.query(async () => {
-      const { CHECKOUT_PROVIDER_KEY, parseCheckoutProvider, VALIDRA_CHECKOUT_READY } = await import("./checkoutPaymentProvider");
+      const { VALIDRA_CART_READY, canActivateValidraExclusive } = await import("./checkoutPaymentProvider");
       const { getDb } = await import("./db");
       if (!await getDb()) throw new TRPCError({ code: "SERVICE_UNAVAILABLE" });
       const commercial=await import("./validraCommercial");
-      return { provider: (await commercial.commercialActive()) ? "validrapay" as const : "manual" as const, validraReady: commercial.VALIDRA_COMMERCIAL_READY, pilotEnabled: (await import("./validraPilot")).validraPilotEnabled() };
+      const mode=await commercial.commercialCheckoutMode();
+      return { mode, provider: mode==="manual" ? "manual" as const : "validrapay" as const, manualEnabled: mode!=="validrapay_only", validraReady: commercial.VALIDRA_COMMERCIAL_READY, cartReady: VALIDRA_CART_READY, exclusiveReady: canActivateValidraExclusive(), pilotEnabled: (await import("./validraPilot")).validraPilotEnabled() };
     }),
+    // All cart endpoints are staged behind the cart gate. The ordinary pilot
+    // remains separate. The server never trusts the submitted phone or price.
+    validraCartPrepare: publicProcedure.input(validraCartPrepareInput).mutation(async({input,ctx})=>{
+      const access=await authorizeValidraCartRequest(input,"start",ctx.req);
+      const {resolveValidraCartQuote}=await import("./validraCartQuote");
+      const {loadValidraItemRequirements}=await import("./validraCartForms");
+      const quote=await resolveValidraCartQuote({...input,phone:access.phone});
+      const requirements=await loadValidraItemRequirements(quote.items);
+      return {amountCents:quote.amountCents,subtotalCents:quote.subtotalCents,couponCents:quote.couponCents,
+        resellerCents:quote.resellerCents,items:quote.items.map(item=>({service:item.serviceName,option:item.serviceOption,
+          amountCents:item.amountCents})),requirements};
+    }),
+    validraCartSubmit: publicProcedure.input(validraCartSubmitInput).mutation(async({input,ctx})=>{
+      const access=await authorizeValidraCartRequest(input,input.action,ctx.req);
+      const {checkoutPublicValidraCart}=await import("./validraCartPublic");
+      const identity={externalId:input.externalId,cpToken:input.cpToken,phone:access.phone};
+      if(input.action==="resume")return checkoutPublicValidraCart(identity,access.allowNew);
+      return checkoutPublicValidraCart({...identity,items:input.items,forms:input.forms,
+        couponCode:input.couponCode,expectedAmountCents:input.expectedAmountCents},access.allowNew);
+    }),
+    validraCartUploadDocument: publicProcedure.input(validraCartDocumentInput).mutation(async({input,ctx})=>{
+      const access=await authorizeValidraCartRequest(input,"start",ctx.req);
+      const [spec]=await (await import("./validraCartForms")).loadValidraItemRequirements([input.item]);
+      const document=spec?.documents.find(doc=>doc.fieldId===input.fieldId);
+      if(!document)throw new TRPCError({code:"BAD_REQUEST",message:"Documento não solicitado para esta opção."});
+      const {createValidraDocumentUpload}=await import("./validraDocumentStorage");
+      const {validraCartDocumentScopeLabel}=await import("../shared/validraCartCheckoutFlow");
+      const label=validraCartDocumentScopeLabel({externalId:input.externalId,itemIndex:input.itemIndex,
+        productId:input.item.productId,optionId:input.item.optionId,fieldId:document.fieldId});
+      const uploaded=await createValidraDocumentUpload(access.phone,label,input.data);
+      return {fileKey:uploaded.fileKey,mimeType:uploaded.mimeType};
+    }),
+    validraCartUploadAudio: publicProcedure.input(validraCartAudioInput).mutation(async({input,ctx})=>{
+      const access=await authorizeValidraCartRequest(input,"start",ctx.req);
+      const [spec]=await (await import("./validraCartForms")).loadValidraItemRequirements([input.item]);
+      const question=spec?.questions.find(q=>q.id===input.questionId&&q.fieldType==="audio");
+      if(!question?.audio)throw new TRPCError({code:"BAD_REQUEST",message:"Áudio não solicitado para esta opção."});
+      return (await import("./validraDocumentStorage")).createValidraAudioUpload(access.phone,{
+        flowId:input.flowId,itemIndex:input.itemIndex,productId:input.item.productId,optionId:input.item.optionId,
+        questionId:input.questionId,
+      },input.source,input.data,question.audio);
+    }),
+    reviewPrivateGiftAttempt: publicProcedure.input(z.object({
+      cpToken:z.string().min(32).max(256),phone:z.string().min(8).max(32),attemptId:z.string().min(1).max(64)
+    })).mutation(async({input})=>await (await import("./validraCommercial")).reviewPrivateGiftAttempt(input)),
     validraCheckoutSelection: publicProcedure.input(z.object({
       cpToken:z.string().min(32).max(256),phone:z.string().min(8).max(32),
       productId:z.number().int().positive(),optionId:z.number().int().positive(),
-      priceModelId:z.number().int().positive().optional(),warrantyTierId:z.number().int().positive().optional()
+      priceModelId:z.number().int().positive().optional(),warrantyTierId:z.number().int().positive().optional(),couponCode:z.string().trim().min(1).max(64).optional(),
+      expectedAmountCents:z.number().int().min(51).max(2147483647).optional()
     })).mutation(async({input})=>await (await import("./validraCommercial")).selectValidraCheckout(input)),
     validraPilotEligibility: publicProcedure.input(z.object({
       cpToken:z.string().min(32).max(256),phone:z.string().min(8).max(32),
@@ -8995,12 +9090,14 @@ export const appRouter = router({
       catch{return {ready:false,configured:true,chargesEnabled:false,webhookConfigured:false,validScopes:false};}
     }),
     setCheckoutProvider: adminProcedure
-      .input(z.object({ provider: z.enum(["manual", "validrapay"]), editPassword: z.string().min(1) }))
+      .input(z.object({ provider: z.enum(["manual", "validrapay", "validrapay_only"]), editPassword: z.string().min(1) }))
       .mutation(async ({ input }) => {
         if (!isLoanEditPasswordValid(input.editPassword)) throw new TRPCError({ code: "FORBIDDEN", message: "Senha interna inválida ou não configurada." });
         const { COMMERCIAL_PROVIDER_KEY, VALIDRA_COMMERCIAL_READY } = await import("./validraCommercial");
-        if (input.provider === "validrapay" && !VALIDRA_COMMERCIAL_READY) throw new TRPCError({ code: "PRECONDITION_FAILED", message: "ValidraPay ainda não liberada para checkout." });
-        if(input.provider==="validrapay"){
+        const { canActivateValidraExclusive } = await import("./checkoutPaymentProvider");
+        if(input.provider==="validrapay_only"&&!canActivateValidraExclusive())throw new TRPCError({code:"PRECONDITION_FAILED",message:"Modo exclusivamente automático ainda não liberado."});
+        if (input.provider !== "manual" && !VALIDRA_COMMERCIAL_READY) throw new TRPCError({ code: "PRECONDITION_FAILED", message: "ValidraPay ainda não liberada para checkout." });
+        if(input.provider!=="manual"){
           try{
             const {ValidraPayClient}=await import("./validraPay");
             if(!(await new ValidraPayClient().checkReadiness()).ready)throw new Error("not_ready");
@@ -9008,6 +9105,12 @@ export const appRouter = router({
         }
         const { getDb } = await import("./db");
         if (!await getDb()) throw new TRPCError({ code: "SERVICE_UNAVAILABLE" });
+        if(input.provider==="validrapay_only"){
+          try{
+            await (await import("./validraCartPersistence")).ensureValidraCartStorage();
+            await (await import("./validraPrivateStorage")).ensureValidraPrivateStorageReady();
+          }catch{throw new TRPCError({code:"PRECONDITION_FAILED",message:"Armazenamento privado do checkout indisponível. Nenhuma configuração foi alterada."});}
+        }
         await setSystemConfig(COMMERCIAL_PROVIDER_KEY, input.provider);
         if (await getSystemConfig(COMMERCIAL_PROVIDER_KEY) !== input.provider) throw new TRPCError({ code: "CONFLICT", message: "Não foi possível confirmar a alteração." });
         return { provider: input.provider };
@@ -9024,7 +9127,7 @@ export const appRouter = router({
 
     list: adminProcedure.query(async () => await listPixAccounts()),
 
-    getActive: publicProcedure.query(async () => await getActivePixAccount()),
+    getActive: publicProcedure.query(async () => (await (await import("./validraCommercial")).manualCheckoutAllowed()) ? await getActivePixAccount() : null),
 
     create: adminProcedure
       .input(z.object({
@@ -9069,6 +9172,7 @@ export const appRouter = router({
         if (!isLoanEditPasswordValid(input.editPassword)) {
           throw new TRPCError({ code: "FORBIDDEN", message: "Senha interna inválida ou não configurada." });
         }
+        if(!(await (await import("./validraCommercial")).manualCheckoutAllowed())) throw new TRPCError({code:"PRECONDITION_FAILED",message:"Reative o PIX manual antes de selecionar uma conta."});
         await setActivePixAccount(input.id);
         return { success: true };
       }),

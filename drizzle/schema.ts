@@ -74,6 +74,7 @@ export const coupons = mysqlTable("coupons", {
   discountValue: int("discountValue").notNull(),
   productId: int("productId"), // null = cupom valido para todos os produtos
   optionId: int("optionId"), // null = todas as opcoes do produto
+  assignedCustomerId: int("assignedCustomerId"), // null = publico; privado vinculado ao ID interno do cliente
   status: mysqlEnum("status", ["active", "used", "disabled"]).notNull().default("active"),
   maxUses: int("maxUses").default(1),
   currentUses: int("currentUses").default(0),

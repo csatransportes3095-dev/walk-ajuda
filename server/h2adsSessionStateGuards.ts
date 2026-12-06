@@ -40,3 +40,19 @@ export function shouldWriteH2AdsBrowserCommandState(
   if (command === "close_browser" && result === "closed" && current !== "browser_open") return false;
   return true;
 }
+
+/** Recovery evidence must predate the boot; never close a newer or pending launch. */
+export function canRecoverH2AdsBrowserAfterBoot(
+  workerId: number,
+  bootAt: Date,
+  lastChangedAt: Date,
+  latestLaunch: { workerId: number; status: string; createdAt: Date; claimedAt: Date | null; completedAt: Date | null } | null,
+): boolean {
+  const cutoff = bootAt.getTime();
+  if (!Number.isFinite(cutoff) || cutoff > Date.now()) return false;
+  if (!latestLaunch) return Number.isFinite(lastChangedAt.getTime()) && lastChangedAt.getTime() < cutoff;
+  if (latestLaunch.workerId !== workerId || latestLaunch.status !== "succeeded" ||
+      !latestLaunch.claimedAt || !latestLaunch.completedAt) return false;
+  return [latestLaunch.createdAt, latestLaunch.claimedAt, latestLaunch.completedAt]
+    .every(at => Number.isFinite(at.getTime()) && at.getTime() < cutoff);
+}

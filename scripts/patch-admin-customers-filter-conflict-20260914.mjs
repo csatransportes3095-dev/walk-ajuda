@@ -3,6 +3,8 @@ import fs from 'node:fs';
 const page = 'client/src/pages/AdminCustomers.tsx';
 const index = 'client/index.html';
 let source = fs.readFileSync(page, 'utf8');
+const cpfDep = source.includes('const [cpfSearch, setCpfSearch]') ? ', cpfSearch' : '';
+const exitCpf = cpfDep ? 'setCpfSearch(""); setCpfDraft(""); setSelectedIds(new Set()); ' : '';
 
 function replaceOnce(oldText, newText, label) {
   const count = source.split(oldText).length - 1;
@@ -27,8 +29,14 @@ replaceOnce(
 
 // Todo filtro que muda a lista reinicia a paginação incremental.
 source = source.replace(
-  `  }, [searchTerm, sortOrder, showOnlyVip, showOnlyWithoutCpf, showOnlyOrders, showOnlyNoOrders, showOnlyBlocked, referrerFilter]);`,
-  `  }, [searchTerm, sortOrder, showOnlyVip, showOnlyWithoutCpf, showOnlyOrders, showOnlyNoOrders, showOnlyBlocked, referrerFilter, customerListFilter]);`,
+  `  }, [searchTerm${cpfDep}, sortOrder, showOnlyVip, showOnlyWithoutCpf, showOnlyOrders, showOnlyNoOrders, showOnlyBlocked, referrerFilter]);`,
+  `  }, [searchTerm${cpfDep}, sortOrder, showOnlyVip, showOnlyWithoutCpf, showOnlyOrders, showOnlyNoOrders, showOnlyBlocked, referrerFilter, customerListFilter]);`,
+);
+
+if (cpfDep) replaceOnce(
+  '  }), [sortedCustomers, searchTerm, cpfSearch, showOnlyVip, showOnlyWithoutCpf, showOnlyOrders, showOnlyNoOrders, showOnlyBlocked, referrerFilter]);',
+  '  }), [sortedCustomers, searchTerm, cpfSearch, showOnlyVip, showOnlyWithoutCpf, showOnlyOrders, showOnlyNoOrders, showOnlyBlocked, referrerFilter, customerListFilter]);',
+  'dependencias do filtro geral e CPF',
 );
 
 const searchRow = `        <div className="flex gap-2">\n        <div className="relative flex-1">`;
@@ -38,7 +46,7 @@ if (!source.includes(searchRow) && !source.includes(responsiveSearchRow)) throw 
 
 // Insere os filtros nativos logo depois da busca e antes do filtro por indicador.
 const anchor = `        </div>\n\n        {/* Filtro por cadastro indicador */}`;
-const nativeFilters = `        </div>\n\n        <div className="grid grid-cols-2 gap-2 lg:grid-cols-4 2xl:grid-cols-5 rounded-2xl border border-cyan-400/20 bg-slate-950/50 p-3 md:p-4 [&>button]:min-h-[48px] [&>button]:w-full [&>button]:whitespace-normal [&>button]:text-center">\n          {([\n            ['all', 'Todos', customers.length],\n            ['loan', '💳 Empréstimo ativo', customers.filter(c => hasLoanForCustomer(c)).length],\n            ['progress', '🔄 Pedidos em andamento', customers.filter(c => !!c.hasOrder && c.latestStatus !== 'pedido_entregue' && c.latestStatus !== 'cancelado').length],\n            ['delivered', '✅ Pedidos entregues', customers.filter(c => c.latestStatus === 'pedido_entregue').length],\n          ] as const).map(([key, label, count]) => (\n            <button\n              key={key}\n              type="button"\n              onClick={() => {\n                setCustomerListFilter(key);\n                setVisibleCustomerLimit(24);\n              }}\n              className={\`rounded-xl border px-3 py-2 text-xs font-black transition-colors \${customerListFilter === key ? 'border-blue-400 bg-blue-600 text-white' : 'border-white/10 bg-white/5 text-slate-300 hover:bg-white/10'}\`}\n            >\n              {label} ({count})\n            </button>\n          ))}\n          <button\n            type="button"\n            onClick={() => {\n              setSearchTerm('');\n              setReferrerFilter('all');\n              setCustomerListFilter('all');\n              setShowOnlyVip(false);\n              setShowOnlyWithoutCpf(false);\n              setShowOnlyOrders(false);\n              setShowOnlyNoOrders(false);\n              setShowOnlyBlocked(false);\n              setSelectedIds(new Set());\n              setVisibleCustomerLimit(24);\n            }}\n            className="rounded-xl border border-cyan-400/40 bg-cyan-500/10 px-3 py-2 text-xs font-black text-cyan-200 hover:bg-cyan-500/20"\n            title="Limpar busca e todos os filtros desta página"\n          >\n            GERAL / LIMPAR FILTROS\n          </button>\n        </div>\n\n        {/* Filtro por cadastro indicador */}`;
+const nativeFilters = `        </div>\n\n        <div className="grid grid-cols-2 gap-2 lg:grid-cols-4 2xl:grid-cols-5 rounded-2xl border border-cyan-400/20 bg-slate-950/50 p-3 md:p-4 [&>button]:min-h-[48px] [&>button]:w-full [&>button]:whitespace-normal [&>button]:text-center">\n          {([\n            ['all', 'Todos', customers.length],\n            ['loan', '💳 Empréstimo ativo', customers.filter(c => hasLoanForCustomer(c)).length],\n            ['progress', '🔄 Pedidos em andamento', customers.filter(c => !!c.hasOrder && c.latestStatus !== 'pedido_entregue' && c.latestStatus !== 'cancelado').length],\n            ['delivered', '✅ Pedidos entregues', customers.filter(c => c.latestStatus === 'pedido_entregue').length],\n          ] as const).map(([key, label, count]) => (\n            <button\n              key={key}\n              type="button"\n              onClick={() => {\n                ${exitCpf}setCustomerListFilter(key);\n                setVisibleCustomerLimit(24);\n              }}\n              className={\`rounded-xl border px-3 py-2 text-xs font-black transition-colors \${customerListFilter === key ? 'border-blue-400 bg-blue-600 text-white' : 'border-white/10 bg-white/5 text-slate-300 hover:bg-white/10'}\`}\n            >\n              {label} ({count})\n            </button>\n          ))}\n          <button\n            type="button"\n            onClick={() => {\n              ${exitCpf}setSearchTerm('');\n              setReferrerFilter('all');\n              setCustomerListFilter('all');\n              setShowOnlyVip(false);\n              setShowOnlyWithoutCpf(false);\n              setShowOnlyOrders(false);\n              setShowOnlyNoOrders(false);\n              setShowOnlyBlocked(false);\n              setSelectedIds(new Set());\n              setVisibleCustomerLimit(24);\n            }}\n            className="rounded-xl border border-cyan-400/40 bg-cyan-500/10 px-3 py-2 text-xs font-black text-cyan-200 hover:bg-cyan-500/20"\n            title="Limpar busca e todos os filtros desta página"\n          >\n            GERAL / LIMPAR FILTROS\n          </button>\n        </div>\n\n        {/* Filtro por cadastro indicador */}`;
 replaceOnce(anchor, nativeFilters, 'barra nativa de filtros');
 
 fs.writeFileSync(page, source, 'utf8');
