@@ -10,7 +10,7 @@ param(
 
 $ErrorActionPreference = "Stop"
 $ProgressPreference = "SilentlyContinue"
-$AgentVersion = "1.4.7"
+$AgentVersion = "1.4.8"
 $WorkerDirectory = Join-Path $env:LOCALAPPDATA "H2AdsWorker"
 $ConfigPath = Join-Path $WorkerDirectory "worker.json"
 $InstalledScriptPath = Join-Path $WorkerDirectory "H2AdsWorker.ps1"
@@ -268,8 +268,73 @@ function Get-WorkerHeaders([object]$Config) {
   }
 }
 
+# Read existing session records only. No browser commands, proxy changes or firewall changes.
+function Get-H2AdsRuntimeDiagnostics {
+  $items = @()
+  $firewallRulesReported = $null
+  try { $firewallRulesReported = [bool](Test-H2AdsBrowserFirewall) } catch { }
+  $candidates = @()
+  foreach ($directory in @(Get-ChildItem -LiteralPath $ProfilesDirectory -Directory -ErrorAction SilentlyContinue)) {
+    if ($directory.Name -notmatch '^instance-([1-9][0-9]*)$') { continue }
+    $instanceId = [int]$Matches[1]
+    try {
+      $record = Get-Item -LiteralPath (Join-Path $directory.FullName "h2ads-browser-session.json") -ErrorAction Stop
+      $session = Get-Content -Raw -LiteralPath $record.FullName -ErrorAction Stop | ConvertFrom-Json -ErrorAction Stop
+      if ([int]$session.instanceId -ne $instanceId -or !$session.startedAt -or $session.networkState -eq "closed") { continue }
+      $started = [DateTimeOffset]::Parse([string]$session.startedAt)
+      $candidates += [pscustomobject]@{ instanceId = $instanceId; directory = $directory.FullName; record = $record; session = $session; started = $started }
+    } catch { }
+  }
+  foreach ($candidate in @($candidates | Sort-Object { $_.record.LastWriteTimeUtc } -Descending | Select-Object -First 40)) {
+    try {
+      $session = $candidate.session
+      $browserConfirmed = $false
+      $runnerConfirmed = $false
+      # Existing ownership verifier only opens a process handle; never invokes Close/Kill here.
+      $handle = $null
+      try {
+        $handle = Get-H2AdsOwnedCloseProcess ([int]$session.browserPid) $candidate.started "chrome.exe" $candidate.directory
+        $browserConfirmed = $true
+      } catch { } finally { if ($null -ne $handle) { $handle.Dispose(); $handle = $null } }
+      try {
+        $handle = Get-H2AdsOwnedCloseProcess ([int]$session.nodePid) $candidate.started "node.exe" $candidate.directory
+        $runnerConfirmed = $true
+      } catch { } finally { if ($null -ne $handle) { $handle.Dispose() } }
+      $lastVerifiedAt = $null
+      $lastVerified = $candidate.started.AddTicks(-1)
+      foreach ($value in @($session.lastIpCheckedAt, $session.killSwitchLastVerifiedAt, $session.networkRestoredAt, $session.browserProxyVerifiedAt)) {
+        if (!$value) { continue }
+        try {
+          $at = [DateTimeOffset]::Parse([string]$value)
+          if ($at -ge $candidate.started -and $at -gt $lastVerified) {
+            $lastVerified = $at
+            $lastVerifiedAt = $at.ToUniversalTime().ToString("o")
+          }
+        } catch { }
+      }
+      $items += @{
+        instanceId = $candidate.instanceId
+        startedAt = $candidate.started.ToUniversalTime().ToString("o")
+        recordAt = $candidate.record.LastWriteTimeUtc.ToString("o")
+        lastVerifiedAt = $lastVerifiedAt
+        networkState = [string]$session.networkState
+        networkFailureCategory = [string]$session.networkFailureCategory
+        killSwitchReason = [string]$session.killSwitchReason
+        browserVerification = [string]$session.browserProxyVerification
+        rotationPolicy = [string]$session.proxyRotationPolicy
+        browserConfirmed = $browserConfirmed
+        runnerConfirmed = $runnerConfirmed
+        firewallRulesReported = $firewallRulesReported
+      }
+    } catch { }
+  }
+  return $items
+}
+
 function Invoke-WorkerHeartbeat([object]$Config) {
-  $body = @{ computerName = Get-ComputerLabel; agentVersion = $AgentVersion } | ConvertTo-Json -Compress
+  $payload = @{ computerName = Get-ComputerLabel; agentVersion = $AgentVersion }
+  try { $payload.diagnostics = @(Get-H2AdsRuntimeDiagnostics) } catch { }
+  $body = $payload | ConvertTo-Json -Depth 5 -Compress
   Invoke-WebRequest -UseBasicParsing -Method Post -Uri "$($Config.panelUrl)/api/h2ads/worker/heartbeat" -Headers (Get-WorkerHeaders $Config) -ContentType "application/json" -Body $body | Out-Null
 }
 

@@ -5,6 +5,8 @@ import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
 import { and, asc, desc, eq, gt, inArray, isNull, lt, sql } from "drizzle-orm";
 import { h2AdsBrowserWorkers, h2AdsGroups, h2AdsInstanceBrowserRuns, h2AdsInstanceNetworkProfiles, h2AdsInstanceProxyCredentials, h2AdsInstances, h2AdsInstanceWorkerAssignments, h2AdsProxyPool, h2AdsWorkerBrowserCommands, h2AdsWorkerCommands, h2AdsWorkerPairingCodes, type H2AdsBrowserWorker, type H2AdsGroup, type H2AdsInstance, type H2AdsInstanceBrowserRun, type H2AdsInstanceNetworkProfile, type H2AdsInstanceWorkerAssignment } from "../drizzle/schema";
 import { getDb } from "./db";
+import { getH2AdsRuntimeDiagnostic, recordH2AdsDiagnosticBatch } from "./h2adsRuntimeDiagnostics";
+import type { H2AdsRuntimeDiagnostic } from "../shared/h2adsRuntimeDiagnostics";
 import { decryptH2AdsProxy } from "./h2adsProxySecurity";
 import { H2ADS_REPREPARABLE_STATES, canRequestH2AdsPreparation, shouldWriteH2AdsBrowserCommandState, canRecoverH2AdsBrowserAfterBoot } from "./h2adsSessionStateGuards";
 import { H2ADS_PREPARATION_RECOVERY_MS, isH2AdsPreparationStalled } from "../shared/h2adsOrderBrowserShortcut";
@@ -21,7 +23,7 @@ export type H2AdsDashboard = {
 
 export type H2AdsBrowserWorkerSummary = Omit<H2AdsBrowserWorker, "tokenHash"> & { connectionStatus: "online" | "offline" | "revoked" };
 export type H2AdsInstanceWorkerAssignmentSummary = Pick<H2AdsInstanceWorkerAssignment, "instanceId" | "workerId" | "profileState" | "profileVersion" | "lastSnapshotAt" | "assignedAt" | "updatedAt">;
-export type H2AdsInstanceBrowserRunSummary = Pick<H2AdsInstanceBrowserRun, "instanceId" | "workerId" | "state" | "observedIp" | "lastErrorCategory" | "preparedAt" | "lastChangedAt">;
+export type H2AdsInstanceBrowserRunSummary = Pick<H2AdsInstanceBrowserRun, "instanceId" | "workerId" | "state" | "observedIp" | "lastErrorCategory" | "preparedAt" | "lastChangedAt"> & { runtimeDiagnostic?: H2AdsRuntimeDiagnostic | null };
 export const H2ADS_WORKER_ONLINE_WINDOW_MS = 70_000;
 
 async function requireH2AdsDb() {
@@ -95,7 +97,7 @@ proxyCredentialStatuses: proxyCredentialStatuses.map(({ encryptedPayload, ...cre
 }),
     browserWorkers: browserWorkers.map(worker => ({ ...worker, connectionStatus: worker.status === "revoked" ? "revoked" : worker.lastSeenAt && now - worker.lastSeenAt.getTime() <= H2ADS_WORKER_ONLINE_WINDOW_MS ? "online" : "offline" })),
     instanceWorkerAssignments,
-    instanceBrowserRuns,
+    instanceBrowserRuns: instanceBrowserRuns.map(run => ({ ...run, runtimeDiagnostic: run.state === "browser_open" && instanceWorkerAssignments.some(a => a.instanceId === run.instanceId && a.workerId === run.workerId) ? getH2AdsRuntimeDiagnostic(run.workerId, run.instanceId, now) : null })),
   };
 }
 
@@ -318,12 +320,19 @@ export async function authenticateH2AdsWorker(workerKey: string, workerToken: st
   return { id: worker.id, workerKey: worker.workerKey, name: worker.name, status: worker.status, capacity: worker.capacity };
 }
 
-export async function recordH2AdsWorkerHeartbeat(input: { workerKey: string; workerToken: string; computerName: string; agentVersion: string }): Promise<boolean> {
+export async function recordH2AdsWorkerHeartbeat(input: { workerKey: string; workerToken: string; computerName: string; agentVersion: string; diagnostics?: unknown }): Promise<boolean> {
   const worker = await authenticateH2AdsWorker(input.workerKey, input.workerToken);
   if (!worker) return false;
   const db = await requireH2AdsDb();
   const updated = await db.update(h2AdsBrowserWorkers).set({ computerName: input.computerName, agentVersion: input.agentVersion, lastSeenAt: new Date() }).where(eq(h2AdsBrowserWorkers.id, worker.id));
-  return Number(updated[0].affectedRows) === 1;
+  const accepted = Number(updated[0].affectedRows) === 1;
+  if (accepted && Array.isArray(input.diagnostics) && input.diagnostics.length <= 40) {
+    try {
+      const assignedOpen = await db.select({ instanceId: h2AdsInstanceBrowserRuns.instanceId }).from(h2AdsInstanceBrowserRuns).innerJoin(h2AdsInstanceWorkerAssignments, and(eq(h2AdsInstanceBrowserRuns.instanceId, h2AdsInstanceWorkerAssignments.instanceId), eq(h2AdsInstanceWorkerAssignments.workerId, worker.id))).where(and(eq(h2AdsInstanceBrowserRuns.workerId, worker.id), eq(h2AdsInstanceBrowserRuns.state, "browser_open")));
+      recordH2AdsDiagnosticBatch(worker.id, input.diagnostics, new Set(assignedOpen.map(row => row.instanceId)));
+    } catch { /* Telemetry failure must not interrupt heartbeat or browser operations. */ }
+  }
+  return accepted;
 }
 
 export async function revokeH2AdsBrowserWorker(workerId: number): Promise<boolean> {

@@ -309,7 +309,7 @@ export function registerH2AdsWorkerRoute(app: Express): void {
       res.status(401).json({ error: "Worker não autorizado." });
       return;
     }
-    const accepted = await recordH2AdsWorkerHeartbeat({ workerKey, workerToken, computerName, agentVersion });
+    const accepted = await recordH2AdsWorkerHeartbeat({ workerKey, workerToken, computerName, agentVersion, diagnostics: req.body?.diagnostics });
     if (!accepted) {
       res.status(401).json({ error: "Worker não autorizado." });
       return;
