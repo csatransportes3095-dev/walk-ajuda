@@ -54,6 +54,8 @@ run_boot_step "db-migrate-h2ads-multi-instance" pnpm run db:migrate:h2ads-multi-
 run_boot_step "db-migrate-generated-vin-registry" pnpm exec tsx scripts/apply-generated-vin-registry-migration.ts
 run_boot_step "db-migrate-h2ads-group-card-color" pnpm run db:migrate:h2ads-group-card-color
 run_boot_step "db-migrate-h2ads-proxy-pool" pnpm run db:migrate:h2ads-proxy-pool
+run_boot_step "db-migrate-h2ads-runtime-telemetry" pnpm exec tsx scripts/apply-h2ads-runtime-telemetry-migration.ts
+run_boot_step "db-migrate-h2ads-proxy-activation" pnpm exec tsx scripts/apply-h2ads-proxy-activation-migration.ts
 run_boot_step "vehicle-question-catalog-2016" pnpm exec tsx scripts/apply-vehicle-question-catalog-2016.ts
 run_boot_step "loans-recovery-preflight" pnpm exec tsx scripts/apply-loans-recovery-preflight.ts
 run_boot_step "loans-recovery-wrapper" pnpm exec tsx scripts/apply-loans-recovery-wrapper.ts
