@@ -1,17 +1,39 @@
 import { createHash, randomUUID } from "node:crypto";
 import { execFile, spawn } from "node:child_process";
 import { createReadStream, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, unlinkSync, writeFileSync } from "node:fs";
+import { createConnection, isIP } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { promisify } from "node:util";
 import { Server } from "proxy-chain";
+import { readJsonWithRecovery, writeJsonWithRecovery } from "./session-json-io.mjs";
 
 const execFileAsync = promisify(execFile);
 const IP_CHECK_INTERVAL_MS = 15_000;
 const KILL_SWITCH_CHECK_INTERVAL_MS = 5_000;
 const ROTATION_DRAIN_MS = 500;
 const CHROME_PROBE_TIMEOUT_MS = 35_000;
+const H2ADS_ERROR_CATEGORIES = new Set([
+  "proxy_auth_407",
+  "proxy_dns_failed",
+  "proxy_dns_temporary_failure",
+  "proxy_dns_timeout",
+  "proxy_connection_refused",
+  "proxy_tcp_timeout",
+  "proxy_unreachable",
+  "proxy_tcp_failed",
+  "proxy_connect_denied",
+  "proxy_tls_failed",
+  "proxy_google_challenge",
+  "local_relay_down",
+  "verifier_unavailable",
+  "proxy_path_unverified",
+  "exit_ip_mismatch",
+  "session_ip_changed",
+  "invalid_exit_ip",
+  "browser_probe_invalid_response",
+]);
 const required = ["H2ADS_PANEL_URL", "H2ADS_WORKER_KEY", "H2ADS_WORKER_TOKEN", "H2ADS_INSTANCE_ID", "H2ADS_COMMAND_ID", "H2ADS_PROXY_JSON", "H2ADS_PROFILE_DIRECTORY", "H2ADS_BROWSER_EXECUTABLE"];
 if (required.some((key) => !process.env[key])) process.exit(2);
 
@@ -23,7 +45,17 @@ const commandId = Number(process.env.H2ADS_COMMAND_ID);
 const profileDirectory = process.env.H2ADS_PROFILE_DIRECTORY;
 const browserExecutable = process.env.H2ADS_BROWSER_EXECUTABLE;
 let proxy = JSON.parse(process.env.H2ADS_PROXY_JSON);
+function getProxyMode(route = proxy) {
+  return route?.proxyMode === "rotating" ? "rotating" : "fixed";
+}
+
+function normalizeRotationMinutes(value) {
+  const parsed = Number(value);
+  return Number.isInteger(parsed) && parsed >= 1 && parsed <= 1_440 ? parsed : null;
+}
+
 const sessionPath = join(profileDirectory, "h2ads-browser-session.json");
+const sessionRecoveryPath = `${sessionPath}.recovery`;
 const refreshPolicyPath = join(profileDirectory, "h2ads-auto-refresh-policy.json");
 let lastRefreshIntervalSeconds = null;
 let refreshPolicyBusy = false;
@@ -34,8 +66,7 @@ const labelPagePath = join(profileDirectory, "h2ads-instance-label.html");
 const privacyExtensionDirectory = join(profileDirectory, "h2ads-privacy-extension");
 const instanceName = String(proxy.instanceName || `Instancia ${instanceId}`).trim().slice(0, 128);
 const instanceWindowTitle = `H2ADS | ${instanceName}`;
-const parsedRotationMinutes = Number(proxy.rotationMinutes);
-const rotationMinutes = Number.isInteger(parsedRotationMinutes) && parsedRotationMinutes >= 1 && parsedRotationMinutes <= 1_440 ? parsedRotationMinutes : null;
+let rotationMinutes = normalizeRotationMinutes(proxy.rotationMinutes);
 
 let frontRelay;
 let backendRelay;
@@ -64,6 +95,10 @@ let sessionIpChanged = false;
 let runnerLockOwned = false;
 let browserProbeInProgress = false;
 let stopMobileRemote = null;
+let verifierRetryCount = 0;
+let nextVerifierRetryAt = 0;
+let runtimeTelemetryInProgress = false;
+let lastTelemetryErrorCategory = null;
 const mobileRemoteRequested = process.env.H2ADS_REMOTE_DEBUG === "1";
 
 function upstreamUrl(route = proxy) {
@@ -96,7 +131,18 @@ function chromeExecutable() {
 }
 
 function headers() {
-  return { Authorization: `Bearer ${workerToken}`, "X-H2ADS-Worker-Key": workerKey, "Content-Type": "application/json" };
+  const result = { Authorization: `Bearer ${workerToken}`, "X-H2ADS-Worker-Key": workerKey, "Content-Type": "application/json" };
+  const revisionHeaders = [
+    ["X-H2ADS-Agent-Version", process.env.H2ADS_AGENT_VERSION],
+    ["X-H2ADS-Agent-Script-SHA256", process.env.H2ADS_AGENT_SCRIPT_SHA256],
+    ["X-H2ADS-Runner-Script-SHA256", process.env.H2ADS_RUNNER_SCRIPT_SHA256],
+    ["X-H2ADS-Session-Script-SHA256", process.env.H2ADS_SESSION_SCRIPT_SHA256],
+    ["X-H2ADS-Session-IO-Script-SHA256", process.env.H2ADS_SESSION_IO_SCRIPT_SHA256],
+  ];
+  for (const [name, value] of revisionHeaders) {
+    if (typeof value === "string" && value.trim()) result[name] = value.trim();
+  }
+  return result;
 }
 
 async function post(path, body) {
@@ -148,44 +194,104 @@ function normalizeIp(value) {
   return typeof value === "string" ? value.trim().toLowerCase() : "";
 }
 
+function isPublicExitIp(value) {
+  const address = normalizeIp(value).split("%")[0];
+  const version = isIP(address);
+  if (version === 4) {
+    const [a, b] = address.split(".").map(Number);
+    return !(a === 0 || a === 10 || a === 127 || a >= 224 ||
+      (a === 100 && b >= 64 && b <= 127) || (a === 169 && b === 254) ||
+      (a === 172 && b >= 16 && b <= 31) || (a === 192 && (b === 0 || b === 168)) ||
+      (a === 198 && (b === 18 || b === 19 || b === 51)) || (a === 203 && b === 0));
+  }
+  if (version !== 6 || address.startsWith("::ffff:") || address === "::" || address === "::1" ||
+      address.startsWith("fc") || address.startsWith("fd") || address.startsWith("fe80:") ||
+      address.startsWith("ff") || address.startsWith("2001:db8:")) return false;
+  const firstHextet = Number.parseInt(address.split(":")[0] || "0", 16);
+  return firstHextet >= 0x2000 && firstHextet <= 0x3fff;
+}
+
+function explicitNetworkErrorCategory(error) {
+  const category = typeof error?.category === "string" ? error.category : "";
+  if (H2ADS_ERROR_CATEGORIES.has(category)) return category;
+  const causeCategory = typeof error?.cause?.category === "string" ? error.cause.category : "";
+  if (H2ADS_ERROR_CATEGORIES.has(causeCategory)) return causeCategory;
+  const message = typeof error?.message === "string" ? error.message.trim() : "";
+  return H2ADS_ERROR_CATEGORIES.has(message) ? message : null;
+}
+
 function classifyNetworkError(error, fallback = "proxy_path_unverified") {
+  const explicit = explicitNetworkErrorCategory(error);
+  if (explicit) return explicit;
   const message = `${error?.message || ""}\n${error?.stderr || ""}`.toLowerCase();
+  if (message.includes("google.com/sorry") || message.includes("unusual traffic") || message.includes("google challenge")) return "proxy_google_challenge";
   if (message.includes("407") || message.includes("proxy authentication") || message.includes("authentication required")) return "proxy_auth_407";
-  if (message.includes("could not resolve proxy") || message.includes("could not resolve host") || message.includes("name or service not known")) return "proxy_dns_failed";
-  if (message.includes("connection refused") || message.includes("econnrefused")) return "proxy_connection_refused";
-  if (message.includes("timed out") || message.includes("timeout") || message.includes("etimedout")) return "proxy_tcp_timeout";
+  if (message.includes("could not resolve proxy")) return "proxy_dns_failed";
+  if (message.includes("proxy connection refused") || message.includes("proxy econnrefused")) return "proxy_connection_refused";
+  if (message.includes("could not connect to proxy") || message.includes("failed to connect to proxy")) return "proxy_unreachable";
   if (message.includes("tunnel connection failed") || message.includes("connect tunnel failed") || message.includes("proxy connect aborted")) return "proxy_connect_denied";
-  if (message.includes("certificate") || message.includes("ssl") || message.includes("tls")) return "proxy_tls_failed";
+  if (message.includes("403")) return "verifier_unavailable";
+  if (message.includes("proxy tls") || message.includes("tls handshake with proxy")) return "proxy_tls_failed";
   if (message.includes("127.0.0.1") || message.includes("local relay") || message.includes("backend_relay")) return "local_relay_down";
+  if (message.includes("could not resolve host") || message.includes("name or service not known") ||
+      message.includes("timed out") || message.includes("timeout") || message.includes("etimedout") ||
+      message.includes("service unavailable") || message.includes("rate limit") || message.includes("429")) {
+    return "verifier_unavailable";
+  }
+  if (message.includes("certificate") || message.includes("ssl") || message.includes("tls")) return "verifier_unavailable";
+  if (message.includes("connection refused") || message.includes("econnrefused")) return "verifier_unavailable";
   return fallback;
 }
 
+async function verifyLocalRelay(localPort) {
+  await new Promise((resolve, reject) => {
+    const socket = createConnection({ host: "127.0.0.1", port: localPort });
+    let settled = false;
+    const timer = setTimeout(() => finish(Object.assign(new Error("local_relay_down"), { category: "local_relay_down" })), 2_000);
+    const finish = (error) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      socket.destroy();
+      if (error) reject(error); else resolve();
+    };
+    socket.once("connect", () => finish());
+    socket.once("error", () => finish(Object.assign(new Error("local_relay_down"), { category: "local_relay_down" })));
+  });
+}
+
 async function checkIpThroughPort(localPort) {
-  if (!localPort) throw new Error("relay_unavailable");
-  // An IP-check provider outage must not be mistaken for a failed upstream.
-  // Both independent endpoints are queried ONLY through the instance relay.
-  // The session IP lock and independent Chrome verification remain mandatory.
-  let lastError;
-  for (const [url, connectTimeout, maxTime, processTimeout] of [
-    ["https://api.ipify.org?format=json", "10", "20", 25_000],
-    ["https://ipapi.co/json/", "5", "10", 12_000],
-  ]) {
+  if (!localPort) throw Object.assign(new Error("local_relay_down"), { category: "local_relay_down" });
+  const endpoints = [
+    { name: "ipify_json", url: "https://api.ipify.org?format=json", parse: (body) => JSON.parse(body).ip },
+    { name: "ipapi_json", url: "https://ipapi.co/json/", parse: (body) => JSON.parse(body).ip },
+    { name: "ifconfig_text", url: "https://ifconfig.me/ip", parse: (body) => body.trim() },
+    { name: "cloudflare_trace", url: "https://www.cloudflare.com/cdn-cgi/trace", parse: (body) => body.match(/(?:^|\n)ip=([^\r\n]+)/)?.[1] },
+  ];
+  await verifyLocalRelay(localPort);
+  const failures = [];
+  for (const endpoint of endpoints) {
     try {
       const { stdout } = await execFileAsync("curl.exe", [
-        "--silent", "--show-error", "--fail", "--connect-timeout", connectTimeout, "--max-time", maxTime,
-        "--proxy", `http://127.0.0.1:${localPort}`, url,
-      ], { windowsHide: true, timeout: processTimeout, maxBuffer: 8_192 });
-      const data = JSON.parse(stdout);
-      if (typeof data.ip !== "string" || data.ip.length < 3 || data.ip.length > 64) throw new Error("invalid_ip_response");
-      return data.ip.trim();
+        "--silent", "--show-error", "--fail", "--connect-timeout", "2", "--max-time", "5",
+        "--proxy", `http://127.0.0.1:${localPort}`, endpoint.url,
+      ], { windowsHide: true, timeout: 6_000, maxBuffer: 8_192 });
+      const ip = String(endpoint.parse(stdout) || "").trim();
+      if (!isPublicExitIp(ip)) throw Object.assign(new Error("invalid_verifier_response"), { category: "verifier_unavailable" });
+      return ip;
     } catch (error) {
-      lastError = error;
+      const category = classifyNetworkError(error, "verifier_unavailable");
+      if (category !== "verifier_unavailable") {
+        throw Object.assign(new Error(category), { category, cause: error, stage: "ip_verifier" });
+      }
+      failures.push({ endpoint: endpoint.name, cause: error });
     }
   }
-  const category = classifyNetworkError(lastError);
-  const wrapped = new Error(category);
-  wrapped.cause = lastError;
-  throw wrapped;
+  throw Object.assign(new Error("verifier_unavailable"), {
+    category: "verifier_unavailable",
+    stage: "ip_verifier",
+    failedVerifiers: failures.map(({ endpoint }) => endpoint),
+  });
 }
 
 async function checkIp() {
@@ -205,9 +311,12 @@ async function verifyChromeProxyPath(executable, localPort, expectedIp) {
       "--dump-dom", "https://api.ipify.org?format=json",
     ], { windowsHide: true, timeout: CHROME_PROBE_TIMEOUT_MS, maxBuffer: 128_000 });
     const match = stdout.match(/"ip"\s*:\s*"([^"<>]+)"/i);
-    if (!match) throw new Error("browser_probe_invalid_response");
+    if (!match) throw Object.assign(new Error("verifier_unavailable"), { category: "verifier_unavailable" });
     const browserIp = match[1].trim();
-    if (expectedIp && normalizeIp(browserIp) !== normalizeIp(expectedIp)) throw new Error("exit_ip_mismatch");
+    if (!isPublicExitIp(browserIp)) throw Object.assign(new Error("browser_probe_invalid_response"), { category: "browser_probe_invalid_response" });
+    if (expectedIp && normalizeIp(browserIp) !== normalizeIp(expectedIp)) {
+      throw Object.assign(new Error("exit_ip_mismatch"), { category: "exit_ip_mismatch" });
+    }
     return browserIp;
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
@@ -223,11 +332,8 @@ async function verifyChromeProxyPath(executable, localPort, expectedIp) {
 }
 
 function writeSession(extra = {}) {
-  let current = {};
-  if (existsSync(sessionPath)) {
-    try { current = JSON.parse(readFileSync(sessionPath, "utf8")); } catch { current = {}; }
-  }
-  writeFileSync(sessionPath, JSON.stringify({
+  const current = readJsonWithRecovery(sessionPath, sessionRecoveryPath);
+  writeJsonWithRecovery(sessionPath, sessionRecoveryPath, {
     ...current,
     instanceId,
     instanceName,
@@ -237,7 +343,7 @@ function writeSession(extra = {}) {
     rotationMinutes,
     relayArchitecture: "stable_front_dual_backend_v2",
     ...extra,
-  }), { encoding: "utf8", mode: 0o600 });
+  });
 }
 
 async function privacyGuardPreflight() {
@@ -255,8 +361,10 @@ async function verifyChromeProxyAfterLaunch(executable, expectedIp) {
   try {
     const browserObservedIp = await verifyChromeProxyPath(executable, relayPort, expectedIp);
     if (browserExitHandled || !browser || browser.exitCode !== null) return;
+    sessionLockedIp = browserObservedIp;
+    lastReportedIp = browserObservedIp;
     writeSession({
-      browserObservedIp, browserProxyVerified: true, browserProxyVerification: "verified",
+      browserObservedIp, sessionLockedIp, browserProxyVerified: true, browserProxyVerification: "verified",
       browserProxyVerifiedAt: new Date().toISOString(), privacyGuard: "protected", killSwitch: "armed",
     });
   } catch (error) {
@@ -267,7 +375,7 @@ async function verifyChromeProxyAfterLaunch(executable, expectedIp) {
         browserProxyFailureAt: new Date().toISOString(),
       });
     } catch { }
-    await suspendProxyTraffic(error instanceof Error ? error.message : "browser_proxy_unverified");
+    await suspendProxyTraffic(error);
   }
 }
 
@@ -307,6 +415,14 @@ function stopSessionTimers() {
   if (stopMobileRemote) { stopMobileRemote(); stopMobileRemote = null; }
 }
 
+function configureProxyRotationTimer() {
+  if (rotationTimer) clearInterval(rotationTimer);
+  rotationTimer = undefined;
+  if (rotationMinutes === null || !browser || browser.exitCode !== null || browserExitHandled) return;
+  rotationTimer = setInterval(() => { void rotateRelay(); }, rotationMinutes * 60_000);
+  rotationTimer.unref?.();
+}
+
 async function closeRelay(server) {
   if (!server) return;
   await server.close(true).catch(() => undefined);
@@ -316,6 +432,28 @@ function panelFailure(error) {
   const message = error instanceof Error ? error.message : String(error);
   const category = /^panel_http_\d{3}$/.test(message) ? message : "panel_unavailable";
   try { writeSession({ panelConnection: "offline", panelLastErrorCategory: category, panelLastFailureAt: new Date().toISOString() }); } catch { }
+}
+
+async function reportRuntimeTelemetry(errorCategory = lastTelemetryErrorCategory) {
+  lastTelemetryErrorCategory = errorCategory;
+  if (runtimeTelemetryInProgress) return;
+  runtimeTelemetryInProgress = true;
+  const chromeStatus = browserExitHandled ? "closed" : browser ? (panelRuntimeConfirmed ? "open" : "starting") : "unknown";
+  const relayStatus = networkSuspended ? "suspended" : frontRelay && activeBackendPort ? "online" : "offline";
+  const proxyStatus = networkSuspended ? "suspended" : !activeBackendPort ? "unknown" : panelRuntimeConfirmed ? "verified" : "unverified";
+  try {
+    await post("/api/h2ads/worker/runs/" + instanceId + "/telemetry", {
+      relayStatus,
+      chromeStatus,
+      proxyStatus,
+      observedIp: lastReportedIp || initialObservedIp || null,
+      errorCategory: lastTelemetryErrorCategory,
+    });
+  } catch (error) {
+    panelFailure(error);
+  } finally {
+    runtimeTelemetryInProgress = false;
+  }
 }
 
 // The panel reports *observations*; failure to report is never permission to kill Chrome.
@@ -332,6 +470,7 @@ async function syncPanelOpening(observedIp = initialObservedIp) {
       panelRuntimeConfirmed = true;
     }
     writeSession({ panelConnection: "online", panelLastErrorCategory: null, panelLastSyncedAt: new Date().toISOString() });
+    void reportRuntimeTelemetry(null);
   } catch (error) {
     panelFailure(error);
   } finally {
@@ -346,7 +485,10 @@ async function syncPanelOpening(observedIp = initialObservedIp) {
 let suspendingProxyTraffic = null;
 async function suspendProxyTraffic(reason = "proxy_path_unverified") {
   if (browserExitHandled) return;
-  const category = classifyNetworkError({ message: String(reason) }, "proxy_path_unverified");
+  const category = classifyNetworkError(typeof reason === "string" ? { message: reason } : reason, "proxy_path_unverified");
+  const failureStage = typeof reason?.stage === "string" && /^[a-z0-9_]{1,48}$/i.test(reason.stage)
+    ? reason.stage
+    : null;
   networkSuspended = true;
   activeBackendPort = undefined;
   if (suspendingProxyTraffic) {
@@ -354,13 +496,20 @@ async function suspendProxyTraffic(reason = "proxy_path_unverified") {
     return;
   }
   const transition = (async () => {
-    const previousFront = frontRelay;
     const previousBackend = backendRelay;
-    frontRelay = undefined;
     backendRelay = undefined;
-    await closeRelay(previousFront);
     await closeRelay(previousBackend);
-    if (relayPort) {
+    let recoveryFailureCategory = null;
+    if (frontRelay && relayPort) {
+      try {
+        await verifyLocalRelay(relayPort);
+      } catch {
+        const previousFront = frontRelay;
+        frontRelay = undefined;
+        await closeRelay(previousFront);
+      }
+    }
+    if (!frontRelay && relayPort) {
       let replacement;
       try {
         replacement = createFrontRelay(relayPort);
@@ -369,14 +518,18 @@ async function suspendProxyTraffic(reason = "proxy_path_unverified") {
       } catch {
         if (replacement) await closeRelay(replacement);
         frontRelay = undefined;
+        recoveryFailureCategory = "local_relay_down";
       }
     }
     try {
       writeSession({
         networkState: "suspended", privacyGuard: "blocked", killSwitch: "armed",
-        networkFailureCategory: category, networkSuspendedAt: new Date().toISOString(),
+        networkFailureCategory: category, networkFailureStage: failureStage,
+        networkRecoveryFailureCategory: recoveryFailureCategory,
+        networkSuspendedAt: new Date().toISOString(),
       });
     } catch { }
+    void reportRuntimeTelemetry(category);
   })();
   suspendingProxyTraffic = transition;
   try { await transition; }
@@ -386,25 +539,19 @@ async function suspendProxyTraffic(reason = "proxy_path_unverified") {
 }
 
 async function resumeProxyTraffic() {
-  // A instância permanece aberta durante a queda. O novo caminho só é liberado
-  // depois de validar o upstream e confirmar o mesmo IP pelo Chrome de prova.
-  // Recheck even if a previous exit-IP change latched the guard. A live
-  // session can resume ONLY after the original locked IP is observed again
-  // through the upstream and the independent Chrome verification. A changed
-  // IP is never accepted automatically and Chrome remains fail-closed.
-  if (!networkSuspended || browserExitHandled || browserProbeInProgress) return;
+  // Keep the browser and front relay alive; only resume after the authorized
+  // upstream and an independent Chrome probe both return a public IP.
+  if (!networkSuspended || browserExitHandled || browserProbeInProgress || Date.now() < nextVerifierRetryAt) return;
   if (suspendingProxyTraffic) await suspendingProxyTraffic;
   if (!networkSuspended || browserExitHandled) return;
   try {
+    const fixedIp = getProxyMode() === "fixed";
     if (!backendRelay) {
       backendRelay = createBackendRelay();
       await backendRelay.listen();
     }
-    // O front continua bloqueado enquanto o novo caminho é testado.
     const observedIp = await checkIpThroughPort(backendRelay.port);
-    // Uma sessao aberta jamais troca de IP automaticamente. A verificacao
-    // acontece ANTES de religar o tunel e antes de consultar o Chrome.
-    if (sessionLockedIp && normalizeIp(observedIp) !== normalizeIp(sessionLockedIp)) {
+    if (fixedIp && sessionLockedIp && normalizeIp(observedIp) !== normalizeIp(sessionLockedIp)) {
       sessionIpChanged = true;
       writeSession({
         networkState: "blocked",
@@ -421,7 +568,7 @@ async function resumeProxyTraffic() {
     }
     const executable = chromeExecutable();
     if (!executable) throw new Error("browser_not_found");
-    const browserObservedIp = await verifyChromeProxyPath(executable, backendRelay.port, observedIp);
+    const browserObservedIp = await verifyChromeProxyPath(executable, backendRelay.port, fixedIp ? observedIp : undefined);
 
     if (!frontRelay) {
       const replacement = createFrontRelay(relayPort);
@@ -429,15 +576,18 @@ async function resumeProxyTraffic() {
       frontRelay = replacement;
     }
 
-    // Se o provedor voltou com outro IP, adotar somente depois da validação dupla.
     const previousLockedIp = sessionLockedIp;
-    sessionLockedIp = observedIp;
-    sessionIpChanged = Boolean(previousLockedIp && normalizeIp(previousLockedIp) !== normalizeIp(observedIp));
     activeBackendPort = backendRelay.port;
     networkSuspended = false;
+    verifierRetryCount = 0;
+    nextVerifierRetryAt = 0;
 
     const frontIp = await checkIp();
-    if (normalizeIp(frontIp) !== normalizeIp(observedIp)) throw new Error("exit_ip_mismatch");
+    if (fixedIp && normalizeIp(frontIp) !== normalizeIp(observedIp)) {
+      throw Object.assign(new Error("exit_ip_mismatch"), { category: "exit_ip_mismatch" });
+    }
+    sessionLockedIp = frontIp;
+    sessionIpChanged = false;
 
     writeSession({
       networkState: "online",
@@ -447,8 +597,11 @@ async function resumeProxyTraffic() {
       networkRestoredAt: new Date().toISOString(),
       previousSessionLockedIp: previousLockedIp || null,
       sessionLockedIp,
-      sessionIpChanged,
-      sessionIpChangedAt: sessionIpChanged ? new Date().toISOString() : null,
+      sessionIpChanged: false,
+      sessionIpChangedAt: null,
+      proxyIpChangedAt: previousLockedIp && normalizeIp(previousLockedIp) !== normalizeIp(frontIp)
+        ? new Date().toISOString()
+        : null,
       observedIp: frontIp,
       browserObservedIp,
       browserProxyVerified: true,
@@ -472,7 +625,15 @@ async function resumeProxyTraffic() {
     }
     void syncPanelOpening(frontIp);
   } catch (error) {
-    await suspendProxyTraffic(error instanceof Error ? error.message : "proxy_path_unverified");
+    const category = classifyNetworkError(error);
+    if (category === "verifier_unavailable") {
+      verifierRetryCount += 1;
+      nextVerifierRetryAt = Date.now() + Math.min(60_000, 5_000 * (2 ** (verifierRetryCount - 1)));
+    } else {
+      verifierRetryCount = 0;
+      nextVerifierRetryAt = 0;
+    }
+    await suspendProxyTraffic(error);
   }
 }
 
@@ -485,30 +646,59 @@ async function applyVerifiedManualProxySwap(next) {
   let candidateBackend;
   let committed = false;
   try {
-    candidateBackend = createBackendRelay(0, next);
+    const hasActivation = next.activationPoolId !== undefined && next.activationPoolId !== null;
+    const activationPoolId = Number(next.activationPoolId);
+    const candidateMode = getProxyMode(next);
+    if (hasActivation && (!Number.isSafeInteger(activationPoolId) || activationPoolId < 1 ||
+        (candidateMode === "fixed" && typeof next.expectedIp !== "string") ||
+        (candidateMode === "rotating" && next.expectedIp !== null && typeof next.expectedIp !== "string"))) {
+      throw new Error("proxy_activation_invalid");
+    }
+    const { activationPoolId: _activationPoolId, expectedIp, ...candidateProxy } = next;
+    candidateBackend = createBackendRelay(0, candidateProxy);
     await candidateBackend.listen();
     const candidateIp = await checkIpThroughPort(candidateBackend.port);
+    if (hasActivation && candidateMode === "fixed" && normalizeIp(candidateIp) !== normalizeIp(expectedIp)) {
+      throw Object.assign(new Error("exit_ip_mismatch"), { category: "exit_ip_mismatch" });
+    }
     const executable = chromeExecutable();
     if (!executable) throw new Error("browser_not_found");
-    const browserObservedIp = await verifyChromeProxyPath(executable, candidateBackend.port, candidateIp);
-    if (normalizeIp(candidateIp) !== normalizeIp(browserObservedIp)) throw new Error("exit_ip_mismatch");
+    const browserObservedIp = await verifyChromeProxyPath(
+      executable,
+      candidateBackend.port,
+      candidateMode === "fixed" ? candidateIp : undefined,
+    );
+
+    if (hasActivation) {
+      await post("/api/h2ads/worker/proxy/" + instanceId + "/confirm", {
+        activationPoolId,
+        observedIp: browserObservedIp,
+      });
+    }
 
     // Disconnect old tunnels, never the Chrome window or its profile.
     await suspendProxyTraffic("authorized_proxy_swap");
-    proxy = { ...proxy, ...next };
+    proxy = { ...proxy, ...candidateProxy };
+    rotationMinutes = normalizeRotationMinutes(proxy.rotationMinutes);
     backendRelay = candidateBackend;
     activeBackendPort = candidateBackend.port;
     networkSuspended = false;
     committed = true;
+    configureProxyRotationTimer();
     const frontIp = await checkIp();
-    if (normalizeIp(frontIp) !== normalizeIp(candidateIp)) throw new Error("exit_ip_mismatch");
     const previousIp = sessionLockedIp;
-    sessionLockedIp = candidateIp;
+    if (candidateMode === "fixed" && normalizeIp(frontIp) !== normalizeIp(candidateIp)) {
+      throw Object.assign(new Error("exit_ip_mismatch"), { category: "exit_ip_mismatch" });
+    }
+    sessionLockedIp = frontIp;
     sessionIpChanged = false; // only after both candidate and front relay verified
-    lastReportedIp = candidateIp;
+    lastReportedIp = frontIp;
     writeSession({
       networkState: "online", privacyGuard: "protected", killSwitch: "armed",
       sessionLockedIp, sessionIpChanged: false, previousSessionLockedIp: previousIp,
+      proxyMode: candidateMode,
+      proxyRotationPolicy: candidateMode === "fixed" ? "fixed_ip" : "provider_managed_rotating",
+      configuredRotationMinutes: rotationMinutes,
       browserProxyVerified: true, browserProxyVerification: "verified",
       observedIp: frontIp, browserObservedIp,
       proxyHotSwapDetectedAt: new Date().toISOString(), hotSwapState: "online",
@@ -519,7 +709,7 @@ async function applyVerifiedManualProxySwap(next) {
   } catch (error) {
     // Failed preflight leaves the previously working browser path unchanged;
     // any post-switch failure stays fail-closed, never falling back to direct IP.
-    if (committed) await suspendProxyTraffic(error instanceof Error ? error.message : "proxy_path_unverified");
+    if (committed) await suspendProxyTraffic(error);
     else if (candidateBackend) await closeRelay(candidateBackend);
     writeSession({
       hotSwapState: "failed", hotSwapFailure: classifyNetworkError(error),
@@ -532,7 +722,7 @@ async function applyVerifiedManualProxySwap(next) {
 }
 
 async function syncCurrentProxyCredential() {
-  if (proxySyncInProgress || rotationInProgress || browserExitHandled || !browser || browser.exitCode !== null) return;
+  if (proxySyncInProgress || rotationInProgress || browserProbeInProgress || browserExitHandled || !browser || browser.exitCode !== null) return;
   proxySyncInProgress = true;
   try {
     const response = await fetch(`${panelUrl.replace(/\/$/, "")}/api/h2ads/worker/proxy/${instanceId}/current`, {
@@ -545,7 +735,24 @@ async function syncCurrentProxyCredential() {
     if (!next?.host || !next?.port || !next?.username || !next?.password) return;
     const currentFingerprint = JSON.stringify([proxy.protocol, proxy.host, proxy.port, proxy.username, proxy.password]);
     const nextFingerprint = JSON.stringify([next.protocol, next.host, next.port, next.username, next.password]);
-    if (currentFingerprint === nextFingerprint) return;
+    if (currentFingerprint === nextFingerprint && !next.activationPoolId) {
+      if (getProxyMode(next) !== getProxyMode()) {
+        await applyVerifiedManualProxySwap(next);
+        return;
+      }
+      const nextRotationMinutes = normalizeRotationMinutes(next.rotationMinutes);
+      if (nextRotationMinutes !== rotationMinutes) {
+        rotationMinutes = nextRotationMinutes;
+        proxy = { ...proxy, rotationMinutes };
+        configureProxyRotationTimer();
+        writeSession({
+          proxyMode: getProxyMode(),
+          proxyRotationPolicy: getProxyMode() === "fixed" ? "fixed_ip" : "provider_managed_rotating",
+          configuredRotationMinutes: rotationMinutes,
+        });
+      }
+      return;
+    }
     await applyVerifiedManualProxySwap(next);
   } catch (error) {
     panelFailure(error);
@@ -555,22 +762,24 @@ async function syncCurrentProxyCredential() {
 }
 
 async function reportObservedIp() {
-  if (!browser || browser.exitCode !== null || !relayPort || rotationInProgress || ipCheckInProgress || networkSuspended || browserExitHandled) return;
+  if (!browser || browser.exitCode !== null || !relayPort || rotationInProgress || ipCheckInProgress ||
+      killSwitchCheckInProgress || browserProbeInProgress || networkSuspended || browserExitHandled) return;
   ipCheckInProgress = true;
   let observedIp;
   try {
     observedIp = await checkIp();
     writeSession({ observedIp, lastIpCheckedAt: new Date().toISOString(), killSwitch: "armed" });
   } catch (error) {
-    await suspendProxyTraffic(error instanceof Error ? error.message : "proxy_path_unverified");
+    await suspendProxyTraffic(error);
     ipCheckInProgress = false;
     return;
   }
   try {
-    if (sessionLockedIp && normalizeIp(observedIp) !== normalizeIp(sessionLockedIp)) {
+    const previousLockedIp = sessionLockedIp;
+    if (getProxyMode() === "fixed" && previousLockedIp && normalizeIp(observedIp) !== normalizeIp(previousLockedIp)) {
       sessionIpChanged = true;
       writeSession({
-        sessionLockedIp,
+        sessionLockedIp: previousLockedIp,
         observedIp,
         sessionIpChangedAt: new Date().toISOString(),
         networkState: "blocked",
@@ -580,11 +789,24 @@ async function reportObservedIp() {
       await suspendProxyTraffic("session_ip_changed");
       return;
     }
+    const ipChanged = Boolean(previousLockedIp && normalizeIp(previousLockedIp) !== normalizeIp(observedIp));
+    sessionLockedIp = observedIp;
+    sessionIpChanged = false;
+    if (ipChanged) {
+      writeSession({
+        previousSessionLockedIp: previousLockedIp,
+        sessionLockedIp,
+        proxyIpChangedAt: new Date().toISOString(),
+        sessionIpChanged: false,
+        networkState: "online",
+      });
+    }
     if (observedIp !== lastReportedIp) {
       await post("/api/h2ads/worker/runs/" + instanceId + "/state", { state: "browser_open", observedIp });
       lastReportedIp = observedIp;
       writeSession({ observedIp, lastIpReportedAt: new Date().toISOString(), panelConnection: "online" });
     }
+    void reportRuntimeTelemetry(null);
   } catch (error) {
     panelFailure(error);
   } finally {
@@ -593,30 +815,22 @@ async function reportObservedIp() {
 }
 
 async function enforceKillSwitch() {
-  if (!browser || browser.exitCode !== null || !relayPort || rotationInProgress || browserExitHandled || killSwitchCheckInProgress || ipCheckInProgress) return;
+  if (!browser || browser.exitCode !== null || !relayPort || rotationInProgress || browserExitHandled ||
+      killSwitchCheckInProgress || ipCheckInProgress || browserProbeInProgress) return;
   killSwitchCheckInProgress = true;
   try {
     if (networkSuspended) {
       await resumeProxyTraffic();
     } else {
-      const observedIp = await checkIp();
-      if (sessionLockedIp && normalizeIp(observedIp) !== normalizeIp(sessionLockedIp)) {
-        sessionIpChanged = true;
-        writeSession({
-          previousSessionLockedIp: sessionLockedIp,
-          observedIp,
-          sessionIpChangedAt: new Date().toISOString(),
-          networkState: "suspended",
-          killSwitch: "armed",
-          killSwitchReason: "proxy_ip_changed_revalidating",
-        });
-        await suspendProxyTraffic("proxy_ip_changed_revalidating");
-      } else {
-        writeSession({ killSwitch: "armed", killSwitchLastVerifiedAt: new Date().toISOString(), sessionLockedIp });
+      if (!frontRelay || !backendRelay || !activeBackendPort) {
+        throw Object.assign(new Error("local_relay_down"), { category: "local_relay_down" });
       }
+      await verifyLocalRelay(relayPort);
+      await verifyLocalRelay(activeBackendPort);
+      writeSession({ killSwitch: "armed", killSwitchLastVerifiedAt: new Date().toISOString(), sessionLockedIp });
     }
   } catch (error) {
-    await suspendProxyTraffic(error instanceof Error ? error.message : "proxy_path_unverified");
+    await suspendProxyTraffic(error);
   } finally {
     killSwitchCheckInProgress = false;
   }
@@ -680,13 +894,13 @@ function createGoogleSorryPrivacyGuard() {
 }
 
 async function rotateRelay() {
-  // Never change the upstream route while Chrome is open. The session keeps the same
-  // verified exit path until the browser closes; any proxy failure suspends traffic.
-  if (browser && browser.exitCode === null) return;
-  if (!frontRelay || !backendRelay || !relayPort || !activeBackendPort || rotationInProgress || networkSuspended || browserExitHandled) return;
+  if (!browser || browser.exitCode !== null || !frontRelay || !backendRelay || !relayPort ||
+      !activeBackendPort || rotationInProgress || networkSuspended || browserExitHandled) return;
   rotationInProgress = true;
   const previousBackend = backendRelay;
   const previousBackendPort = activeBackendPort;
+  const previousLockedIp = sessionLockedIp;
+  const fixedIp = getProxyMode() === "fixed";
   let candidateBackend;
   let candidateActivated = false;
   try {
@@ -695,35 +909,87 @@ async function rotateRelay() {
     const candidateIp = await checkIpThroughPort(candidateBackend.port);
     const executable = chromeExecutable();
     if (!executable) throw new Error("browser_not_found");
-    // Check the candidate while the old verified relay is still active.
-    const browserObservedIp = await verifyChromeProxyPath(executable, candidateBackend.port, candidateIp);
+    const browserObservedIp = await verifyChromeProxyPath(
+      executable,
+      candidateBackend.port,
+      fixedIp ? candidateIp : undefined,
+    );
     backendRelay = candidateBackend;
     activeBackendPort = candidateBackend.port;
     candidateActivated = true;
     const observedIp = await checkIp();
-    if (normalizeIp(observedIp) !== normalizeIp(candidateIp)) throw new Error("exit_ip_mismatch");
+    if (fixedIp && normalizeIp(observedIp) !== normalizeIp(candidateIp)) {
+      throw Object.assign(new Error("exit_ip_mismatch"), { category: "exit_ip_mismatch" });
+    }
+    const previousIp = previousLockedIp;
+    sessionLockedIp = observedIp;
+    sessionIpChanged = false;
+    lastReportedIp = observedIp;
     writeSession({
       lastRotationAt: new Date().toISOString(), observedIp, browserObservedIp,
-      rotationChangedExitIp: lastReportedIp ? normalizeIp(observedIp) !== normalizeIp(lastReportedIp) : null,
+      rotationChangedExitIp: previousIp ? normalizeIp(observedIp) !== normalizeIp(previousIp) : null,
+      previousSessionLockedIp: previousIp || null,
+      sessionLockedIp,
+      sessionIpChanged: false,
+      proxyMode: getProxyMode(),
+      proxyRotationPolicy: fixedIp ? "fixed_ip" : "provider_managed_rotating",
+      configuredRotationMinutes: rotationMinutes,
       privacyGuard: "protected", killSwitch: "armed", rotationState: "verified",
     });
     await new Promise((resolve) => setTimeout(resolve, ROTATION_DRAIN_MS));
     await closeRelay(previousBackend);
   } catch (error) {
-    const reason = error instanceof Error ? error.message : "proxy_rotation_unverified";
     if (candidateActivated) {
       backendRelay = previousBackend;
       activeBackendPort = previousBackendPort;
-      await suspendProxyTraffic("proxy_rotation_rollback");
+      sessionLockedIp = previousLockedIp;
+      try {
+        const fallbackIp = await checkIpThroughPort(previousBackendPort);
+        const executable = chromeExecutable();
+        if (!executable) throw new Error("browser_not_found");
+        const fallbackBrowserIp = await verifyChromeProxyPath(
+          executable,
+          previousBackendPort,
+          fixedIp ? sessionLockedIp : undefined,
+        );
+        const frontIp = await checkIp();
+        if (fixedIp && normalizeIp(frontIp) !== normalizeIp(fallbackIp)) {
+          throw Object.assign(new Error("exit_ip_mismatch"), { category: "exit_ip_mismatch" });
+        }
+        sessionLockedIp = frontIp;
+        lastReportedIp = frontIp;
+        writeSession({
+          rotationState: "rolled_back",
+          rotationFailureCategory: classifyNetworkError(error),
+          rotationFailureAt: new Date().toISOString(),
+          observedIp: frontIp,
+          browserObservedIp: fallbackBrowserIp,
+          sessionLockedIp,
+          privacyGuard: "protected",
+          killSwitch: "armed",
+        });
+      } catch (fallbackError) {
+        await suspendProxyTraffic(fallbackError);
+      }
     }
     if (candidateBackend && candidateBackend !== previousBackend) await closeRelay(candidateBackend);
-    if (!networkSuspended) {
+    if (!networkSuspended && !candidateActivated) {
+      const failureCategory = classifyNetworkError(error);
       try {
-        const fallbackIp = await checkIp();
-        writeSession({ rotationState: "rolled_back", rotationFailure: classifyNetworkError({ message: reason }), rotationFailureAt: new Date().toISOString(), observedIp: fallbackIp, privacyGuard: "protected", killSwitch: "armed" });
-      } catch (fallbackError) {
-        await suspendProxyTraffic(fallbackError instanceof Error ? fallbackError.message : "proxy_rotation_unverified");
+        writeSession({
+          rotationState: "retained_current",
+          rotationFailureCategory: failureCategory,
+          rotationFailureAt: new Date().toISOString(),
+          networkState: "online",
+          privacyGuard: "protected",
+          killSwitch: "armed",
+        });
+      } catch {
+        console.error("[H2ADS] falha ao registrar a reconexão recusada:", failureCategory);
       }
+      void reportRuntimeTelemetry(failureCategory);
+    } else if (!networkSuspended) {
+      void reportRuntimeTelemetry(classifyNetworkError(error));
     }
   } finally {
     rotationInProgress = false;
@@ -815,6 +1081,7 @@ async function finalizeBrowserExit(reason, code = null, signal = null) {
   } catch (error) {
     panelFailure(error);
   }
+  void reportRuntimeTelemetry(lastTelemetryErrorCategory);
 }
 
 async function startNativePhoneVisual(pid) {
@@ -920,11 +1187,15 @@ async function run() {
     void startNativePhoneVisual(browser.pid).catch(() => undefined);
     // Do not make the user wait for a second headless Chrome before seeing the real window.
     // Direct egress remains blocked by Windows Firewall; verification runs asynchronously.
-    void verifyChromeProxyAfterLaunch(executable, initial.observedIp);
+    void verifyChromeProxyAfterLaunch(
+      executable,
+      getProxyMode() === "fixed" ? initial.observedIp : undefined,
+    );
     ipTimer = setInterval(() => { void reportObservedIp(); }, IP_CHECK_INTERVAL_MS);
     ipTimer.unref?.();
     killSwitchTimer = setInterval(() => { void enforceKillSwitch(); }, KILL_SWITCH_CHECK_INTERVAL_MS);
     killSwitchTimer.unref?.();
+    configureProxyRotationTimer();
     if (mobileRemoteRequested) {
       try {
         const { startH2AdsMobileRemote } = await import("./mobile-remote.mjs");
@@ -954,7 +1225,8 @@ async function run() {
         networkState: "online", networkFailureCategory: null, networkSuspendedAt: null,
         panelConnection: "pending", panelLastErrorCategory: null, panelLastFailureAt: null,
         directBrowserEgress: "blocked_by_windows_firewall",
-        proxyRotationPolicy: "provider_managed_between_sessions",
+        proxyMode: getProxyMode(),
+        proxyRotationPolicy: getProxyMode() === "fixed" ? "fixed_ip" : "provider_managed_rotating",
         configuredRotationMinutes: rotationMinutes,
         // A freshly validated relay starts a new run; never inherit a closed
         // run's proxy/IP alarms from the merged session JSON.

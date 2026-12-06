@@ -2866,6 +2866,16 @@ export const h2AdsProxyPool = mysqlTable("h2ads_proxy_pool", {
 export type H2AdsProxyPool = typeof h2AdsProxyPool.$inferSelect;
 export type InsertH2AdsProxyPool = typeof h2AdsProxyPool.$inferInsert;
 
+export const h2AdsProxyPendingActivations = mysqlTable("h2ads_proxy_pending_activations", {
+  instanceId: int("instanceId").primaryKey(),
+  proxyPoolId: int("proxyPoolId").notNull(),
+  validationResult: text("validationResult"),
+  createdAt: timestamp("createdAt").defaultNow().notNull(),
+  updatedAt: timestamp("updatedAt").defaultNow().onUpdateNow().notNull(),
+}, (table) => ({
+  poolUnique: uniqueIndex("h2ads_pending_proxy_pool_uq").on(table.proxyPoolId),
+}));
+
 // Computadores autorizados a executar browsers H2 Ads. O token de pareamento é guardado somente como hash.
 export const h2AdsBrowserWorkers = mysqlTable("h2ads_browser_workers", {
   id: int("id").autoincrement().primaryKey(),
@@ -2877,6 +2887,10 @@ export const h2AdsBrowserWorkers = mysqlTable("h2ads_browser_workers", {
   tokenHash: varchar("tokenHash", { length: 64 }).notNull(),
   computerName: varchar("computerName", { length: 128 }),
   agentVersion: varchar("agentVersion", { length: 32 }),
+  agentScriptHash: varchar("agentScriptHash", { length: 64 }),
+  runnerScriptHash: varchar("runnerScriptHash", { length: 64 }),
+  sessionScriptHash: varchar("sessionScriptHash", { length: 64 }),
+  sessionIoScriptHash: varchar("sessionIoScriptHash", { length: 64 }),
   lastSeenAt: timestamp("lastSeenAt"),
   revokedAt: timestamp("revokedAt"),
   createdAt: timestamp("createdAt").defaultNow().notNull(),
@@ -2932,8 +2946,12 @@ export const h2AdsInstanceBrowserRuns = mysqlTable("h2ads_instance_browser_runs"
   instanceId: int("instanceId").notNull(),
   workerId: int("workerId").notNull(),
   state: mysqlEnum("state", ["not_prepared", "queued", "preparing", "proxy_verified", "blocked", "browser_open", "closed"]).notNull().default("not_prepared"),
+  relayStatus: mysqlEnum("relayStatus", ["unknown", "online", "offline", "suspended"]).notNull().default("unknown"),
+  chromeStatus: mysqlEnum("chromeStatus", ["unknown", "starting", "open", "closed", "failed"]).notNull().default("unknown"),
+  proxyStatus: mysqlEnum("proxyStatus", ["unknown", "verified", "unverified", "blocked", "suspended"]).notNull().default("unknown"),
   observedIp: varchar("observedIp", { length: 64 }),
   lastErrorCategory: varchar("lastErrorCategory", { length: 64 }),
+  telemetryAt: timestamp("telemetryAt"),
   preparedAt: timestamp("preparedAt"),
   lastChangedAt: timestamp("lastChangedAt").defaultNow().notNull(),
 }, (table) => ({

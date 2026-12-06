@@ -2,26 +2,33 @@ import { beginH2AdsInstanceDeletion, assertH2AdsInstanceNotDeleting, getH2AdsDel
 import { r2DeleteH2AdsInstanceSnapshotsVerified } from "./r2Storage";
 import { deleteH2AdsIpHistory } from "./h2adsIpHistory";
 import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
-import { and, asc, desc, eq, gt, inArray, isNull, lt, sql } from "drizzle-orm";
-import { h2AdsBrowserWorkers, h2AdsGroups, h2AdsInstanceBrowserRuns, h2AdsInstanceNetworkProfiles, h2AdsInstanceProxyCredentials, h2AdsInstances, h2AdsInstanceWorkerAssignments, h2AdsProxyPool, h2AdsWorkerBrowserCommands, h2AdsWorkerCommands, h2AdsWorkerPairingCodes, type H2AdsBrowserWorker, type H2AdsGroup, type H2AdsInstance, type H2AdsInstanceBrowserRun, type H2AdsInstanceNetworkProfile, type H2AdsInstanceWorkerAssignment } from "../drizzle/schema";
+import { and, asc, desc, eq, gt, inArray, isNotNull, isNull, lt, sql } from "drizzle-orm";
+import { h2AdsBrowserWorkers, h2AdsGroups, h2AdsInstanceBrowserRuns, h2AdsInstanceNetworkProfiles, h2AdsInstanceProxyCredentials, h2AdsInstances, h2AdsInstanceWorkerAssignments, h2AdsProxyPendingActivations, h2AdsProxyPool, h2AdsWorkerBrowserCommands, h2AdsWorkerCommands, h2AdsWorkerPairingCodes, type H2AdsBrowserWorker, type H2AdsGroup, type H2AdsInstance, type H2AdsInstanceBrowserRun, type H2AdsInstanceNetworkProfile, type H2AdsInstanceWorkerAssignment } from "../drizzle/schema";
 import { getDb } from "./db";
 import { decryptH2AdsProxy } from "./h2adsProxySecurity";
 import { H2ADS_REPREPARABLE_STATES, canRequestH2AdsPreparation, shouldWriteH2AdsBrowserCommandState } from "./h2adsSessionStateGuards";
 import { H2ADS_PREPARATION_RECOVERY_MS, isH2AdsPreparationStalled } from "../shared/h2adsOrderBrowserShortcut";
+import { getH2AdsServedComponentHashes, getH2AdsWorkerRevisionStatus, type H2AdsWorkerComponentHashes } from "./h2adsWorkerRevision";
 
 export type H2AdsDashboard = {
   groups: H2AdsGroup[];
   instances: H2AdsInstance[];
   networkProfiles: H2AdsInstanceNetworkProfile[];
-  proxyCredentialStatuses: Array<{ instanceId: number; updatedAt: Date; rotationMinutes: number | null }>;
+  proxyCredentialStatuses: Array<{
+    instanceId: number;
+    updatedAt: Date;
+    rotationMinutes: number | null;
+    proxyMode: "fixed" | "rotating";
+  }>;
+  pendingProxyActivationInstanceIds: number[];
   browserWorkers: H2AdsBrowserWorkerSummary[];
   instanceWorkerAssignments: H2AdsInstanceWorkerAssignmentSummary[];
   instanceBrowserRuns: H2AdsInstanceBrowserRunSummary[];
 };
 
-export type H2AdsBrowserWorkerSummary = Omit<H2AdsBrowserWorker, "tokenHash"> & { connectionStatus: "online" | "offline" | "revoked" };
+export type H2AdsBrowserWorkerSummary = Omit<H2AdsBrowserWorker, "tokenHash" | "agentScriptHash" | "runnerScriptHash" | "sessionScriptHash" | "sessionIoScriptHash"> & { connectionStatus: "online" | "offline" | "revoked"; componentRevisionStatus: "current" | "outdated" | "incomplete" | "unknown" };
 export type H2AdsInstanceWorkerAssignmentSummary = Pick<H2AdsInstanceWorkerAssignment, "instanceId" | "workerId" | "profileState" | "profileVersion" | "lastSnapshotAt" | "assignedAt" | "updatedAt">;
-export type H2AdsInstanceBrowserRunSummary = Pick<H2AdsInstanceBrowserRun, "instanceId" | "workerId" | "state" | "observedIp" | "lastErrorCategory" | "preparedAt" | "lastChangedAt">;
+export type H2AdsInstanceBrowserRunSummary = Pick<H2AdsInstanceBrowserRun, "instanceId" | "workerId" | "state" | "relayStatus" | "chromeStatus" | "proxyStatus" | "observedIp" | "lastErrorCategory" | "preparedAt" | "lastChangedAt" | "telemetryAt">;
 export const H2ADS_WORKER_ONLINE_WINDOW_MS = 70_000;
 
 async function requireH2AdsDb() {
@@ -72,28 +79,43 @@ async function repairH2AdsSnapshotProfileStates() {
 export async function listH2AdsDashboard(): Promise<H2AdsDashboard> {
   const db = await requireH2AdsDb();
   await repairH2AdsSnapshotProfileStates();
-  const [groups, instances, networkProfiles, proxyCredentialStatuses, browserWorkers, instanceWorkerAssignments, instanceBrowserRuns] = await Promise.all([
+  const [groups, instances, networkProfiles, proxyCredentialStatuses, browserWorkers, instanceWorkerAssignments, instanceBrowserRuns, pendingProxyActivations, servedComponentHashes] = await Promise.all([
     db.select().from(h2AdsGroups).orderBy(asc(h2AdsGroups.sortOrder), asc(h2AdsGroups.id)),
     db.select().from(h2AdsInstances).orderBy(asc(h2AdsInstances.groupId), asc(h2AdsInstances.sortOrder), asc(h2AdsInstances.id)),
     db.select().from(h2AdsInstanceNetworkProfiles).orderBy(asc(h2AdsInstanceNetworkProfiles.instanceId)),
     db.select({ instanceId: h2AdsInstanceProxyCredentials.instanceId, updatedAt: h2AdsInstanceProxyCredentials.updatedAt, encryptedPayload: h2AdsInstanceProxyCredentials.encryptedPayload }).from(h2AdsInstanceProxyCredentials).orderBy(asc(h2AdsInstanceProxyCredentials.instanceId)),
-    db.select({ id: h2AdsBrowserWorkers.id, workerKey: h2AdsBrowserWorkers.workerKey, name: h2AdsBrowserWorkers.name, operatingSystem: h2AdsBrowserWorkers.operatingSystem, status: h2AdsBrowserWorkers.status, capacity: h2AdsBrowserWorkers.capacity, computerName: h2AdsBrowserWorkers.computerName, agentVersion: h2AdsBrowserWorkers.agentVersion, lastSeenAt: h2AdsBrowserWorkers.lastSeenAt, revokedAt: h2AdsBrowserWorkers.revokedAt, createdAt: h2AdsBrowserWorkers.createdAt, updatedAt: h2AdsBrowserWorkers.updatedAt }).from(h2AdsBrowserWorkers).orderBy(asc(h2AdsBrowserWorkers.name), asc(h2AdsBrowserWorkers.id)),
+    db.select({ id: h2AdsBrowserWorkers.id, workerKey: h2AdsBrowserWorkers.workerKey, name: h2AdsBrowserWorkers.name, operatingSystem: h2AdsBrowserWorkers.operatingSystem, status: h2AdsBrowserWorkers.status, capacity: h2AdsBrowserWorkers.capacity, computerName: h2AdsBrowserWorkers.computerName, agentVersion: h2AdsBrowserWorkers.agentVersion, agentScriptHash: h2AdsBrowserWorkers.agentScriptHash, runnerScriptHash: h2AdsBrowserWorkers.runnerScriptHash, sessionScriptHash: h2AdsBrowserWorkers.sessionScriptHash, sessionIoScriptHash: h2AdsBrowserWorkers.sessionIoScriptHash, lastSeenAt: h2AdsBrowserWorkers.lastSeenAt, revokedAt: h2AdsBrowserWorkers.revokedAt, createdAt: h2AdsBrowserWorkers.createdAt, updatedAt: h2AdsBrowserWorkers.updatedAt }).from(h2AdsBrowserWorkers).orderBy(asc(h2AdsBrowserWorkers.name), asc(h2AdsBrowserWorkers.id)),
     db.select({ instanceId: h2AdsInstanceWorkerAssignments.instanceId, workerId: h2AdsInstanceWorkerAssignments.workerId, profileState: h2AdsInstanceWorkerAssignments.profileState, profileVersion: h2AdsInstanceWorkerAssignments.profileVersion, lastSnapshotAt: h2AdsInstanceWorkerAssignments.lastSnapshotAt, assignedAt: h2AdsInstanceWorkerAssignments.assignedAt, updatedAt: h2AdsInstanceWorkerAssignments.updatedAt }).from(h2AdsInstanceWorkerAssignments).orderBy(asc(h2AdsInstanceWorkerAssignments.instanceId)),
-    db.select({ instanceId: h2AdsInstanceBrowserRuns.instanceId, workerId: h2AdsInstanceBrowserRuns.workerId, state: h2AdsInstanceBrowserRuns.state, observedIp: h2AdsInstanceBrowserRuns.observedIp, lastErrorCategory: h2AdsInstanceBrowserRuns.lastErrorCategory, preparedAt: h2AdsInstanceBrowserRuns.preparedAt, lastChangedAt: h2AdsInstanceBrowserRuns.lastChangedAt }).from(h2AdsInstanceBrowserRuns).orderBy(asc(h2AdsInstanceBrowserRuns.instanceId)),
+    db.select({ instanceId: h2AdsInstanceBrowserRuns.instanceId, workerId: h2AdsInstanceBrowserRuns.workerId, state: h2AdsInstanceBrowserRuns.state, relayStatus: h2AdsInstanceBrowserRuns.relayStatus, chromeStatus: h2AdsInstanceBrowserRuns.chromeStatus, proxyStatus: h2AdsInstanceBrowserRuns.proxyStatus, observedIp: h2AdsInstanceBrowserRuns.observedIp, lastErrorCategory: h2AdsInstanceBrowserRuns.lastErrorCategory, preparedAt: h2AdsInstanceBrowserRuns.preparedAt, lastChangedAt: h2AdsInstanceBrowserRuns.lastChangedAt, telemetryAt: h2AdsInstanceBrowserRuns.telemetryAt }).from(h2AdsInstanceBrowserRuns).orderBy(asc(h2AdsInstanceBrowserRuns.instanceId)),
+    db.select({ instanceId: h2AdsProxyPendingActivations.instanceId }).from(h2AdsProxyPendingActivations)
+      .where(isNotNull(h2AdsProxyPendingActivations.validationResult))
+      .orderBy(asc(h2AdsProxyPendingActivations.instanceId)),
+    getH2AdsServedComponentHashes(),
   ]);
   const now = Date.now();
   return {
     groups,
     instances,
     networkProfiles,
+    pendingProxyActivationInstanceIds: pendingProxyActivations.map(({ instanceId }) => instanceId),
 proxyCredentialStatuses: proxyCredentialStatuses.map(({ encryptedPayload, ...credential }) => {
   try {
-    return { ...credential, rotationMinutes: decryptH2AdsProxy(encryptedPayload).rotationMinutes };
+    const proxy = decryptH2AdsProxy(encryptedPayload);
+    return { ...credential, rotationMinutes: proxy.rotationMinutes, proxyMode: proxy.proxyMode };
   } catch {
-    return { ...credential, rotationMinutes: null };
+    return { ...credential, rotationMinutes: null, proxyMode: "fixed" as const };
   }
 }),
-    browserWorkers: browserWorkers.map(worker => ({ ...worker, connectionStatus: worker.status === "revoked" ? "revoked" : worker.lastSeenAt && now - worker.lastSeenAt.getTime() <= H2ADS_WORKER_ONLINE_WINDOW_MS ? "online" : "offline" })),
+    browserWorkers: browserWorkers.map(({ agentScriptHash, runnerScriptHash, sessionScriptHash, sessionIoScriptHash, ...worker }) => ({
+      ...worker,
+      connectionStatus: worker.status === "revoked" ? "revoked" : worker.lastSeenAt && now - worker.lastSeenAt.getTime() <= H2ADS_WORKER_ONLINE_WINDOW_MS ? "online" : "offline",
+      componentRevisionStatus: getH2AdsWorkerRevisionStatus(worker.agentVersion, {
+        agentScriptHash,
+        runnerScriptHash,
+        sessionScriptHash,
+        sessionIoScriptHash,
+      }, servedComponentHashes),
+    })),
     instanceWorkerAssignments,
     instanceBrowserRuns,
   };
@@ -183,6 +205,7 @@ export async function finalizeH2AdsInstancePermanentDeletion(id: number): Promis
     if (!(found[0] as unknown as Array<{id:number}>)[0]) throw new Error("Exclusão ainda não confirmada pelo Worker.");
     await tx.delete(h2AdsWorkerBrowserCommands).where(eq(h2AdsWorkerBrowserCommands.instanceId,id));
     await tx.delete(h2AdsWorkerCommands).where(eq(h2AdsWorkerCommands.instanceId,id));
+    await tx.delete(h2AdsProxyPendingActivations).where(eq(h2AdsProxyPendingActivations.instanceId, id));
     await tx.delete(h2AdsInstanceBrowserRuns).where(eq(h2AdsInstanceBrowserRuns.instanceId,id));
     await tx.delete(h2AdsInstanceWorkerAssignments).where(eq(h2AdsInstanceWorkerAssignments.instanceId,id));
     await tx.delete(h2AdsInstanceProxyCredentials).where(eq(h2AdsInstanceProxyCredentials.instanceId,id));
@@ -210,6 +233,7 @@ export async function deleteH2AdsInstance(id: number): Promise<boolean> {
     // Remove somente dados pertencentes à instância escolhida. Worker e grupo permanecem intactos.
     await tx.delete(h2AdsWorkerBrowserCommands).where(eq(h2AdsWorkerBrowserCommands.instanceId, id));
     await tx.delete(h2AdsWorkerCommands).where(eq(h2AdsWorkerCommands.instanceId, id));
+    await tx.delete(h2AdsProxyPendingActivations).where(eq(h2AdsProxyPendingActivations.instanceId, id));
     await tx.delete(h2AdsInstanceBrowserRuns).where(eq(h2AdsInstanceBrowserRuns.instanceId, id));
     await tx.delete(h2AdsInstanceWorkerAssignments).where(eq(h2AdsInstanceWorkerAssignments.instanceId, id));
     await tx.delete(h2AdsInstanceProxyCredentials).where(eq(h2AdsInstanceProxyCredentials.instanceId, id));
@@ -235,12 +259,36 @@ export async function saveH2AdsNetworkProfile(instanceId: number, input: H2AdsNe
 
 export async function saveH2AdsProxyCredential(instanceId: number, encryptedPayload: string): Promise<void> {
   const db = await requireH2AdsDb();
-  const existing = await db.select({ id: h2AdsInstanceProxyCredentials.id }).from(h2AdsInstanceProxyCredentials).where(eq(h2AdsInstanceProxyCredentials.instanceId, instanceId)).limit(1);
-  if (existing[0]) {
-    await db.update(h2AdsInstanceProxyCredentials).set({ cipherVersion: "v1", encryptedPayload }).where(eq(h2AdsInstanceProxyCredentials.id, existing[0].id));
-    return;
-  }
-  await db.insert(h2AdsInstanceProxyCredentials).values({ instanceId, cipherVersion: "v1", encryptedPayload });
+  await db.transaction(async tx => {
+    await tx.execute(sql`SELECT id FROM h2ads_instances WHERE id = ${instanceId} FOR UPDATE`);
+    const pending = await tx.select({ proxyPoolId: h2AdsProxyPendingActivations.proxyPoolId })
+      .from(h2AdsProxyPendingActivations)
+      .where(eq(h2AdsProxyPendingActivations.instanceId, instanceId))
+      .limit(1);
+    if (pending[0]) {
+      await tx.update(h2AdsProxyPool)
+        .set({ status: "available", assignedInstanceId: null, assignedAt: null, consumedAt: null, lastErrorCategory: null })
+        .where(and(
+          eq(h2AdsProxyPool.id, pending[0].proxyPoolId),
+          eq(h2AdsProxyPool.assignedInstanceId, instanceId),
+          eq(h2AdsProxyPool.status, "assigned"),
+        ));
+      await tx.delete(h2AdsProxyPendingActivations)
+        .where(eq(h2AdsProxyPendingActivations.instanceId, instanceId));
+    }
+
+    const existing = await tx.select({ id: h2AdsInstanceProxyCredentials.id })
+      .from(h2AdsInstanceProxyCredentials)
+      .where(eq(h2AdsInstanceProxyCredentials.instanceId, instanceId))
+      .limit(1);
+    if (existing[0]) {
+      await tx.update(h2AdsInstanceProxyCredentials)
+        .set({ cipherVersion: "v1", encryptedPayload })
+        .where(eq(h2AdsInstanceProxyCredentials.id, existing[0].id));
+      return;
+    }
+    await tx.insert(h2AdsInstanceProxyCredentials).values({ instanceId, cipherVersion: "v1", encryptedPayload });
+  });
 }
 
 export async function getH2AdsProxyCredential(instanceId: number): Promise<string | undefined> {
@@ -318,11 +366,22 @@ export async function authenticateH2AdsWorker(workerKey: string, workerToken: st
   return { id: worker.id, workerKey: worker.workerKey, name: worker.name, status: worker.status, capacity: worker.capacity };
 }
 
-export async function recordH2AdsWorkerHeartbeat(input: { workerKey: string; workerToken: string; computerName: string; agentVersion: string }): Promise<boolean> {
+export async function recordH2AdsWorkerHeartbeat(input: {
+  workerKey: string;
+  workerToken: string;
+  computerName: string;
+  agentVersion: string;
+  componentHashes: H2AdsWorkerComponentHashes;
+}): Promise<boolean> {
   const worker = await authenticateH2AdsWorker(input.workerKey, input.workerToken);
   if (!worker) return false;
   const db = await requireH2AdsDb();
-  const updated = await db.update(h2AdsBrowserWorkers).set({ computerName: input.computerName, agentVersion: input.agentVersion, lastSeenAt: new Date() }).where(eq(h2AdsBrowserWorkers.id, worker.id));
+  const updated = await db.update(h2AdsBrowserWorkers).set({
+    computerName: input.computerName,
+    agentVersion: input.agentVersion,
+    ...input.componentHashes,
+    lastSeenAt: new Date(),
+  }).where(eq(h2AdsBrowserWorkers.id, worker.id));
   return Number(updated[0].affectedRows) === 1;
 }
 
@@ -508,6 +567,32 @@ export async function claimNextH2AdsWorkerCommand(workerId: number): Promise<H2A
   });
 }
 
+export async function claimNextH2AdsWorkerCloseCommand(workerId: number): Promise<H2AdsClaimedWorkerCommand | null> {
+  const db = await requireH2AdsDb();
+  return db.transaction(async tx => {
+    const rows = await tx.select({
+      id: h2AdsWorkerBrowserCommands.id,
+      workerId: h2AdsWorkerBrowserCommands.workerId,
+      instanceId: h2AdsWorkerBrowserCommands.instanceId,
+      command: h2AdsWorkerBrowserCommands.command,
+    }).from(h2AdsWorkerBrowserCommands).where(and(
+      eq(h2AdsWorkerBrowserCommands.workerId, workerId),
+      eq(h2AdsWorkerBrowserCommands.command, "close_browser"),
+      eq(h2AdsWorkerBrowserCommands.status, "queued"),
+    )).orderBy(asc(h2AdsWorkerBrowserCommands.id)).limit(1);
+    const command = rows[0];
+    if (!command) return null;
+    const claimed = await tx.update(h2AdsWorkerBrowserCommands)
+      .set({ status: "claimed", claimedAt: new Date() })
+      .where(and(
+        eq(h2AdsWorkerBrowserCommands.id, command.id),
+        eq(h2AdsWorkerBrowserCommands.status, "queued"),
+      ));
+    if (Number(claimed[0].affectedRows) !== 1) return null;
+    return command;
+  });
+}
+
 export async function completeH2AdsWorkerPreparation(input: { workerId: number; commandId: number; state: "proxy_verified" | "blocked"; observedIp?: string | null; errorCategory?: string | null }): Promise<boolean> {
   const db = await requireH2AdsDb();
   const commands = await db.select().from(h2AdsWorkerCommands).where(and(eq(h2AdsWorkerCommands.id, input.commandId), eq(h2AdsWorkerCommands.workerId, input.workerId), eq(h2AdsWorkerCommands.command, "prepare_browser"), eq(h2AdsWorkerCommands.status, "claimed"))).limit(1);
@@ -614,4 +699,47 @@ export async function recordH2AdsBrowserRuntimeState(input: { workerId: number; 
   if (!runs[0] || runs[0].state !== "browser_open") return false;
   await db.update(h2AdsInstanceBrowserRuns).set({ state: "closed", lastErrorCategory: null, lastChangedAt: new Date() }).where(eq(h2AdsInstanceBrowserRuns.id, runs[0].id));
   return true;
+}
+
+export async function recordH2AdsBrowserRuntimeTelemetry(input: {
+  workerId: number;
+  instanceId: number;
+  relayStatus: H2AdsInstanceBrowserRun["relayStatus"];
+  chromeStatus: H2AdsInstanceBrowserRun["chromeStatus"];
+  proxyStatus: H2AdsInstanceBrowserRun["proxyStatus"];
+  observedIp?: string | null;
+  errorCategory?: string | null;
+}): Promise<boolean> {
+  const db = await requireH2AdsDb();
+  const assignments = await db.select({ id: h2AdsInstanceWorkerAssignments.id })
+    .from(h2AdsInstanceWorkerAssignments)
+    .where(and(
+      eq(h2AdsInstanceWorkerAssignments.instanceId, input.instanceId),
+      eq(h2AdsInstanceWorkerAssignments.workerId, input.workerId),
+    ))
+    .limit(1);
+  if (!assignments[0]) return false;
+
+  const runs = await db.select({
+    id: h2AdsInstanceBrowserRuns.id,
+    state: h2AdsInstanceBrowserRuns.state,
+  }).from(h2AdsInstanceBrowserRuns).where(and(
+    eq(h2AdsInstanceBrowserRuns.instanceId, input.instanceId),
+    eq(h2AdsInstanceBrowserRuns.workerId, input.workerId),
+  )).limit(1);
+  const run = runs[0];
+  if (!run || (run.state !== "browser_open" && !(run.state === "closed" && input.chromeStatus === "closed"))) return false;
+
+  const updated = await db.update(h2AdsInstanceBrowserRuns).set({
+    relayStatus: input.relayStatus,
+    chromeStatus: input.chromeStatus,
+    proxyStatus: input.proxyStatus,
+    telemetryAt: new Date(),
+    ...(input.observedIp !== undefined ? { observedIp: input.observedIp } : {}),
+    ...(input.errorCategory !== undefined ? { lastErrorCategory: input.errorCategory } : {}),
+  }).where(and(
+    eq(h2AdsInstanceBrowserRuns.id, run.id),
+    eq(h2AdsInstanceBrowserRuns.workerId, input.workerId),
+  ));
+  return Number(updated[0].affectedRows) === 1;
 }

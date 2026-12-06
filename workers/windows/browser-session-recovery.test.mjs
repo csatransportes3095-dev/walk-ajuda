@@ -5,21 +5,30 @@ import { readFileSync } from "node:fs";
 
 const source = readFileSync(new URL("./browser-session.mjs", import.meta.url), "utf8");
 const recovery = source.slice(source.indexOf("async function resumeProxyTraffic()"), source.indexOf("async function reportObservedIp()"));
-function harness({ ip = "198.51.100.1", latched = false, probeError = false, routeError = false } = {}) {
+function harness({ ip = "8.8.8.8", frontIp = ip, browserIp = ip, latched = false, probeError = false, routeError = false } = {}) {
   const records = [];
   const state = {
     networkSuspended: true, browserExitHandled: false, browserProbeInProgress: false, sessionIpChanged: latched,
-    sessionLockedIp: "198.51.100.1", backendRelay: null, frontRelay: { port: 9000 },
+    sessionLockedIp: "8.8.8.8", proxy: { proxyMode: "fixed" }, backendRelay: null, frontRelay: { port: 9000 },
     relayPort: 9000, activeBackendPort: undefined, probes: 0, records,
-    suspendingProxyTraffic: null, browserProbeInProgress: false,
+    suspendingProxyTraffic: null, verifierRetryCount: 0, nextVerifierRetryAt: 0,
+    getProxyMode: (route) => route?.proxyMode === "rotating" ? "rotating" : "fixed",
+    isPublicExitIp: (value) => ["8.8.8.8", "1.1.1.1", "9.9.9.9"].includes(value),
     createBackendRelay: () => ({ port: 9001, listen: async () => {} }),
     checkIpThroughPort: async () => { if (routeError) throw new Error("proxy_path_unverified"); return ip; },
     normalizeIp: (value) => value.trim().toLowerCase(),
+    classifyNetworkError: (error) => error?.message || "proxy_path_unverified",
     chromeExecutable: () => "chrome.exe",
-    verifyChromeProxyPath: async () => { state.probes++; if (probeError) throw new Error("exit_ip_mismatch"); return ip; },
+    verifyChromeProxyPath: async (_executable, _port, expectedIp) => {
+      state.probes++;
+      state.expectedIp = expectedIp;
+      if (probeError) throw new Error("exit_ip_mismatch");
+      return browserIp;
+    },
     createFrontRelay: () => ({ listen: async () => {} }),
-    checkIp: async () => ip,
+    checkIp: async () => frontIp,
     writeSession: (value) => records.push(value),
+    reportRuntimeTelemetry: () => {},
     syncPanelOpening: async () => {},
     post: async () => {},
     panelFailure: () => {},
@@ -37,7 +46,7 @@ test("same session IP resumes only after Chrome verification", async () => {
   assert.equal(state.activeBackendPort, 9001);
 });
 test("changed IP after outage stays blocked before any Chrome probe", async () => {
-  const state = harness({ ip: "198.51.100.2" });
+  const state = harness({ ip: "1.1.1.1" });
   await state.resume();
   assert.equal(state.sessionIpChanged, true);
   assert.equal(state.networkSuspended, true);
@@ -57,7 +66,7 @@ test("latched session resumes only when the originally locked IP returns", async
   assert.equal(state.probes, 1);
 });
 test("latched session refuses a different exit IP before Chrome verification", async () => {
-  const state = harness({ latched: true, ip: "198.51.100.2" });
+  const state = harness({ latched: true, ip: "1.1.1.1" });
   await state.resume();
   assert.equal(state.networkSuspended, true);
   assert.equal(state.sessionIpChanged, true);
@@ -86,15 +95,15 @@ test("Chrome verification failure keeps traffic suspended", async () => {
   assert.equal(state.activeBackendPort, undefined);
 });
 test("new session can accept its own newly locked IP", async () => {
-  const state = harness({ ip: "198.51.100.2" });
-  state.sessionLockedIp = "198.51.100.2";
+  const state = harness({ ip: "1.1.1.1" });
+  state.sessionLockedIp = "1.1.1.1";
   await state.resume();
   assert.equal(state.networkSuspended, false);
   assert.equal(state.activeBackendPort, 9001);
 });
 
 const suspensionSource = source.slice(source.indexOf("let suspendingProxyTraffic = null;"), source.indexOf("async function resumeProxyTraffic()"));
-function suspensionHarness({ failBind = false } = {}) {
+function suspensionHarness({ frontDown = false, failBind = false } = {}) {
   const records = [];
   const calls = { closes: 0, binds: 0 };
   const state = {
@@ -102,9 +111,11 @@ function suspensionHarness({ failBind = false } = {}) {
     activeBackendPort: 9001, frontRelay: { port: 9000 }, backendRelay: { port: 9001 },
     relayPort: 9000, suspendingProxyTraffic: null,
     classifyNetworkError: () => "proxy_path_unverified",
+    verifyLocalRelay: async () => { if (frontDown) throw new Error("local_relay_down"); },
     closeRelay: async () => { calls.closes++; await Promise.resolve(); },
     createFrontRelay: () => ({ port: 9000, listen: async () => { calls.binds++; if (failBind) throw new Error("EADDRINUSE"); } }),
     writeSession: (row) => records.push(row),
+    reportRuntimeTelemetry: () => {},
   };
   vm.createContext(state);
   vm.runInContext(suspensionSource + "\nthis.suspend = suspendProxyTraffic;", state);
@@ -113,15 +124,15 @@ function suspensionHarness({ failBind = false } = {}) {
 test("concurrent tunnel failures rebind the local front only once", async () => {
   const { state, calls, records } = suspensionHarness();
   await Promise.all([state.suspend("proxy_path_unverified"), state.suspend("proxy_path_unverified")]);
-  assert.equal(calls.closes, 2);
-  assert.equal(calls.binds, 1);
+  assert.equal(calls.closes, 1);
+  assert.equal(calls.binds, 0);
   assert.equal(state.frontRelay.port, 9000);
   assert.equal(state.networkSuspended, true);
   assert.equal(state.activeBackendPort, undefined);
   assert.equal(records.at(-1).privacyGuard, "blocked");
 });
 test("failed local front bind never reports an active relay", async () => {
-  const { state, calls } = suspensionHarness({ failBind: true });
+  const { state, calls } = suspensionHarness({ frontDown: true, failBind: true });
   await state.suspend("local_relay_down");
   assert.equal(calls.binds, 1);
   assert.equal(state.frontRelay, undefined);
@@ -129,13 +140,23 @@ test("failed local front bind never reports an active relay", async () => {
   assert.equal(state.activeBackendPort, undefined);
 });
 
+test("rebinds the front only when its listener is actually down", async () => {
+  const { state, calls } = suspensionHarness({ frontDown: true });
+  await state.suspend("proxy_path_unverified");
+  assert.equal(calls.closes, 2);
+  assert.equal(calls.binds, 1);
+  assert.equal(state.frontRelay.port, 9000);
+});
 
 const ipCheckSource = source.slice(source.indexOf("async function checkIpThroughPort(localPort)"), source.indexOf("async function checkIp()"));
 assert.ok(ipCheckSource.includes("https://api.ipify.org?format=json"), "primary IP check must remain");
-function ipCheckHarness({ primaryFails = false, secondaryFails = false, primaryIp = "198.51.100.1", secondaryIp = "198.51.100.1" } = {}) {
+function ipCheckHarness({ primaryFails = false, secondaryFails = false, primaryIp = "8.8.8.8", secondaryIp = "8.8.8.8" } = {}) {
   const calls = [];
   const state = {
     calls,
+    verifyLocalRelay: async () => {},
+    isPublicExitIp: (value) => ["8.8.8.8", "1.1.1.1", "9.9.9.9"].includes(value),
+    explicitNetworkErrorCategory: error => error?.category || null,
     execFileAsync: async (_exe, args) => {
       calls.push(args);
       const target = args.at(-1);
@@ -148,7 +169,7 @@ function ipCheckHarness({ primaryFails = false, secondaryFails = false, primaryI
       if (secondaryFails) throw new Error("secondary_ip_provider_down");
       return { stdout: JSON.stringify({ ip: secondaryIp }) };
     },
-    classifyNetworkError: () => "proxy_path_unverified",
+    classifyNetworkError: () => "verifier_unavailable",
   };
   vm.createContext(state);
   vm.runInContext(ipCheckSource + "\nthis.checkIp = checkIpThroughPort;", state);
@@ -156,24 +177,30 @@ function ipCheckHarness({ primaryFails = false, secondaryFails = false, primaryI
 }
 test("healthy primary IP check never calls fallback", async () => {
   const s = ipCheckHarness();
-  assert.equal(await s.checkIp(9001), "198.51.100.1");
+  assert.equal(await s.checkIp(9001), "8.8.8.8");
   assert.equal(s.calls.length, 1);
 });
 test("IP check recovers with same proxy when the primary provider fails", async () => {
   const s = ipCheckHarness({ primaryFails: true });
-  assert.equal(await s.checkIp(9001), "198.51.100.1");
+  assert.equal(await s.checkIp(9001), "8.8.8.8");
   assert.equal(s.calls.length, 2);
   assert.ok(s.calls[1].at(-1).includes("ipapi.co"));
 });
-test("both IP check providers down leaves the session protected", async () => {
+test("all IP verifiers down leave the session protected", async () => {
   const s = ipCheckHarness({ primaryFails: true, secondaryFails: true });
-  await assert.rejects(s.checkIp(9001), /proxy_path_unverified/);
-  assert.equal(s.calls.length, 2);
+  await assert.rejects(s.checkIp(9001), /verifier_unavailable/);
+  assert.equal(s.calls.length, 4);
 });
 test("changed IP from fallback is not silently replaced by the original IP", async () => {
-  const s = ipCheckHarness({ primaryFails: true, secondaryIp: "198.51.100.2" });
-  assert.equal(await s.checkIp(9001), "198.51.100.2");
+  const s = ipCheckHarness({ primaryFails: true, secondaryIp: "1.1.1.1" });
+  assert.equal(await s.checkIp(9001), "1.1.1.1");
   assert.equal(s.calls.length, 2);
   // Existing session IP lock in resumeProxyTraffic rejects this changed IP.
   assert.ok(recovery.includes("normalizeIp(observedIp) !== normalizeIp(sessionLockedIp)"));
+});
+
+test("an invalid IP response falls back to the next verifier instead of locking it", async () => {
+  const s = ipCheckHarness({ primaryIp: "127.0.0.1" });
+  assert.equal(await s.checkIp(9001), "8.8.8.8");
+  assert.equal(s.calls.length, 2);
 });

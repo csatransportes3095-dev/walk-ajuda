@@ -7,9 +7,32 @@ import { Server } from "proxy-chain";
 const execFileAsync = promisify(execFile);
 const DNS_TIMEOUT_MS = 8_000;
 const TCP_TIMEOUT_MS = 10_000;
+const VERIFIER_RETRY_DELAYS_MS = [0, 1_000, 3_000];
+const H2ADS_ERROR_CATEGORIES = new Set([
+  "proxy_auth_407",
+  "proxy_dns_failed",
+  "proxy_dns_temporary_failure",
+  "proxy_dns_timeout",
+  "proxy_connection_refused",
+  "proxy_tcp_timeout",
+  "proxy_unreachable",
+  "proxy_tcp_failed",
+  "proxy_connect_denied",
+  "proxy_tls_failed",
+  "local_relay_down",
+  "proxy_google_challenge",
+  "verifier_unavailable",
+]);
 
 function output(value) {
   process.stdout.write(`${JSON.stringify(value)}\n`);
+}
+
+function explicitErrorCategory(error) {
+  const category = typeof error?.category === "string" ? error.category : "";
+  if (H2ADS_ERROR_CATEGORIES.has(category)) return category;
+  const message = typeof error?.message === "string" ? error.message.trim() : "";
+  return H2ADS_ERROR_CATEGORIES.has(message) ? message : null;
 }
 
 function validateProxy(proxy) {
@@ -84,53 +107,85 @@ async function verifyProxyTcp(host, port) {
 }
 
 function classifyRelayError(error) {
+  const explicit = explicitErrorCategory(error);
+  if (explicit) return { category: explicit, stage: error?.stage || "verifier" };
   const message = `${error?.message || ""}\n${error?.stderr || ""}`.toLowerCase();
+  if (message.includes("google.com/sorry") || message.includes("unusual traffic") || message.includes("google challenge")) return { category: "proxy_google_challenge", stage: "verifier" };
   if (message.includes("407") || message.includes("proxy authentication") || message.includes("authentication required")) return { category: "proxy_auth_407", stage: "auth" };
-  if (message.includes("tunnel connection failed") || message.includes("connect tunnel failed") || message.includes("proxy connect aborted") || message.includes("403")) return { category: "proxy_connect_denied", stage: "connect" };
-  if (message.includes("certificate") || message.includes("ssl") || message.includes("tls")) return { category: "proxy_tls_failed", stage: "tls" };
-  if (message.includes("timed out") || message.includes("timeout") || message.includes("etimedout")) return { category: "proxy_request_timeout", stage: "https" };
-  if (message.includes("connection refused") || message.includes("econnrefused")) return { category: "local_relay_down", stage: "relay" };
-  if (message.includes("could not resolve")) return { category: "proxy_dns_failed", stage: "dns" };
-  return { category: "proxy_https_failed", stage: "https" };
+  if (message.includes("tunnel connection failed") || message.includes("connect tunnel failed") || message.includes("proxy connect aborted")) return { category: "proxy_connect_denied", stage: "connect" };
+  if (message.includes("proxy tls") || message.includes("tls handshake with proxy") || message.includes("proxy_tls_failed")) return { category: "proxy_tls_failed", stage: "tls" };
+  if (message.includes("could not resolve proxy")) return { category: "proxy_dns_failed", stage: "dns" };
+  if (message.includes("127.0.0.1") || message.includes("local relay") || message.includes("backend_relay") || message.includes("econnrefused")) return { category: "local_relay_down", stage: "relay" };
+  return { category: "verifier_unavailable", stage: "verifier" };
+}
+
+async function verifyLocalRelay(localPort) {
+  await new Promise((resolve, reject) => {
+    const socket = createConnection({ host: "127.0.0.1", port: localPort });
+    let settled = false;
+    const timer = setTimeout(() => finish(Object.assign(new Error("local_relay_down"), { category: "local_relay_down", stage: "relay" })), 2_000);
+    const finish = (error) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      socket.destroy();
+      if (error) reject(error); else resolve();
+    };
+    socket.once("connect", () => finish());
+    socket.once("error", () => finish(Object.assign(new Error("local_relay_down"), { category: "local_relay_down", stage: "relay" })));
+  });
 }
 
 async function checkIp(localPort) {
+  await verifyLocalRelay(localPort);
   const endpoints = [
     { url: "https://api.ipify.org?format=json", parse: (body) => JSON.parse(body).ip, name: "ipify" },
     { url: "https://ifconfig.me/ip", parse: (body) => body.trim(), name: "ifconfig_me" },
     { url: "https://api64.ipify.org?format=json", parse: (body) => JSON.parse(body).ip, name: "ipify64" },
+    { url: "https://ipapi.co/json/", parse: (body) => JSON.parse(body).ip, name: "ipapi" },
+    { url: "https://www.cloudflare.com/cdn-cgi/trace", parse: (body) => body.match(/(?:^|\n)ip=([^\r\n]+)/)?.[1], name: "cloudflare_trace" },
   ];
-  const attempts = endpoints.map(async (endpoint) => {
+  let failures = [];
+  for (const retryDelay of VERIFIER_RETRY_DELAYS_MS) {
+    if (retryDelay) await new Promise((resolve) => setTimeout(resolve, retryDelay));
+    await verifyLocalRelay(localPort);
     try {
-      const { stdout } = await execFileAsync("curl.exe", [
-        "--silent",
-        "--show-error",
-        "--fail",
-        "--connect-timeout",
-        "10",
-        "--max-time",
-        "22",
-        "--proxy",
-        `http://127.0.0.1:${localPort}`,
-        endpoint.url,
-      ], { windowsHide: true, timeout: 27_000, maxBuffer: 8_192 });
-      const ip = String(endpoint.parse(stdout) || "").trim();
-      if (ip.length < 3 || ip.length > 64) throw Object.assign(new Error("proxy_ip_response_invalid"), { category: "proxy_ip_response_invalid", stage: "https" });
-      return { ip, endpoint: endpoint.name };
-    } catch (error) {
-      const classified = error?.category ? { category: error.category, stage: error.stage || "https" } : classifyRelayError(error);
-      throw Object.assign(new Error(classified.category), classified);
+      return await Promise.any(endpoints.map(async (endpoint) => {
+        try {
+          const { stdout } = await execFileAsync("curl.exe", [
+            "--silent",
+            "--show-error",
+            "--fail",
+            "--connect-timeout",
+            "5",
+            "--max-time",
+            "10",
+            "--proxy",
+            `http://127.0.0.1:${localPort}`,
+            endpoint.url,
+          ], { windowsHide: true, timeout: 12_000, maxBuffer: 8_192 });
+          const ip = String(endpoint.parse(stdout) || "").trim();
+          if (ip.length < 3 || ip.length > 64) throw new Error("invalid_verifier_response");
+          return { ip, endpoint: endpoint.name };
+        } catch (error) {
+          const classified = classifyRelayError(error);
+          throw Object.assign(new Error(classified.category), { ...classified, cause: error });
+        }
+      }));
+    } catch (aggregate) {
+      failures = Array.isArray(aggregate?.errors) ? aggregate.errors : [aggregate];
     }
-  });
-  try {
-    return await Promise.any(attempts);
-  } catch (aggregate) {
-    const errors = Array.isArray(aggregate?.errors) ? aggregate.errors : [];
-    const preferred = errors.find(error => error?.category && error.category !== "proxy_request_timeout") || errors[0];
-    if (preferred?.category) throw preferred;
-    const classified = classifyRelayError(preferred || aggregate);
-    throw Object.assign(new Error(classified.category), classified);
   }
+  const proxyFailure = failures.find((error) => {
+    const category = explicitErrorCategory(error);
+    return category && category !== "verifier_unavailable";
+  });
+  if (proxyFailure) throw proxyFailure;
+  throw Object.assign(new Error("verifier_unavailable"), {
+    category: "verifier_unavailable",
+    stage: "verifier",
+    cause: failures[0],
+  });
 }
 
 async function run() {
