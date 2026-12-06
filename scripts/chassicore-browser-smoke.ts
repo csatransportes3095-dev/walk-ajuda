@@ -68,6 +68,12 @@ app.post("/api/chassicore/authorization/vehicle",(req,res)=>{
   const item={id:1,productId:req.body.productId,status:"pending",revision:1};vehicleCases=[item];
   res.status(201).json(item);
 });
+app.get("/api/chassicore/wallet",(_req,res)=>customerPhone
+  ?res.json({balanceCents:0,ledger:[],chargesEnabled:false})
+  :res.status(401).json({error:"Entre novamente na sua conta."}));
+app.get("/api/chassicore/consultations",(_req,res)=>customerPhone
+  ?res.json({consultations:[]})
+  :res.status(401).json({error:"Entre novamente na sua conta."}));
 app.get("/api/chassicore/orders",(_req,res)=>res.json({orders}));
 app.post("/api/chassicore/orders",(_req,res)=>res.status(503).json({error:"Checkout indisponível. Nenhuma cobrança ou pedido foi criado."}));
 app.get("/api/chassicore/admin/commerce/dashboard",(_req,res)=>res.json({
@@ -220,7 +226,8 @@ try{
   await page.getByRole("combobox",{name:"Modelo / versão",exact:true}).fill("gs hibrido");
   await page.getByRole("option",{name:model.name,exact:true}).click();
   await page.getByText("Veículo selecionado:",{exact:false}).waitFor();
-  await page.getByText("Cobranças reais desativadas por configuração",{exact:false}).waitFor();
+  await page.getByText("Recargas reais desativadas por configuração. Nenhuma cobrança foi iniciada.",{exact:true}).waitFor();
+  assert.equal(await page.getByRole("button",{name:"Recarregar carteira",exact:true}).isDisabled(),true);
   assert.equal(await page.getByRole("link",{name:"Abrir canal autorizado do fornecedor"}).count(),0);
   await page.getByLabel("Referência opaca do caso de autorização profissional").fill("SMOKE-PROFESSIONAL-CASE");
   await page.getByRole("button",{name:"Solicitar autorização profissional",exact:true}).click();
@@ -250,7 +257,7 @@ try{
   for(const [name,heading] of menus){
     stage="admin menu "+name;
     await page.getByRole("button",{name:new RegExp("^"+name,"i")}).click();
-    await page.getByRole("heading",{name:new RegExp(heading,"i")}).first().waitFor();
+    await page.getByText(new RegExp(heading,"i")).first().waitFor();
     if(name==="Cadastrar produtos"){
       await page.getByRole("combobox",{name:"Marca",exact:true}).fill("byd");
       await page.getByRole("option",{name:"BYD",exact:true}).click();
@@ -259,14 +266,13 @@ try{
       await page.getByLabel("Versão comercial",{exact:true}).fill("Versão smoke do painel");
       await page.getByLabel("Descrição comercial",{exact:true}).fill("Produto comercial sintético para validação.");
       await page.getByLabel("Preço unitário (R$)",{exact:true}).fill("25,00");
-      await page.getByLabel("Fornecedor autorizado",{exact:true}).fill("Fornecedor smoke");
-      await page.getByLabel("Referência comercial principal",{exact:true}).fill("SMOKE-PRIMARY-REF");
-      await page.getByLabel("Estoque inicial",{exact:true}).fill("3");
+      await page.getByLabel("Fornecedor",{exact:true}).fill("Fornecedor smoke");
+      await page.getByLabel("Referência do fornecedor",{exact:true}).fill("SMOKE-PRIMARY-REF");
       await page.getByRole("checkbox").check();
       await page.getByRole("button",{name:"Cadastrar produto",exact:true}).click();
       await page.getByText("Produto cadastrado.",{exact:true}).waitFor();
       assert.equal(products.length,2);
-      console.log("PASS FIPE product creation with protected supply and initial stock");
+      console.log("PASS FIPE product creation with protected supply");
     }
     if(name==="Gerenciar produtos"){
       await page.getByLabel("Pesquisar marca, modelo ou versão",{exact:true}).fill("Versão smoke do painel");
@@ -290,9 +296,11 @@ try{
       await page.getByText(/1 referência\(s\) importada/).waitFor();
     }
     if(name==="Disponibilidade"){
-      await page.getByLabel("Ajuste de estoque",{exact:true}).first().fill("1");
-      await page.getByRole("button",{name:"Registrar",exact:true}).first().click();
+      const productRow=page.locator("article").filter({hasText:"Versão smoke do painel"}).first();
+      await productRow.getByLabel("Ajuste de estoque",{exact:true}).fill("3");
+      await productRow.getByRole("button",{name:"Registrar",exact:true}).click();
       await page.getByText("Estoque atualizado e movimentação registrada.",{exact:true}).waitFor();
+      assert.equal(products.find(item=>item.version==="Versão smoke do painel")?.availableQuantity,3);
     }
     if(name==="Pedidos e vendas")await page.getByText("Nenhum pedido comercial registrado no banco.",{exact:true}).waitFor();
     if(name==="Configurações gerais"){

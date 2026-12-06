@@ -263,19 +263,20 @@ async function verifyLocalRelay(localPort) {
 async function checkIpThroughPort(localPort) {
   if (!localPort) throw Object.assign(new Error("local_relay_down"), { category: "local_relay_down" });
   const endpoints = [
-    { name: "ipify_json", url: "https://api.ipify.org?format=json", parse: (body) => JSON.parse(body).ip },
-    { name: "ipapi_json", url: "https://ipapi.co/json/", parse: (body) => JSON.parse(body).ip },
-    { name: "ifconfig_text", url: "https://ifconfig.me/ip", parse: (body) => body.trim() },
-    { name: "cloudflare_trace", url: "https://www.cloudflare.com/cdn-cgi/trace", parse: (body) => body.match(/(?:^|\n)ip=([^\r\n]+)/)?.[1] },
+    { name: "ipify_json", url: "https://api.ipify.org?format=json", parse: (body) => JSON.parse(body).ip, connectTimeout: "10", maxTime: "20", processTimeout: 25_000 },
+    { name: "ipapi_json", url: "https://ipapi.co/json/", parse: (body) => JSON.parse(body).ip, connectTimeout: "5", maxTime: "10", processTimeout: 12_000 },
+    { name: "ifconfig_text", url: "https://ifconfig.me/ip", parse: (body) => body.trim(), connectTimeout: "2", maxTime: "5", processTimeout: 6_000 },
+    { name: "cloudflare_trace", url: "https://www.cloudflare.com/cdn-cgi/trace", parse: (body) => body.match(/(?:^|\n)ip=([^\r\n]+)/)?.[1], connectTimeout: "2", maxTime: "5", processTimeout: 6_000 },
   ];
   await verifyLocalRelay(localPort);
   const failures = [];
   for (const endpoint of endpoints) {
     try {
       const { stdout } = await execFileAsync("curl.exe", [
-        "--silent", "--show-error", "--fail", "--connect-timeout", "2", "--max-time", "5",
-        "--proxy", `http://127.0.0.1:${localPort}`, endpoint.url,
-      ], { windowsHide: true, timeout: 6_000, maxBuffer: 8_192 });
+        "--silent", "--show-error", "--fail",
+        "--connect-timeout", endpoint.connectTimeout, "--max-time", endpoint.maxTime,
+        "--noproxy", "", "--proxy", `http://127.0.0.1:${localPort}`, endpoint.url,
+      ], { windowsHide: true, timeout: endpoint.processTimeout, maxBuffer: 8_192 });
       const ip = String(endpoint.parse(stdout) || "").trim();
       if (!isPublicExitIp(ip)) throw Object.assign(new Error("invalid_verifier_response"), { category: "verifier_unavailable" });
       return ip;
@@ -539,8 +540,11 @@ async function suspendProxyTraffic(reason = "proxy_path_unverified") {
 }
 
 async function resumeProxyTraffic() {
-  // Keep the browser and front relay alive; only resume after the authorized
-  // upstream and an independent Chrome probe both return a public IP.
+  // Keep the browser open during an outage. Fixed-IP routes retain the
+  // original session lock. A provider-managed rotating route can recover
+  // only through the same configured upstream and independent verification.
+  // Never substitute credentials, bypass the proxy, reload tabs or interact
+  // with a destination site's authentication or security challenges.
   if (!networkSuspended || browserExitHandled || browserProbeInProgress || Date.now() < nextVerifierRetryAt) return;
   if (suspendingProxyTraffic) await suspendingProxyTraffic;
   if (!networkSuspended || browserExitHandled) return;
@@ -569,6 +573,8 @@ async function resumeProxyTraffic() {
     const executable = chromeExecutable();
     if (!executable) throw new Error("browser_not_found");
     const browserObservedIp = await verifyChromeProxyPath(executable, backendRelay.port, fixedIp ? observedIp : undefined);
+    if (fixedIp && normalizeIp(browserObservedIp) !== normalizeIp(observedIp)) throw new Error("exit_ip_mismatch");
+    if (browserExitHandled) return;
 
     if (!frontRelay) {
       const replacement = createFrontRelay(relayPort);
@@ -576,6 +582,9 @@ async function resumeProxyTraffic() {
       frontRelay = replacement;
     }
 
+    // The frontend always points to the verified backend, never to direct
+    // internet. Commit the observed exit IP only after the frontend agrees.
+    if (browserExitHandled) return;
     const previousLockedIp = sessionLockedIp;
     activeBackendPort = backendRelay.port;
     networkSuspended = false;
@@ -588,12 +597,14 @@ async function resumeProxyTraffic() {
     }
     sessionLockedIp = frontIp;
     sessionIpChanged = false;
+    if (browserExitHandled) return;
 
     writeSession({
       networkState: "online",
       privacyGuard: "protected",
       killSwitch: "armed",
       networkFailureCategory: null,
+      killSwitchReason: null,
       networkRestoredAt: new Date().toISOString(),
       previousSessionLockedIp: previousLockedIp || null,
       sessionLockedIp,
@@ -641,7 +652,7 @@ async function resumeProxyTraffic() {
 // exit-IP change. Verify the candidate through its own loopback relay and
 // an independent Chrome probe before changing the live browser route.
 async function applyVerifiedManualProxySwap(next) {
-  if (rotationInProgress || browserExitHandled || !browser || browser.exitCode !== null) return;
+  if (rotationInProgress || ipCheckInProgress || killSwitchCheckInProgress || browserProbeInProgress || browserExitHandled || !browser || browser.exitCode !== null) return;
   rotationInProgress = true;
   let candidateBackend;
   let committed = false;
@@ -762,6 +773,8 @@ async function syncCurrentProxyCredential() {
 }
 
 async function reportObservedIp() {
+  // The safety watchdog owns the tunnel while it checks or restores it.
+  // Telemetry must not start a competing check against a stale relay.
   if (!browser || browser.exitCode !== null || !relayPort || rotationInProgress || ipCheckInProgress ||
       killSwitchCheckInProgress || browserProbeInProgress || networkSuspended || browserExitHandled) return;
   ipCheckInProgress = true;
@@ -827,10 +840,38 @@ async function enforceKillSwitch() {
       }
       await verifyLocalRelay(relayPort);
       await verifyLocalRelay(activeBackendPort);
+      const observedIp = await checkIp();
+      const previousLockedIp = sessionLockedIp;
+      const ipChanged = Boolean(previousLockedIp && normalizeIp(previousLockedIp) !== normalizeIp(observedIp));
+      if (getProxyMode() === "fixed" && ipChanged) {
+        sessionIpChanged = true;
+        writeSession({
+          previousSessionLockedIp: previousLockedIp,
+          observedIp,
+          sessionIpChangedAt: new Date().toISOString(),
+          networkState: "suspended",
+          killSwitch: "armed",
+          killSwitchReason: "proxy_ip_changed_revalidating",
+        });
+        await suspendProxyTraffic("proxy_ip_changed_revalidating");
+        return;
+      }
+      sessionLockedIp = observedIp;
+      sessionIpChanged = false;
+      if (ipChanged) {
+        writeSession({
+          previousSessionLockedIp: previousLockedIp,
+          sessionLockedIp,
+          proxyIpChangedAt: new Date().toISOString(),
+          sessionIpChanged: false,
+          observedIp,
+          networkState: "online",
+        });
+      }
       writeSession({ killSwitch: "armed", killSwitchLastVerifiedAt: new Date().toISOString(), sessionLockedIp });
     }
   } catch (error) {
-    await suspendProxyTraffic(error);
+    await suspendProxyTraffic(error instanceof Error ? error.message : "proxy_path_unverified");
   } finally {
     killSwitchCheckInProgress = false;
   }
@@ -1213,7 +1254,7 @@ async function run() {
     refreshPolicyTimer = setInterval(() => { void syncRefreshPolicy(); }, 10_000);
     refreshPolicyTimer.unref?.();
     // A queda do proxy não encerra o Chrome. O relay local permanece como barreira;
-    // a conexão só volta depois que o upstream e o Chrome de prova validarem o mesmo IP.
+    // a conexão só volta depois que o upstream e o Chrome de prova concordarem.
     try {
       writeSession({
         startedAt: new Date().toISOString(), lastClosedAt: null, browserExitReason: null,

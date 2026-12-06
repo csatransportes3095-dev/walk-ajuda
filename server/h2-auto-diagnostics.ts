@@ -106,6 +106,8 @@ export const H2_AUTO_OTP_STATUS_CODES = [
   "OTP_INCOMING_RETRY_SCHEDULED",
   "OTP_INCOMING_RETRY_EXHAUSTED",
   "OTP_INCOMING_ANDROID_ACCEPTED_UNVERIFIED",
+  // APK reports this when foreground WhatsApp has no fresh verified notification.
+  "OTP_FOREGROUND_NO_VERIFIED_NOTIFICATION",
 ] as const;
 
 /** The largest timestamp accepted by the JavaScript Date specification. */

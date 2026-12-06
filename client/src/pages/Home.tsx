@@ -2,6 +2,7 @@ import { extractFlowRules, applyQuestionFlow } from "@/lib/conditionalQuestionFl
 import { useAssignedCoupons } from "@/hooks/useAssignedCoupons";
 import { AssignedCouponsPanel,giftDiscount } from "@/components/AssignedCouponsPanel";
 import { pickAutomaticCoupon } from "@shared/automaticCouponPolicy";
+import { applyCouponDiscountToCents, parseBrazilMoneyToCents } from "@shared/vipCheckoutPricing";
 import { encodeWhatsappMessage } from "@shared/whatsappMessageText";
 import { useAuth } from "@/_core/hooks/useAuth";
 import { useRoute } from "wouter";
@@ -1597,38 +1598,91 @@ export default function Home() {
   const chosenGift=giftsEnabled&&selectedProduct&&selectedOption&&cart.length===0&&vipInstallmentSelection.mode!=="vip_installment"&&!thirdPartyName.trim()&&!thirdPartyPhone.trim()
     ?pickAutomaticCoupon(assigned.coupons,[{productId:selectedProduct.id,optionId:selectedOption.id}]):undefined;
   const giftLookupRequired=Boolean(giftsEnabled&&customerSessionToken.length>=32&&clientPhoneFromSession&&selectedProduct&&selectedOption&&cart.length===0&&vipInstallmentSelection.mode!=="vip_installment");
-  const giftLookupBlocked=Boolean(!savedValidraAttempt&&giftLookupRequired&&(!assigned.ready||(chosenGift&&automaticCouponRef.current!==chosenGift.code)));
+  const giftApplied=Boolean(chosenGift&&couponValid&&couponCode===chosenGift.code&&
+    automaticCouponRef.current===chosenGift.code&&couponDiscount?.type===chosenGift.discountType&&
+    couponDiscount?.value===chosenGift.discountValue&&couponDiscount?.productId===chosenGift.productId&&couponDiscount?.optionId===chosenGift.optionId);
+  const giftTotals=(()=>{
+    if(!chosenGift)return null;
+    try{return applyCouponDiscountToCents(parseBrazilMoneyToCents(getCurrentServiceValue()),{type:chosenGift.discountType,value:chosenGift.discountValue});}
+    catch{return null;}
+  })();
+  const giftMinimumBlocked=Boolean(!savedValidraAttempt&&chosenGift&&(!giftTotals||giftTotals.totalCents<51));
+  const {mutateAsync:reviewGiftAttempt}=trpc.pix.reviewPrivateGiftAttempt.useMutation();
+  const [giftReview,setGiftReview]=useState<{key:string;status:"checking"|"pending"|"paid"|"review"|"retry"|"failed";previousAmountCents?:number;expiresAt?:string}|null>(null);
+  const [giftReviewRevision,setGiftReviewRevision]=useState(0);
+  const giftReviewKey=savedValidraAttempt&&chosenGift&&step==="cadastro"&&cadastroSubStep!=="dados"
+    ?JSON.stringify([validraStorageKey,savedValidraAttempt,customerSessionToken,chosenGift.code]):"";
+  const previousGiftAttempt=Boolean(giftReviewKey);
+  const currentGiftReview=giftReview?.key===giftReviewKey?giftReview:null;
+  // A previously issued Pix is immutable. Never expose an old higher-value
+  // QR code as payment for the new gift quote.
+  const previousGiftMatches=Boolean(previousGiftAttempt&&currentGiftReview?.status==="pending"&&giftTotals&&
+    currentGiftReview.previousAmountCents===giftTotals.totalCents&&giftTotals.totalCents>=51);
+  const giftReviewBlocked=previousGiftAttempt&&!previousGiftMatches;
+  const giftLookupBlocked=giftReviewBlocked||giftMinimumBlocked||Boolean(!savedValidraAttempt&&giftLookupRequired&&
+    (!assigned.ready||(chosenGift?!giftApplied:Boolean(automaticCouponRef.current))));
+  useEffect(()=>{
+    if(!giftReviewKey||!savedValidraAttempt||isSubmitting)return;
+    let active=true;
+    let retryTimer:ReturnType<typeof setTimeout>|undefined;
+    setGiftReview(prior=>prior?.key===giftReviewKey?prior:{key:giftReviewKey,status:"checking"});
+    const retryReview=()=>{retryTimer=setTimeout(()=>{if(active)setGiftReviewRevision(v=>v+1);},15000);};
+    void reviewGiftAttempt({cpToken:customerSessionToken,phone:clientPhone.trim(),attemptId:savedValidraAttempt})
+      .then(result=>{
+        if(!active)return;
+        if(result.canReprice){
+          // Only the authenticated server may release the old pointer. A different
+          // attempt written by another tab must never be removed.
+          if(localStorage.getItem(validraStorageKey)===savedValidraAttempt){
+            localStorage.removeItem(validraStorageKey);
+            validraFrozenSubmission.current=null;
+            setValidraPayment(null);
+            setPilotDecision(null);
+            setSubmitFailure("");
+            setCadastroSubStep("resumo");
+            assigned.refresh();
+          }
+          setGiftReview(null);
+        }else{
+          const status=result.status==="released"?"retry":result.status;
+          setGiftReview({key:giftReviewKey,status,previousAmountCents:result.previousAmountCents,expiresAt:result.expiresAt});
+          if(cadastroSubStep==="resumo"&&(status==="pending"||status==="retry"))retryReview();
+        }
+      }).catch(()=>{if(active){setGiftReview({key:giftReviewKey,status:"failed"});if(cadastroSubStep==="resumo")retryReview();}});
+    return()=>{active=false;if(retryTimer!==undefined)clearTimeout(retryTimer);};
+  },[giftReviewKey,giftReviewRevision,isSubmitting,reviewGiftAttempt,cadastroSubStep]);
   useEffect(()=>{
     if(savedValidraAttempt||isSubmitting||step!=="cadastro"||cadastroSubStep==="dados")return;
-    if(chosenGift){
+    if(chosenGift&&!giftApplied){
       automaticCouponRef.current=chosenGift.code;
       setCouponCode(chosenGift.code);
       setCouponValid(true);
       setCouponDiscount({type:chosenGift.discountType,value:chosenGift.discountValue,productId:chosenGift.productId,optionId:chosenGift.optionId});
       setCouponMessage("🎁 Presente aplicado automaticamente: "+giftDiscount(chosenGift));
-    }else if(automaticCouponRef.current){
+    }else if(!chosenGift&&automaticCouponRef.current){
       automaticCouponRef.current=null;setCouponCode("");setCouponValid(null);setCouponDiscount(null);setCouponMessage("");
     }
-  },[chosenGift?.code,chosenGift?.discountValue,chosenGift?.discountType,chosenGift?.productId,chosenGift?.optionId,savedValidraAttempt,isSubmitting,step,cadastroSubStep]);
+  },[chosenGift?.code,chosenGift?.discountValue,chosenGift?.discountType,chosenGift?.productId,chosenGift?.optionId,giftApplied,savedValidraAttempt,isSubmitting,step,cadastroSubStep]);
   // Check eligibility once on entering payment. The token is sent only in a
   // POST body; neither a phone nor a token from an anonymous lookup grants access.
   const {mutateAsync:checkPilotEligibility}=trpc.pix.validraCheckoutSelection.useMutation();
   const [pilotDecision,setPilotDecision]=useState<{key:string;eligible:boolean;grantId:string|null;blocked:boolean}|null>(null);
   const validraCouponCode = !sitePromoOverrides && couponDiscount && couponCode.trim() ? couponCode.trim().toUpperCase() : undefined;
+  const expectedGiftAmountCents=!savedValidraAttempt&&giftApplied&&giftTotals&&giftTotals.totalCents>=51?giftTotals.totalCents:undefined;
   const canCheckPilot=Boolean(customerSessionToken.length>=32 &&
     clientPhone.trim() && selectedProduct?.id && selectedOption?.id && cart.length===0 &&
     (!validraCouponCode || checkoutProvider.data?.provider === "validrapay") && !activeResellerSlug && !resellerInfo?.isReseller && !thirdPartyName.trim() && !thirdPartyPhone.trim() &&
     !getResellerDiscountAmount() && vipInstallmentSelection.mode!=="vip_installment" &&
     !restoredFileUrls.paymentProof && paymentProofUploadState!=="uploading" && paymentProofUploadState!=="preparing");
   const pilotKey=canCheckPilot&&!giftLookupBlocked&&step==="cadastro"&&cadastroSubStep==="pagamento"&&!savedValidraAttempt
-    ? validraStorageKey+":"+customerSessionToken+":"+(checkoutProvider.data?.provider??"loading")+":"+Boolean(checkoutProvider.data?.pilotEnabled)+":"+(validraCouponCode??"") : "";
+    ? validraStorageKey+":"+customerSessionToken+":"+(checkoutProvider.data?.provider??"loading")+":"+Boolean(checkoutProvider.data?.pilotEnabled)+":"+(validraCouponCode??"")+":"+(expectedGiftAmountCents??"") : "";
   useEffect(()=>{
     if(!pilotKey){setPilotDecision(null);return;}
     let active=true;
     setPilotDecision(null);
     void checkPilotEligibility({cpToken:customerSessionToken,phone:clientPhone.trim(),
       productId:selectedProduct!.id,optionId:selectedOption!.id,
-      priceModelId:selectedPriceModel?.id||undefined,warrantyTierId:selectedTier?.id||undefined,couponCode:validraCouponCode})
+      priceModelId:selectedPriceModel?.id||undefined,warrantyTierId:selectedTier?.id||undefined,couponCode:validraCouponCode,expectedAmountCents:expectedGiftAmountCents})
       .then(result=>{if(active)setPilotDecision({key:pilotKey,eligible:result.eligible,grantId:result.grantId,blocked:result.blocked});})
       .catch(()=>{if(active)setPilotDecision({key:pilotKey,eligible:false,grantId:null,blocked:true});});
     return()=>{active=false;};
@@ -1637,7 +1691,7 @@ export default function Home() {
   const pilotEligible=Boolean(pilotKey&&pilotDecision?.key===pilotKey&&pilotDecision.eligible);
   const usingValidraCheckout = Boolean(savedValidraAttempt || pilotEligible);
   const pendingCartAttempt=customerSessionToken.length>=32&&Boolean(readPendingValidraCart(clientPhoneFromSession));
-  const checkoutBlocked=giftLookupBlocked||pendingCartAttempt||Boolean(pilotKey&&pilotDecision?.key===pilotKey&&pilotDecision.blocked)||(!usingValidraCheckout&&!pilotChecking&&!manualCheckoutEnabled);
+  const checkoutBlocked=giftLookupBlocked||pendingCartAttempt||Boolean(pilotKey&&pilotDecision?.key===pilotKey&&pilotDecision.blocked)||(!usingValidraCheckout&&!pilotChecking&&(!manualCheckoutEnabled||Boolean(chosenGift)));
   const currentValidraPayment = validraPayment?.externalId === savedValidraAttempt ? validraPayment : null;
 
   const handleFinalSubmit = async () => {
@@ -2152,8 +2206,15 @@ export default function Home() {
         validraFrozenSubmission.current=null;
         setValidraPayment(null);
         setPilotDecision(null);
-        resetAllStates();
-        toast.info("Pix vencido. Compra não paga descartada.");
+        if(chosenGift||automaticCouponRef.current){
+          setGiftReview(null);
+          assigned.refresh();
+          setCadastroSubStep("resumo");
+          toast.info("Pix anterior vencido. Confira o novo valor com o presente.");
+        }else{
+          resetAllStates();
+          toast.info("Pix vencido. Compra não paga descartada.");
+        }
         return;
       }
       if (usingValidraCheckout && 'validraCouponRetry' in result && result.validraCouponRetry) {
@@ -2161,8 +2222,13 @@ export default function Home() {
         validraFrozenSubmission.current=null;
         setValidraPayment(null);
         setPilotDecision(null);
+        automaticCouponRef.current=null;
+        setCouponCode("");
         setCouponValid(null);
         setCouponDiscount(null);
+        setCouponMessage("");
+        assigned.refresh();
+        setCadastroSubStep("resumo");
         reportSubmitFailure(result.message || 'Revise o cupom e tente novamente.');
         return;
       }
@@ -2445,7 +2511,9 @@ export default function Home() {
         : selectedOption?.id === couponDiscount.optionId))
   );
   const activeCouponDiscount = sitePromoOverrides || !couponMatchesSelection ? null : couponDiscount;
-  const finalValue = (activeCouponDiscount || hasResellerDiscount) ? calculateDiscountedValue(originalValue) : originalValue;
+  const finalValue = giftApplied&&giftTotals&&!savedValidraAttempt
+    ?formatBrazilMoney(giftTotals.totalCents/100)
+    :(activeCouponDiscount || hasResellerDiscount) ? calculateDiscountedValue(originalValue) : originalValue;
 
   // Calcular totais do carrinho: normal para referência e efetivo VIP para cobrança.
   const cartTotals = useMemo(() => {
@@ -4494,7 +4562,12 @@ export default function Home() {
                     <div className="border-t border-white/10 mt-2 pt-2">
                       <div className="flex justify-between items-center">
                         <span className="text-white/70 text-sm">Valor:</span>
-                        {(!sitePromoOverrides && (couponDiscount || hasResellerDiscount)) ? (
+                        {chosenGift&&giftTotals ? (
+                          <div className="flex items-center gap-2">
+                            <span className="text-white/50 line-through text-sm font-semibold">{originalValue}</span>
+                            <span className="text-green-400 font-bold text-lg">{formatBrazilMoney(giftTotals.totalCents/100)}</span>
+                          </div>
+                        ) : (!sitePromoOverrides && (activeCouponDiscount || hasResellerDiscount)) ? (
                           <div className="flex items-center gap-2">
                             <span className="text-white/50 line-through text-sm font-semibold">{originalValue}</span>
                             <span className="text-green-400 font-bold text-lg">{finalValue}</span>
@@ -4503,15 +4576,20 @@ export default function Home() {
                           <span className="font-bold text-lg text-green-400">{originalValue}</span>
                         )}
                       </div>
-                      {(!sitePromoOverrides && (couponDiscount || hasResellerDiscount)) && (
+                      {chosenGift&&giftTotals ? (
+                        <div className="flex justify-between items-center mt-1 text-green-300 text-xs font-bold">
+                          <span>🎁 Presente exclusivo{previousGiftAttempt&&!previousGiftMatches?" (novo Pix)":""}</span>
+                          <span>− {formatBrazilMoney(giftTotals.discountCents/100)}</span>
+                        </div>
+                      ) : !previousGiftAttempt&&(!sitePromoOverrides && (activeCouponDiscount || hasResellerDiscount)) && (
                         <div className="flex justify-between items-center mt-1">
                           <span className="text-green-300 text-xs">
                             {hasResellerDiscount && !couponDiscount && `🏷️ Desconto revendedor: -R$ ${getResellerDiscountAmount().toFixed(2).replace('.', ',')}`}
-                            {couponDiscount && !hasResellerDiscount && `🎫 Cupom aplicado`}
+                            {couponDiscount && !hasResellerDiscount && (giftApplied?"🎁 Desconto exclusivo":"🎫 Cupom aplicado")}
                             {couponDiscount && hasResellerDiscount && `🏷️ Revendedor + 🎫 Cupom`}
                           </span>
                           <span className="text-green-300 text-xs font-bold">
-                            Economia: R$ {(parseFloat(originalValue.replace('R$ ', '').replace('.', '').replace(',', '.')) - parseFloat(finalValue.replace('R$ ', '').replace('.', '').replace(',', '.'))).toFixed(2).replace('.', ',')}
+                            Economia: {giftApplied&&giftTotals?formatBrazilMoney(giftTotals.discountCents/100):formatBrazilMoney(parseBrazilMoney(originalValue)-parseBrazilMoney(finalValue))}
                           </span>
                         </div>
                       )}
@@ -4526,7 +4604,7 @@ export default function Home() {
                     <Ticket className="w-4 h-4" /> Cupom de Desconto (opcional)
                   </Label>
                   <div className="flex gap-2">
-                    <Input type="text" placeholder="Digite o código" value={chosenGift?"PRESENTE AUTOMÁTICO":couponCode} readOnly={Boolean(chosenGift)}
+                    <Input type="text" placeholder="Digite o código" value={chosenGift?(previousGiftAttempt&&!previousGiftMatches?"PRESENTE RESERVADO PARA NOVO PIX":giftApplied||previousGiftMatches?"PRESENTE AUTOMÁTICO":"APLICANDO PRESENTE"):couponCode} readOnly={Boolean(chosenGift)}
                       onChange={(e) => { setCouponCode(e.target.value.toUpperCase()); setCouponValid(null); setCouponDiscount(null); setCouponMessage(''); }}
                       className="border-2 text-center placeholder-black/50 flex-1" style={{ backgroundColor: '#ffffff', color: '#000000', fontSize: '16px', borderStyle: 'double', borderColor: '#000' }} />
                     <button onClick={handleValidateCoupon} disabled={Boolean(chosenGift)||isValidatingCoupon || !couponCode.trim()}
@@ -4534,8 +4612,14 @@ export default function Home() {
                       {isValidatingCoupon ? '...' : 'Aplicar'}
                     </button>
                   </div>
-                  {couponMessage && <p className={`text-xs mt-1 font-semibold ${couponValid && couponMatchesSelection ? 'text-green-400' : 'text-red-400'}`}>{couponMatchesSelection ? couponMessage : "Este cupom não vale para a opção selecionada. Escolha a opção correta ou remova o cupom."}</p>}
-                  {couponValid && couponMatchesSelection && <p className="text-amber-300 text-xs font-semibold mt-1">🏷️ Compras com cupom não geram comissão de indicação.</p>}
+                  {previousGiftAttempt&&!previousGiftMatches&&<div className="text-amber-300 text-xs font-semibold mt-2 space-y-1" role="status">
+                    {currentGiftReview?.previousAmountCents!==undefined&&<p>Pix anterior: {formatBrazilMoney(currentGiftReview.previousAmountCents/100)}.</p>}
+                    <p>{currentGiftReview?.status==="paid"?"Pagamento anterior identificado. Não pague novamente. Consulte seus pedidos ou fale com o suporte.":currentGiftReview?.status==="review"?"A cobrança anterior precisa de revisão pelo suporte. Nenhum novo Pix será emitido até a confirmação.":currentGiftReview?.status==="pending"?"O novo total com o presente está acima. Aguardando confirmação do vencimento do Pix anterior.":currentGiftReview?.status==="failed"||currentGiftReview?.status==="retry"?"Não foi possível confirmar o Pix anterior agora. O sistema consultará novamente sem gerar outra cobrança.":"Consultando a cobrança anterior na ValidraPay. O novo total está acima."}</p>
+                    {currentGiftReview?.status==="pending"&&currentGiftReview.expiresAt&&<p>Vencimento informado: {new Date(currentGiftReview.expiresAt).toLocaleTimeString("pt-BR")}.</p>}
+                  </div>}
+                  {!previousGiftAttempt&&giftMinimumBlocked&&<p role="alert" className="text-red-300 text-xs font-semibold">O total com o presente está abaixo do mínimo do Pix (R$ 0,51). Nenhuma cobrança será gerada. Fale com o suporte para concluir o pedido.</p>}
+                  {!previousGiftAttempt&&couponMessage && <p className={`text-xs mt-1 font-semibold ${couponValid && couponMatchesSelection ? 'text-green-400' : 'text-red-400'}`}>{couponMatchesSelection ? couponMessage : "Este cupom não vale para a opção selecionada. Escolha a opção correta ou remova o cupom."}</p>}
+                  {!previousGiftAttempt&&couponValid && couponMatchesSelection && <p className="text-amber-300 text-xs font-semibold mt-1">🏷️ Compras com cupom não geram comissão de indicação.</p>}
                 </div>}
 
                 {/* Campo de cliente final para revendedores */}
@@ -4602,7 +4686,8 @@ export default function Home() {
               {/* BOTÃO AVANÇAR PARA PAGAMENTO - só aparece no resumo */}
               {cadastroSubStep === 'resumo' && (
                 <>
-                {giftLookupBlocked&&<p className="text-amber-200 text-sm">Consultando seus presentes antes de avançar. {assigned.failed&&<button type="button" className="underline" onClick={assigned.refresh}>Tentar novamente</button>}</p>}
+                {giftLookupBlocked&&!giftMinimumBlocked&&!giftReviewBlocked&&<p className="text-amber-200 text-sm">Consultando seus presentes antes de avançar. {assigned.failed&&<button type="button" className="underline" onClick={assigned.refresh}>Tentar novamente</button>}</p>}
+                {giftReviewBlocked&&currentGiftReview?.status!=="paid"&&<button type="button" disabled={isSubmitting||!currentGiftReview||currentGiftReview.status==="checking"} onClick={()=>setGiftReviewRevision(v=>v+1)} className="w-full rounded-xl border border-amber-400/40 p-3 font-bold text-amber-200 disabled:opacity-50">RECONSULTAR PIX ANTERIOR</button>}
                 <button onClick={async () => {
                   if (giftLookupBlocked) return;
                   if (vipInstallmentSelection.mode !== 'vip_installment') { setCadastroSubStep('pagamento'); return; }
@@ -4630,7 +4715,7 @@ export default function Home() {
                   }
                 }} disabled={giftLookupBlocked||prepareVipInstallmentCheckoutMutation.isPending}
                   className="w-full px-4 py-4 bg-gradient-to-r from-green-600 to-green-500 hover:from-green-500 hover:to-green-400 text-white font-black rounded-xl transition-all duration-300 transform hover:scale-105 text-lg tracking-wider shadow-[0_0_20px_rgba(34,197,94,0.4)] disabled:opacity-50">
-                  AVANÇAR PARA PAGAMENTO
+                  {giftReviewBlocked?"AGUARDANDO LIBERAÇÃO DO PIX":previousGiftMatches?"CONSULTAR PIX COM DESCONTO":"AVANÇAR PARA PAGAMENTO"}
                 </button>
                 <button onClick={() => setCadastroSubStep('dados')}
                   className="w-full px-4 py-3 bg-white/5 hover:bg-white/10 text-white/70 font-semibold rounded-xl transition-all duration-300 border border-white/10 flex items-center justify-center gap-2">
@@ -4650,7 +4735,10 @@ export default function Home() {
                     {currentValidraPayment.pixCopyPaste && <button type="button" className="w-full rounded-lg bg-blue-600 p-3 text-white font-bold" onClick={async () => { try { await navigator.clipboard.writeText(currentValidraPayment.pixCopyPaste!); toast.success("PIX copiado!"); } catch { toast.error("Não foi possível copiar o PIX."); } }}>COPIAR PIX</button>}
                     {currentValidraPayment.expiresAt&&<p className="text-amber-300 text-center text-sm">Válido até {new Date(currentValidraPayment.expiresAt).toLocaleTimeString("pt-BR")}. Novos Pix vencem em 5 minutos.</p>}
                     <p className="text-white/70 text-sm text-center">{currentValidraPayment.status === "processing" ? "Preparando cobrança. Consulte novamente." : "Pague uma única vez. A confirmação é consultada automaticamente nesta tela. Não envie comprovante."}</p>
-                  </> : <p className="text-white/70 text-sm text-center">Gere a cobrança para receber o QR Code e o Pix copia e cola.</p>}
+                  </> : <div className="text-white/70 text-sm text-center">
+                    {giftApplied&&giftTotals&&!savedValidraAttempt&&<p className="text-green-400 font-bold text-lg">{formatBrazilMoney(giftTotals.totalCents/100)}</p>}
+                    <p>{savedValidraAttempt?"Consulte o Pix anterior antes de pagar.":"Gere a cobrança para receber o QR Code e o Pix copia e cola."}</p>
+                  </div>}
                 </div>
               ) : (<>
               <div className="neon-blue-border p-4" style={{background:'rgba(0,0,0,0.8)'}}>

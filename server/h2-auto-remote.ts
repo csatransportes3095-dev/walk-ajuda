@@ -1388,7 +1388,15 @@ export function registerH2AutoDeviceRoutes(app: Express) {
         })
         .strict()
         .safeParse(req.body);
-      if (!p.success) return respond(res, 400, { error: "invalid_ack" });
+      if (!p.success) {
+        // No submitted values, unknown keys, contact identifiers or message content.
+        const category = p.error.issues.some(issue => issue.path[0] === "diagnostics" && issue.path[1] === "otpDeliveryStatusCode")
+          ? "otp_status" : p.error.issues.some(issue => issue.path[0] === "diagnostics")
+          ? "diagnostics" : p.error.issues.some(issue => issue.path[0] === "history")
+          ? "history" : "envelope";
+        console.warn("[H2Auto] ack_rejected category=" + category);
+        return respond(res, 400, { error: "invalid_ack" });
+      }
       const id = String(req.header("x-h2-device-id") || ""),
         token = String(req.header("x-h2-device-token") || "");
       if (!/^[a-f0-9]{24}$/.test(id) || !/^[a-f0-9]{64}$/.test(token))

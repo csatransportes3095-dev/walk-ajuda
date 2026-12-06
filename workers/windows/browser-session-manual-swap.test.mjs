@@ -26,7 +26,7 @@ function makeHarness({
   if (activationPoolId !== undefined) Object.assign(next, { activationPoolId, expectedIp });
   const oldBackend = { port: 8000 };
   const state = {
-    rotationInProgress: false,
+    rotationInProgress: false, ipCheckInProgress: false, killSwitchCheckInProgress: false, browserProbeInProgress: false,
     browserExitHandled: false,
     browser: { exitCode: null },
     proxy: currentProxy,
@@ -156,4 +156,13 @@ test("staged rotating proxy accepts public IP changes through each verification 
   assert.equal(state.proxy.proxyMode, "rotating");
   assert.equal(state.sessionLockedIp, "8.8.4.4");
   assert.equal(state.networkSuspended, false);
+});
+
+test("an explicit operator action waits for an active safety check", async () => {
+  const { state, next } = makeHarness();
+  state.killSwitchCheckInProgress = true;
+  await state.apply(next);
+  assert.equal(state.proxy.host, "old.example");
+  assert.equal(state.activeBackendPort, 8000);
+  assert.deepEqual(state.events, []);
 });

@@ -127,7 +127,8 @@ async function creditTopup(db: Db, topupId: number, charge: ValidraCharge): Prom
     if (affected(ledgerInsert) > 0) {
       await tx.execute(sql`UPDATE chassicore_wallet_accounts SET balance_cents=${balance},revision=revision+1 WHERE account_id=${topup.account_id}`);
     }
-    await tx.execute(sql`UPDATE chassicore_wallet_topups SET status='approved',paid_at=${charge.payment?.paid_at || null},provider_charge_id=${charge.id} WHERE id=${topup.id}`);
+    const paidAt = charge.payment ? new Date(charge.payment.paid_at) : null;
+    await tx.execute(sql`UPDATE chassicore_wallet_topups SET status='approved',paid_at=${paidAt},provider_charge_id=${charge.id} WHERE id=${topup.id}`);
     return "approved" as const;
   }, { isolationLevel: "read committed" });
 }
@@ -188,42 +189,44 @@ export function registerChassiCoreWallet(routes: Router, deps: WalletDeps) {
     const status = await creditTopup(db, Number(topup.id), charge);
     res.status(previous ? 200 : 201).json({ topupId: Number(topup.id), status, payment: status === "pending" ? { amount: charge.amount, expiresAt: charge.expires_at, pixCopyPaste: charge.pix_copy_paste, qrCodePngBase64: charge.qr_code_png_base64 } : null });
   }));
-  routes.get("/consultations", handle(async (req, res) => {
+  const purchaseHistory = (legacy: boolean) => handle(async (req, res) => {
     const db = await dbReady(); const account = await accountForSession(db, req);
     if (!account) return reject(res, 401, "Entre novamente na sua conta.");
     const items = rows<Record<string, unknown>>(await db.execute(sql`SELECT c.id,c.product_id AS productId,c.amount_cents AS amountCents,c.result_json AS resultJson,c.created_at AS createdAt,p.brand_name AS brandName,p.model_name AS modelName,p.commercial_version AS version FROM chassicore_consultations c JOIN chassicore_commercial_products p ON p.id=c.product_id WHERE c.account_id=${account.id} ORDER BY c.id DESC LIMIT 100`));
-    res.json({ consultations: items.map(item => ({ ...item, id: Number(item.id), productId: Number(item.productId), amountCents: Number(item.amountCents), result: JSON.parse(String(item.resultJson)) })) });
-  }));
-  routes.post("/consultations", handle(async (req, res) => {
-    const parsed = z.object({ productId: id, idempotencyKey: uuid, vehicleAuthorizationId: id.optional() }).strict().safeParse(req.body);
-    if (!parsed.success) { reject(res, 400, "Dados da consulta inválidos."); return; }
+    const purchases = items.map(item => ({ ...item, id: Number(item.id), productId: Number(item.productId), amountCents: Number(item.amountCents), result: JSON.parse(String(item.resultJson)) }));
+    res.json(legacy ? { consultations: purchases } : { purchases });
+  });
+  routes.get("/purchases", purchaseHistory(false));
+  routes.get("/consultations", purchaseHistory(true));
+
+  const createPurchase = (legacy: boolean) => handle(async (req, res) => {
+    const parsed = z.object({ productId: id, idempotencyKey: uuid, vehicleAuthorizationId: id.optional(), vinUnitId: id.optional() }).strict().safeParse(req.body);
+    if (!parsed.success) { reject(res, 400, "Dados da compra inválidos."); return; }
     const db = await dbReady(); const account = await accountForSession(db, req);
     if (!account) { reject(res, 401, "Entre novamente na sua conta."); return; }
-    const { productId, idempotencyKey } = parsed.data; const vehicleAuthorizationId = parsed.data.vehicleAuthorizationId ?? null;
-    const mapConsultation = (item: Record<string, unknown>) => ({
+    const { productId, idempotencyKey, vinUnitId } = parsed.data; const vehicleAuthorizationId = parsed.data.vehicleAuthorizationId ?? null;
+    const mapPurchase = (item: Record<string, unknown>) => ({
       ...item,
       id: Number(item.id),
       productId: Number(item.productId),
       amountCents: Number(item.amountCents),
       result: JSON.parse(String(item.resultJson)),
     });
-    const matchesConsultation = (item: Record<string, unknown>) =>
+    const matchesPurchase = (item: Record<string, unknown>) =>
       Number(item.productId) === productId &&
       (item.vehicleAuthorizationId === null ? null : Number(item.vehicleAuthorizationId)) === vehicleAuthorizationId;
     try {
       const result = await db.transaction(async tx => {
         const existing = first<Record<string, unknown>>(await tx.execute(sql`SELECT id,product_id AS productId,vehicle_authorization_id AS vehicleAuthorizationId,amount_cents AS amountCents,result_json AS resultJson FROM chassicore_consultations WHERE idempotency_key=${idempotencyKey} AND account_id=${account.id} FOR UPDATE`));
-        if (existing) return matchesConsultation(existing)
-          ? { kind: "existing" as const, consultation: mapConsultation(existing) }
+        if (existing) return matchesPurchase(existing)
+          ? { kind: "existing" as const, purchase: mapPurchase(existing) }
           : { kind: "idempotency_conflict" as const };
         const product = first<{ id: number|string; brand_name: string; model_name: string; commercial_version: string; description: string; price_cents: number|string; protected_supply: number|string; stock_quantity: number|string; reserved_quantity: number|string; vin_inventory: number|string }>(await tx.execute(sql`SELECT p.id,p.brand_name,p.model_name,p.commercial_version,p.description,p.price_cents,p.protected_supply,p.stock_quantity,p.reserved_quantity,EXISTS(SELECT 1 FROM chassicore_commercial_vin_products v WHERE v.product_id=p.id) AS vin_inventory FROM chassicore_commercial_products p WHERE p.id=${productId} AND p.status='active' FOR UPDATE`));
         if (!product) return { kind: "unavailable" as const };
         const concurrentProduct = first<Record<string, unknown>>(await tx.execute(sql`SELECT id,product_id AS productId,vehicle_authorization_id AS vehicleAuthorizationId,amount_cents AS amountCents,result_json AS resultJson FROM chassicore_consultations WHERE idempotency_key=${idempotencyKey} AND account_id=${account.id} FOR UPDATE`));
-        if (concurrentProduct) return matchesConsultation(concurrentProduct)
-          ? { kind: "existing" as const, consultation: mapConsultation(concurrentProduct) }
+        if (concurrentProduct) return matchesPurchase(concurrentProduct)
+          ? { kind: "existing" as const, purchase: mapPurchase(concurrentProduct) }
           : { kind: "idempotency_conflict" as const };
-        const vin = Boolean(Number(product.vin_inventory));
-        let unit: { id: number|string; vin: string } | undefined;
         let authorizedVehicleId: number | null = null;
         if (Number(product.protected_supply)) {
           if (vehicleAuthorizationId === null) return { kind: "origin_required" as const };
@@ -232,53 +235,61 @@ export function registerChassiCoreWallet(routes: Router, deps: WalletDeps) {
           if (!auth || auth.status !== "approved" || !auth.evidence_reference || prof?.status !== "approved") return { kind: "authorization_required" as const };
           authorizedVehicleId = vehicleAuthorizationId;
         }
-        if (vin) {
-          unit = first<{ id: number|string; vin: string }>(await tx.execute(sql`SELECT id,vin FROM chassicore_commercial_vin_units WHERE product_id=${productId} AND status='available' ORDER BY id LIMIT 1 FOR UPDATE`));
-          if (!unit) return { kind: "unavailable" as const };
-        } else if (Number(product.stock_quantity) - Number(product.reserved_quantity) < 1) return { kind: "unavailable" as const };
+        if (!Number(product.vin_inventory)) return { kind: "vin_inventory_required" as const };
+        const unitQuery = vinUnitId === undefined
+          ? sql`SELECT id,vin FROM chassicore_commercial_vin_units WHERE product_id=${productId} AND status='available' ORDER BY id LIMIT 1 FOR UPDATE`
+          : sql`SELECT id,vin FROM chassicore_commercial_vin_units WHERE product_id=${productId} AND id=${vinUnitId} AND status='available' ORDER BY id LIMIT 1 FOR UPDATE`;
+        const unit = first<{ id: number|string; vin: string }>(await tx.execute(unitQuery));
+        if (!unit) return { kind: "unavailable" as const };
         const amount = Number(product.price_cents);
         await ensureAccount(tx, account.id);
         const wallet = first<{ balance_cents: number|string }>(await tx.execute(sql`SELECT balance_cents FROM chassicore_wallet_accounts WHERE account_id=${account.id} FOR UPDATE`));
         if (!wallet) throw new Error("wallet_account_not_found");
         const concurrent = first<Record<string, unknown>>(await tx.execute(sql`SELECT id,product_id AS productId,vehicle_authorization_id AS vehicleAuthorizationId,amount_cents AS amountCents,result_json AS resultJson FROM chassicore_consultations WHERE idempotency_key=${idempotencyKey} AND account_id=${account.id} FOR UPDATE`));
-        if (concurrent) return matchesConsultation(concurrent)
-          ? { kind: "existing" as const, consultation: mapConsultation(concurrent) }
+        if (concurrent) return matchesPurchase(concurrent)
+          ? { kind: "existing" as const, purchase: mapPurchase(concurrent) }
           : { kind: "idempotency_conflict" as const };
         const balance = Number(wallet.balance_cents);
         if (balance < amount) return { kind: "insufficient" as const };
         const nextBalance = balance - amount;
-        const resultData = { type: "authorized_consultation", vehicleOriginProven: vin, brand: product.brand_name, model: product.model_name, version: product.commercial_version, description: product.description, vin: unit?.vin || null };
+        const resultData = { type: "chassi_code_purchase", brand: product.brand_name, model: product.model_name, version: product.commercial_version, description: product.description, vin: unit.vin };
         const inserted = await tx.execute(sql`INSERT INTO chassicore_consultations(account_id,product_id,vehicle_authorization_id,idempotency_key,amount_cents,result_json) VALUES(${account.id},${productId},${authorizedVehicleId},${idempotencyKey},${amount},${JSON.stringify(resultData)})`);
-        const dbId = Number((inserted[0] as { insertId?: number }).insertId); if (!dbId) throw new Error("consultation_insert_failed");
-        await tx.execute(sql`INSERT INTO chassicore_wallet_ledger(account_id,entry_type,amount_cents,reference_type,reference_id,idempotency_key,balance_after_cents) VALUES(${account.id},'debit',${-amount},'consultation',${String(dbId)},${`consultation:${idempotencyKey}`},${nextBalance})`);
+        const dbId = Number((inserted[0] as { insertId?: number }).insertId); if (!dbId) throw new Error("purchase_insert_failed");
+        await tx.execute(sql`INSERT INTO chassicore_wallet_ledger(account_id,entry_type,amount_cents,reference_type,reference_id,idempotency_key,balance_after_cents) VALUES(${account.id},'debit',${-amount},'purchase',${String(dbId)},${`purchase:${idempotencyKey}`},${nextBalance})`);
         await tx.execute(sql`UPDATE chassicore_wallet_accounts SET balance_cents=${nextBalance},revision=revision+1 WHERE account_id=${account.id}`);
-        if (unit) {
-          await tx.execute(sql`UPDATE chassicore_commercial_vin_units SET status='sold' WHERE id=${unit.id} AND status='available'`);
-          await tx.execute(sql`INSERT INTO chassicore_commercial_vin_events(unit_id,action,actor_role) VALUES(${unit.id},'sold','system')`);
-        }
+        await tx.execute(sql`UPDATE chassicore_commercial_vin_units SET status='sold' WHERE id=${unit.id} AND status='available'`);
+        await tx.execute(sql`INSERT INTO chassicore_commercial_vin_events(unit_id,action,actor_role) VALUES(${unit.id},'sold','system')`);
         const nextStock = Number(product.stock_quantity) - 1;
         await tx.execute(sql`UPDATE chassicore_commercial_products SET stock_quantity=${nextStock},stock_revision=stock_revision+1 WHERE id=${productId}`);
-        await tx.execute(sql`INSERT INTO chassicore_stock_movements(product_id,quantity_delta,stock_quantity_after,reserved_quantity_after,reason) VALUES(${productId},-1,${nextStock},${Number(product.reserved_quantity)},'sale',NULL)`);
-        return { kind: "created" as const, consultation: { id: dbId, productId, amountCents: amount, result: resultData } };
+        await tx.execute(sql`INSERT INTO chassicore_stock_movements(product_id,quantity_delta,stock_quantity_after,reserved_quantity_after,reason,order_id) VALUES(${productId},-1,${nextStock},${Number(product.reserved_quantity)},'sale',NULL)`);
+        return { kind: "created" as const, purchase: { id: dbId, productId, amountCents: amount, result: resultData } };
       }, { isolationLevel: "read committed" });
-      if (result.kind === "existing") { res.json({ consultation: result.consultation, charged: false }); return; }
-      if (result.kind === "idempotency_conflict") { reject(res, 409, "Chave de idempotência já utilizada em outra consulta."); return; }
-      if (result.kind === "unavailable") { reject(res, 409, "Consulta indisponível ou sem estoque."); return; }
-      if (result.kind === "origin_required") { reject(res, 409, "A liberação de chassi exige veículo de origem comprovada."); return; }
-      if (result.kind === "authorization_required") { reject(res, 409, "A consulta autorizada e a comprovação do veículo são obrigatórias."); return; }
+      if (result.kind === "existing") {
+        res.json(legacy ? { consultation: result.purchase, charged: false } : { purchase: result.purchase, charged: false });
+        return;
+      }
+      if (result.kind === "idempotency_conflict") { reject(res, 409, "Chave de idempotência já utilizada em outra compra."); return; }
+      if (result.kind === "unavailable") { reject(res, 409, "Código indisponível ou sem estoque."); return; }
+      if (result.kind === "vin_inventory_required") { reject(res, 409, "Este produto ainda não possui códigos individuais cadastrados no estoque por chassi."); return; }
+      if (result.kind === "origin_required") { reject(res, 409, "A liberação do chassi exige veículo de origem comprovada."); return; }
+      if (result.kind === "authorization_required") { reject(res, 409, "A autorização profissional e a comprovação de acesso ao veículo são obrigatórias."); return; }
       if (result.kind === "insufficient") { reject(res, 402, "Saldo insuficiente. Recarregue a carteira com no mínimo R$ 20,00."); return; }
-      res.status(201).json({ consultation: result.consultation, charged: true });
+      res.status(201).json(legacy ? { consultation: result.purchase, charged: true } : { purchase: result.purchase, charged: true });
     } catch (error) {
       if (duplicate(error)) {
         const existing = first<Record<string, unknown>>(await db.execute(sql`SELECT id,product_id AS productId,vehicle_authorization_id AS vehicleAuthorizationId,amount_cents AS amountCents,result_json AS resultJson FROM chassicore_consultations WHERE idempotency_key=${idempotencyKey} AND account_id=${account.id}`));
         if (existing) {
-          if (!matchesConsultation(existing)) { reject(res, 409, "Chave de idempotência já utilizada em outra consulta."); return; }
-          res.json({ consultation: mapConsultation(existing), charged: false }); return;
+          if (!matchesPurchase(existing)) { reject(res, 409, "Chave de idempotência já utilizada em outra compra."); return; }
+          const purchase = mapPurchase(existing);
+          res.json(legacy ? { consultation: purchase, charged: false } : { purchase, charged: false });
+          return;
         }
-        reject(res, 409, "Consulta já processada ou chave de idempotência duplicada.");
+        reject(res, 409, "Compra já processada ou chave de idempotência duplicada.");
         return;
       }
       throw error;
     }
-  }));
+  });
+  routes.post("/purchases", createPurchase(false));
+  routes.post("/consultations", createPurchase(true));
 }

@@ -8,7 +8,7 @@ import { ChassiCoreAccount, call } from "./ChassiCoreAccounts";
 import {
   ChassiCoreCommercialAvailability,
   ChassiCoreMyOrders,
-  ChassiCoreMyConsultations,
+  ChassiCoreMyPurchases,
   ChassiCoreWallet,
   ChassiCoreAdminCommerce,
 } from "./ChassiCoreCommerce";
@@ -104,6 +104,7 @@ function VehicleCatalog({ admin = false }: { admin?: boolean }) {
   const [busy,setBusy]=useState(false);
   const [notice,setNotice]=useState("");
   const [configError,setConfigError]=useState("");
+  const [commercialAvailability,setCommercialAvailability]=useState<{key:string;hasAvailableStock:boolean}|null>(null);
   useEffect(()=>{
     if(admin)return;
     let cancelled=false;
@@ -113,6 +114,12 @@ function VehicleCatalog({ admin = false }: { admin?: boolean }) {
   },[admin,retry]);
   useEffect(()=>{setNotice("");},[brand,model,year,manufacture]);
   const missing=model==="__missing__";
+  const selectedBrandName=brands.items.find(item=>item.code===brand)?.name;
+  const selectedModelName=models.items.find(item=>item.code===model)?.name;
+  const selectedCommercialKey=[brand,model,year,manufacture].join(":");
+  const canRegisterInterest=enabled&&Boolean(brand&&model)&&(
+    missing||(commercialAvailability?.key===selectedCommercialKey&&!commercialAvailability.hasAvailableStock)
+  );
   async function interest(){
     if(!enabled||!brand||!model||models.loading||error)return;
     setBusy(true);setNotice("");
@@ -138,12 +145,28 @@ function VehicleCatalog({ admin = false }: { admin?: boolean }) {
       <CatalogSearch key={brand+":"+year} label="Modelo / versão" placeholder={!brand?"Selecione a marca primeiro":models.loading?"Carregando modelos...":"Digite ou selecione o modelo"} items={models.items} value={model} disabled={busy||!brand||models.loading||Boolean(models.error)} missingOption={!admin} onChange={setModel}/>
       {error && <div role="alert" className="rounded-xl border border-red-900 bg-red-950/30 p-3 text-sm">{error} <button type="button" className="underline" onClick={() => setRetry(value => value + 1)}>Tentar novamente</button></div>}
       {brand && !models.loading && !models.error && models.items.length === 0 && <p className="text-sm text-white/65">Nenhum modelo retornado para o ano selecionado.</p>}
-      {model && <p role="status" className="rounded-xl border border-white/10 bg-black/30 p-3 text-sm">Veículo selecionado: {brands.items.find(item => item.code === brand)?.name} · {missing ? "Modelo não localizado" : models.items.find(item => item.code === model)?.name} · {manufacture}/{year}</p>}
+      {model && (missing
+        ? <p role="status" className="rounded-xl border border-white/10 bg-black/30 p-3 text-sm">Veículo selecionado: {selectedBrandName} · Modelo não localizado · {manufacture}/{year}</p>
+        : <section role="status" aria-label="Especificações FIPE do modelo selecionado" className="rounded-xl border border-white/10 bg-black/30 p-3 text-sm">
+          <h3 className="font-semibold">Especificações FIPE do modelo selecionado</h3>
+          <dl className="mt-2 grid grid-cols-1 gap-2 sm:grid-cols-2">
+            <div><dt className="text-xs text-white/55">Marca</dt><dd>{selectedBrandName}</dd></div>
+            <div><dt className="text-xs text-white/55">Modelo / versão</dt><dd>{selectedModelName}</dd></div>
+            <div><dt className="text-xs text-white/55">Ano fabricação</dt><dd>{manufacture}</dd></div>
+            <div><dt className="text-xs text-white/55">Ano modelo</dt><dd>{year}</dd></div>
+          </dl>
+          <p className="mt-2 text-xs text-white/55">Disponibilidade e compra correspondem somente a este modelo.</p>
+        </section>)}
       {!admin && <>
         {model&&missing&&<p className="rounded-xl border border-white/10 p-3 text-sm">PRODUTO EM ABASTECIMENTO. Registre seu interesse para acompanharmos este modelo.</p>}
-        {model&&!missing&&<ChassiCoreCommercialAvailability vehicle={{brand,model,year:Number(year),manufacture:Number(manufacture)}}/>}
+        {model&&!missing&&<ChassiCoreCommercialAvailability
+          vehicle={{brand,model,year:Number(year),manufacture:Number(manufacture)}}
+          onAvailabilityChange={hasAvailableStock=>setCommercialAvailability(
+            hasAvailableStock===null?null:{key:selectedCommercialKey,hasAvailableStock},
+          )}
+        />}
         {configError && <p role="alert" className="text-sm text-red-300">{configError} <button className="underline" onClick={()=>setRetry(value=>value+1)}>Tentar novamente</button></p>}
-        {enabled && <button className="w-full rounded-xl bg-[#8B0000] px-4 py-3 font-bold text-white disabled:opacity-50" disabled={busy||!brand||!model||models.loading||Boolean(error)} onClick={()=>void interest()}>Registrar interesse neste modelo</button>}
+        {canRegisterInterest && <button className="w-full rounded-xl bg-[#8B0000] px-4 py-3 font-bold text-white disabled:opacity-50" disabled={busy||models.loading||Boolean(error)} onClick={()=>void interest()}>Registrar interesse neste modelo</button>}
         {notice && <p role="status" className="text-sm text-white/80">{notice}</p>}
       </>}
     </section>
@@ -199,12 +222,12 @@ function Shell({ admin = false }: { admin?: boolean }) {
           {menu===null?<><a href="/admin/codes" className="inline-flex items-center gap-2 text-sm text-white/75"><ArrowLeft className="h-4 w-4"/>Voltar ao painel ADM</a>
           <div className="grid grid-cols-2 gap-3">{adminMenus.map(({id,title,description,Icon})=><button type="button" key={id} onClick={()=>navigate(id)} className="flex min-h-32 flex-col items-start gap-2 rounded-xl border border-white/10 bg-[#151515] p-4 text-left hover:border-red-700 focus-visible:ring-2 focus-visible:ring-red-500">
             <Icon className="h-6 w-6 text-red-400" aria-hidden="true"/><span className="text-sm font-bold leading-tight">{title}</span><span className="text-xs leading-relaxed text-white/60">{description}</span>
-          </button>)}</div><p className="rounded-xl border border-white/10 px-3 py-2 text-xs text-white/60">Carteira pré-paga e consultas autorizadas com confirmação do pagamento no servidor.</p></>:<>
+          </button>)}</div><p className="rounded-xl border border-white/10 px-3 py-2 text-xs text-white/60">Carteira pré-paga e venda de códigos com autorização confirmada no servidor.</p></>:<>
             <button type="button" onClick={()=>navigate(null)} className="flex items-center gap-2 text-sm text-white/75"><ArrowLeft className="h-4 w-4"/>Voltar aos menus</button>
             <p className="text-sm font-semibold text-white/70">{current?.title}</p>
             <ChassiCoreAdminCommerce menu={menu} Picker={ServiceVehiclePicker}/>
           </>}
-        </>:<ChassiCoreAccount><ChassiCoreWallet/><VehicleCatalog/><ChassiCoreMyConsultations/><ChassiCoreMyOrders/></ChassiCoreAccount>}
+        </>:<ChassiCoreAccount><ChassiCoreWallet/><VehicleCatalog/><ChassiCoreMyPurchases/><ChassiCoreMyOrders/></ChassiCoreAccount>}
       </div>
     </main>
   );

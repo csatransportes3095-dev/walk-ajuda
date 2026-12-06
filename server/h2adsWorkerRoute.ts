@@ -22,6 +22,22 @@ import { areH2AdsWorkerComponentHashesCurrent, getH2AdsServedComponentHashes, H2
 
 const MAX_NAME_LENGTH = 128;
 const STALE_BROWSER_COMMAND_MS = 30_000;
+// Windows closes Chrome (15s), then waits for its runner (25s), plus I/O.
+// Keep claimed close valid long enough; never requeue it into a new session.
+const STALE_CLAIMED_CLOSE_MS = 90_000;
+const MIN_BROWSER_AGENT_VERSION = "1.4.3";
+
+function compareVersions(a: string, b: string): number {
+  const left = a.split(".").map(part => Number(part));
+  const right = b.split(".").map(part => Number(part));
+  for (let index = 0; index < Math.max(left.length, right.length); index += 1) {
+    const av = Number.isFinite(left[index]) ? left[index] : 0;
+    const bv = Number.isFinite(right[index]) ? right[index] : 0;
+    if (av !== bv) return av > bv ? 1 : -1;
+  }
+  return 0;
+}
+
 function workerString(value: unknown, maxLength = MAX_NAME_LENGTH): string | null {
   return typeof value === "string" && value.trim().length > 0 && value.trim().length <= maxLength ? value.trim() : null;
 }
@@ -69,6 +85,7 @@ async function requeueStaleWorkerCommands(workerId: number): Promise<void> {
   if (!db) return;
   const now = Date.now();
   const staleBrowserCutoff = new Date(now - STALE_BROWSER_COMMAND_MS);
+  const staleClaimedCloseCutoff = new Date(now - STALE_CLAIMED_CLOSE_MS);
 
   // Somente abertura pode ser reentregue. Um close antigo nunca deve atingir uma sessão nova.
   await db.update(h2AdsWorkerBrowserCommands)
@@ -80,14 +97,15 @@ async function requeueStaleWorkerCommands(workerId: number): Promise<void> {
       lt(h2AdsWorkerBrowserCommands.claimedAt, staleBrowserCutoff),
     ));
 
-  // Close é comando efêmero: se não for consumido rapidamente, cancela em vez de reaparecer depois.
+  // Keep queued close short-lived, but give a claimed close time to finish.
+  // Neither case is replayed automatically.
   await db.update(h2AdsWorkerBrowserCommands)
-    .set({ status: "cancelled", completedAt: new Date() })
+    .set({ status: "cancelled", completedAt: new Date(), errorCategory: "close_timeout" })
     .where(and(
       eq(h2AdsWorkerBrowserCommands.workerId, workerId),
       eq(h2AdsWorkerBrowserCommands.command, "close_browser"),
       eq(h2AdsWorkerBrowserCommands.status, "claimed"),
-      lt(h2AdsWorkerBrowserCommands.claimedAt, staleBrowserCutoff),
+      lt(h2AdsWorkerBrowserCommands.claimedAt, staleClaimedCloseCutoff),
     ));
   await db.update(h2AdsWorkerBrowserCommands)
     .set({ status: "cancelled", completedAt: new Date() })
@@ -364,7 +382,14 @@ export function registerH2AdsWorkerRoute(app: Express): void {
       sessionScriptHash: workerHash(req.body?.sessionScriptHash),
       sessionIoScriptHash: workerHash(req.body?.sessionIoScriptHash),
     };
-    const accepted = await recordH2AdsWorkerHeartbeat({ workerKey, workerToken, computerName, agentVersion, componentHashes });
+    const accepted = await recordH2AdsWorkerHeartbeat({
+      workerKey,
+      workerToken,
+      computerName,
+      agentVersion,
+      componentHashes,
+      diagnostics: req.body?.diagnostics,
+    });
     if (!accepted) {
       res.status(401).json({ error: "Worker não autorizado." });
       return;
@@ -552,9 +577,15 @@ export function registerH2AdsWorkerRoute(app: Express): void {
       res.status(400).json({ error: "Estado de execução inválido." });
       return;
     }
+    const recoveryValue = req.body?.recoveryBootAt;
+    const recoveryBootAt = recoveryValue === undefined ? undefined : new Date(typeof recoveryValue === "string" ? recoveryValue : NaN);
+    if (recoveryBootAt && (state !== "closed" || !Number.isFinite(recoveryBootAt.getTime()) || recoveryBootAt.getTime() > Date.now())) {
+      res.status(400).json({ error: "Data de recuperação inválida." });
+      return;
+    }
     const updated = state === "browser_open"
       ? await recordH2AdsRuntimeIp({ workerId: worker.id, instanceId, observedIp: observedIp! })
-      : await recordH2AdsBrowserRuntimeState({ workerId: worker.id, instanceId, state: "closed" });
+      : await recordH2AdsBrowserRuntimeState({ workerId: worker.id, instanceId, state: "closed", ...(recoveryBootAt ? { recoveryBootAt } : {}) });
     if (!updated) {
       res.status(409).json({ error: "Execução não disponível para este Worker." });
       return;

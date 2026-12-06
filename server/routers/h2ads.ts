@@ -21,6 +21,7 @@ import {
   listH2AdsDashboard,
   recordH2AdsNetworkValidation,
   requestH2AdsBrowserClose,
+  getH2AdsCloseCommandStatus,
   requestH2AdsBrowserLaunch,
   requestH2AdsBrowserPreparation,
   expireH2AdsStalledPreparation,
@@ -381,6 +382,13 @@ export const h2AdsRouter = {
       const message = error instanceof Error ? error.message : "Não foi possível solicitar o encerramento manual do browser.";
       throw new TRPCError({ code: "CONFLICT", message });
     }
+  }),
+
+  closeCommandStatus: adminProcedure.input(z.object({
+    instanceId: z.number().int().positive(),
+    commandId: z.number().int().positive(),
+  }).strict()).query(async ({ input }) => {
+    return await getH2AdsCloseCommandStatus(input.instanceId, input.commandId);
   }),
 
   createGroup: adminProcedure.input(h2AdsCreateGroupSchema).mutation(async ({ input }) => {

@@ -9053,10 +9053,14 @@ export const appRouter = router({
         questionId:input.questionId,
       },input.source,input.data,question.audio);
     }),
+    reviewPrivateGiftAttempt: publicProcedure.input(z.object({
+      cpToken:z.string().min(32).max(256),phone:z.string().min(8).max(32),attemptId:z.string().min(1).max(64)
+    })).mutation(async({input})=>await (await import("./validraCommercial")).reviewPrivateGiftAttempt(input)),
     validraCheckoutSelection: publicProcedure.input(z.object({
       cpToken:z.string().min(32).max(256),phone:z.string().min(8).max(32),
       productId:z.number().int().positive(),optionId:z.number().int().positive(),
-      priceModelId:z.number().int().positive().optional(),warrantyTierId:z.number().int().positive().optional(),couponCode:z.string().trim().min(1).max(64).optional()
+      priceModelId:z.number().int().positive().optional(),warrantyTierId:z.number().int().positive().optional(),couponCode:z.string().trim().min(1).max(64).optional(),
+      expectedAmountCents:z.number().int().min(51).max(2147483647).optional()
     })).mutation(async({input})=>await (await import("./validraCommercial")).selectValidraCheckout(input)),
     validraPilotEligibility: publicProcedure.input(z.object({
       cpToken:z.string().min(32).max(256),phone:z.string().min(8).max(32),

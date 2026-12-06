@@ -120,8 +120,19 @@ function limitAuth(req: Request, res: Response, phone: string) {
   return true;
 }
 function fail(res: Response, status: number, error: string) { res.status(status).json({ error }); }
+function safeChassiCoreErrorCode(error: unknown) {
+  let current: unknown = error;
+  for (let depth = 0; depth < 3 && typeof current === "object" && current !== null; depth++) {
+    const candidate = current as { code?: unknown; message?: unknown; cause?: unknown };
+    if (typeof candidate.code === "string" && /^[A-Za-z0-9_]{1,64}$/.test(candidate.code)) return candidate.code;
+    if (typeof candidate.message === "string" && /^[a-z0-9_]{1,64}$/.test(candidate.message)) return candidate.message;
+    current = candidate.cause;
+  }
+  return "request_failed";
+}
 function handle(fn: (req: Request, res: Response) => Promise<void>): RequestHandler {
-  return (req, res) => { void fn(req, res).catch(() => {
+  return (req, res) => { void fn(req, res).catch(error => {
+    console.error("[ChassiCore] Request failed", { method: req.method, path: req.path, code: safeChassiCoreErrorCode(error) });
     if (!res.headersSent) fail(res, 503, "ChassiCore temporariamente indisponível.");
   }); };
 }
