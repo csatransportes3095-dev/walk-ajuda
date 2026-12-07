@@ -1,0 +1,362 @@
+import { TRPCError } from "@trpc/server";
+import { sql } from "drizzle-orm";
+import { buildR2PublicUrl } from "./r2Storage";
+import { VALIDRA_CHECKOUT_READY } from "./checkoutPaymentProvider";
+import { requireCustomerSession } from "./customerSession";
+import { getDb } from "./db";
+import { validraApiConfigured, ValidraPayClient, validraChargeIsPaid } from "./validraPay";
+import type { ValidraCharge } from "./validraPay";
+
+type RafflePaymentRow = {
+  id: number | string;
+  raffleId: number | string;
+  number: number | string;
+  customerPhone: string;
+  paymentStatus: "pending" | "paid";
+  paymentAmountCents: number | string | null;
+  paymentExternalId: string | null;
+  paymentChargeId: string | null;
+  paymentProofUrl: string | null;
+  rafflePaymentMethod: "manual" | "automatic";
+  raffleStatus: "open" | "closed" | "drawn";
+};
+
+function phoneKey(value: string) {
+  return value.replace(/\D/g, "").slice(-11);
+}
+
+function requireRafflePaymentAmount(row: RafflePaymentRow) {
+  const amountCents = Number(row.paymentAmountCents);
+  if (!Number.isSafeInteger(amountCents) || amountCents <= 0) {
+    throw new TRPCError({ code: "PRECONDITION_FAILED", message: "O valor deste número não está configurado corretamente." });
+  }
+  return amountCents;
+}
+
+async function loadOwnedEntry(entryId: number, cpToken: string, phone?: string) {
+  const identity = await requireCustomerSession(cpToken);
+  if (phone && phoneKey(phone) !== phoneKey(identity.phone)) {
+    throw new TRPCError({ code: "FORBIDDEN", message: "A sessão não autoriza este cliente." });
+  }
+
+  const db = await getDb();
+  if (!db) throw new TRPCError({ code: "SERVICE_UNAVAILABLE", message: "Banco indisponível." });
+  const [rows] = await db.execute(sql`
+    SELECT e.id, e.raffleId, e.number, e.customerPhone, e.paymentStatus,
+      e.paymentAmountCents, e.paymentExternalId, e.paymentChargeId,
+      e.paymentProofUrl, r.paymentMethod AS rafflePaymentMethod, r.status AS raffleStatus
+    FROM raffleEntries e
+    JOIN raffles r ON r.id = e.raffleId
+    WHERE e.id = ${entryId}
+    LIMIT 1
+  `);
+  const row = (rows as unknown as RafflePaymentRow[])[0];
+  if (!row) throw new TRPCError({ code: "NOT_FOUND", message: "Número reservado não encontrado." });
+  if (phoneKey(row.customerPhone) !== phoneKey(identity.phone)) {
+    throw new TRPCError({ code: "FORBIDDEN", message: "Esta reserva pertence a outro cliente." });
+  }
+  return { db, identity, row };
+}
+
+export async function getRaffleAutomaticPaymentReadiness() {
+  if (!VALIDRA_CHECKOUT_READY) return { ready: false, reason: "checkout_not_released" as const };
+  if (!validraApiConfigured()) return { ready: false, reason: "provider_not_configured" as const };
+  try {
+    const readiness = await new ValidraPayClient().checkReadiness();
+    return readiness.ready
+      ? { ready: true, reason: "ready" as const }
+      : { ready: false, reason: "provider_not_ready" as const };
+  } catch {
+    console.warn("[RafflePayment] ValidraPay readiness check failed.");
+    return { ready: false, reason: "provider_unavailable" as const };
+  }
+}
+
+async function markPaymentPaid(
+  db: NonNullable<Awaited<ReturnType<typeof getDb>>>,
+  entry: RafflePaymentRow,
+  charge: ValidraCharge,
+) {
+  const externalId = entry.paymentExternalId;
+  const amountCents = requireRafflePaymentAmount(entry);
+  if (!externalId || !entry.paymentChargeId || charge.id !== entry.paymentChargeId ||
+      !validraChargeIsPaid(charge, { externalId, amountCents })) return false;
+  await db.execute(sql`
+    UPDATE raffleEntries
+    SET paymentStatus = 'paid', paymentCheckedAt = CURRENT_TIMESTAMP(3)
+    WHERE id = ${Number(entry.id)}
+      AND paymentStatus = 'pending'
+      AND paymentExternalId = ${externalId}
+      AND paymentChargeId = ${charge.id}
+      AND paymentAmountCents = ${amountCents}
+  `);
+  return true;
+}
+
+export async function createRaffleAutomaticCharge(input: {
+  entryId: number;
+  cpToken: string;
+  phone: string;
+}) {
+  const { db, row } = await loadOwnedEntry(input.entryId, input.cpToken, input.phone);
+  if (row.rafflePaymentMethod !== "automatic") {
+    throw new TRPCError({ code: "BAD_REQUEST", message: "Este sorteio não utiliza pagamento automático." });
+  }
+  if (row.paymentStatus === "paid") {
+    return { entryId: Number(row.id), paymentStatus: "paid" as const, amountCents: Number(row.paymentAmountCents), status: "paid", pixCopyPaste: null, qrCodePngBase64: null, expiresAt: null };
+  }
+  if (row.raffleStatus !== "open") {
+    throw new TRPCError({ code: "PRECONDITION_FAILED", message: "O sorteio não está aberto para novos pagamentos." });
+  }
+  const amountCents = requireRafflePaymentAmount(row);
+  if (amountCents < 51) {
+    throw new TRPCError({ code: "PRECONDITION_FAILED", message: "O pagamento automático exige valor mínimo de R$ 0,51 por número." });
+  }
+
+  let externalId = row.paymentExternalId;
+  let chargeId = row.paymentChargeId;
+  if (!chargeId) {
+    const readiness = await getRaffleAutomaticPaymentReadiness();
+    if (!readiness.ready) {
+      throw new TRPCError({ code: "PRECONDITION_FAILED", message: "Pagamento automático ainda não está liberado e validado pela ValidraPay." });
+    }
+
+    externalId = await db.transaction(async (tx) => {
+      const [raffleRows] = await tx.execute(sql`
+        SELECT paymentMethod, status FROM raffles
+        WHERE id = ${Number(row.raffleId)}
+        LIMIT 1
+        FOR UPDATE
+      `);
+      const raffle = (raffleRows as unknown as Array<{
+        paymentMethod: "manual" | "automatic";
+        status: "open" | "closed" | "drawn";
+      }>)[0];
+      if (!raffle || raffle.paymentMethod !== "automatic" || raffle.status !== "open") {
+        throw new TRPCError({ code: "CONFLICT", message: "O sorteio não está disponível para pagamento automático." });
+      }
+
+      const [lockedRows] = await tx.execute(sql`
+        SELECT paymentStatus, paymentExternalId
+        FROM raffleEntries
+        WHERE id = ${Number(row.id)} AND raffleId = ${Number(row.raffleId)}
+        LIMIT 1
+        FOR UPDATE
+      `);
+      const locked = (lockedRows as unknown as Array<{
+        paymentStatus: "pending" | "paid";
+        paymentExternalId: string | null;
+      }>)[0];
+      if (!locked || locked.paymentStatus !== "pending") {
+        throw new TRPCError({ code: "CONFLICT", message: "A reserva não está disponível para pagamento." });
+      }
+      const attemptId = `raffle_${Number(row.id)}`;
+      if (locked.paymentExternalId && locked.paymentExternalId !== attemptId) {
+        throw new TRPCError({ code: "CONFLICT", message: "A reserva possui uma tentativa de pagamento diferente." });
+      }
+      if (!locked.paymentExternalId) {
+        await tx.execute(sql`
+          UPDATE raffleEntries
+          SET paymentExternalId = ${attemptId}
+          WHERE id = ${Number(row.id)} AND paymentStatus = 'pending' AND paymentExternalId IS NULL
+        `);
+      }
+      return attemptId;
+    }, { isolationLevel: "read committed" });
+  }
+
+  if (!externalId) throw new TRPCError({ code: "INTERNAL_SERVER_ERROR", message: "Tentativa de pagamento não foi registrada." });
+  const client = new ValidraPayClient();
+  const attempt = { externalId, amountCents };
+  const charge = chargeId
+    ? await client.getCharge({ ...attempt, chargeId })
+    : await client.createCharge(attempt, 1800, `Sorteio #${Number(row.raffleId)} - número #${Number(row.number)}`);
+
+  if (!chargeId) {
+    await db.transaction(async (tx) => {
+      const [lockedRows] = await tx.execute(sql`
+        SELECT paymentChargeId, paymentExternalId
+        FROM raffleEntries
+        WHERE id = ${Number(row.id)}
+        LIMIT 1
+        FOR UPDATE
+      `);
+      const locked = (lockedRows as unknown as Array<{ paymentChargeId: string | null; paymentExternalId: string | null }>)[0];
+      if (!locked || locked.paymentExternalId !== externalId || (locked.paymentChargeId && locked.paymentChargeId !== charge.id)) {
+        throw new TRPCError({ code: "CONFLICT", message: "A cobrança retornada não corresponde à reserva." });
+      }
+      await tx.execute(sql`
+        UPDATE raffleEntries
+        SET paymentChargeId = ${charge.id}
+        WHERE id = ${Number(row.id)} AND paymentExternalId = ${externalId}
+          AND (paymentChargeId IS NULL OR paymentChargeId = ${charge.id})
+      `);
+    }, { isolationLevel: "read committed" });
+    chargeId = charge.id;
+  }
+
+  const currentEntry = { ...row, paymentExternalId: externalId, paymentChargeId: chargeId };
+  const paid = await markPaymentPaid(db, currentEntry, charge);
+  return {
+    entryId: Number(row.id),
+    paymentStatus: paid ? "paid" as const : "pending" as const,
+    amountCents,
+    status: charge.status,
+    pixCopyPaste: charge.status === "active" ? charge.pix_copy_paste : null,
+    qrCodePngBase64: charge.status === "active" ? charge.qr_code_png_base64 : null,
+    expiresAt: charge.expires_at,
+  };
+}
+
+export async function confirmRaffleAutomaticPayment(input: {
+  entryId: number;
+  cpToken: string;
+  phone: string;
+}) {
+  const { db, row } = await loadOwnedEntry(input.entryId, input.cpToken, input.phone);
+  if (row.rafflePaymentMethod !== "automatic") {
+    throw new TRPCError({ code: "BAD_REQUEST", message: "Este sorteio não utiliza pagamento automático." });
+  }
+  if (row.paymentStatus === "paid") return { paid: true, status: "paid" };
+  if (!row.paymentExternalId || !row.paymentChargeId) return { paid: false, status: "not_started" };
+
+  const amountCents = requireRafflePaymentAmount(row);
+  const charge = await new ValidraPayClient().getCharge({
+    externalId: row.paymentExternalId,
+    amountCents,
+    chargeId: row.paymentChargeId,
+  });
+  const paid = await markPaymentPaid(db, row, charge);
+  if (!paid) {
+    await db.execute(sql`
+      UPDATE raffleEntries
+      SET paymentCheckedAt = CURRENT_TIMESTAMP(3)
+      WHERE id = ${Number(row.id)} AND paymentExternalId = ${row.paymentExternalId}
+        AND paymentChargeId = ${row.paymentChargeId} AND paymentStatus = 'pending'
+    `);
+  }
+  return { paid, status: charge.status };
+}
+
+export async function submitRafflePaymentProof(input: {
+  entryId: number;
+  cpToken: string;
+  phone: string;
+  fileKey: string;
+  mimeType: string;
+}) {
+  const { db, identity, row } = await loadOwnedEntry(input.entryId, input.cpToken, input.phone);
+  if (row.rafflePaymentMethod !== "manual") {
+    throw new TRPCError({ code: "BAD_REQUEST", message: "Este sorteio não utiliza pagamento manual." });
+  }
+  if (row.paymentStatus === "paid") {
+    throw new TRPCError({ code: "CONFLICT", message: "Este número já foi marcado como pago." });
+  }
+
+  const ownerPhone = phoneKey(identity.phone);
+  const storagePhone = identity.phone.replace(/\D/g, "");
+  const fileMatch = input.fileKey.match(new RegExp(`^order-docs/${storagePhone}-raffle-proof-[a-z0-9]{1,8}\\.(jpg|png|webp|pdf)$`, "i"));
+  const expectedMime = fileMatch?.[1].toLowerCase() === "pdf" ? "application/pdf"
+    : fileMatch?.[1].toLowerCase() === "png" ? "image/png"
+    : fileMatch?.[1].toLowerCase() === "webp" ? "image/webp"
+    : fileMatch ? "image/jpeg" : null;
+  if (!fileMatch || input.mimeType !== expectedMime) {
+    throw new TRPCError({ code: "BAD_REQUEST", message: "Arquivo de comprovante inválido. Envie novamente pela página do sorteio." });
+  }
+
+  const paymentProofUrl = buildR2PublicUrl(input.fileKey);
+  await db.transaction(async (tx) => {
+    const [lockedRows] = await tx.execute(sql`
+      SELECT e.paymentStatus, e.customerPhone, r.paymentMethod
+      FROM raffleEntries e
+      JOIN raffles r ON r.id = e.raffleId
+      WHERE e.id = ${Number(row.id)}
+      LIMIT 1
+      FOR UPDATE
+    `);
+    const locked = (lockedRows as unknown as Array<{
+      paymentStatus: "pending" | "paid";
+      customerPhone: string;
+      paymentMethod: "manual" | "automatic";
+    }>)[0];
+    if (!locked || phoneKey(locked.customerPhone) !== ownerPhone || locked.paymentMethod !== "manual" || locked.paymentStatus !== "pending") {
+      throw new TRPCError({ code: "CONFLICT", message: "A reserva não está disponível para receber este comprovante." });
+    }
+    await tx.execute(sql`
+      UPDATE raffleEntries
+      SET paymentProofUrl = ${paymentProofUrl}, paymentProofMimeType = ${input.mimeType}
+      WHERE id = ${Number(row.id)} AND paymentStatus = 'pending'
+    `);
+  }, { isolationLevel: "read committed" });
+  return { success: true };
+}
+
+export async function processPendingRafflePaymentChecks(client = new ValidraPayClient()) {
+  const db = await getDb();
+  if (!db) throw new Error("Raffle payment database unavailable");
+  const [rows] = await db.execute(sql`
+    SELECT e.id, e.paymentExternalId, e.paymentChargeId, e.paymentAmountCents
+    FROM raffleEntries e
+    JOIN raffles r ON r.id = e.raffleId
+    WHERE e.paymentStatus = 'pending'
+      AND r.paymentMethod = 'automatic'
+      AND e.paymentExternalId IS NOT NULL
+      AND e.paymentChargeId IS NOT NULL
+      AND (e.paymentCheckedAt IS NULL OR e.paymentCheckedAt < CURRENT_TIMESTAMP(3) - INTERVAL 60 SECOND)
+    ORDER BY COALESCE(e.paymentCheckedAt, e.createdAt) ASC
+    LIMIT 5
+  `);
+  const entries = rows as unknown as Array<{
+    id: number | string;
+    paymentExternalId: string;
+    paymentChargeId: string;
+    paymentAmountCents: number | string;
+  }>;
+  await Promise.all(entries.map(async (entry) => {
+    try {
+      const attempt = {
+        externalId: entry.paymentExternalId,
+        amountCents: Number(entry.paymentAmountCents),
+        chargeId: entry.paymentChargeId,
+      };
+      const charge = await client.getCharge(attempt);
+      const paid = validraChargeIsPaid(charge, attempt);
+      await db.execute(sql`
+        UPDATE raffleEntries
+        SET paymentStatus = ${paid ? "paid" : "pending"}, paymentCheckedAt = CURRENT_TIMESTAMP(3)
+        WHERE id = ${Number(entry.id)} AND paymentStatus = 'pending'
+          AND paymentExternalId = ${entry.paymentExternalId} AND paymentChargeId = ${entry.paymentChargeId}
+          AND paymentAmountCents = ${Number(entry.paymentAmountCents)}
+      `);
+    } catch (error) {
+      await db.execute(sql`
+        UPDATE raffleEntries
+        SET paymentCheckedAt = CURRENT_TIMESTAMP(3)
+        WHERE id = ${Number(entry.id)} AND paymentStatus = 'pending'
+          AND paymentExternalId = ${entry.paymentExternalId} AND paymentChargeId = ${entry.paymentChargeId}
+      `);
+      const code = error instanceof Error && "code" in error ? String((error as Error & { code?: string }).code) : "provider_error";
+      console.warn(`[RafflePayment] Reconciliation failed for entry ${Number(entry.id)}: ${code}`);
+    }
+  }));
+  return entries.length;
+}
+
+export function startRafflePaymentReconciliationWorker() {
+  if (!validraApiConfigured()) return;
+  let running = false;
+  const tick = async () => {
+    if (running) return;
+    running = true;
+    try {
+      await processPendingRafflePaymentChecks();
+    } catch {
+      console.error("[RafflePayment] Reconciliation worker temporarily unavailable.");
+    } finally {
+      running = false;
+    }
+  };
+  const timer = setInterval(() => void tick(), 30_000);
+  timer.unref();
+  void tick();
+}

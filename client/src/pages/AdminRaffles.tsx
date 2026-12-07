@@ -20,6 +20,8 @@ type Raffle = {
   drawnAt: Date | null;
   createdAt: Date;
   maxNumbersPerPerson: number | null;
+  pricePerNumberCents?: number | null;
+  paymentMethod?: "manual" | "automatic";
   drawMode?: "manual" | "automatic";
   scheduledDrawAt?: Date | null;
   drawEligibility?: "all" | "paid";
@@ -35,6 +37,10 @@ type RaffleEntry = {
   customerName: string;
   customerPhone: string;
   paymentStatus: 'pending' | 'paid';
+  paymentAmountCents?: number | null;
+  paymentExternalId?: string | null;
+  paymentProofUrl?: string | null;
+  paymentProofMimeType?: string | null;
   createdAt: Date;
 };
 
@@ -42,13 +48,20 @@ export default function AdminRaffles() {
   const utils = trpc.useUtils();
   const { data: raffles, isLoading } = trpc.raffles.list.useQuery(undefined, {
   });
-  const createMutation = trpc.raffles.create.useMutation({ onSuccess: () => utils.raffles.list.invalidate() });
+  const { data: paymentReadiness, isLoading: paymentReadinessLoading } = trpc.raffles.paymentReadiness.useQuery(undefined, { retry: false, staleTime: 60_000 });
+  const createMutation = trpc.raffles.create.useMutation({
+    onSuccess: () => utils.raffles.list.invalidate(),
+    onError: (error) => toast.error(error.message || "Erro ao criar sorteio"),
+  });
   const updateMutation = trpc.raffles.update.useMutation({ onSuccess: () => { utils.raffles.list.invalidate(); utils.raffles.getById.invalidate(); } });
-  const deleteMutation = trpc.raffles.delete.useMutation({ onSuccess: () => utils.raffles.list.invalidate() });
+  const deleteMutation = trpc.raffles.delete.useMutation({
+    onSuccess: () => { utils.raffles.list.invalidate(); toast.success("Sorteio excluído!"); },
+    onError: (error) => toast.error(error.message || "Não foi possível excluir o sorteio"),
+  });
   const drawMutation = trpc.raffles.draw.useMutation({ onSuccess: () => { utils.raffles.list.invalidate(); utils.raffles.getById.invalidate(); } });
   const updateEntryPaymentMutation = trpc.raffles.updateEntryPayment.useMutation({
     onSuccess: () => { utils.raffles.getById.invalidate(); toast.success('Status atualizado!'); },
-    onError: () => toast.error('Erro ao atualizar status'),
+    onError: (error) => toast.error(error.message || 'Erro ao atualizar status'),
   });
   const prizeStatusMutation = trpc.raffles.updatePrizeStatus.useMutation({
     onSuccess: () => { utils.raffles.list.invalidate(); utils.raffles.getById.invalidate(); },
@@ -67,6 +80,8 @@ export default function AdminRaffles() {
   const [newTitle, setNewTitle] = useState("");
   const [newDescription, setNewDescription] = useState("");
   const [newMaxNumbers, setNewMaxNumbers] = useState(1);
+  const [newPricePerNumber, setNewPricePerNumber] = useState("");
+  const [newPaymentMethod, setNewPaymentMethod] = useState<"manual" | "automatic">("manual");
   const [newDrawMode, setNewDrawMode] = useState<"manual" | "automatic">("manual");
   const [newScheduledAt, setNewScheduledAt] = useState("");
   const [newDrawEligibility, setNewDrawEligibility] = useState<"all" | "paid">("paid");
@@ -141,11 +156,28 @@ export default function AdminRaffles() {
 
   const handleCreate = async () => {
     if (!newTitle.trim()) { toast.error("Informe o título do sorteio"); return; }
+    const normalizedPrice = newPricePerNumber.trim().replace(",", ".");
+    if (!/^\d+(?:\.\d{1,2})?$/.test(normalizedPrice)) { toast.error("Informe um preço válido com até duas casas decimais."); return; }
+    const pricePerNumberCents = Math.round(Number(normalizedPrice) * 100);
+    if (!Number.isSafeInteger(pricePerNumberCents) || pricePerNumberCents < 1 || pricePerNumberCents > 2147483647) {
+      toast.error("O preço por número está fora do limite permitido.");
+      return;
+    }
+    if (newPaymentMethod === "automatic" && pricePerNumberCents < 51) {
+      toast.error("O pagamento automático exige valor mínimo de R$ 0,51 por número.");
+      return;
+    }
+    if (newPaymentMethod === "automatic" && !paymentReadiness?.ready) {
+      toast.error("O pagamento automático ainda não está liberado e validado pela ValidraPay.");
+      return;
+    }
     if (newDrawMode === "automatic" && !newScheduledAt) { toast.error("Informe data e hora do sorteio automático."); return; }
     await createMutation.mutateAsync({
       title: newTitle.trim(),
       description: newDescription.trim() || undefined,
       maxNumbersPerPerson: newMaxNumbers,
+      pricePerNumberCents,
+      paymentMethod: newPaymentMethod,
       drawMode: newDrawMode,
       scheduledDrawAt: newDrawMode === "automatic" ? saoPauloInputToDate(newScheduledAt) : null,
       drawEligibility: newDrawEligibility,
@@ -153,6 +185,8 @@ export default function AdminRaffles() {
     setNewTitle("");
     setNewDescription("");
     setNewMaxNumbers(1);
+    setNewPricePerNumber("");
+    setNewPaymentMethod("manual");
     setNewDrawMode("manual");
     setNewScheduledAt("");
     setNewDrawEligibility("paid");
@@ -192,8 +226,7 @@ export default function AdminRaffles() {
 
   const handleDelete = async (id: number) => {
     if (!confirm("Excluir este sorteio e todos os números escolhidos?")) return;
-    await deleteMutation.mutateAsync({ id });
-    toast.success("Sorteio excluído!");
+    deleteMutation.mutate({ id });
   };
 
   const toSaoPauloInput = (value?: Date | string | null) => {
@@ -685,6 +718,34 @@ export default function AdminRaffles() {
                 className="w-full px-4 py-2 rounded-lg bg-white/10 border border-white/20 text-white placeholder-white/40 focus:border-yellow-500 focus:outline-none"
                 placeholder="Ex: Sorteio de Natal 2026" />
             </div>
+            <div className="grid gap-3 md:grid-cols-2">
+              <div>
+                <label className="text-white/70 text-sm mb-1 block">Preço por número (R$) *</label>
+                <input type="text" inputMode="decimal" value={newPricePerNumber} onChange={(e) => setNewPricePerNumber(e.target.value)}
+                  className="w-full px-4 py-2 rounded-lg bg-white/10 border border-white/20 text-white placeholder-white/40 focus:border-yellow-500 focus:outline-none"
+                  placeholder="Ex: 5,00" />
+              </div>
+              <div className="rounded-xl border border-cyan-500/30 bg-cyan-500/[0.07] p-3">
+                <label className="text-white/70 text-sm mb-2 block">Pagamento desta rifa</label>
+                <div className="grid grid-cols-2 gap-2">
+                  <button type="button" onClick={() => setNewPaymentMethod("manual")}
+                    className={`rounded-lg border px-3 py-2 text-sm font-bold ${newPaymentMethod === "manual" ? "border-cyan-300 bg-cyan-500/20 text-cyan-100" : "border-white/10 bg-white/5 text-white/60"}`}>
+                    PIX manual
+                  </button>
+                  <button type="button" onClick={() => setNewPaymentMethod("automatic")}
+                    disabled={paymentReadinessLoading || !paymentReadiness?.ready}
+                    title={paymentReadiness?.ready ? "Pagamento ValidraPay disponível" : "Aguarda liberação e validação da ValidraPay"}
+                    className={`rounded-lg border px-3 py-2 text-sm font-bold disabled:cursor-not-allowed disabled:opacity-40 ${newPaymentMethod === "automatic" ? "border-emerald-300 bg-emerald-500/20 text-emerald-100" : "border-white/10 bg-white/5 text-white/60"}`}>
+                    PIX automático
+                  </button>
+                </div>
+                {!paymentReadiness?.ready && (
+                  <p className="mt-2 text-xs text-amber-200/80">
+                    {paymentReadinessLoading ? "Verificando ValidraPay..." : "Automático indisponível até a ValidraPay estar liberada e validada."}
+                  </p>
+                )}
+              </div>
+            </div>
             <div>
               <label className="text-white/70 text-sm mb-1 block">Descrição / Regras (opcional)</label>
               <textarea value={newDescription} onChange={(e) => setNewDescription(e.target.value)}
@@ -786,6 +847,11 @@ export default function AdminRaffles() {
                   </div>
 
                   {raffle.description && <p className="text-white/60 text-sm mb-3 whitespace-pre-line">{raffle.description}</p>}
+                  <div className="mb-3 rounded-lg border border-cyan-500/20 bg-cyan-500/[0.06] px-3 py-2 text-sm text-cyan-100/90">
+                    {raffle.pricePerNumberCents == null
+                      ? "Rifa antiga sem preço por número configurado."
+                      : `R$ ${(raffle.pricePerNumberCents / 100).toLocaleString("pt-BR", { minimumFractionDigits: 2 })} por número · PIX ${raffle.paymentMethod === "automatic" ? "automático" : "manual"}`}
+                  </div>
                   {raffle.status !== "drawn" && (
                     <div className={`mb-3 rounded-lg border p-3 text-sm ${raffle.drawMode === "automatic" ? "border-fuchsia-500/30 bg-fuchsia-500/10" : "border-white/10 bg-white/5"}`}>
                       <div className="flex flex-wrap items-center gap-2">
@@ -937,7 +1003,8 @@ export default function AdminRaffles() {
                                   <td className="py-2 px-2">
                                     <button
                                       onClick={() => updateEntryPaymentMutation.mutate({ entryId: entry.id, paymentStatus: entry.paymentStatus === 'paid' ? 'pending' : 'paid' })}
-                                      disabled={updateEntryPaymentMutation.isPending}
+                                      disabled={updateEntryPaymentMutation.isPending || raffle.paymentMethod === "automatic"}
+                                      title={raffle.paymentMethod === "automatic" ? "A ValidraPay confirma este pagamento automaticamente." : undefined}
                                       className={`px-2 py-1 rounded text-xs font-semibold transition-colors border ${
                                         entry.paymentStatus === 'paid'
                                           ? 'bg-green-600/30 hover:bg-green-600/60 text-green-300 border-green-500/30'
@@ -946,9 +1013,16 @@ export default function AdminRaffles() {
                                     >
                                       {entry.paymentStatus === 'paid' ? '✓ Pago' : 'Aguardando'}
                                     </button>
+                                    {entry.paymentProofUrl && (
+                                      <a href={entry.paymentProofUrl} target="_blank" rel="noopener noreferrer"
+                                        className="mt-1 block text-xs text-cyan-300 underline underline-offset-2">
+                                        Ver comprovante
+                                      </a>
+                                    )}
                                   </td>
                                   <td className="py-2 px-2">
-                                    {raffle.status === 'open' && raffle.winnerNumber !== entry.number && entry.paymentStatus === 'pending' ? (
+                                    {raffle.status === 'open' && raffle.winnerNumber !== entry.number && entry.paymentStatus === 'pending' &&
+                                      !(raffle.paymentMethod === "automatic" && entry.paymentExternalId) ? (
                                       <button
                                         onClick={() => setConfirmRemoveEntry({ entryId: entry.id, raffleId: raffle.id, number: entry.number, name: entry.customerName })}
                                         className="inline-flex items-center gap-1 rounded-lg border border-red-400/40 bg-red-500/15 px-2.5 py-1.5 text-xs font-black text-red-200 transition hover:bg-red-500/30 hover:text-white"
@@ -959,6 +1033,10 @@ export default function AdminRaffles() {
                                     ) : entry.paymentStatus === 'paid' ? (
                                       <span className="inline-flex items-center gap-1 rounded-lg border border-green-500/20 bg-green-500/10 px-2 py-1 text-[10px] font-bold text-green-300">
                                         <Lock className="w-3 h-3" /> PROTEGIDO
+                                      </span>
+                                    ) : raffle.paymentMethod === "automatic" && entry.paymentExternalId ? (
+                                      <span className="inline-flex items-center gap-1 rounded-lg border border-cyan-500/20 bg-cyan-500/10 px-2 py-1 text-[10px] font-bold text-cyan-200">
+                                        <Lock className="w-3 h-3" /> PIX EM CONCILIAÇÃO
                                       </span>
                                     ) : null}
                                   </td>

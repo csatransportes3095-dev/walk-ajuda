@@ -110,15 +110,16 @@ export class ValidraPayClient {
     return charge;
   }
 
-  async createCharge(attempt: ValidraAttempt, expiresIn = 300): Promise<ValidraCharge> {
+  async createCharge(attempt: ValidraAttempt, expiresIn = 300, description = "Pedido"): Promise<ValidraCharge> {
     const externalId = externalIdSchema.parse(attempt.externalId);
     if (!Number.isInteger(expiresIn) || expiresIn < 300 || expiresIn > 86400) throw new Error("validra_invalid_expiry");
+    if (!description.trim() || description.length > 128) throw new Error("validra_invalid_description");
     const amount = validraAmount(attempt.amountCents);
     try {
       const result = await this.call("/charges", {
         method: "POST",
         headers: { "Content-Type": "application/json", "Idempotency-Key": "chg-" + externalId },
-        body: JSON.stringify({ amount, external_id: externalId, expires_in: expiresIn, description: "Pedido" }),
+        body: JSON.stringify({ amount, external_id: externalId, expires_in: expiresIn, description }),
       });
       return this.verifyAttempt(this.parseCharge(result), attempt);
     } catch (error) {
