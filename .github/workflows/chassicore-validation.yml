@@ -4,13 +4,12 @@ on:
     branches:
       - feat/chassicore-base-20261202
       - feat/jacare-dourado-demo-20261129
-      - fix/raffle-profile-gate-build-20261207
   workflow_dispatch:
 permissions:
   contents: read
 jobs:
   validate:
-    if: github.ref == 'refs/heads/feat/chassicore-base-20261202' || github.ref == 'refs/heads/feat/jacare-dourado-demo-20261129' || github.ref == 'refs/heads/fix/raffle-profile-gate-build-20261207'
+    if: github.ref == 'refs/heads/feat/chassicore-base-20261202' || github.ref == 'refs/heads/feat/jacare-dourado-demo-20261129'
     runs-on: ubuntu-24.04
     timeout-minutes: 25
     services:
