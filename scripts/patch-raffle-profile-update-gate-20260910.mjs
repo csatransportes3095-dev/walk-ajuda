@@ -29,6 +29,15 @@ if (!routers.includes('profileUpdatePending: profileUpdateState?.pending === tru
   );
 }
 
+if (!routers.includes('const raffleProfileUpdateState = await getCustomerProfileUpdateState(raffleCustomer);') && routers.includes('const { reserveRaffleEntry } = await import("./db");')) {
+  routers = replaceOnce(
+    routers,
+    '        const { reserveRaffleEntry } = await import("./db");',
+    '        const raffleCustomer = await getCustomerByPhone(customerPhone);\n        if (!raffleCustomer) return { success: false, error: "Este número não está cadastrado. O sorteio é exclusivo para clientes cadastrados." };\n        if (Number((raffleCustomer as any).blocked) === 1) return { success: false, error: "Cadastro bloqueado. Fale com o atendimento." };\n        const raffleProfileUpdateState = await getCustomerProfileUpdateState(raffleCustomer);\n        if (raffleProfileUpdateState.pending) return { success: false, error: "Atualização de cadastro necessária. Atualize seu cadastro antes de participar do sorteio." };\n        const { reserveRaffleEntry } = await import("./db");',
+    'bloqueio backend compatível com reserva e pagamento',
+  );
+}
+
 if (!routers.includes('const raffleProfileUpdateState = await getCustomerProfileUpdateState(raffleCustomer);')) {
   routers = replaceOnce(
     routers,
@@ -79,31 +88,21 @@ if (!raffle.includes('const needsProfileUpdate =')) {
 }
 
 if (!raffle.includes('const goToUpdateCadastro = () =>')) {
-  const legacyBlock = `  const handleChooseNumber = async () => {
-    if (!activeRaffle || !selectedNumber) return;
-    if (!name.trim()) { toast.error("Digite seu nome"); return; }
-    if (!phone.trim() || phone.replace(/\\D/g, "").length < 11) { toast.error("Digite um telefone válido com DDD (11 dígitos)"); return; }`;
-  const normalizedBlock = `  const handleChooseNumber = async () => {
-    if (!activeRaffle || !selectedNumber) return;
-    if (!name.trim()) { toast.error("Digite seu nome"); return; }
-    if (!phone.trim() || phoneDigits.length < 11) { toast.error("Digite um telefone válido com DDD (11 dígitos)"); return; }`;
-  const target = raffle.includes(normalizedBlock) ? normalizedBlock : legacyBlock;
-  const replacement = `  const goToUpdateCadastro = () => {
-    const cleanPhone = typeof phoneDigits === "string" ? phoneDigits : phone.replace(/\\D/g, "");
-    if (cleanPhone) localStorage.setItem("customer_update_phone_hint", cleanPhone);
-    sessionStorage.setItem("h2_customer_return_to", "/sorteio");
-    window.location.assign("/atualizarcadastro");
-  };
+  raffle = replaceOnce(
+    raffle,
+    '  const handleChooseNumber = async () => {',
+    '  const goToUpdateCadastro = () => {\n    const cleanPhone = String(phoneDigits || phone.replace(/\\D/g, ""));\n    if (cleanPhone) localStorage.setItem("customer_update_phone_hint", cleanPhone);\n    sessionStorage.setItem("h2_customer_return_to", "/sorteio");\n    window.location.assign("/atualizarcadastro");\n  };\n\n  const handleChooseNumber = async () => {',
+    'atalho para atualizar cadastro no fluxo novo',
+  );
+}
 
-  const handleChooseNumber = async () => {
-    if (!activeRaffle || !selectedNumber) return;
-    if (!name.trim()) { toast.error("Digite seu nome"); return; }
-    if (!phone.trim() || (typeof phoneDigits === "string" ? phoneDigits.length : phone.replace(/\\D/g, "").length) < 11) { toast.error("Digite um telefone válido com DDD (11 dígitos)"); return; }
-    if (needsProfileUpdate) {
-      toast.error("Atualização de cadastro necessária. Atualize seu cadastro antes de participar do sorteio.");
-      return;
-    }`;
-  raffle = replaceOnce(raffle, target, replacement, 'bloqueio antes da confirmacao no frontend');
+if (!raffle.includes('if (needsProfileUpdate) {')) {
+  raffle = replaceOnce(
+    raffle,
+    '    if (hasPaymentConfigured && !hasValidCustomerSession) {',
+    '    if (needsProfileUpdate) {\n      toast.error("Atualização de cadastro necessária. Atualize seu cadastro antes de participar do sorteio.");\n      return;\n    }\n    if (hasPaymentConfigured && !hasValidCustomerSession) {',
+    'bloqueio frontend para cadastro pendente',
+  );
 }
 
 // Layout novo: mensagem/CTA de atualização no painel lateral.
@@ -129,10 +128,9 @@ if (!raffle.includes('ATUALIZAR CADASTRO')) {
   raffle = replaceOnce(raffle, target, replacement, 'manifesto de atualizacao no layout novo');
 }
 
-raffle = raffle.replace(
-  'disabled={!selectedNumber || !name.trim() || !phone.trim() || submitting || isPhoneRegistered === false || (phoneDigits.length === 11 && isPhoneRegistered === null)}',
-  'disabled={!selectedNumber || !name.trim() || !phone.trim() || submitting || needsProfileUpdate || isPhoneRegistered === false || (phoneDigits.length === 11 && isPhoneRegistered === null)}',
-);
+if (!raffle.includes('submitting || needsProfileUpdate || isPhoneRegistered')) {
+  raffle = raffle.replace('submitting || isPhoneRegistered', 'submitting || needsProfileUpdate || isPhoneRegistered');
+}
 
 fs.writeFileSync(raffleFile, raffle, 'utf8');
 
