@@ -13,6 +13,7 @@ import { eq, asc, desc, sql, and, gte, inArray, gt, like, or } from "drizzle-orm
 import { drizzle } from "drizzle-orm/mysql2";
 import { isValidCPF, normalizeCpf } from "@shared/cpf";
 import { generateNextCustomerNumber } from "./customerNumberSequence";
+import { getRaffleEntryReleaseBlockReason, hasStartedRaffleAutomaticPayment } from "./rafflePaymentPolicy";
 
 import {
   InsertUser, users,
@@ -1378,10 +1379,16 @@ export async function permanentlyDeleteCustomer(id: number): Promise<void> {
 
 // ===== SORTEIOS =====
 
-export async function createRaffle(data: { title: string; description?: string; maxNumbersPerPerson?: number }): Promise<Raffle | null> {
+export async function createRaffle(data: { title: string; description?: string; maxNumbersPerPerson?: number; pricePerNumberCents: number; paymentMethod: "manual" | "automatic" }): Promise<Raffle | null> {
   const db = await getDb();
   if (!db) return null;
-  const [result] = await db.insert(raffles).values({ title: data.title, description: data.description || null, maxNumbersPerPerson: data.maxNumbersPerPerson ?? 1 }).$returningId();
+  const [result] = await db.insert(raffles).values({
+    title: data.title,
+    description: data.description || null,
+    maxNumbersPerPerson: data.maxNumbersPerPerson ?? 1,
+    pricePerNumberCents: data.pricePerNumberCents,
+    paymentMethod: data.paymentMethod,
+  }).$returningId();
   const [raffle] = await db.select().from(raffles).where(eq(raffles.id, result.id));
   return raffle || null;
 }
@@ -1405,11 +1412,73 @@ export async function updateRaffle(id: number, data: { title?: string; descripti
   await db.update(raffles).set(data).where(eq(raffles.id, id));
 }
 
-export async function deleteRaffle(id: number): Promise<void> {
+export async function deleteRaffle(id: number): Promise<"deleted" | "not_found" | "payment_in_progress"> {
   const db = await getDb();
-  if (!db) return;
-  await db.delete(raffleEntries).where(eq(raffleEntries.raffleId, id));
-  await db.delete(raffles).where(eq(raffles.id, id));
+  if (!db) throw new Error("Database unavailable while deleting raffle");
+  return db.transaction(async (tx) => {
+    const [raffleRows] = await tx.execute(sql`
+      SELECT paymentMethod FROM raffles WHERE id = ${id} LIMIT 1 FOR UPDATE
+    `);
+    if (!(raffleRows as unknown as Array<{ paymentMethod: "manual" | "automatic" }>).length) return "not_found";
+
+    const [paymentRows] = await tx.execute(sql`
+      SELECT paymentExternalId FROM raffleEntries
+      WHERE raffleId = ${id} AND paymentExternalId IS NOT NULL
+      LIMIT 1 FOR UPDATE
+    `);
+    if ((paymentRows as unknown as Array<{ paymentExternalId: string | null }>).some((entry) => hasStartedRaffleAutomaticPayment(entry.paymentExternalId))) {
+      return "payment_in_progress";
+    }
+
+    await tx.delete(raffleEntries).where(eq(raffleEntries.raffleId, id));
+    await tx.delete(raffles).where(eq(raffles.id, id));
+    return "deleted";
+  }, { isolationLevel: "read committed" });
+}
+
+export async function getRaffleEntryById(entryId: number): Promise<RaffleEntry | null> {
+  const db = await getDb();
+  if (!db) return null;
+  const [entry] = await db.select().from(raffleEntries).where(eq(raffleEntries.id, entryId)).limit(1);
+  return entry || null;
+}
+
+export async function releaseRaffleEntry(raffleId: number, entryId: number): Promise<
+  | { status: "released"; number: number }
+  | { status: "raffle_not_found" }
+  | { status: "entry_not_found" }
+  | { status: "raffle_not_open" }
+  | { status: "paid" }
+  | { status: "payment_in_progress" }
+> {
+  const db = await getDb();
+  if (!db) throw new Error("Database unavailable while releasing raffle entry");
+  return db.transaction(async (tx) => {
+    const [raffleRows] = await tx.execute(sql`
+      SELECT status FROM raffles WHERE id = ${raffleId} LIMIT 1 FOR UPDATE
+    `);
+    const raffle = (raffleRows as unknown as Array<{ status: "open" | "closed" | "drawn" }>)[0];
+    if (!raffle) return { status: "raffle_not_found" };
+    if (raffle.status !== "open") return { status: "raffle_not_open" };
+
+    const [entryRows] = await tx.execute(sql`
+      SELECT number, paymentStatus, paymentExternalId
+      FROM raffleEntries
+      WHERE id = ${entryId} AND raffleId = ${raffleId}
+      LIMIT 1 FOR UPDATE
+    `);
+    const entry = (entryRows as unknown as Array<{
+      number: number | string;
+      paymentStatus: "pending" | "paid";
+      paymentExternalId: string | null;
+    }>)[0];
+    if (!entry) return { status: "entry_not_found" };
+    const blockReason = getRaffleEntryReleaseBlockReason(entry);
+    if (blockReason) return { status: blockReason };
+
+    await tx.delete(raffleEntries).where(and(eq(raffleEntries.id, entryId), eq(raffleEntries.raffleId, raffleId)));
+    return { status: "released", number: Number(entry.number) };
+  }, { isolationLevel: "read committed" });
 }
 
 export async function updateRaffleEntryPayment(entryId: number, paymentStatus: 'pending' | 'paid'): Promise<void> {
@@ -1424,7 +1493,12 @@ export async function deleteRaffleEntry(entryId: number): Promise<void> {
   await db.delete(raffleEntries).where(eq(raffleEntries.id, entryId));
 }
 
-export async function getRaffleEntries(raffleId: number): Promise<(RaffleEntry & { profilePhotoUrl: string | null })[]> {
+export async function getRaffleEntries(raffleId: number): Promise<Array<Pick<RaffleEntry,
+  "id" | "raffleId" | "number" | "customerName" | "customerPhone" | "paymentStatus" |
+  "paymentAmountCents" | "paymentExternalId" | "paymentProofUrl" | "paymentProofMimeType" | "createdAt"
+> & {
+  profilePhotoUrl: string | null;
+}>> {
   const db = await getDb();
   if (!db) return [];
   const rows = await db
@@ -1435,6 +1509,10 @@ export async function getRaffleEntries(raffleId: number): Promise<(RaffleEntry &
       customerName: raffleEntries.customerName,
       customerPhone: raffleEntries.customerPhone,
       paymentStatus: raffleEntries.paymentStatus,
+      paymentAmountCents: raffleEntries.paymentAmountCents,
+      paymentExternalId: raffleEntries.paymentExternalId,
+      paymentProofUrl: raffleEntries.paymentProofUrl,
+      paymentProofMimeType: raffleEntries.paymentProofMimeType,
       createdAt: raffleEntries.createdAt,
       profilePhotoUrl: customers.profilePhotoUrl,
     })
@@ -1451,6 +1529,57 @@ export async function createRaffleEntry(data: { raffleId: number; number: number
   const [result] = await db.insert(raffleEntries).values(data).$returningId();
   const [entry] = await db.select().from(raffleEntries).where(eq(raffleEntries.id, result.id));
   return entry || null;
+}
+
+export type RaffleEntryReservationResult =
+  | { kind: "created"; entry: RaffleEntry }
+  | { kind: "raffle_unavailable" }
+  | { kind: "number_taken" }
+  | { kind: "limit_reached"; existingNumbers: number[] };
+
+export async function reserveRaffleEntry(data: { raffleId: number; number: number; customerName: string; customerPhone: string }): Promise<RaffleEntryReservationResult> {
+  const db = await getDb();
+  if (!db) throw new Error("Database unavailable");
+
+  return db.transaction(async (tx) => {
+    const [raffleRows] = await tx.execute(sql`
+      SELECT status, maxNumbersPerPerson, pricePerNumberCents
+      FROM raffles
+      WHERE id = ${data.raffleId}
+      LIMIT 1
+      FOR UPDATE
+    `);
+    const raffle = (raffleRows as unknown as Array<{ status: string; maxNumbersPerPerson: number | string; pricePerNumberCents: number | string | null }>)[0];
+    if (!raffle || raffle.status !== "open") return { kind: "raffle_unavailable" };
+
+    const [entryRows] = await tx.execute(sql`
+      SELECT number, customerPhone
+      FROM raffleEntries
+      WHERE raffleId = ${data.raffleId}
+      FOR UPDATE
+    `);
+    const entries = entryRows as unknown as Array<{ number: number | string; customerPhone: string }>;
+    if (entries.some((entry) => Number(entry.number) === data.number)) return { kind: "number_taken" };
+
+    const normalizePhone = (value: string) => value.replace(/\D/g, "").slice(-11);
+    const customerPhone = normalizePhone(data.customerPhone);
+    const customerEntries = entries.filter((entry) => normalizePhone(entry.customerPhone) === customerPhone);
+    const maxAllowed = Math.max(1, Number(raffle.maxNumbersPerPerson || 1));
+    if (customerEntries.length >= maxAllowed) {
+      return { kind: "limit_reached", existingNumbers: customerEntries.map((entry) => Number(entry.number)) };
+    }
+
+    const [result] = await tx.insert(raffleEntries).values({
+      raffleId: data.raffleId,
+      number: data.number,
+      customerName: data.customerName,
+      customerPhone: data.customerPhone,
+      paymentAmountCents: raffle.pricePerNumberCents === null ? null : Number(raffle.pricePerNumberCents),
+    }).$returningId();
+    const [entry] = await tx.select().from(raffleEntries).where(eq(raffleEntries.id, result.id));
+    if (!entry) throw new Error("Raffle entry insert could not be confirmed");
+    return { kind: "created", entry };
+  }, { isolationLevel: "read committed" });
 }
 
 export async function checkNumberTaken(raffleId: number, number: number): Promise<boolean> {

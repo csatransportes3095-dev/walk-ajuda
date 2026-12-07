@@ -3,9 +3,26 @@ import { trpc } from "@/lib/trpc";
 import { isValidCPF, normalizeCpf } from "@shared/cpf";
 import { toast } from "sonner";
 import { CustomerOtpLogin, type CustomerOtpResult } from "@/components/CustomerOtpLogin";
-import { Gift, Lock, Trophy, Users, Ticket, CheckCircle2, Star, Phone, User, RefreshCw, Hash, LogOut, CalendarClock, Clock3, ShieldCheck, Sparkles, Info, AlertTriangle, UserPlus, ArrowLeft } from "lucide-react";
+import { Gift, Lock, Trophy, Users, Ticket, CheckCircle2, Star, Phone, User, RefreshCw, Hash, LogOut, CalendarClock, Clock3, ShieldCheck, Sparkles, Info, AlertTriangle, UserPlus, ArrowLeft, Copy, Upload } from "lucide-react";
+import { uploadOrderFileReliably } from "@/lib/reliableOrderUpload";
 
 const RAFFLE_SESSION_KEY = "walk_raffle_access";
+
+type RaffleAutomaticPaymentView = {
+  entryId: number;
+  paymentStatus: "pending" | "paid";
+  amountCents: number;
+  status: string;
+  pixCopyPaste: string | null;
+  qrCodePngBase64: string | null;
+  expiresAt: string | null;
+};
+
+type RaffleProofMimeType = "application/pdf" | "image/jpeg" | "image/png" | "image/webp";
+
+function isRaffleProofMimeType(value: string): value is RaffleProofMimeType {
+  return value === "application/pdf" || value === "image/jpeg" || value === "image/png" || value === "image/webp";
+}
 
 function normalizeRafflePhone(value: string) {
   let digits = value.replace(/\D/g, "");
@@ -30,10 +47,10 @@ export default function Raffle() {
         localStorage.setItem("walk_client_phone", result.phone);
         setToken(result.token);
       }} />;
-  return <RaffleContent passwordless={authMode.data?.passwordless === true} />;
+  return <RaffleContent passwordless={authMode.data?.passwordless === true} cpToken={token} />;
 }
 
-function RaffleContent({ passwordless }: { passwordless: boolean }) {
+function RaffleContent({ passwordless, cpToken }: { passwordless: boolean; cpToken: string }) {
   const [accessGranted, setAccessGranted] = useState(false);
   const [password, setPassword] = useState("");
   const [passwordError, setPasswordError] = useState("");
@@ -49,9 +66,26 @@ function RaffleContent({ passwordless }: { passwordless: boolean }) {
   const [phoneChecked, setPhoneChecked] = useState(false); // true após digitar 11 dígitos
   const [showUnregisteredManifest, setShowUnregisteredManifest] = useState(false);
   const [nowMs, setNowMs] = useState(() => Date.now());
+  const [proofUploadingEntryId, setProofUploadingEntryId] = useState<number | null>(null);
+  const [automaticPayments, setAutomaticPayments] = useState<Record<number, RaffleAutomaticPaymentView>>({});
 
   const { data: config, isLoading: configLoading } = trpc.raffleAccess.config.useQuery();
   const { data: activeRaffle } = trpc.raffles.active.useQuery(undefined, { enabled: accessGranted });
+  const hasPaymentConfigured = activeRaffle?.pricePerNumberCents != null;
+  const customerSessionQuery = trpc.customerPassword.checkSession.useQuery(
+    { token: cpToken },
+    { enabled: hasPaymentConfigured && cpToken.length >= 32, retry: false, staleTime: 30_000 }
+  );
+  const hasValidCustomerSession = customerSessionQuery.data?.valid === true;
+  const authenticatedPhone = normalizeRafflePhone(customerSessionQuery.data?.phone || "");
+  const { data: activePix } = trpc.pix.getActive.useQuery(undefined, {
+    enabled: activeRaffle?.paymentMethod === "manual" && hasPaymentConfigured,
+  });
+  const { data: automaticPaymentReadiness } = trpc.raffles.paymentReadiness.useQuery(undefined, {
+    enabled: activeRaffle?.paymentMethod === "automatic",
+    retry: false,
+    staleTime: 60_000,
+  });
   const { data: raffleResult } = trpc.raffles.result.useQuery(undefined, { enabled: accessGranted });
   const { data: raffleHistory } = trpc.raffles.history.useQuery(undefined, { enabled: accessGranted });
   const raffleId = useMemo(() => activeRaffle?.id ?? 0, [activeRaffle?.id]);
@@ -65,11 +99,19 @@ function RaffleContent({ passwordless }: { passwordless: boolean }) {
   const currentParticipantPhone = phone.trim()
     ? (normalizedTypedPhone.length === 11 ? normalizedTypedPhone : "")
     : normalizedSavedPhone;
+  const paymentParticipantPhone = authenticatedPhone || currentParticipantPhone;
   const { data: myEntry, refetch: refetchMyEntry } = trpc.raffles.myEntry.useQuery(
-    { raffleId, phone: currentParticipantPhone },
-    { enabled: accessGranted && !!activeRaffle && currentParticipantPhone.length === 11, refetchInterval: 8000 }
+    { raffleId, phone: hasPaymentConfigured ? paymentParticipantPhone : currentParticipantPhone, cpToken: hasPaymentConfigured ? cpToken : undefined },
+    {
+      enabled: accessGranted && !!activeRaffle &&
+        (hasPaymentConfigured ? hasValidCustomerSession && paymentParticipantPhone.length === 11 : currentParticipantPhone.length === 11),
+      refetchInterval: 8000,
+    }
   );
   const chooseNumberMutation = trpc.raffles.chooseNumber.useMutation();
+  const startAutomaticPaymentMutation = trpc.raffles.startAutomaticPayment.useMutation();
+  const confirmAutomaticPaymentMutation = trpc.raffles.confirmAutomaticPayment.useMutation();
+  const submitManualPaymentProofMutation = trpc.raffles.submitManualPaymentProof.useMutation();
   const verifyMutation = trpc.raffleAccess.verify.useMutation();
   const updateCpfMutation = trpc.customers.updateCpfByPhone.useMutation();
 
@@ -129,6 +171,9 @@ function RaffleContent({ passwordless }: { passwordless: boolean }) {
     if (savedPhone) setPhone(savedPhone);
   }, [savedPhone]);
   useEffect(() => {
+    if (!phone && authenticatedPhone) setPhone(authenticatedPhone);
+  }, [phone, authenticatedPhone]);
+  useEffect(() => {
     if (customerData?.customer?.name) setName(customerData.customer.name);
   }, [customerData]);
 
@@ -170,6 +215,14 @@ function RaffleContent({ passwordless }: { passwordless: boolean }) {
     if (!activeRaffle || !selectedNumber) return;
     if (!name.trim()) { toast.error("Digite seu nome"); return; }
     if (!phone.trim() || phoneDigits.length < 11) { toast.error("Digite um telefone válido com DDD (11 dígitos)"); return; }
+    if (hasPaymentConfigured && !hasValidCustomerSession) {
+      toast.error("Entre na sua conta para reservar e pagar este número.");
+      return;
+    }
+    if (hasPaymentConfigured && authenticatedPhone !== phoneDigits) {
+      toast.error("Use o telefone vinculado à sua conta.");
+      return;
+    }
     // Verificar se o cliente tem CPF cadastrado
     if (phoneCheckData?.exists && !(phoneCheckData?.customer as any)?.cpf) {
       setNeedsCpfUpdate(true);
@@ -191,6 +244,7 @@ function RaffleContent({ passwordless }: { passwordless: boolean }) {
         number: selectedNumber,
         customerName: name.trim(),
         customerPhone: phoneDigits,
+        cpToken: hasPaymentConfigured ? cpToken : undefined,
       });
       if (result.success) {
         localStorage.setItem("walk_client_phone", phoneDigits);
@@ -200,19 +254,101 @@ function RaffleContent({ passwordless }: { passwordless: boolean }) {
         await refetchMyEntry();
         const newCount = myChosenCount + 1;
         if (newCount < maxAllowed) {
-          toast.success(`Número ${selectedNumber} confirmado! Você ainda pode escolher mais ${maxAllowed - newCount} número(s).`);
+          toast.success(hasPaymentConfigured
+            ? `Número ${selectedNumber} reservado. Conclua o pagamento para confirmar sua participação.`
+            : `Número ${selectedNumber} confirmado! Você ainda pode escolher mais ${maxAllowed - newCount} número(s).`);
         } else {
           setSubmitted(true);
-          toast.success(`Número ${selectedNumber} escolhido com sucesso!`);
+          toast.success(hasPaymentConfigured
+            ? `Número ${selectedNumber} reservado. Conclua o pagamento para confirmar sua participação.`
+            : `Número ${selectedNumber} escolhido com sucesso!`);
         }
       } else {
         toast.error(result.error || "Erro ao escolher número");
         refetchEntries();
       }
-    } catch {
-      toast.error("Erro ao participar. Tente novamente.");
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : "Erro ao participar. Tente novamente.");
     } finally {
       setSubmitting(false);
+    }
+  };
+
+  const handleStartAutomaticPayment = async (entryId: number) => {
+    if (!cpToken || !hasValidCustomerSession) {
+      toast.error("Entre na sua conta antes de gerar o PIX.");
+      return;
+    }
+    try {
+      const payment = await startAutomaticPaymentMutation.mutateAsync({
+        entryId,
+        cpToken,
+        phone: customerSessionQuery.data?.phone || paymentParticipantPhone,
+      });
+      setAutomaticPayments(current => ({ ...current, [entryId]: payment }));
+      if (payment.paymentStatus === "paid") {
+        await refetchMyEntry();
+        toast.success("Pagamento confirmado!");
+      }
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : "Não foi possível gerar o PIX.");
+    }
+  };
+
+  const handleConfirmAutomaticPayment = async (entryId: number) => {
+    if (!cpToken || !hasValidCustomerSession) return;
+    try {
+      const result = await confirmAutomaticPaymentMutation.mutateAsync({
+        entryId,
+        cpToken,
+        phone: customerSessionQuery.data?.phone || paymentParticipantPhone,
+      });
+      if (result.paid) {
+        await refetchMyEntry();
+        toast.success("Pagamento confirmado!");
+      } else {
+        toast.warning(result.status === "expired" || result.status === "cancelled"
+          ? "Este PIX expirou. Fale com o administrador para liberar o número."
+          : "O pagamento ainda não foi confirmado pela ValidraPay.");
+      }
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : "Não foi possível verificar o pagamento.");
+    }
+  };
+
+  const handleSubmitManualPaymentProof = async (entryId: number, fileInput: HTMLInputElement) => {
+    const file = fileInput.files?.[0];
+    if (!file) return;
+    if (!cpToken || !hasValidCustomerSession) {
+      toast.error("Entre na sua conta antes de enviar o comprovante.");
+      fileInput.value = "";
+      return;
+    }
+    setProofUploadingEntryId(entryId);
+    try {
+      const uploaded = await uploadOrderFileReliably(file, "raffle-proof");
+      if (!uploaded.ok) {
+        toast.error(uploaded.message);
+        return;
+      }
+      if (!isRaffleProofMimeType(uploaded.mimeType)) {
+        toast.error("Formato de comprovante não permitido. Envie uma imagem ou PDF.");
+        return;
+      }
+      await submitManualPaymentProofMutation.mutateAsync({
+        entryId,
+        cpToken,
+        phone: customerSessionQuery.data?.phone || paymentParticipantPhone,
+        fileKey: uploaded.fileKey,
+        mimeType: uploaded.mimeType,
+      });
+      await refetchMyEntry();
+      toast.success("Comprovante enviado. Aguarde a confirmação do administrador.");
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : "Não foi possível enviar o comprovante.");
+    } finally {
+      setProofUploadingEntryId(null);
+      fileInput.value = "";
     }
   };
 
@@ -586,6 +722,11 @@ function RaffleContent({ passwordless }: { passwordless: boolean }) {
               <div>
                 <div className="flex items-center gap-2"><Sparkles className="h-5 w-5 text-yellow-300" /><h2 className="text-lg font-black md:text-xl">Escolha seus números</h2></div>
                 <p className="mt-1 text-xs text-white/40">Selecione de 1 a 100. Limite: {maxAllowed} por pessoa.</p>
+                {activeRaffle && activeRaffle.pricePerNumberCents != null && (
+                  <p className="mt-2 text-sm font-bold text-cyan-200">
+                    R$ {(activeRaffle.pricePerNumberCents / 100).toLocaleString("pt-BR", { minimumFractionDigits: 2 })} por número · PIX {activeRaffle.paymentMethod === "automatic" ? "automático" : "manual"}
+                  </p>
+                )}
               </div>
               <div className="flex flex-wrap items-center gap-3 text-[10px] font-semibold text-white/50">
                 <span className="flex items-center gap-1.5"><span className="h-2.5 w-2.5 rounded bg-white/10 border border-white/15" /> Disponível</span>
@@ -598,6 +739,12 @@ function RaffleContent({ passwordless }: { passwordless: boolean }) {
               <div className="mb-4 rounded-xl border border-emerald-400/20 bg-emerald-500/[0.08] p-3">
                 <p className="text-xs font-bold text-emerald-200">Seus números: {myChosenNumbers.map(n => `#${n}`).join(" • ")}</p>
                 {canChooseMore ? <p className="mt-1 text-[11px] text-white/45">Você ainda pode escolher mais {remainingChoices}.</p> : <p className="mt-1 text-[11px] font-bold text-yellow-200">Limite de {maxAllowed} número(s) atingido.</p>}
+              </div>
+            )}
+            {hasPaymentConfigured && !hasValidCustomerSession && (
+              <div className="mb-4 rounded-xl border border-amber-400/25 bg-amber-500/[0.08] p-3 text-sm text-amber-100">
+                Entre na sua conta para reservar números e acompanhar pagamentos.
+                <a href="/login" className="ml-2 font-black underline underline-offset-2">Entrar</a>
               </div>
             )}
 
@@ -642,6 +789,113 @@ function RaffleContent({ passwordless }: { passwordless: boolean }) {
               <div className="mt-4 h-2 overflow-hidden rounded-full bg-white/10"><div className="h-full rounded-full bg-gradient-to-r from-yellow-400 to-amber-300" style={{ width: `${Math.min(100, (myChosenCount / Math.max(1,maxAllowed))*100)}%` }} /></div>
             </div>
 
+            {hasPaymentConfigured && !!myEntry?.paymentEntries?.length && (
+              <div className="rounded-3xl border border-cyan-400/20 bg-[#0c1120]/90 p-5">
+              <p className="text-xs font-black uppercase tracking-wider text-cyan-200">Pagamento dos seus números</p>
+              <div className="mt-3 space-y-3">
+                {myEntry.paymentEntries.map((entry) => {
+                  const automaticPayment = automaticPayments[entry.id];
+                  const amountCents = Number(entry.paymentAmountCents || 0);
+                  return (
+                    <article key={entry.id} className="rounded-2xl border border-white/10 bg-black/25 p-3">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="font-black text-white">Número #{entry.number}</span>
+                        <span className="font-bold text-cyan-200">R$ {(amountCents / 100).toLocaleString("pt-BR", { minimumFractionDigits: 2 })}</span>
+                      </div>
+                      {entry.paymentStatus === "paid" ? (
+                        <p className="mt-2 text-sm font-bold text-emerald-300">Pagamento confirmado.</p>
+                      ) : activeRaffle?.paymentMethod === "manual" ? (
+                        <div className="mt-3 space-y-2 text-xs">
+                          {activePix?.pixKey ? (
+                            <>
+                              <div className="rounded-xl border border-white/10 bg-white/[0.04] p-3">
+                                <p className="text-white/45">Chave PIX</p>
+                                <p className="mt-1 break-all font-mono font-bold text-white">{activePix.pixKey}</p>
+                                <p className="mt-1 text-white/55">{activePix.pixName}{activePix.pixBank ? ` · ${activePix.pixBank}` : ""}</p>
+                                <button type="button" onClick={async () => {
+                                  try {
+                                    await navigator.clipboard.writeText(activePix.pixKey);
+                                    toast.success("Chave PIX copiada!");
+                                  } catch {
+                                    toast.error("Não foi possível copiar a chave PIX.");
+                                  }
+                                }} className="mt-2 inline-flex items-center gap-1 rounded-lg border border-cyan-400/30 bg-cyan-500/10 px-2.5 py-1.5 font-bold text-cyan-100">
+                                  <Copy className="h-3.5 w-3.5" /> Copiar chave
+                                </button>
+                              </div>
+                              {entry.paymentProofUrl ? (
+                                <p className="font-bold text-amber-200">Comprovante enviado. Aguardando confirmação do administrador.</p>
+                              ) : (
+                                <label className="inline-flex cursor-pointer items-center gap-2 rounded-xl border border-cyan-300/30 bg-cyan-500/10 px-3 py-2 font-bold text-cyan-100">
+                                  <Upload className="h-4 w-4" />
+                                  {proofUploadingEntryId === entry.id ? "Enviando comprovante..." : "Enviar comprovante"}
+                                  <input
+                                    type="file"
+                                    accept="image/*,application/pdf"
+                                    className="sr-only"
+                                    disabled={proofUploadingEntryId !== null}
+                                    onChange={(event) => void handleSubmitManualPaymentProof(entry.id, event.currentTarget)}
+                                  />
+                                </label>
+                              )}
+                            </>
+                          ) : (
+                            <p className="text-amber-200">A chave PIX ainda não está configurada. Entre em contato com o administrador.</p>
+                          )}
+                        </div>
+                      ) : (
+                        <div className="mt-3 space-y-2">
+                          {automaticPayment?.qrCodePngBase64 && (
+                            <img
+                              src={`data:image/png;base64,${automaticPayment.qrCodePngBase64}`}
+                              alt={`QR Code PIX do número ${entry.number}`}
+                              className="mx-auto max-w-48 rounded-xl bg-white p-2"
+                            />
+                          )}
+                          {automaticPayment?.pixCopyPaste && (
+                            <>
+                              <p className="break-all rounded-lg bg-black/30 p-2 font-mono text-[10px] text-white/75">{automaticPayment.pixCopyPaste}</p>
+                              <button type="button" onClick={async () => {
+                                try {
+                                  await navigator.clipboard.writeText(automaticPayment.pixCopyPaste || "");
+                                  toast.success("Código PIX copiado!");
+                                } catch {
+                                  toast.error("Não foi possível copiar o código PIX.");
+                                }
+                              }} className="inline-flex items-center gap-1 rounded-lg border border-cyan-400/30 bg-cyan-500/10 px-2.5 py-1.5 text-xs font-bold text-cyan-100">
+                                <Copy className="h-3.5 w-3.5" /> Copiar código PIX
+                              </button>
+                            </>
+                          )}
+                          {automaticPayment && <p className="text-xs text-white/50">Status do PIX: {automaticPayment.status}</p>}
+                          {!automaticPayment && automaticPaymentReadiness?.ready === false && (
+                            <p className="text-xs text-amber-200">ValidraPay está temporariamente indisponível para gerar uma cobrança.</p>
+                          )}
+                          <div className="flex flex-wrap gap-2">
+                            <button type="button"
+                              onClick={() => void handleStartAutomaticPayment(entry.id)}
+                              disabled={startAutomaticPaymentMutation.isPending || !hasValidCustomerSession}
+                              className="rounded-lg bg-cyan-500 px-3 py-2 text-xs font-black text-slate-950 disabled:opacity-50">
+                              {automaticPayment ? "Atualizar PIX" : "Gerar PIX"}
+                            </button>
+                            {automaticPayment && (
+                              <button type="button"
+                                onClick={() => void handleConfirmAutomaticPayment(entry.id)}
+                                disabled={confirmAutomaticPaymentMutation.isPending}
+                                className="rounded-lg border border-emerald-400/30 bg-emerald-500/10 px-3 py-2 text-xs font-bold text-emerald-100 disabled:opacity-50">
+                                Já paguei · verificar
+                              </button>
+                            )}
+                          </div>
+                        </div>
+                      )}
+                    </article>
+                  );
+                })}
+              </div>
+              </div>
+            )}
+
             {canChooseMore && !submitted && (
               <div className="rounded-3xl border border-yellow-400/20 bg-gradient-to-br from-yellow-400/[0.08] to-transparent p-5">
                 <p className="font-black">Confirmar participação</p>
@@ -655,11 +909,11 @@ function RaffleContent({ passwordless }: { passwordless: boolean }) {
                 {isPhoneRegistered === true && <p className="mt-2 text-xs text-emerald-300">Cliente confirmado.</p>}
                 <button
                   onClick={handleChooseNumber}
-                  disabled={!selectedNumber || !name.trim() || !phone.trim() || submitting || isPhoneRegistered === false || (phoneDigits.length === 11 && isPhoneRegistered === null)}
+                  disabled={!selectedNumber || !name.trim() || !phone.trim() || submitting || isPhoneRegistered === false || (phoneDigits.length === 11 && isPhoneRegistered === null) || (hasPaymentConfigured && !hasValidCustomerSession)}
                   className="mt-4 flex w-full items-center justify-center gap-2 rounded-xl bg-gradient-to-r from-yellow-400 to-amber-300 px-4 py-3.5 font-black text-black disabled:opacity-35"
                 >
                   {submitting ? <RefreshCw className="h-5 w-5 animate-spin" /> : <Ticket className="h-5 w-5" />}
-                  {submitting ? "Confirmando..." : selectedNumber ? `CONFIRMAR #${selectedNumber}` : "SELECIONE UM NÚMERO"}
+                  {submitting ? "Confirmando..." : hasPaymentConfigured ? selectedNumber ? `RESERVAR #${selectedNumber}` : "SELECIONE UM NÚMERO" : selectedNumber ? `CONFIRMAR #${selectedNumber}` : "SELECIONE UM NÚMERO"}
                 </button>
               </div>
             )}
@@ -686,8 +940,8 @@ function RaffleContent({ passwordless }: { passwordless: boolean }) {
         {submitted && (
           <section className="mt-5 rounded-3xl border border-emerald-500/25 bg-emerald-500/[0.08] p-6 text-center">
             <CheckCircle2 className="mx-auto h-14 w-14 text-emerald-400" />
-            <h3 className="mt-3 text-xl font-black">Participação confirmada!</h3>
-            <p className="mt-1 text-sm text-white/45">Boa sorte! O resultado será publicado no sistema.</p>
+            <h3 className="mt-3 text-xl font-black">{hasPaymentConfigured ? "Reserva criada!" : "Participação confirmada!"}</h3>
+            <p className="mt-1 text-sm text-white/45">{hasPaymentConfigured ? "Conclua o pagamento acima para confirmar sua participação." : "Boa sorte! O resultado será publicado no sistema."}</p>
           </section>
         )}
       </main>

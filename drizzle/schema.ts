@@ -354,6 +354,8 @@ export const raffles = mysqlTable("raffles", {
   winnerEmail: varchar("winnerEmail", { length: 320 }),
   drawnAt: timestamp("drawnAt"),
   drawMode: mysqlEnum("drawMode", ["manual", "automatic"]).notNull().default("manual"),
+  pricePerNumberCents: int("pricePerNumberCents"),
+  paymentMethod: mysqlEnum("paymentMethod", ["manual", "automatic"]).notNull().default("manual"),
   scheduledDrawAt: timestamp("scheduledDrawAt"),
   drawEligibility: mysqlEnum("drawEligibility", ["all", "paid"]).notNull().default("paid"),
   autoDrawState: mysqlEnum("autoDrawState", ["idle", "scheduled", "processing", "completed", "failed"]).notNull().default("idle"),
@@ -377,6 +379,12 @@ export const raffleEntries = mysqlTable("raffleEntries", {
   customerName: varchar("customerName", { length: 128 }).notNull(),
   customerPhone: varchar("customerPhone", { length: 32 }).notNull(),
   paymentStatus: mysqlEnum("paymentStatus", ["pending", "paid"]).default("pending").notNull(),
+  paymentAmountCents: int("paymentAmountCents"),
+  paymentExternalId: varchar("paymentExternalId", { length: 64 }),
+  paymentChargeId: varchar("paymentChargeId", { length: 36 }),
+  paymentProofUrl: text("paymentProofUrl"),
+  paymentProofMimeType: varchar("paymentProofMimeType", { length: 128 }),
+  paymentCheckedAt: timestamp("paymentCheckedAt"),
   createdAt: timestamp("createdAt").defaultNow().notNull(),
 });
 

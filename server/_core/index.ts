@@ -31,7 +31,7 @@ import { startLoanAdminEmailWorker } from "../loans/adminEmailOutbox";
 import { createContext } from "./context";
 import { isAdminJwtValid } from "./trpc";
 import { serveStatic, setupVite } from "./vite";
-import { isIpBlocked, getSetting, getDb, getRaffleById, getRaffleEntries, deleteRaffleEntry, getAppointmentById, reopenAppointment } from "../db";
+import { isIpBlocked, getSetting, getDb, getRaffleById, releaseRaffleEntry, getAppointmentById, reopenAppointment } from "../db";
 import { broadcastEmailHandler } from "../broadcastEmailHandler";
 import { registerPingRoute } from "./pingRoute";
 import { registerRaffleIntegrityRoutes } from "../raffleIntegrityRoutes";
@@ -49,6 +49,7 @@ import { bootstrapCardInvoices } from "../cardsBilling";
 import { getBackupDownload, getBackupDownloadName } from "../routers/backup";
 import { logProcessDiagnostic, reconcileBackupsAfterRestart } from "../backupService";
 import { ensureRaffleAutomationInfrastructure, startRaffleAutoDrawWorker } from "../raffleAutomation";
+import { startRafflePaymentReconciliationWorker } from "../rafflePayments";
 import path from "path";
 import fs from "fs";
 
@@ -345,6 +346,7 @@ async function startServer() {
   try {
     await ensureRaffleAutomationInfrastructure();
     startRaffleAutoDrawWorker();
+    startRafflePaymentReconciliationWorker();
   } catch (error) {
     console.error("[RaffleAuto] infraestrutura/worker não iniciado:", error);
   }
@@ -451,28 +453,29 @@ async function startServer() {
         res.status(400).json({ success: false, error: "Dados inválidos para liberar o número." });
         return;
       }
-      const raffle = await getRaffleById(raffleId);
-      if (!raffle) {
+      const result = await releaseRaffleEntry(raffleId, entryId);
+      if (result.status === "raffle_not_found") {
         res.status(404).json({ success: false, error: "Sorteio não encontrado." });
         return;
       }
-      if (raffle.status !== "open") {
+      if (result.status === "raffle_not_open") {
         res.status(409).json({ success: false, error: "Só é possível liberar números enquanto o sorteio estiver aberto." });
         return;
       }
-      const entries = await getRaffleEntries(raffleId);
-      const entry = entries.find((item: any) => Number(item.id) === entryId);
-      if (!entry) {
+      if (result.status === "entry_not_found") {
         res.status(404).json({ success: false, error: "Reserva não encontrada neste sorteio." });
         return;
       }
-      if (entry.paymentStatus === "paid") {
+      if (result.status === "paid") {
         res.status(409).json({ success: false, error: "Número pago está protegido. Altere para Aguardando antes de liberar." });
         return;
       }
-      await deleteRaffleEntry(entryId);
+      if (result.status === "payment_in_progress") {
+        res.status(409).json({ success: false, error: "A cobrança ValidraPay já foi iniciada. Não libere este número enquanto o pagamento é conciliado." });
+        return;
+      }
       res.setHeader("Cache-Control", "no-store");
-      res.status(200).json({ success: true, number: Number(entry.number) });
+      res.status(200).json({ success: true, number: result.number });
     } catch (error) {
       console.error("[Raffle] falha ao liberar número:", error);
       res.status(500).json({ success: false, error: "Não foi possível liberar o número." });

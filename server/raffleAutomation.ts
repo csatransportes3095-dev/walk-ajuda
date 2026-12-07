@@ -13,6 +13,8 @@ export async function ensureRaffleAutomationInfrastructure(): Promise<void> {
       if (!db) throw new Error("Database not available");
       const columns = [
         "drawMode ENUM('manual','automatic') NOT NULL DEFAULT 'manual'",
+        "pricePerNumberCents INT NULL",
+        "paymentMethod ENUM('manual','automatic') NOT NULL DEFAULT 'manual'",
         "scheduledDrawAt TIMESTAMP NULL",
         "drawEligibility ENUM('all','paid') NOT NULL DEFAULT 'paid'",
         "autoDrawState ENUM('idle','scheduled','processing','completed','failed') NOT NULL DEFAULT 'idle'",
@@ -27,6 +29,22 @@ export async function ensureRaffleAutomationInfrastructure(): Promise<void> {
       for (const definition of columns) {
         try {
           await db.execute(sql.raw(`ALTER TABLE raffles ADD COLUMN IF NOT EXISTS ${definition}`));
+        } catch (error) {
+          const message = error instanceof Error ? error.message : String(error);
+          if (!/duplicate column|already exists/i.test(message)) throw error;
+        }
+      }
+      const entryColumns = [
+        "paymentAmountCents INT NULL",
+        "paymentExternalId VARCHAR(64) NULL",
+        "paymentChargeId VARCHAR(36) NULL",
+        "paymentProofUrl TEXT NULL",
+        "paymentProofMimeType VARCHAR(128) NULL",
+        "paymentCheckedAt TIMESTAMP NULL",
+      ];
+      for (const definition of entryColumns) {
+        try {
+          await db.execute(sql.raw(`ALTER TABLE raffleEntries ADD COLUMN IF NOT EXISTS ${definition}`));
         } catch (error) {
           const message = error instanceof Error ? error.message : String(error);
           if (!/duplicate column|already exists/i.test(message)) throw error;
