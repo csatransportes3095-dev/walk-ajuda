@@ -209,6 +209,9 @@ function RaffleContent({ passwordless, cpToken }: { passwordless: boolean; cpTok
   const allReservedPaid = myChosenCount > 0 && paidCount === myChosenCount;
   const currentPaymentDialog = hasPaymentConfigured && hasValidCustomerSession && paymentDialog?.raffleId === raffleId ? paymentDialog : null;
   const dialogEntry = currentPaymentDialog ? paymentEntries.find(entry => entry.number === currentPaymentDialog.number) : undefined;
+  useEffect(() => {
+    if (submitted && myEntry && canChooseMore) setSubmitted(false);
+  }, [submitted, myEntry, canChooseMore]);
 
   const handleTryAnotherPhone = () => {
     setShowUnregisteredManifest(false);
@@ -414,7 +417,7 @@ function RaffleContent({ passwordless, cpToken }: { passwordless: boolean; cpTok
           </div>
         )}
         {activeRaffle?.paymentMethod === "automatic" && entry.paymentStatus !== "paid" && entry.paymentStarted && (
-          <p className="mt-2 text-xs text-amber-200">PIX iniciado. A reserva permanece protegida até a conciliação bancária.</p>
+          <p className="mt-2 text-xs text-amber-200">PIX iniciado. A baixa será automática quando a cobrança encerrar sem pagamento.</p>
         )}
         {entry.paymentStatus === "paid" ? (
           <p className="mt-2 text-sm font-bold text-emerald-300">Pagamento confirmado.</p>
@@ -1026,7 +1029,7 @@ function RaffleContent({ passwordless, cpToken }: { passwordless: boolean; cpTok
             </DialogHeader>
             {dialogEntry ? renderPaymentEntry(dialogEntry) : (
               <div className="rounded-xl border border-white/10 p-4 text-sm text-white/70">
-                <p role="status">Consultando a reserva #{currentPaymentDialog?.number}.</p>
+                <p role="status">Consultando a reserva #{currentPaymentDialog?.number}. Se o prazo terminou sem pagamento, confira os números disponíveis.</p>
                 <button type="button" onClick={() => void refetchMyEntry()} className="mt-3 rounded-lg border border-white/20 px-3 py-2">Atualizar reserva</button>
               </div>
             )}

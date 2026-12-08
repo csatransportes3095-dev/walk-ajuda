@@ -64,6 +64,27 @@ export async function ensureRaffleAutomationInfrastructure(): Promise<void> {
           INDEX idx_raffle_expiry_history_raffle (raffleId)
         ) ENGINE=InnoDB
       `);
+      // Keep bank references for released reservations, including later bank activity.
+      await db.execute(sql`
+        CREATE TABLE IF NOT EXISTS raffleUnpaidChargeHistory (
+          entryId INT NOT NULL PRIMARY KEY,
+          raffleId INT NOT NULL,
+          number INT NOT NULL,
+          customerName VARCHAR(128) NOT NULL,
+          customerPhone VARCHAR(32) NOT NULL,
+          paymentExternalId VARCHAR(64) NOT NULL,
+          paymentChargeId VARCHAR(36) NOT NULL,
+          paymentAmountCents INT NOT NULL,
+          reservedAt TIMESTAMP NOT NULL,
+          releasedAt TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+          providerStatus VARCHAR(32) NOT NULL,
+          lastCheckedAt TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+          reviewRequired TINYINT NOT NULL DEFAULT 0,
+          reviewReason VARCHAR(64) NULL,
+          INDEX idx_raffle_unpaid_history (raffleId, releasedAt),
+          INDEX idx_raffle_unpaid_review (reviewRequired, lastCheckedAt)
+        ) ENGINE=InnoDB
+      `);
       await db.execute(sql`
         UPDATE raffles
         SET autoDrawState = 'scheduled'

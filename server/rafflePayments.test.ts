@@ -26,6 +26,7 @@ vi.mock("./validraPay", () => ({
     createCharge = createChargeMock;
   },
   validraChargeIsPaid: validraChargeIsPaidMock,
+  validraAmount: (cents: number) => (cents / 100).toFixed(2),
 }));
 
 import { VALIDRA_CHECKOUT_READY } from "./checkoutPaymentProvider";
@@ -35,7 +36,10 @@ import {
   releaseCustomerRaffleEntry,
   submitRafflePaymentProof,
   processExpiredUnchargedRaffleReservations,
+  verifiedUnpaidRaffleTerminal,
+  processPendingRafflePaymentChecks,
 } from "./rafflePayments";
+import type { ValidraCharge } from "./validraPay";
 
 describe("raffle payments", () => {
   beforeEach(() => {
@@ -135,7 +139,7 @@ describe("raffle payments", () => {
     expect(checkReadinessMock).toHaveBeenCalledOnce();
     expect(createChargeMock).toHaveBeenCalledWith(
       { externalId: "raffle_8", amountCents: 500 },
-      1800,
+      300,
       "Sorteio #3 - número #12",
     );
     expect(db.transaction).toHaveBeenCalledTimes(2);
@@ -336,4 +340,36 @@ describe("expiration of uncharged reservations", () => {
       expect(tx.execute).toHaveBeenCalledTimes(1);
     }
   );
+});
+
+describe("automatic reconciliation of unpaid terminal PIX", () => {
+  const reference = { id: 8, raffleId: 3, paymentExternalId: "raffle_8",
+    paymentChargeId: "chg_0123456789abcdef0123456789abcdef", paymentAmountCents: 500 };
+  const charge: ValidraCharge = { id: reference.paymentChargeId, external_id: reference.paymentExternalId,
+    status: "expired", amount: "5.00", pix_copy_paste: null, qr_code_png_base64: null,
+    expires_at: "2026-12-07T00:05:00Z", updated_at: "2026-12-07T00:05:01Z",
+    payment: null, amount_refunded: "0.00" };
+  it("requires a matching provider terminal status without any money evidence", () => {
+    expect(verifiedUnpaidRaffleTerminal(reference, charge, Date.parse("2026-12-08T00:00:00Z"))).toBe(true);
+    for (const override of [
+      { status: "active" }, { status: "processing" }, { status: "paid" }, { status: "unknown" },
+      { amount: "6.00" }, { external_id: "different" }, { id: "chg_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" },
+      { amount_refunded: "5.00" }, { paid_after_expiration: true }, { paid_after_cancellation: true },
+      { payment: { end_to_end_id: "example", amount: "5.00", paid_at: "2026-12-07T00:05:02Z" } },
+      { expires_at: "2099-12-08T00:00:00Z" }, { expires_at: null },
+    ]) expect(verifiedUnpaidRaffleTerminal(reference, { ...charge, ...override }, Date.parse("2026-12-08T00:00:00Z"))).toBe(false);
+  });
+  it("archives and releases a verified unpaid reservation in one transaction", async () => {
+    const tx = { execute: vi.fn()
+      .mockResolvedValueOnce([[{ status: "open", autoDrawState: "idle", paymentMethod: "automatic" }]])
+      .mockResolvedValueOnce([[{ ...reference, paymentStatus: "pending", paymentProofUrl: null, paymentProofMimeType: null }]])
+      .mockResolvedValueOnce([{ affectedRows: 1 }]).mockResolvedValueOnce([{ affectedRows: 1 }]) };
+    const db = { execute: vi.fn().mockResolvedValueOnce([[reference]]),
+      transaction: vi.fn(async (callback: (transaction: typeof tx) => unknown) => callback(tx)) };
+    getDbMock.mockResolvedValue(db);
+    const provider = { getCharge: vi.fn().mockResolvedValue(charge) };
+    await expect(processPendingRafflePaymentChecks(provider as unknown as Parameters<typeof processPendingRafflePaymentChecks>[0])).resolves.toBe(1);
+    expect(tx.execute).toHaveBeenCalledTimes(4);
+    expect(db.execute).toHaveBeenCalledOnce();
+  });
 });
