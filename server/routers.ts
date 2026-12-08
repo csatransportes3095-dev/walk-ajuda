@@ -3803,7 +3803,9 @@ export const appRouter = router({
         if (!raffleRaw) return null;
         const raffle = await withResolvedRaffleWinnerPhoto(raffleRaw);
         const entries = await getRaffleEntries(input.id);
-        return { ...raffle, entries };
+        const { listRaffleUnpaidChargeHistory } = await import("./rafflePayments");
+        const unpaidChargeHistory = await listRaffleUnpaidChargeHistory(input.id);
+        return { ...raffle, entries, unpaidChargeHistory };
       }),
 
     // Admin: criar sorteio

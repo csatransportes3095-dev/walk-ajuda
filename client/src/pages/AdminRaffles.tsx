@@ -124,7 +124,7 @@ export default function AdminRaffles() {
 
   const { data: viewingRaffle } = trpc.raffles.getById.useQuery(
     { id: viewingId! },
-    { enabled: viewingId !== null }
+    { enabled: viewingId !== null, refetchInterval: 10000 }
   );
 
   // Auth checks
@@ -1099,7 +1099,7 @@ export default function AdminRaffles() {
                                       </span>
                                     ) : raffle.paymentMethod === "automatic" && entry.paymentExternalId ? (
                                       <span className="inline-flex items-center gap-1 rounded-lg border border-cyan-500/20 bg-cyan-500/10 px-2 py-1 text-[10px] font-bold text-cyan-200">
-                                        <Lock className="w-3 h-3" /> PIX EM CONCILIAÇÃO
+                                        <Lock className="w-3 h-3" /> PIX EM CONCILIAÇÃO AUTOMÁTICA
                                       </span>
                                     ) : null}
                                   </td>
@@ -1107,6 +1107,20 @@ export default function AdminRaffles() {
                               ))}
                             </tbody>
                           </table>
+                        </div>
+                      )}
+
+                      {!!viewingRaffle.unpaidChargeHistory?.length && (
+                        <div className="mt-4 rounded-xl border border-white/10 bg-white/5 p-3">
+                          <h5 className="text-sm font-bold text-white">Histórico de reservas encerradas sem pagamento</h5>
+                          {viewingRaffle.unpaidChargeHistory.map(item => (
+                            <div key={item.entryId} className="mt-2 flex flex-wrap items-center justify-between gap-2 border-t border-white/10 pt-2 text-xs">
+                              <span className="text-white">#{item.number} · {item.customerName}</span>
+                              <span className={item.reviewRequired ? "font-bold text-amber-300" : "text-emerald-300"}>
+                                {item.reviewRequired ? "ATENÇÃO: movimentação bancária posterior — conferir" : "Liberado sem lançamento financeiro"}
+                              </span>
+                            </div>
+                          ))}
                         </div>
                       )}
 
