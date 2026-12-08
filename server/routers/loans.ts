@@ -24,7 +24,7 @@ import { listAdminLoanPix, getAdminLoanPixDetail, requestAdminLoanPixRecheck, in
 import { escapeLoanNoticeHtml } from "../loans/adminEmailOutbox";
 import { LOAN_AUTOMATIC_READY, readLoanPaymentMode, writeLoanPaymentMode, manualLoanPaymentVisible, assertManualLoanPayment } from "../loans/paymentMode";
 import { isSystemRestoreLocked } from "../backupRestoreService";
-import { calculateParceladoFromAdminPlan } from "../loans/parcelado";
+import { buildAdminParceladoContract, calculateParceladoFromAdminPlan } from "../loans/parcelado";
 import PDFDocument from "pdfkit";
 import { sendMailDirect } from "../_core/sendMailDirect";
 import { queueLoanAdminNotice } from "../loans/adminEmailOutbox";
@@ -1809,9 +1809,10 @@ export const loanRouter = router({
     amount: z.number().positive(),
     interestRate: z.number().min(0),
     days: z.number().positive(),
-    paymentType: z.enum(["diario", "semanal", "mensal", "quinzenal"]),
+    paymentType: z.enum(["diario", "semanal", "mensal", "quinzenal", "parcelado"]),
     workDays: z.enum(["seg_sab", "seg_dom", "custom"]).default("seg_sab"),
     customInstallments: z.number().min(1).max(365).optional(),
+    parceladoPlanId: z.number().int().positive().optional(),
     releaseDate: z.string(),
     notes: z.string().optional(),
   })).mutation(async ({ input }) => {
@@ -1830,6 +1831,33 @@ export const loanRouter = router({
     // Valida se o valor não excede o limite do cliente
     if (input.amount > parseFloat(client.creditLimit)) {
       throw new TRPCError({ code: "BAD_REQUEST", message: `Valor R$ ${input.amount} excede o limite do cliente de R$ ${parseFloat(client.creditLimit).toFixed(2)}` });
+    }
+
+    if (input.paymentType === "parcelado") {
+      if (client.status !== "ativo" || !Number(client.loanEnabled)) throw new TRPCError({ code: "FORBIDDEN", message: "Cliente sem crédito liberado." });
+      if (!input.parceladoPlanId) throw new TRPCError({ code: "BAD_REQUEST", message: "Selecione um plano de parcelamento." });
+      await ensureInstallmentPlansTable(db);
+      return db.transaction(async (tx: any) => {
+        const current = (await qRows(tx, drizzleSql`SELECT * FROM loanClients WHERE id=${input.clientId} FOR UPDATE`))[0];
+        if (!current || current.status !== "ativo" || !Number(current.loanEnabled) || !String(current.allowedPaymentTypes || "diario").split(",").map(t => t.trim()).includes("parcelado"))
+          throw new TRPCError({ code: "FORBIDDEN", message: "Parcelado não liberado para este cliente." });
+        if (!Number.isFinite(Number(current.creditLimit)) || input.amount > Number(current.creditLimit))
+          throw new TRPCError({ code: "BAD_REQUEST", message: "Valor excede o limite do cliente." });
+        const plan = (await qRows(tx, drizzleSql`SELECT * FROM loanInstallmentPlans WHERE id=${input.parceladoPlanId} AND ativo=1 FOR UPDATE`))[0];
+        if (!plan) throw new TRPCError({ code: "BAD_REQUEST", message: "Plano de parcelamento indisponível." });
+        let quote: ReturnType<typeof buildAdminParceladoContract>;
+        try { quote = buildAdminParceladoContract({ amount: input.amount, installments: Number(plan.parcelas), percentage: Number(plan.percentual), releaseDate: input.releaseDate }); }
+        catch (error: any) { throw new TRPCError({ code: "BAD_REQUEST", message: error.message }); }
+        if (quote.percentage !== input.interestRate || quote.days !== input.days)
+          throw new TRPCError({ code: "CONFLICT", message: "Plano atualizado. Confira os valores e selecione novamente." });
+        const result = await tx.execute(drizzleSql`
+          INSERT INTO loans (userId, clientId, amount, interestRate, days, paymentType, installments, interestAmount, totalAmount, releaseDate, dueDate, status, notes, workDays)
+          VALUES (1, ${input.clientId}, ${quote.amount}, ${quote.percentage}, ${quote.days}, 'parcelado', ${quote.installments}, ${quote.interestAmount}, ${quote.totalAmount}, ${input.releaseDate}, ${quote.dueDate}, 'pendente', ${input.notes || null}, 'seg_dom')
+        `);
+        const loanId = result[0].insertId;
+        for (const inst of quote.schedule) await tx.execute(drizzleSql`INSERT INTO loanInstallments (loanId, installmentNumber, dueDate, amount) VALUES (${loanId}, ${inst.installmentNumber}, ${inst.dueDate}, ${inst.amount})`);
+        return { id: loanId, totalAmount: quote.totalAmount, installments: quote.installments, perInstallment: quote.perInstallment };
+      });
     }
 
     const interestAmount = Math.round(input.amount * (input.interestRate / 100) * 100) / 100;
