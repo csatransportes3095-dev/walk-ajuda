@@ -18,6 +18,7 @@ const {
 
 vi.mock("./db", () => ({ getDb: getDbMock }));
 vi.mock("./customerSession", () => ({ requireCustomerSession: requireCustomerSessionMock }));
+vi.mock("./raffleAutomation", () => ({ ensureRaffleAutomationInfrastructure: vi.fn(async () => undefined) }));
 vi.mock("./validraPay", () => ({
   validraApiConfigured: validraApiConfiguredMock,
   ValidraPayClient: class {
@@ -33,6 +34,7 @@ import {
   getRaffleAutomaticPaymentReadiness,
   releaseCustomerRaffleEntry,
   submitRafflePaymentProof,
+  processExpiredUnchargedRaffleReservations,
 } from "./rafflePayments";
 
 describe("raffle payments", () => {
@@ -299,4 +301,39 @@ describe("raffle payments", () => {
       expect(tx.execute).toHaveBeenCalledTimes(2);
     }
   });
+});
+
+describe("expiration of uncharged reservations", () => {
+  const raffle = { status: "open", autoDrawState: "idle", paymentMethod: "automatic", pricePerNumberCents: 500 };
+  const entry = { id: 8, expired: 1, paymentStatus: "pending", paymentExternalId: null, paymentChargeId: null, paymentProofUrl: null, paymentProofMimeType: null };
+  function setup(overrides: Record<string, unknown> = {}, raffleOverrides: Record<string, unknown> = {}) {
+    const tx = { execute: vi.fn().mockResolvedValueOnce([[{ ...raffle, ...raffleOverrides }]])
+      .mockResolvedValueOnce([[{ ...entry, ...overrides }]]).mockResolvedValueOnce([{ affectedRows: 1 }])
+      .mockResolvedValueOnce([{ affectedRows: 1 }]) };
+    getDbMock.mockResolvedValue({
+      execute: vi.fn().mockResolvedValue([[{ id: 8, raffleId: 3 }]]),
+      transaction: vi.fn(async (callback: (transaction: typeof tx) => unknown) => callback(tx)),
+    });
+    return tx;
+  }
+  it("archives and releases only an expired reservation without a payment attempt", async () => {
+    const tx = setup();
+    await expect(processExpiredUnchargedRaffleReservations()).resolves.toBe(1);
+    expect(tx.execute).toHaveBeenCalledTimes(4);
+  });
+  it.each([
+    { expired: 0 }, { paymentStatus: "paid" }, { paymentExternalId: "raffle_8" },
+    { paymentChargeId: "charge" }, { paymentProofUrl: "proof" }, { paymentProofMimeType: "image/png" },
+  ])("does not release protected reservation %j", async (override) => {
+    const tx = setup(override);
+    await expect(processExpiredUnchargedRaffleReservations()).resolves.toBe(0);
+    expect(tx.execute).toHaveBeenCalledTimes(2);
+  });
+  it.each([{ paymentMethod: "manual" }, { status: "closed" }, { autoDrawState: "processing" }])(
+    "does not release protected raffle %j", async (override) => {
+      const tx = setup({}, override);
+      await expect(processExpiredUnchargedRaffleReservations()).resolves.toBe(0);
+      expect(tx.execute).toHaveBeenCalledTimes(1);
+    }
+  );
 });

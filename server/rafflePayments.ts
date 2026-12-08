@@ -326,7 +326,8 @@ export async function createRaffleAutomaticCharge(input: {
       }
 
       const [lockedRows] = await tx.execute(sql`
-        SELECT paymentStatus, paymentExternalId
+        SELECT paymentStatus, paymentExternalId,
+          (createdAt <= CURRENT_TIMESTAMP - INTERVAL 5 MINUTE) AS reservationExpired
         FROM raffleEntries
         WHERE id = ${Number(row.id)} AND raffleId = ${Number(row.raffleId)}
         LIMIT 1
@@ -335,9 +336,13 @@ export async function createRaffleAutomaticCharge(input: {
       const locked = (lockedRows as unknown as Array<{
         paymentStatus: "pending" | "paid";
         paymentExternalId: string | null;
+        reservationExpired: number | string;
       }>)[0];
       if (!locked || locked.paymentStatus !== "pending") {
         throw new TRPCError({ code: "CONFLICT", message: "A reserva não está disponível para pagamento." });
+      }
+      if (Number(locked.reservationExpired) === 1) {
+        throw new TRPCError({ code: "CONFLICT", message: "O prazo da reserva terminou. Não inicie um novo PIX. Se já houver uma tentativa, aguarde a conciliação." });
       }
       const attemptId = `raffle_${Number(row.id)}`;
       if (locked.paymentExternalId && locked.paymentExternalId !== attemptId) {
@@ -489,6 +494,76 @@ export async function submitRafflePaymentProof(input: {
   return { success: true };
 }
 
+/**
+ * A deadline is not evidence of an unpaid bank charge.
+ * Only expire reservations without a payment attempt. Keep every uncertain
+ * charge and every proof protected for reconciliation.
+ */
+export async function processExpiredUnchargedRaffleReservations() {
+  await ensureRaffleAutomationInfrastructure();
+  const db = await getDb();
+  if (!db) throw new Error("Raffle database unavailable");
+  const [rows] = await db.execute(sql`
+    SELECT e.id, e.raffleId
+    FROM raffleEntries e JOIN raffles r ON r.id = e.raffleId
+    WHERE r.status = 'open' AND r.autoDrawState <> 'processing'
+      AND r.paymentMethod = 'automatic' AND r.pricePerNumberCents IS NOT NULL
+      AND e.paymentStatus = 'pending'
+      AND e.paymentExternalId IS NULL AND e.paymentChargeId IS NULL
+      AND e.paymentProofUrl IS NULL AND e.paymentProofMimeType IS NULL
+      AND e.createdAt <= CURRENT_TIMESTAMP - INTERVAL 5 MINUTE
+    ORDER BY e.createdAt ASC, e.id ASC LIMIT 100
+  `);
+  const entries = rows as unknown as Array<{ id: number | string; raffleId: number | string }>;
+  let released = 0;
+  for (const candidate of entries) {
+    const didRelease = await db.transaction(async (tx) => {
+      const [raffleRows] = await tx.execute(sql`
+        SELECT status, autoDrawState, paymentMethod, pricePerNumberCents
+        FROM raffles WHERE id = ${Number(candidate.raffleId)} LIMIT 1 FOR UPDATE
+      `);
+      const raffle = (raffleRows as unknown as Array<{
+        status: string; autoDrawState: string; paymentMethod: string; pricePerNumberCents: number | null;
+      }>)[0];
+      if (!raffle || raffle.status !== "open" || raffle.autoDrawState === "processing" ||
+          raffle.paymentMethod !== "automatic" || raffle.pricePerNumberCents == null) return false;
+      const [entryRows] = await tx.execute(sql`
+        SELECT id, paymentStatus, paymentExternalId, paymentChargeId,
+          paymentProofUrl, paymentProofMimeType,
+          (createdAt <= CURRENT_TIMESTAMP - INTERVAL 5 MINUTE) AS expired
+        FROM raffleEntries WHERE id = ${Number(candidate.id)} AND raffleId = ${Number(candidate.raffleId)}
+        LIMIT 1 FOR UPDATE
+      `);
+      const entry = (entryRows as unknown as Array<{
+        id: number; paymentStatus: string; paymentExternalId: string | null; paymentChargeId: string | null;
+        paymentProofUrl: string | null; paymentProofMimeType: string | null; expired: number | string;
+      }>)[0];
+      if (!entry || Number(entry.expired) !== 1 || entry.paymentStatus !== "pending" ||
+          entry.paymentExternalId !== null || entry.paymentChargeId !== null ||
+          entry.paymentProofUrl !== null || entry.paymentProofMimeType !== null) return false;
+      await tx.execute(sql`
+        INSERT INTO raffleReservationExpiryHistory
+          (entryId, raffleId, number, paymentAmountCents, reservedAt, reason)
+        SELECT id, raffleId, number, paymentAmountCents, createdAt, 'expired_without_payment_attempt'
+        FROM raffleEntries WHERE id = ${Number(candidate.id)} AND raffleId = ${Number(candidate.raffleId)}
+      `);
+      const [deleted] = await tx.execute(sql`
+        DELETE FROM raffleEntries
+        WHERE id = ${Number(candidate.id)} AND raffleId = ${Number(candidate.raffleId)}
+          AND paymentStatus = 'pending' AND paymentExternalId IS NULL AND paymentChargeId IS NULL
+          AND paymentProofUrl IS NULL AND paymentProofMimeType IS NULL
+          AND createdAt <= CURRENT_TIMESTAMP - INTERVAL 5 MINUTE
+      `);
+      if (Number((deleted as unknown as { affectedRows?: number }).affectedRows) !== 1) {
+        throw new Error("Reservation changed while expiring; audit and deletion rolled back");
+      }
+      return true;
+    }, { isolationLevel: "read committed" });
+    if (didRelease) released += 1;
+  }
+  return released;
+}
+
 export async function processPendingRafflePaymentChecks(client = new ValidraPayClient()) {
   const db = await getDb();
   if (!db) throw new Error("Raffle payment database unavailable");
@@ -541,13 +616,13 @@ export async function processPendingRafflePaymentChecks(client = new ValidraPayC
 }
 
 export function startRafflePaymentReconciliationWorker() {
-  if (!validraApiConfigured()) return;
   let running = false;
   const tick = async () => {
     if (running) return;
     running = true;
     try {
-      await processPendingRafflePaymentChecks();
+      if (validraApiConfigured()) await processPendingRafflePaymentChecks();
+      await processExpiredUnchargedRaffleReservations();
     } catch {
       console.error("[RafflePayment] Reconciliation worker temporarily unavailable.");
     } finally {
