@@ -70,12 +70,16 @@ async function releaseRaffleEntryTransaction(
   raffleId: number,
   entryId: number,
   ownerPhone?: string,
+  requireAutomaticPayment = false,
 ): Promise<RaffleEntryReleaseResult> {
   return db.transaction(async (tx) => {
     const [raffleRows] = await tx.execute(sql`
-      SELECT status FROM raffles WHERE id = ${raffleId} LIMIT 1 FOR UPDATE
+      SELECT status, paymentMethod FROM raffles WHERE id = ${raffleId} LIMIT 1 FOR UPDATE
     `);
-    const raffle = (raffleRows as unknown as Array<{ status: "open" | "closed" | "drawn" }>)[0];
+    const raffle = (raffleRows as unknown as Array<{
+      status: "open" | "closed" | "drawn";
+      paymentMethod: "manual" | "automatic";
+    }>)[0];
 
     const [entryRows] = await tx.execute(sql`
       SELECT number, customerPhone, paymentStatus, paymentExternalId, paymentChargeId,
@@ -98,6 +102,9 @@ async function releaseRaffleEntryTransaction(
     if (ownerPhone !== undefined && phoneKey(entry.customerPhone) !== ownerPhone) return { status: "not_owned" };
     if (!raffle) return { status: "raffle_not_found" };
     if (raffle.status !== "open") return { status: "raffle_not_open" };
+    if (requireAutomaticPayment && raffle.paymentMethod !== "automatic") {
+      throw new TRPCError({ code: "BAD_REQUEST", message: "A liberação pelo cliente só está disponível no PIX automático antes do início da cobrança." });
+    }
 
     const blockReason = getRaffleEntryReleaseBlockReason(entry);
     if (blockReason) return { status: blockReason };
@@ -140,6 +147,7 @@ export async function releaseCustomerRaffleEntry(input: { entryId: number; cpTok
     Number(entry.raffleId),
     input.entryId,
     phoneKey(identity.phone),
+    true,
   );
   if (result.status === "not_owned") {
     throw new TRPCError({ code: "FORBIDDEN", message: "Esta reserva pertence a outro cliente." });

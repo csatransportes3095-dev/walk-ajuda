@@ -362,18 +362,27 @@ function RaffleContent({ passwordless, cpToken }: { passwordless: boolean; cpTok
     }
   };
 
-  const handleReleaseMyEntry = async (entryId: number, number: number) => {
+  const handleReleaseMyEntry = async (entry: (typeof paymentEntries)[number]) => {
     if (!cpToken || !hasValidCustomerSession) {
       toast.error("Entre na sua conta antes de liberar uma reserva.");
       return;
     }
-    if (!window.confirm(`Deseja liberar o número #${number}? Ele ficará disponível para outros participantes.`)) return;
+    if (activeRaffle?.paymentMethod !== "automatic") {
+      toast.error("A liberação pelo cliente só está disponível no PIX automático.");
+      return;
+    }
+    if (entry.paymentStatus !== "pending" || entry.paymentStarted || entry.paymentProofUrl ||
+        entry.paymentProofMimeType || automaticPayments[entry.id]) {
+      toast.error("Esta reserva já tem pagamento iniciado ou aguarda conciliação.");
+      return;
+    }
+    if (!window.confirm(`Deseja liberar o número #${entry.number}? Ele ficará disponível para outros participantes.`)) return;
 
     try {
-      const result = await releaseMyEntryMutation.mutateAsync({ entryId, cpToken });
+      const result = await releaseMyEntryMutation.mutateAsync({ entryId: entry.id, cpToken });
       setSelectedNumber(null);
       setSubmitted(false);
-      setPaymentDialog(current => current?.raffleId === raffleId && current.number === number ? null : current);
+      setPaymentDialog(current => current?.raffleId === raffleId && current.number === entry.number ? null : current);
       await Promise.all([refetchEntries(), refetchMyEntry()]);
       toast.success(`Número #${result.number} liberado. Você já pode escolher outro número.`);
     } catch (error) {
@@ -484,14 +493,15 @@ function RaffleContent({ passwordless, cpToken }: { passwordless: boolean; cpTok
             </div>
           </div>
         )}
-        {entry.paymentStatus !== "paid" &&
+        {activeRaffle?.paymentMethod === "automatic" &&
+          entry.paymentStatus !== "paid" &&
           !entry.paymentStarted &&
           !entry.paymentProofUrl &&
           !entry.paymentProofMimeType &&
           !automaticPayment && (
             <button
               type="button"
-              onClick={() => void handleReleaseMyEntry(entry.id, entry.number)}
+              onClick={() => void handleReleaseMyEntry(entry)}
               disabled={releaseMyEntryMutation.isPending || startAutomaticPaymentMutation.isPending || proofUploadingEntryId === entry.id}
               className="mt-3 w-full rounded-lg border border-rose-300/30 bg-rose-500/10 px-3 py-2 text-xs font-black text-rose-100 disabled:opacity-50">
               LIBERAR / TROCAR NÚMERO
