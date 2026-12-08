@@ -1,5 +1,6 @@
 import { useState, useEffect, useMemo } from "react";
 import { trpc } from "@/lib/trpc";
+import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { isValidCPF, normalizeCpf } from "@shared/cpf";
 import { toast } from "sonner";
 import { CustomerOtpLogin, type CustomerOtpResult } from "@/components/CustomerOtpLogin";
@@ -68,6 +69,7 @@ function RaffleContent({ passwordless, cpToken }: { passwordless: boolean; cpTok
   const [nowMs, setNowMs] = useState(() => Date.now());
   const [proofUploadingEntryId, setProofUploadingEntryId] = useState<number | null>(null);
   const [automaticPayments, setAutomaticPayments] = useState<Record<number, RaffleAutomaticPaymentView>>({});
+  const [paymentDialog, setPaymentDialog] = useState<{ raffleId: number; number: number } | null>(null);
 
   const { data: config, isLoading: configLoading } = trpc.raffleAccess.config.useQuery();
   const { data: activeRaffle } = trpc.raffles.active.useQuery(undefined, { enabled: accessGranted });
@@ -201,6 +203,11 @@ function RaffleContent({ passwordless, cpToken }: { passwordless: boolean; cpTok
   const myChosenNumbers = myEntry?.numbers ?? [];
   const canChooseMore = myChosenCount < maxAllowed;
   const remainingChoices = maxAllowed - myChosenCount;
+  const paymentEntries = myEntry?.paymentEntries ?? [];
+  const paidCount = paymentEntries.filter(entry => entry.paymentStatus === "paid").length;
+  const allReservedPaid = myChosenCount > 0 && paidCount === myChosenCount;
+  const currentPaymentDialog = hasPaymentConfigured && hasValidCustomerSession && paymentDialog?.raffleId === raffleId ? paymentDialog : null;
+  const dialogEntry = currentPaymentDialog ? paymentEntries.find(entry => entry.number === currentPaymentDialog.number) : undefined;
 
   const handleTryAnotherPhone = () => {
     setShowUnregisteredManifest(false);
@@ -250,6 +257,7 @@ function RaffleContent({ passwordless, cpToken }: { passwordless: boolean; cpTok
         localStorage.setItem("walk_client_phone", phoneDigits);
         setLastChosenNumber(selectedNumber);
         setSelectedNumber(null);
+        if (hasPaymentConfigured) setPaymentDialog({ raffleId: activeRaffle.id, number: selectedNumber });
         await refetchEntries();
         await refetchMyEntry();
         const newCount = myChosenCount + 1;
@@ -350,6 +358,114 @@ function RaffleContent({ passwordless, cpToken }: { passwordless: boolean; cpTok
       setProofUploadingEntryId(null);
       fileInput.value = "";
     }
+  };
+
+  // Reuse the existing payment UI; opening the dialog never creates a charge.
+  const renderPaymentEntry = (entry: (typeof paymentEntries)[number]) => {
+    const automaticPayment = automaticPayments[entry.id];
+    const amountCents = Number(entry.paymentAmountCents || 0);
+    return (
+      <article key={entry.id} className="rounded-2xl border border-white/10 bg-black/25 p-3">
+        <div className="flex items-center justify-between gap-2">
+          <span className="font-black text-white">Número #{entry.number}</span>
+          <span className="font-bold text-cyan-200">R$ {(amountCents / 100).toLocaleString("pt-BR", { minimumFractionDigits: 2 })}</span>
+        </div>
+        {entry.paymentStatus === "paid" ? (
+          <p className="mt-2 text-sm font-bold text-emerald-300">Pagamento confirmado.</p>
+        ) : activeRaffle?.paymentMethod === "manual" ? (
+          <div className="mt-3 space-y-2 text-xs">
+            {activePix?.pixKey ? (
+              <>
+                <div className="rounded-xl border border-white/10 bg-white/[0.04] p-3">
+                  <p className="text-white/45">Chave PIX</p>
+                  <p className="mt-1 break-all font-mono font-bold text-white">{activePix.pixKey}</p>
+                  <p className="mt-1 text-white/55">{activePix.pixName}{activePix.pixBank ? ` · ${activePix.pixBank}` : ""}</p>
+                  <button type="button" onClick={async () => {
+                    try {
+                      await navigator.clipboard.writeText(activePix.pixKey);
+                      toast.success("Chave PIX copiada!");
+                    } catch {
+                      toast.error("Não foi possível copiar a chave PIX.");
+                    }
+                  }} className="mt-2 inline-flex items-center gap-1 rounded-lg border border-cyan-400/30 bg-cyan-500/10 px-2.5 py-1.5 font-bold text-cyan-100">
+                    <Copy className="h-3.5 w-3.5" /> Copiar chave
+                  </button>
+                </div>
+                {entry.paymentProofUrl ? (
+                  <p className="font-bold text-amber-200">Comprovante enviado. Aguardando confirmação do administrador.</p>
+                ) : (
+                  <label className="inline-flex cursor-pointer items-center gap-2 rounded-xl border border-cyan-300/30 bg-cyan-500/10 px-3 py-2 font-bold text-cyan-100">
+                    <Upload className="h-4 w-4" />
+                    {proofUploadingEntryId === entry.id ? "Enviando comprovante..." : "Enviar comprovante"}
+                    <input
+                      type="file"
+                      accept="image/*,application/pdf"
+                      className="sr-only"
+                      disabled={proofUploadingEntryId !== null}
+                      onChange={(event) => void handleSubmitManualPaymentProof(entry.id, event.currentTarget)}
+                    />
+                  </label>
+                )}
+              </>
+            ) : (
+              <p className="text-amber-200">A chave PIX ainda não está configurada. Entre em contato com o administrador.</p>
+            )}
+          </div>
+        ) : (
+          <div className="mt-3 space-y-2">
+            {automaticPayment?.qrCodePngBase64 && (
+              <img
+                src={`data:image/png;base64,${automaticPayment.qrCodePngBase64}`}
+                alt={`QR Code PIX do número ${entry.number}`}
+                className="mx-auto max-w-48 rounded-xl bg-white p-2"
+              />
+            )}
+            {automaticPayment?.pixCopyPaste && (
+              <>
+                <p className="break-all rounded-lg bg-black/30 p-2 font-mono text-[10px] text-white/75">{automaticPayment.pixCopyPaste}</p>
+                <button type="button" onClick={async () => {
+                  try {
+                    await navigator.clipboard.writeText(automaticPayment.pixCopyPaste || "");
+                    toast.success("Código PIX copiado!");
+                  } catch {
+                    toast.error("Não foi possível copiar o código PIX.");
+                  }
+                }} className="inline-flex items-center gap-1 rounded-lg border border-cyan-400/30 bg-cyan-500/10 px-2.5 py-1.5 text-xs font-bold text-cyan-100">
+                  <Copy className="h-3.5 w-3.5" /> Copiar código PIX
+                </button>
+              </>
+            )}
+            {automaticPayment && <p className="text-xs text-white/50">Status do PIX: {automaticPayment.status}</p>}
+            {!entry.paymentStarted && activeRaffle?.automaticPaymentAuthorized !== true && (
+              <p className="text-xs text-amber-200">O PIX automático ainda não foi autorizado para este sorteio.</p>
+            )}
+            {!entry.paymentStarted && automaticPaymentReadiness?.ready === false && (
+              <p className="text-xs text-amber-200">ValidraPay está temporariamente indisponível para gerar uma cobrança.</p>
+            )}
+            <div className="flex flex-wrap gap-2">
+              <button type="button"
+                onClick={() => void handleStartAutomaticPayment(entry.id)}
+                disabled={startAutomaticPaymentMutation.isPending || !hasValidCustomerSession || (
+                  !entry.paymentStarted &&
+                  (activeRaffle?.automaticPaymentAuthorized !== true || automaticPaymentReadiness?.ready !== true)
+                )}
+                className="rounded-lg bg-cyan-500 px-3 py-2 text-xs font-black text-slate-950 disabled:opacity-50">
+                {automaticPayment ? "Atualizar PIX" : entry.paymentStarted ? "Recuperar PIX" : "Gerar PIX"}
+              </button>
+              {automaticPayment && (
+                <button type="button"
+                  onClick={() => void handleConfirmAutomaticPayment(entry.id)}
+                  disabled={confirmAutomaticPaymentMutation.isPending}
+                  className="rounded-lg border border-emerald-400/30 bg-emerald-500/10 px-3 py-2 text-xs font-bold text-emerald-100 disabled:opacity-50">
+                  Já paguei · verificar
+                </button>
+              )}
+            </div>
+          </div>
+        )}
+      </article>
+    );
+
   };
 
   const takenNumbers = useMemo(() => raffleEntries?.map(e => e.number) || activeRaffle?.takenNumbers || [], [raffleEntries, activeRaffle]);
@@ -783,9 +899,10 @@ function RaffleContent({ passwordless, cpToken }: { passwordless: boolean; cpTok
             <div className="rounded-3xl border border-white/10 bg-[#0c1120]/90 p-5">
               <p className="text-xs font-black uppercase tracking-wider text-white/45">Sua participação</p>
               <div className="mt-3 flex items-end justify-between">
-                <div><div className="text-4xl font-black">{myChosenCount}<span className="text-xl text-white/30">/{maxAllowed}</span></div><p className="mt-1 text-xs text-white/40">números confirmados</p></div>
+                <div><div className="text-4xl font-black">{myChosenCount}<span className="text-xl text-white/30">/{maxAllowed}</span></div><p className="mt-1 text-xs text-white/40">{hasPaymentConfigured ? "números reservados" : "números confirmados"}</p></div>
                 <Ticket className="h-8 w-8 text-yellow-300" />
               </div>
+              {hasPaymentConfigured && <p className="mt-2 text-xs text-white/65">{paidCount} pagamento(s) confirmado(s) · {Math.max(0, myChosenCount - paidCount)} pendente(s)</p>}
               <div className="mt-4 h-2 overflow-hidden rounded-full bg-white/10"><div className="h-full rounded-full bg-gradient-to-r from-yellow-400 to-amber-300" style={{ width: `${Math.min(100, (myChosenCount / Math.max(1,maxAllowed))*100)}%` }} /></div>
             </div>
 
@@ -793,111 +910,7 @@ function RaffleContent({ passwordless, cpToken }: { passwordless: boolean; cpTok
               <div className="rounded-3xl border border-cyan-400/20 bg-[#0c1120]/90 p-5">
               <p className="text-xs font-black uppercase tracking-wider text-cyan-200">Pagamento dos seus números</p>
               <div className="mt-3 space-y-3">
-                {myEntry.paymentEntries.map((entry) => {
-                  const automaticPayment = automaticPayments[entry.id];
-                  const amountCents = Number(entry.paymentAmountCents || 0);
-                  return (
-                    <article key={entry.id} className="rounded-2xl border border-white/10 bg-black/25 p-3">
-                      <div className="flex items-center justify-between gap-2">
-                        <span className="font-black text-white">Número #{entry.number}</span>
-                        <span className="font-bold text-cyan-200">R$ {(amountCents / 100).toLocaleString("pt-BR", { minimumFractionDigits: 2 })}</span>
-                      </div>
-                      {entry.paymentStatus === "paid" ? (
-                        <p className="mt-2 text-sm font-bold text-emerald-300">Pagamento confirmado.</p>
-                      ) : activeRaffle?.paymentMethod === "manual" ? (
-                        <div className="mt-3 space-y-2 text-xs">
-                          {activePix?.pixKey ? (
-                            <>
-                              <div className="rounded-xl border border-white/10 bg-white/[0.04] p-3">
-                                <p className="text-white/45">Chave PIX</p>
-                                <p className="mt-1 break-all font-mono font-bold text-white">{activePix.pixKey}</p>
-                                <p className="mt-1 text-white/55">{activePix.pixName}{activePix.pixBank ? ` · ${activePix.pixBank}` : ""}</p>
-                                <button type="button" onClick={async () => {
-                                  try {
-                                    await navigator.clipboard.writeText(activePix.pixKey);
-                                    toast.success("Chave PIX copiada!");
-                                  } catch {
-                                    toast.error("Não foi possível copiar a chave PIX.");
-                                  }
-                                }} className="mt-2 inline-flex items-center gap-1 rounded-lg border border-cyan-400/30 bg-cyan-500/10 px-2.5 py-1.5 font-bold text-cyan-100">
-                                  <Copy className="h-3.5 w-3.5" /> Copiar chave
-                                </button>
-                              </div>
-                              {entry.paymentProofUrl ? (
-                                <p className="font-bold text-amber-200">Comprovante enviado. Aguardando confirmação do administrador.</p>
-                              ) : (
-                                <label className="inline-flex cursor-pointer items-center gap-2 rounded-xl border border-cyan-300/30 bg-cyan-500/10 px-3 py-2 font-bold text-cyan-100">
-                                  <Upload className="h-4 w-4" />
-                                  {proofUploadingEntryId === entry.id ? "Enviando comprovante..." : "Enviar comprovante"}
-                                  <input
-                                    type="file"
-                                    accept="image/*,application/pdf"
-                                    className="sr-only"
-                                    disabled={proofUploadingEntryId !== null}
-                                    onChange={(event) => void handleSubmitManualPaymentProof(entry.id, event.currentTarget)}
-                                  />
-                                </label>
-                              )}
-                            </>
-                          ) : (
-                            <p className="text-amber-200">A chave PIX ainda não está configurada. Entre em contato com o administrador.</p>
-                          )}
-                        </div>
-                      ) : (
-                        <div className="mt-3 space-y-2">
-                          {automaticPayment?.qrCodePngBase64 && (
-                            <img
-                              src={`data:image/png;base64,${automaticPayment.qrCodePngBase64}`}
-                              alt={`QR Code PIX do número ${entry.number}`}
-                              className="mx-auto max-w-48 rounded-xl bg-white p-2"
-                            />
-                          )}
-                          {automaticPayment?.pixCopyPaste && (
-                            <>
-                              <p className="break-all rounded-lg bg-black/30 p-2 font-mono text-[10px] text-white/75">{automaticPayment.pixCopyPaste}</p>
-                              <button type="button" onClick={async () => {
-                                try {
-                                  await navigator.clipboard.writeText(automaticPayment.pixCopyPaste || "");
-                                  toast.success("Código PIX copiado!");
-                                } catch {
-                                  toast.error("Não foi possível copiar o código PIX.");
-                                }
-                              }} className="inline-flex items-center gap-1 rounded-lg border border-cyan-400/30 bg-cyan-500/10 px-2.5 py-1.5 text-xs font-bold text-cyan-100">
-                                <Copy className="h-3.5 w-3.5" /> Copiar código PIX
-                              </button>
-                            </>
-                          )}
-                          {automaticPayment && <p className="text-xs text-white/50">Status do PIX: {automaticPayment.status}</p>}
-                          {!entry.paymentStarted && activeRaffle?.automaticPaymentAuthorized !== true && (
-                            <p className="text-xs text-amber-200">O PIX automático ainda não foi autorizado para este sorteio.</p>
-                          )}
-                          {!entry.paymentStarted && automaticPaymentReadiness?.ready === false && (
-                            <p className="text-xs text-amber-200">ValidraPay está temporariamente indisponível para gerar uma cobrança.</p>
-                          )}
-                          <div className="flex flex-wrap gap-2">
-                            <button type="button"
-                              onClick={() => void handleStartAutomaticPayment(entry.id)}
-                              disabled={startAutomaticPaymentMutation.isPending || !hasValidCustomerSession || (
-                                !entry.paymentStarted &&
-                                (activeRaffle?.automaticPaymentAuthorized !== true || automaticPaymentReadiness?.ready !== true)
-                              )}
-                              className="rounded-lg bg-cyan-500 px-3 py-2 text-xs font-black text-slate-950 disabled:opacity-50">
-                              {automaticPayment ? "Atualizar PIX" : entry.paymentStarted ? "Recuperar PIX" : "Gerar PIX"}
-                            </button>
-                            {automaticPayment && (
-                              <button type="button"
-                                onClick={() => void handleConfirmAutomaticPayment(entry.id)}
-                                disabled={confirmAutomaticPaymentMutation.isPending}
-                                className="rounded-lg border border-emerald-400/30 bg-emerald-500/10 px-3 py-2 text-xs font-bold text-emerald-100 disabled:opacity-50">
-                                Já paguei · verificar
-                              </button>
-                            )}
-                          </div>
-                        </div>
-                      )}
-                    </article>
-                  );
-                })}
+                {paymentEntries.map(renderPaymentEntry)}
               </div>
               </div>
             )}
@@ -926,9 +939,9 @@ function RaffleContent({ passwordless, cpToken }: { passwordless: boolean; cpTok
 
             {!canChooseMore && (
               <div className="rounded-3xl border border-emerald-400/20 bg-emerald-500/[0.08] p-5 text-center">
-                <CheckCircle2 className="mx-auto h-8 w-8 text-emerald-400" />
-                <p className="mt-2 font-black">Participação completa</p>
-                <p className="mt-1 text-xs text-white/45">Você atingiu o limite de {maxAllowed} número(s) deste sorteio.</p>
+                {hasPaymentConfigured && !allReservedPaid ? <Clock3 className="mx-auto h-8 w-8 text-amber-300" /> : <CheckCircle2 className="mx-auto h-8 w-8 text-emerald-400" />}
+                <p className="mt-2 font-black">{hasPaymentConfigured && !allReservedPaid ? "Reserva realizada" : "Participação completa"}</p>
+                <p className="mt-1 text-xs text-white/45">{hasPaymentConfigured && !allReservedPaid ? "Ainda há pagamento pendente." : `Você atingiu o limite de ${maxAllowed} número(s) deste sorteio.`}</p>
               </div>
             )}
 
@@ -942,6 +955,24 @@ function RaffleContent({ passwordless, cpToken }: { passwordless: boolean; cpTok
             </div>
           </aside>
         </div>
+
+        <Dialog open={currentPaymentDialog !== null} onOpenChange={(open) => { if (!open) setPaymentDialog(null); }}>
+          <DialogContent className="max-h-[90dvh] overflow-y-auto border-cyan-400/25 bg-[#0c1120] text-white">
+            <DialogHeader>
+              <DialogTitle className="pr-7 text-xl">{dialogEntry?.paymentStatus === "paid" ? "Pagamento confirmado" : "Número reservado"}</DialogTitle>
+              <DialogDescription className="text-white/65">
+                {dialogEntry?.paymentStatus === "paid" ? "Seu pagamento foi confirmado." : "Confira a reserva e os dados de pagamento. A confirmação depende do pagamento efetivamente recebido."}
+              </DialogDescription>
+            </DialogHeader>
+            {dialogEntry ? renderPaymentEntry(dialogEntry) : (
+              <div className="rounded-xl border border-white/10 p-4 text-sm text-white/70">
+                <p role="status">Consultando a reserva #{currentPaymentDialog?.number}.</p>
+                <button type="button" onClick={() => void refetchMyEntry()} className="mt-3 rounded-lg border border-white/20 px-3 py-2">Atualizar reserva</button>
+              </div>
+            )}
+            <button type="button" onClick={() => setPaymentDialog(null)} className="rounded-xl border border-white/20 px-4 py-3 text-sm font-bold text-white/75">Voltar ao sorteio</button>
+          </DialogContent>
+        </Dialog>
 
         {submitted && (
           <section className="mt-5 rounded-3xl border border-emerald-500/25 bg-emerald-500/[0.08] p-6 text-center">
