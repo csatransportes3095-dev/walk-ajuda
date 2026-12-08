@@ -38,6 +38,8 @@ import {
   processExpiredUnchargedRaffleReservations,
   verifiedUnpaidRaffleTerminal,
   processPendingRafflePaymentChecks,
+  normalizedRaffleBatchIds,
+  raffleBatchTotal,
 } from "./rafflePayments";
 import type { ValidraCharge } from "./validraPay";
 
@@ -371,5 +373,18 @@ describe("automatic reconciliation of unpaid terminal PIX", () => {
     await expect(processPendingRafflePaymentChecks(provider as unknown as Parameters<typeof processPendingRafflePaymentChecks>[0])).resolves.toBe(1);
     expect(tx.execute).toHaveBeenCalledTimes(4);
     expect(db.execute).toHaveBeenCalledOnce();
+  });
+});
+
+describe("grouped reservation validation", () => {
+  it("calculates one server-side total for distinct reserved numbers", () => {
+    expect(normalizedRaffleBatchIds([38, 12, 25])).toEqual([12, 25, 38]);
+    expect(raffleBatchTotal([{ paymentAmountCents: 500 }, { paymentAmountCents: "500" }, { paymentAmountCents: 500 }])).toBe(1500);
+  });
+  it("rejects duplicate, invalid and excessive group ids", () => {
+    for (const ids of [[1, 1], [1, 0], [1], Array.from({length: 11}, (_, i) => i + 1)]) {
+      expect(() => normalizedRaffleBatchIds(ids)).toThrow();
+    }
+    expect(() => raffleBatchTotal([{ paymentAmountCents: 500 }, { paymentAmountCents: null }])).toThrow();
   });
 });

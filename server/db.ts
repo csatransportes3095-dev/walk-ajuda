@@ -1583,6 +1583,53 @@ export async function reserveRaffleEntry(data: { raffleId: number; number: numbe
   }, { isolationLevel: "read committed" });
 }
 
+/** Reserve the requested set atomically under the existing raffle lock. */
+export async function reserveRaffleEntries(data: { raffleId: number; numbers: number[]; customerName: string; customerPhone: string }): Promise<
+  | { kind: "created"; entries: RaffleEntry[] }
+  | { kind: "raffle_unavailable" }
+  | { kind: "number_taken" }
+  | { kind: "limit_reached"; existingNumbers: number[] }
+> {
+  const numbers = [...new Set(data.numbers)].sort((x, y) => x - y);
+  if (numbers.length < 2 || numbers.length > 10 || numbers.length !== data.numbers.length ||
+      numbers.some(n => !Number.isInteger(n) || n < 1 || n > 100)) {
+    throw new Error("Seleção de números inválida.");
+  }
+  const db = await getDb();
+  if (!db) throw new Error("Database unavailable");
+  return db.transaction(async tx => {
+    const [raffleRows] = await tx.execute(sql`
+      SELECT status, autoDrawState, paymentMethod, maxNumbersPerPerson, pricePerNumberCents
+      FROM raffles WHERE id = ${data.raffleId} LIMIT 1 FOR UPDATE
+    `);
+    const raffle = (raffleRows as unknown as Array<{
+      status: string; autoDrawState: string; paymentMethod: string;
+      maxNumbersPerPerson: number | string; pricePerNumberCents: number | string | null;
+    }>)[0];
+    if (!raffle || raffle.status !== "open" || raffle.autoDrawState === "processing" ||
+        raffle.paymentMethod !== "automatic" || raffle.pricePerNumberCents == null) return { kind: "raffle_unavailable" };
+    const cents = Number(raffle.pricePerNumberCents);
+    if (!Number.isSafeInteger(cents) || cents <= 0) return { kind: "raffle_unavailable" };
+    const [entryRows] = await tx.execute(sql`
+      SELECT number, customerPhone FROM raffleEntries WHERE raffleId = ${data.raffleId} FOR UPDATE
+    `);
+    const entries = entryRows as unknown as Array<{ number: number | string; customerPhone: string }>;
+    if (entries.some(entry => numbers.includes(Number(entry.number)))) return { kind: "number_taken" };
+    const normalize = (value: string) => value.replace(/\D/g, "").slice(-11);
+    const mine = entries.filter(entry => normalize(entry.customerPhone) === normalize(data.customerPhone));
+    if (mine.length + numbers.length > Math.min(10, Math.max(1, Number(raffle.maxNumbersPerPerson || 1)))) {
+      return { kind: "limit_reached", existingNumbers: mine.map(entry => Number(entry.number)) };
+    }
+    const ids = await tx.insert(raffleEntries).values(numbers.map(number => ({
+      raffleId: data.raffleId, number, customerName: data.customerName, customerPhone: data.customerPhone,
+      paymentAmountCents: cents,
+    }))).$returningId();
+    const created = await tx.select().from(raffleEntries).where(inArray(raffleEntries.id, ids.map(row => row.id)));
+    if (created.length !== numbers.length) throw new Error("Não foi possível confirmar a reserva completa.");
+    return { kind: "created", entries: created };
+  }, { isolationLevel: "read committed" });
+}
+
 export async function checkNumberTaken(raffleId: number, number: number): Promise<boolean> {
   const db = await getDb();
   if (!db) return false;

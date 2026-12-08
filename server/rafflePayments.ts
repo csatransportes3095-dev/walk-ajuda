@@ -283,6 +283,9 @@ export async function createRaffleAutomaticCharge(input: {
   phone: string;
 }) {
   const { db, row } = await loadOwnedEntry(input.entryId, input.cpToken, input.phone);
+  if (row.paymentExternalId?.startsWith("raffle_batch_")) {
+    throw new TRPCError({ code: "CONFLICT", message: "Este número pertence a um pagamento conjunto." });
+  }
   if (row.rafflePaymentMethod !== "automatic") {
     throw new TRPCError({ code: "BAD_REQUEST", message: "Este sorteio não utiliza pagamento automático." });
   }
@@ -410,6 +413,9 @@ export async function confirmRaffleAutomaticPayment(input: {
   const { db, row } = await loadOwnedEntry(input.entryId, input.cpToken, input.phone);
   if (row.rafflePaymentMethod !== "automatic") {
     throw new TRPCError({ code: "BAD_REQUEST", message: "Este sorteio não utiliza pagamento automático." });
+  }
+  if (row.paymentExternalId?.startsWith("raffle_batch_")) {
+    throw new TRPCError({ code: "CONFLICT", message: "Consulte o pagamento conjunto." });
   }
   if (row.paymentStatus === "paid") return { paid: true, status: "paid" };
   if (!row.paymentExternalId || !row.paymentChargeId) return { paid: false, status: "not_started" };
@@ -668,7 +674,7 @@ export async function processPendingRafflePaymentChecks(client = new ValidraPayC
     SELECT e.id, e.raffleId, e.paymentExternalId, e.paymentChargeId, e.paymentAmountCents
     FROM raffleEntries e JOIN raffles r ON r.id = e.raffleId
     WHERE e.paymentStatus = 'pending' AND r.paymentMethod = 'automatic'
-      AND e.paymentExternalId IS NOT NULL
+      AND e.paymentExternalId IS NOT NULL AND LEFT(e.paymentExternalId, 13) <> 'raffle_batch_'
       AND (e.paymentCheckedAt IS NULL OR e.paymentCheckedAt < CURRENT_TIMESTAMP(3) - INTERVAL 60 SECOND)
     ORDER BY COALESCE(e.paymentCheckedAt, e.createdAt) ASC LIMIT 5
   `);
@@ -713,7 +719,8 @@ export async function checkReleasedRaffleCharges(client = new ValidraPayClient()
   const [rows] = await db.execute(sql`
     SELECT entryId AS id, raffleId, paymentExternalId, paymentChargeId, paymentAmountCents
     FROM raffleUnpaidChargeHistory
-    WHERE reviewRequired = 0 AND lastCheckedAt < CURRENT_TIMESTAMP - INTERVAL 10 MINUTE
+    WHERE reviewRequired = 0 AND LEFT(paymentExternalId, 13) <> 'raffle_batch_'
+      AND lastCheckedAt < CURRENT_TIMESTAMP - INTERVAL 10 MINUTE
     ORDER BY lastCheckedAt ASC, entryId ASC LIMIT 5
   `);
   for (const entry of rows as unknown as RaffleBankReference[]) {
@@ -744,6 +751,269 @@ export async function checkReleasedRaffleCharges(client = new ValidraPayClient()
   }
 }
 
+
+type RaffleBatch = {
+  externalId: string; raffleId: number | string; customerPhone: string; entryIdsJson: string;
+  amountCents: number | string; chargeId: string | null; state: "pending" | "paid" | "released" | "review";
+};
+type BatchEntry = {
+  id: number | string; customerPhone: string; paymentAmountCents: number | string | null;
+  paymentStatus: string; paymentExternalId: string | null; paymentChargeId: string | null;
+  paymentProofUrl: string | null; paymentProofMimeType: string | null; expired?: number | string;
+};
+type RaffleDb = NonNullable<Awaited<ReturnType<typeof getDb>>>;
+const batchColumns = sql.raw("externalId, raffleId, customerPhone, entryIdsJson, amountCents, chargeId, state");
+
+export function normalizedRaffleBatchIds(ids: number[]): number[] {
+  const sorted = [...new Set(ids)].sort((a, b) => a - b);
+  if (sorted.length !== ids.length || sorted.length < 2 || sorted.length > 10 ||
+      sorted.some(id => !Number.isSafeInteger(id) || id <= 0)) {
+    throw new TRPCError({ code: "BAD_REQUEST", message: "Grupo de reservas inválido." });
+  }
+  return sorted;
+}
+
+function batchIds(batch: RaffleBatch) {
+  return normalizedRaffleBatchIds(JSON.parse(batch.entryIdsJson) as number[]);
+}
+
+function sameBatchIds(a: number[], b: number[]) {
+  return JSON.stringify(normalizedRaffleBatchIds(a)) === JSON.stringify(normalizedRaffleBatchIds(b));
+}
+
+export function raffleBatchTotal(entries: Array<{ paymentAmountCents: number | string | null }>) {
+  const amounts = entries.map(entry => Number(entry.paymentAmountCents));
+  const total = amounts.reduce((sum, cents) => sum + cents, 0);
+  if (amounts.length < 2 || amounts.length > 10 || amounts.some(cents => !Number.isSafeInteger(cents) || cents <= 0) ||
+      !Number.isSafeInteger(total) || total < 51) throw new TRPCError({ code: "BAD_REQUEST", message: "Valor do grupo inválido." });
+  return total;
+}
+
+function batchReference(batch: RaffleBatch): RaffleBankReference {
+  return { id: batchIds(batch)[0], raffleId: batch.raffleId, paymentExternalId: batch.externalId,
+    paymentChargeId: batch.chargeId, paymentAmountCents: batch.amountCents };
+}
+
+async function loadRaffleBatch(db: RaffleDb, externalId: string) {
+  const [rows] = await db.execute(sql`SELECT ${batchColumns} FROM rafflePaymentBatches WHERE externalId = ${externalId} LIMIT 1`);
+  const batch = (rows as unknown as RaffleBatch[])[0];
+  if (!batch) throw new TRPCError({ code: "CONFLICT", message: "Pagamento conjunto não encontrado." });
+  return batch;
+}
+
+function assertOwnedBatch(batch: RaffleBatch, raffleId: number, phone: string, ids?: number[]) {
+  if (Number(batch.raffleId) !== raffleId || phoneKey(batch.customerPhone) !== phoneKey(phone) ||
+      (ids && !sameBatchIds(batchIds(batch), ids))) {
+    throw new TRPCError({ code: "FORBIDDEN", message: "O grupo não corresponde às suas reservas." });
+  }
+}
+
+async function readRaffleBatchCharge(batch: RaffleBatch, client: ValidraPayClient) {
+  const attempt = { externalId: batch.externalId, amountCents: Number(batch.amountCents) };
+  return batch.chargeId ? client.getCharge({ ...attempt, chargeId: batch.chargeId }) : client.getChargeByExternalId(attempt);
+}
+
+/** Apply a verified bank response to the complete immutable group, never a subset. */
+async function applyRaffleBatchCharge(db: RaffleDb, expected: RaffleBatch, charge: ValidraCharge) {
+  if (!bankMatchesRaffleReference(batchReference(expected), charge)) throw new Error("validra_batch_binding_mismatch");
+  return db.transaction(async tx => {
+    const [raffleRows] = await tx.execute(sql`
+      SELECT status, autoDrawState, paymentMethod FROM raffles WHERE id = ${Number(expected.raffleId)} LIMIT 1 FOR UPDATE
+    `);
+    const raffle = (raffleRows as unknown as Array<{ status: string; autoDrawState: string; paymentMethod: string }>)[0];
+    const [batchRows] = await tx.execute(sql`
+      SELECT ${batchColumns} FROM rafflePaymentBatches WHERE externalId = ${expected.externalId} LIMIT 1 FOR UPDATE
+    `);
+    const batch = (batchRows as unknown as RaffleBatch[])[0];
+    if (!batch || batch.entryIdsJson !== expected.entryIdsJson || Number(batch.amountCents) !== Number(expected.amountCents) ||
+        !bankMatchesRaffleReference(batchReference(batch), charge)) throw new Error("validra_batch_changed");
+    if (batch.state === "paid") return "paid" as const;
+    const terminal = verifiedUnpaidRaffleTerminal(batchReference(batch), charge);
+    if (batch.state === "released") {
+      await tx.execute(sql`
+        UPDATE rafflePaymentBatches SET checkedAt = CURRENT_TIMESTAMP, providerStatus = ${charge.status.slice(0, 32)},
+          state = ${terminal ? "released" : "review"} WHERE externalId = ${batch.externalId}
+      `);
+      if (!terminal) await tx.execute(sql`
+        UPDATE raffleUnpaidChargeHistory SET reviewRequired = 1, reviewReason = 'bank_activity_after_release',
+          providerStatus = ${charge.status.slice(0, 32)}, lastCheckedAt = CURRENT_TIMESTAMP
+        WHERE paymentExternalId = ${batch.externalId} AND paymentChargeId = ${charge.id}
+      `);
+      return terminal ? "released" as const : "review" as const;
+    }
+    if (batch.state !== "pending") return "review" as const;
+    const ids = batchIds(batch);
+    const inIds = sql.join(ids.map(id => sql`${id}`), sql`, `);
+    const [entryRows] = await tx.execute(sql`
+      SELECT id, customerPhone, paymentAmountCents, paymentStatus, paymentExternalId, paymentChargeId,
+        paymentProofUrl, paymentProofMimeType
+      FROM raffleEntries WHERE raffleId = ${Number(batch.raffleId)} AND id IN (${inIds}) ORDER BY id FOR UPDATE
+    `);
+    const entries = entryRows as unknown as BatchEntry[];
+    if (entries.length !== ids.length || entries.some(entry => entry.paymentStatus !== "pending" ||
+        entry.paymentExternalId !== batch.externalId || phoneKey(entry.customerPhone) !== phoneKey(batch.customerPhone) ||
+        (entry.paymentChargeId !== null && entry.paymentChargeId !== charge.id) || entry.paymentProofUrl !== null ||
+        entry.paymentProofMimeType !== null) || raffleBatchTotal(entries) !== Number(batch.amountCents)) {
+      await tx.execute(sql`UPDATE rafflePaymentBatches SET state = 'review', checkedAt = CURRENT_TIMESTAMP
+        WHERE externalId = ${batch.externalId}`);
+      return "review" as const;
+    }
+    const paid = validraChargeIsPaid(charge, { externalId: batch.externalId, amountCents: Number(batch.amountCents) });
+    if (paid) {
+      const [result] = await tx.execute(sql`
+        UPDATE raffleEntries SET paymentStatus = 'paid', paymentChargeId = ${charge.id}, paymentCheckedAt = CURRENT_TIMESTAMP
+        WHERE raffleId = ${Number(batch.raffleId)} AND id IN (${inIds})
+          AND paymentExternalId = ${batch.externalId} AND paymentStatus = 'pending'
+      `);
+      if (Number((result as unknown as { affectedRows?: number }).affectedRows) !== ids.length) throw new Error("validra_batch_partial_payment");
+    } else if (terminal && raffle?.status === "open" && raffle.autoDrawState !== "processing" && raffle.paymentMethod === "automatic") {
+      await tx.execute(sql`
+        INSERT INTO raffleUnpaidChargeHistory
+          (entryId, raffleId, number, customerName, customerPhone, paymentExternalId,
+            paymentChargeId, paymentAmountCents, reservedAt, providerStatus)
+        SELECT id, raffleId, number, customerName, customerPhone, paymentExternalId,
+          ${charge.id}, paymentAmountCents, createdAt, ${charge.status}
+        FROM raffleEntries WHERE raffleId = ${Number(batch.raffleId)} AND id IN (${inIds})
+          AND paymentExternalId = ${batch.externalId}
+      `);
+      const [result] = await tx.execute(sql`
+        DELETE FROM raffleEntries WHERE raffleId = ${Number(batch.raffleId)} AND id IN (${inIds})
+          AND paymentExternalId = ${batch.externalId} AND paymentStatus = 'pending'
+          AND paymentProofUrl IS NULL AND paymentProofMimeType IS NULL
+      `);
+      if (Number((result as unknown as { affectedRows?: number }).affectedRows) !== ids.length) throw new Error("validra_batch_partial_release");
+      await tx.execute(sql`
+        UPDATE rafflePaymentBatches SET chargeId = ${charge.id}, state = 'released',
+          providerStatus = ${charge.status}, checkedAt = CURRENT_TIMESTAMP WHERE externalId = ${batch.externalId}
+      `);
+      return "released" as const;
+    } else {
+      await tx.execute(sql`
+        UPDATE raffleEntries SET paymentChargeId = ${charge.id}, paymentCheckedAt = CURRENT_TIMESTAMP
+        WHERE raffleId = ${Number(batch.raffleId)} AND id IN (${inIds})
+          AND paymentExternalId = ${batch.externalId} AND paymentStatus = 'pending'
+      `);
+    }
+    await tx.execute(sql`
+      UPDATE rafflePaymentBatches SET chargeId = ${charge.id}, state = ${paid ? "paid" : "pending"},
+        providerStatus = ${charge.status.slice(0, 32)}, checkedAt = CURRENT_TIMESTAMP WHERE externalId = ${batch.externalId}
+    `);
+    return paid ? "paid" as const : "pending" as const;
+  }, { isolationLevel: "read committed" });
+}
+
+export async function startRaffleBatchPayment(input: { entryIds: number[]; cpToken: string; phone: string }) {
+  const ids = normalizedRaffleBatchIds(input.entryIds);
+  const { db, row, identity } = await loadOwnedEntry(ids[0], input.cpToken, input.phone);
+  if (row.rafflePaymentMethod !== "automatic") throw new TRPCError({ code: "BAD_REQUEST", message: "Pagamento conjunto somente no PIX automático." });
+  const phone = phoneKey(identity.phone);
+  const raffleId = Number(row.raffleId);
+  let batch: RaffleBatch;
+  let created = false;
+  if (row.paymentExternalId?.startsWith("raffle_batch_")) {
+    batch = await loadRaffleBatch(db, row.paymentExternalId);
+    assertOwnedBatch(batch, raffleId, phone, ids);
+  } else {
+    if (row.paymentExternalId || row.paymentStatus !== "pending" || row.raffleStatus !== "open" ||
+        Number(row.raffleAutomaticPaymentAuthorized) !== 1) {
+      throw new TRPCError({ code: "CONFLICT", message: "A reserva não está disponível para um novo pagamento conjunto." });
+    }
+    const readiness = await getRaffleAutomaticPaymentReadiness();
+    if (!readiness.ready) throw new TRPCError({ code: "PRECONDITION_FAILED", message: "ValidraPay indisponível para novas cobranças." });
+    const externalId = `raffle_batch_${ids[0]}`;
+    const result = await db.transaction(async tx => {
+      const [raffleRows] = await tx.execute(sql`
+        SELECT status, autoDrawState, paymentMethod, automaticPaymentAuthorized FROM raffles WHERE id = ${raffleId} LIMIT 1 FOR UPDATE
+      `);
+      const raffle = (raffleRows as unknown as Array<{
+        status: string; autoDrawState: string; paymentMethod: string; automaticPaymentAuthorized: number | string;
+      }>)[0];
+      if (!raffle || raffle.status !== "open" || raffle.autoDrawState === "processing" || raffle.paymentMethod !== "automatic" ||
+          Number(raffle.automaticPaymentAuthorized) !== 1) throw new TRPCError({ code: "CONFLICT", message: "Sorteio indisponível." });
+      const [existingRows] = await tx.execute(sql`
+        SELECT ${batchColumns} FROM rafflePaymentBatches WHERE externalId = ${externalId} LIMIT 1 FOR UPDATE
+      `);
+      const existing = (existingRows as unknown as RaffleBatch[])[0];
+      if (existing) {
+        assertOwnedBatch(existing, raffleId, phone, ids);
+        return { batch: existing, created: false };
+      }
+      const inIds = sql.join(ids.map(id => sql`${id}`), sql`, `);
+      const [entryRows] = await tx.execute(sql`
+        SELECT id, customerPhone, paymentAmountCents, paymentStatus, paymentExternalId, paymentChargeId,
+          paymentProofUrl, paymentProofMimeType, (createdAt <= CURRENT_TIMESTAMP - INTERVAL 5 MINUTE) AS expired
+        FROM raffleEntries WHERE raffleId = ${raffleId} AND id IN (${inIds}) ORDER BY id FOR UPDATE
+      `);
+      const entries = entryRows as unknown as BatchEntry[];
+      if (entries.length !== ids.length || entries.some(entry => phoneKey(entry.customerPhone) !== phone ||
+          entry.paymentStatus !== "pending" || entry.paymentExternalId !== null || entry.paymentChargeId !== null ||
+          entry.paymentProofUrl !== null || entry.paymentProofMimeType !== null || Number(entry.expired) !== 0)) {
+        throw new TRPCError({ code: "CONFLICT", message: "Algum número não está disponível para o pagamento conjunto." });
+      }
+      const amountCents = raffleBatchTotal(entries);
+      const entryIdsJson = JSON.stringify(ids);
+      await tx.execute(sql`
+        INSERT INTO rafflePaymentBatches (externalId, raffleId, customerPhone, entryIdsJson, amountCents)
+        VALUES (${externalId}, ${raffleId}, ${phone}, ${entryIdsJson}, ${amountCents})
+      `);
+      const [locked] = await tx.execute(sql`
+        UPDATE raffleEntries SET paymentExternalId = ${externalId}
+        WHERE raffleId = ${raffleId} AND id IN (${inIds}) AND paymentStatus = 'pending' AND paymentExternalId IS NULL
+      `);
+      if (Number((locked as unknown as { affectedRows?: number }).affectedRows) !== ids.length) throw new Error("validra_batch_partial_reservation");
+      return { batch: { externalId, raffleId, customerPhone: phone, entryIdsJson, amountCents, chargeId: null, state: "pending" as const }, created: true };
+    }, { isolationLevel: "read committed" });
+    batch = result.batch;
+    created = result.created;
+  }
+  if (batch.state === "paid") return { entryId: ids[0], paymentStatus: "paid" as const, amountCents: Number(batch.amountCents),
+    status: "paid", pixCopyPaste: null, qrCodePngBase64: null, expiresAt: null };
+  if (batch.state !== "pending") throw new TRPCError({ code: "CONFLICT", message: "Pagamento conjunto encerrado ou em revisão." });
+  const client = new ValidraPayClient();
+  // Only the request that durably created the group may initiate its charge.
+  // Retries and recovery are read-only; uncertain issuance remains protected.
+  const charge = created ? await client.createCharge({ externalId: batch.externalId, amountCents: Number(batch.amountCents) },
+    300, `Sorteio #${raffleId} - ${ids.length} números`) : await readRaffleBatchCharge(batch, client);
+  const state = await applyRaffleBatchCharge(db, batch, charge);
+  return { entryId: ids[0], paymentStatus: state === "paid" ? "paid" as const : "pending" as const,
+    amountCents: Number(batch.amountCents), status: charge.status,
+    pixCopyPaste: state === "pending" && charge.status === "active" ? charge.pix_copy_paste : null,
+    qrCodePngBase64: state === "pending" && charge.status === "active" ? charge.qr_code_png_base64 : null, expiresAt: charge.expires_at };
+}
+
+export async function confirmRaffleBatchPayment(input: { entryId: number; cpToken: string; phone: string }) {
+  const { db, row, identity } = await loadOwnedEntry(input.entryId, input.cpToken, input.phone);
+  if (!row.paymentExternalId?.startsWith("raffle_batch_")) throw new TRPCError({ code: "BAD_REQUEST", message: "Pagamento conjunto não iniciado." });
+  const batch = await loadRaffleBatch(db, row.paymentExternalId);
+  assertOwnedBatch(batch, Number(row.raffleId), identity.phone);
+  if (!batchIds(batch).includes(input.entryId)) throw new TRPCError({ code: "FORBIDDEN" });
+  if (batch.state === "paid") return { paid: true, status: "paid" };
+  const charge = await readRaffleBatchCharge(batch, new ValidraPayClient());
+  const state = await applyRaffleBatchCharge(db, batch, charge);
+  return { paid: state === "paid", status: charge.status };
+}
+
+export async function processRaffleBatchPaymentChecks(client = new ValidraPayClient()) {
+  const db = await getDb();
+  if (!db) throw new Error("Raffle database unavailable");
+  const [rows] = await db.execute(sql`
+    SELECT ${batchColumns} FROM rafflePaymentBatches
+    WHERE (state = 'pending' AND (checkedAt IS NULL OR checkedAt < CURRENT_TIMESTAMP - INTERVAL 60 SECOND))
+      OR (state = 'released' AND checkedAt < CURRENT_TIMESTAMP - INTERVAL 10 MINUTE)
+    ORDER BY COALESCE(checkedAt, createdAt), externalId LIMIT 5
+  `);
+  for (const batch of rows as unknown as RaffleBatch[]) {
+    try {
+      const charge = await readRaffleBatchCharge(batch, client);
+      await applyRaffleBatchCharge(db, batch, charge);
+    } catch {
+      await db.execute(sql`UPDATE rafflePaymentBatches SET checkedAt = CURRENT_TIMESTAMP
+        WHERE externalId = ${batch.externalId} AND state IN ('pending','released')`);
+      console.warn("[RafflePayment] Grouped payment requires reconciliation.");
+    }
+  }
+}
+
 export function startRafflePaymentReconciliationWorker() {
   let running = false;
   const tick = async () => {
@@ -754,6 +1024,7 @@ export function startRafflePaymentReconciliationWorker() {
       if (validraApiConfigured()) {
         await processPendingRafflePaymentChecks();
         await checkReleasedRaffleCharges();
+        await processRaffleBatchPaymentChecks();
       }
     } catch {
       console.error("[RafflePayment] Reconciliation worker temporarily unavailable.");
