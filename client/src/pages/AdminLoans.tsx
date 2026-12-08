@@ -2770,10 +2770,11 @@ function InstallmentNotifyModal({ loan, inst, lateFeeConfig, onClose }: { loan: 
 // ─── Modal criar empréstimo ──────────────────────────────────────────────────
 function CreateLoanModal({ onClose, onSuccess }: { onClose: () => void; onSuccess: () => void }) {
   const { data: clients = [] } = trpc.loans.listClients.useQuery({});
+  const [parceladoPlanId, setParceladoPlanId] = useState("");
   const [clientId, setClientId] = useState("");
   const [clientSearch, setClientSearch] = useState("");
   const [amount, setAmount] = useState("");
-  const [paymentType, setPaymentType] = useState<"diario" | "semanal" | "mensal" | "quinzenal">("diario");
+  const [paymentType, setPaymentType] = useState<"diario" | "semanal" | "mensal" | "quinzenal" | "parcelado">("diario");
   const [workDays, setWorkDays] = useState<"seg_sab" | "seg_dom" | "custom">("seg_sab");
   const [customInstallments, setCustomInstallments] = useState("10");
   const [releaseDate, setReleaseDate] = useState(todayBRTDate());
@@ -2796,18 +2797,20 @@ function CreateLoanModal({ onClose, onSuccess }: { onClose: () => void; onSucces
       || (!!digitsClientSearch && (cpf.includes(digitsClientSearch) || phone.includes(digitsClientSearch)));
   });
   // Modos de pagamento permitidos pelo perfil do cliente
-  const allowedModes: string[] = selectedClient?.defaultPaymentTypes
-    ? selectedClient.defaultPaymentTypes.split(",").map((t: string) => t.trim()).filter(Boolean)
-    : ["diario", "semanal", "quinzenal", "mensal"];
+  const allowedModes: string[] = selectedClient ? String(selectedClient.allowedPaymentTypes || "diario").split(",").map(t => t.trim()).filter(t => ["diario", "semanal", "quinzenal", "mensal", "parcelado"].includes(t)) : ["diario", "semanal", "quinzenal", "mensal"];
+  const isParcelado = paymentType === "parcelado";
+  const plansQuery = trpc.loans.listInstallmentPlans.useQuery(undefined, { enabled: isParcelado });
+  const activePlans = (plansQuery.data || []).filter((p: any) => Number(p.ativo) === 1 && Number(p.parcelas) >= 1 && Number(p.parcelas) <= 120);
+  const chosenPlan = activePlans.find((p: any) => String(p.id) === parceladoPlanId);
+  const planCount = Number(chosenPlan?.parcelas || 0);
   // Pré-preenche a taxa com o valor do perfil quando cliente é selecionado
   useEffect(() => {
     if (selectedClient) {
       setCustomRate(String(parseFloat(selectedClient.interestRate) || 0));
       setCustomDays(""); // reseta prazo ao trocar cliente
       // Se o paymentType atual não é permitido, muda para o primeiro permitido
-      const modes = selectedClient.defaultPaymentTypes
-        ? selectedClient.defaultPaymentTypes.split(",").map((t: string) => t.trim()).filter(Boolean)
-        : ["diario", "semanal", "quinzenal", "mensal"];
+      const modes = allowedModes;
+      setParceladoPlanId("");
       if (!modes.includes(paymentType)) {
         setPaymentType(modes[0] as any || "diario");
       }
@@ -2824,10 +2827,10 @@ function CreateLoanModal({ onClose, onSuccess }: { onClose: () => void; onSucces
 
   const defaultRate = selectedClient ? parseFloat(selectedClient.interestRate) : 0;
   // interestRate: usa o valor digitado no campo (já pré-preenchido com o padrão do perfil)
-  const interestRate = customRate !== "" ? (parseFloat(customRate) || 0) : defaultRate;
+  const interestRate = isParcelado ? Number(chosenPlan?.percentual || 0) : customRate !== "" ? (parseFloat(customRate) || 0) : defaultRate;
   const amountNum = parseFloat(amount) || 0;
-  const interest = amountNum * (interestRate / 100);
-  const total = amountNum + interest;
+  const interest = Math.round((amountNum * (interestRate / 100) + Number.EPSILON) * 100) / 100;
+  const total = Math.round((amountNum + interest + Number.EPSILON) * 100) / 100;
   // Prazo máximo por tipo de pagamento (padrão do perfil)
   const getDefaultDaysByType = () => {
     if (!selectedClient) return 30;
@@ -2838,12 +2841,13 @@ function CreateLoanModal({ onClose, onSuccess }: { onClose: () => void; onSucces
     return parseInt(selectedClient.maxDays) || 30; // diario
   };
   // Apenas semanal e quinzenal usam prazo editável. Mensal é sempre 30 dias.
-  const days = paymentType === "mensal"
+  const days = isParcelado ? planCount * 30 : paymentType === "mensal"
     ? 30
     : (paymentType !== "diario" && customDays ? (parseInt(customDays) || getDefaultDaysByType()) : getDefaultDaysByType());
 
   // Calcula parcelas conforme regime
   const calcInstallments = () => {
+    if (isParcelado) return planCount;
     if (paymentType === "diario") {
       if (workDays === "seg_sab") return 20;
       if (workDays === "seg_dom") return 25;
@@ -2855,7 +2859,9 @@ function CreateLoanModal({ onClose, onSuccess }: { onClose: () => void; onSucces
     return Math.max(1, Math.floor(days / 30));
   };
   const numInstallments = calcInstallments();
-  const perInstallment = numInstallments > 0 ? total / numInstallments : 0;
+  const perInstallment = numInstallments > 0 ? Math.round((total / numInstallments + Number.EPSILON) * 100) / 100 : 0;
+  const finalInstallment = Math.round((total - perInstallment * (numInstallments - 1) + Number.EPSILON) * 100) / 100;
+  const canCreate = !!selectedClient && allowedModes.includes(paymentType) && amountNum > 0 && amountNum <= Number(selectedClient.creditLimit) && !!releaseDate && (!isParcelado || (!!chosenPlan && !plansQuery.isFetching && !plansQuery.isError && perInstallment > 0 && finalInstallment > 0));
 
   return (
     <Dialog open onOpenChange={onClose}>
@@ -2939,31 +2945,42 @@ function CreateLoanModal({ onClose, onSuccess }: { onClose: () => void; onSucces
                 max={100}
                 step={0.1}
                 placeholder={defaultRate.toFixed(1)}
-                value={customRate}
+                value={isParcelado ? (chosenPlan ? String(interestRate) : "") : customRate}
+                readOnly={isParcelado}
                 onChange={(e) => setCustomRate(e.target.value)}
                 className="pr-8"
               />
               <span className="absolute right-3 top-1/2 -translate-y-1/2 text-muted-foreground text-sm pointer-events-none">%</span>
             </div>
-            <p className="text-xs text-muted-foreground">Padrão do perfil: {defaultRate.toFixed(1)}% — edite para usar outra taxa neste empréstimo</p>
+            <p className="text-xs text-muted-foreground">{isParcelado ? "Percentual definido pelo plano de parcelamento do ADM." : `Padrão do perfil: ${defaultRate.toFixed(1)}% — edite para usar outra taxa neste empréstimo`}</p>
           </div>
 
           <div className="space-y-2">
             <Label>Tipo de pagamento</Label>
-            <Select value={paymentType} onValueChange={(v) => setPaymentType(v as any)}>
+            <Select value={paymentType} onValueChange={(v) => { setPaymentType(v as typeof paymentType); setParceladoPlanId(""); }}>
               <SelectTrigger className="bg-card/60"><SelectValue /></SelectTrigger>
               <SelectContent>
                 {allowedModes.includes("diario") && <SelectItem value="diario">Diário</SelectItem>}
                 {allowedModes.includes("semanal") && <SelectItem value="semanal">Semanal</SelectItem>}
                 {allowedModes.includes("quinzenal") && <SelectItem value="quinzenal">Quinzenal (15 em 15 dias)</SelectItem>}
                 {allowedModes.includes("mensal") && <SelectItem value="mensal">Mensal</SelectItem>}
-                {allowedModes.includes("parcelado") && <SelectItem value="parcelado">Parcelado</SelectItem>}
+                {allowedModes.includes("parcelado") && <SelectItem value="parcelado">Parcelado mensal</SelectItem>}
               </SelectContent>
             </Select>
-            {selectedClient && allowedModes.length < 4 && (
-              <p className="text-xs text-amber-400/80">Perfil permite apenas: {allowedModes.map((m: string) => m === "diario" ? "Diário" : m === "semanal" ? "Semanal" : m === "quinzenal" ? "Quinzenal" : "Mensal").join(", ")}</p>
+            {selectedClient && allowedModes.length < 5 && (
+              <p className="text-xs text-amber-400/80">Perfil permite apenas: {allowedModes.map((m: string) => m === "diario" ? "Diário" : m === "semanal" ? "Semanal" : m === "quinzenal" ? "Quinzenal" : m === "parcelado" ? "Parcelado mensal" : "Mensal").join(", ")}</p>
             )}
           </div>
+          {isParcelado && (
+            <div className="space-y-2">
+              <Label>Quantidade de parcelas mensais</Label>
+              <Select value={parceladoPlanId} onValueChange={setParceladoPlanId}>
+                <SelectTrigger><SelectValue placeholder="Selecione o plano" /></SelectTrigger>
+                <SelectContent>{activePlans.map((p: any) => <SelectItem key={p.id} value={String(p.id)}>{p.parcelas}x — {p.percentual}%</SelectItem>)}</SelectContent>
+              </Select>
+              {plansQuery.isFetching ? <p className="text-xs">Carregando planos...</p> : plansQuery.isError || !activePlans.length ? <p className="text-xs text-amber-400">Nenhum plano ativo disponível. Confira a aba Parcelamento.</p> : <p className="text-xs text-muted-foreground">Vencimentos a cada 30 dias. A taxa é a do plano selecionado.</p>}
+            </div>
+          )}
           {(paymentType === "semanal" || paymentType === "quinzenal") && (
             <div className="space-y-2">
               <Label>Prazo (dias)</Label>
@@ -2986,7 +3003,7 @@ function CreateLoanModal({ onClose, onSuccess }: { onClose: () => void; onSucces
           {paymentType === "mensal" && (
             <div className="rounded-lg border border-cyan-500/30 bg-cyan-500/10 p-3 text-sm">
               <p className="font-medium text-cyan-300">Mensal: 1 parcela em 30 dias</p>
-              <p className="mt-1 break-words text-xs text-muted-foreground">O vencimento será exatamente 30 dias após a liberação. Para dividir em mais de um mês, use o modo Parcelado.</p>
+              <p className="mt-1 break-words text-xs text-muted-foreground">O vencimento será exatamente 30 dias após a liberação. {allowedModes.includes("parcelado") ? "Para dividir em mais de um mês, use o modo Parcelado." : "Para dividir em mais de um mês, libere Parcelado no cadastro de crédito do cliente."}</p>
             </div>
           )}
 
@@ -3070,11 +3087,11 @@ function CreateLoanModal({ onClose, onSuccess }: { onClose: () => void; onSucces
             <Input type="date" value={releaseDate} onChange={(e) => setReleaseDate(e.target.value)} />
           </div>
 
-          {amountNum > 0 && selectedClient && (
+          {amountNum > 0 && selectedClient && (!isParcelado || chosenPlan) && (
             <div className="min-w-0 space-y-2 rounded-lg bg-muted/30 p-3 text-sm">
               <div className="grid grid-cols-[minmax(0,1fr)_auto] items-start gap-3"><span className="min-w-0 text-muted-foreground">Juros</span><span className="max-w-[55vw] break-words text-right text-yellow-400">{fmt(interest)}</span></div>
               <div className="grid grid-cols-[minmax(0,1fr)_auto] items-start gap-3"><span className="min-w-0 text-muted-foreground">Total a receber</span><span className="max-w-[55vw] break-words text-right font-bold text-green-400">{fmt(total)}</span></div>
-              <div className="grid grid-cols-[minmax(0,1fr)_auto] items-start gap-3"><span className="min-w-0 text-muted-foreground">Parcelas</span><span className="max-w-[55vw] break-words text-right">{numInstallments}x de {fmt(perInstallment)}</span></div>
+              <div className="grid grid-cols-[minmax(0,1fr)_auto] items-start gap-3"><span className="min-w-0 text-muted-foreground">Parcelas</span><span className="max-w-[55vw] break-words text-right">{numInstallments}x de {fmt(perInstallment)}{isParcelado && finalInstallment !== perInstallment ? ` (última: ${fmt(finalInstallment)})` : ""}</span></div>
               <div className="grid grid-cols-[minmax(0,1fr)_auto] items-start gap-3"><span className="min-w-0 text-muted-foreground">Prazo</span><span className="max-w-[55vw] break-words text-right">{days} dias</span></div>
               {paymentType === "diario" && (
                 <div className="flex justify-between">
@@ -3095,8 +3112,8 @@ function CreateLoanModal({ onClose, onSuccess }: { onClose: () => void; onSucces
         <DialogFooter>
           <Button variant="outline" onClick={onClose}>Cancelar</Button>
           <Button
-            onClick={() => createLoan.mutate({ clientId: parseInt(clientId), amount: amountNum, interestRate, days, paymentType, workDays: workDays as "seg_sab" | "seg_dom" | "custom", customInstallments: workDays === "custom" ? parseInt(customInstallments) || 1 : undefined, releaseDate, notes })}
-            disabled={!clientId || !amount || amountNum <= 0 || createLoan.isPending}>
+            onClick={() => createLoan.mutate({ clientId: parseInt(clientId), amount: amountNum, interestRate, days, paymentType, parceladoPlanId: isParcelado ? Number(parceladoPlanId) : undefined, workDays: workDays as "seg_sab" | "seg_dom" | "custom", customInstallments: workDays === "custom" ? parseInt(customInstallments) || 1 : undefined, releaseDate, notes })}
+            disabled={!canCreate || createLoan.isPending}>
             {createLoan.isPending ? "Criando..." : "Criar Empréstimo"}
           </Button>
         </DialogFooter>
