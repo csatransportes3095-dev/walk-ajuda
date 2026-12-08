@@ -30,10 +30,12 @@ if (!routers.includes('profileUpdatePending: profileUpdateState?.pending === tru
 }
 
 if (!routers.includes('const raffleProfileUpdateState = await getCustomerProfileUpdateState(raffleCustomer);')) {
+  const legacyReservationAnchor = "        const { reserveRaffleEntry } = await import(\"./db\");\n        const reservation = await reserveRaffleEntry({";
+  const multipleReservationAnchor = "        const { reserveRaffleEntry, reserveRaffleEntries } = await import(\"./db\");\n        const sharedReservation = { raffleId: input.raffleId, customerName: input.customerName, customerPhone };";
+  const reservationAnchor = routers.includes(multipleReservationAnchor) ? multipleReservationAnchor : legacyReservationAnchor;
   routers = replaceOnce(
     routers,
-`        const { reserveRaffleEntry } = await import("./db");
-        const reservation = await reserveRaffleEntry({`,
+    reservationAnchor,
 `        const raffleCustomer = await getCustomerByPhoneNormalized(customerPhone);
         if (!raffleCustomer) {
           return { success: false, error: "Este número não está cadastrado. O sorteio é exclusivo para clientes cadastrados." };
@@ -46,8 +48,7 @@ if (!routers.includes('const raffleProfileUpdateState = await getCustomerProfile
           return { success: false, error: "Atualização de cadastro necessária. Atualize seu cadastro antes de participar do sorteio." };
         }
 
-        const { reserveRaffleEntry } = await import("./db");
-        const reservation = await reserveRaffleEntry({`,
+${reservationAnchor}`,
     'bloqueio backend antes de reservar numero',
   );
 }
@@ -84,7 +85,8 @@ if (!raffle.includes('const goToUpdateCadastro = () =>')) {
     if (!activeRaffle || !selectedNumber) return;
     if (!name.trim()) { toast.error("Digite seu nome"); return; }
     if (!phone.trim() || phoneDigits.length < 11) { toast.error("Digite um telefone válido com DDD (11 dígitos)"); return; }`;
-  const target = raffle.includes(normalizedBlock) ? normalizedBlock : legacyBlock;
+  const multipleBlock = "  const handleChooseNumber = async () => {\n    if (!activeRaffle || !selectedNumber || selectedNumbers.length > remainingChoices) return;\n    const numbers = multiSelect ? [...selectedNumbers] : [selectedNumber];\n    if (!name.trim()) { toast.error(\"Digite seu nome\"); return; }\n    if (!phone.trim() || phoneDigits.length < 11) { toast.error(\"Digite um telefone válido com DDD (11 dígitos)\"); return; }";
+  const target = raffle.includes(multipleBlock) ? multipleBlock : raffle.includes(normalizedBlock) ? normalizedBlock : legacyBlock;
   const replacement = `  const goToUpdateCadastro = () => {
     const cleanPhone = typeof phoneDigits === "string" ? phoneDigits : phone.replace(/\\D/g, "");
     if (cleanPhone) localStorage.setItem("customer_update_phone_hint", cleanPhone);
@@ -92,10 +94,7 @@ if (!raffle.includes('const goToUpdateCadastro = () =>')) {
     window.location.assign("/atualizarcadastro");
   };
 
-  const handleChooseNumber = async () => {
-    if (!activeRaffle || !selectedNumber) return;
-    if (!name.trim()) { toast.error("Digite seu nome"); return; }
-    if (!phone.trim() || (typeof phoneDigits === "string" ? phoneDigits.length : phone.replace(/\\D/g, "").length) < 11) { toast.error("Digite um telefone válido com DDD (11 dígitos)"); return; }
+${target}
     if (needsProfileUpdate) {
       toast.error("Atualização de cadastro necessária. Atualize seu cadastro antes de participar do sorteio.");
       return;
@@ -129,7 +128,8 @@ if (!raffle.includes('ATUALIZAR CADASTRO')) {
 if (!raffle.includes('|| needsProfileUpdate || isPhoneRegistered === false')) {
   const paymentAwareDisabled = 'disabled={!selectedNumber || !name.trim() || !phone.trim() || submitting || isPhoneRegistered === false || (phoneDigits.length === 11 && isPhoneRegistered === null) || (hasPaymentConfigured && !hasValidCustomerSession)}';
   const legacyDisabled = 'disabled={!selectedNumber || !name.trim() || !phone.trim() || submitting || isPhoneRegistered === false || (phoneDigits.length === 11 && isPhoneRegistered === null)}';
-  const disabledTarget = raffle.includes(paymentAwareDisabled) ? paymentAwareDisabled : legacyDisabled;
+  const multipleDisabled = "disabled={!selectedNumber || selectedNumbers.length > remainingChoices || selectedNumbers.some(number => takenNumbers.includes(number)) || !name.trim() || !phone.trim() || submitting || isPhoneRegistered === false || (phoneDigits.length === 11 && isPhoneRegistered === null) || (hasPaymentConfigured && !hasValidCustomerSession)}";
+  const disabledTarget = raffle.includes(multipleDisabled) ? multipleDisabled : raffle.includes(paymentAwareDisabled) ? paymentAwareDisabled : legacyDisabled;
   const disabledReplacement = disabledTarget.replace(
     '|| isPhoneRegistered === false',
     '|| needsProfileUpdate || isPhoneRegistered === false',
