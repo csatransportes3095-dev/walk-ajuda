@@ -32,13 +32,9 @@ if (!routers.includes('profileUpdatePending: profileUpdateState?.pending === tru
 if (!routers.includes('const raffleProfileUpdateState = await getCustomerProfileUpdateState(raffleCustomer);')) {
   routers = replaceOnce(
     routers,
-`        const raffle = await getRaffleById(input.raffleId);
-        if (!raffle || raffle.status !== "open") return { success: false, error: "Sorteio não está aberto" };
-        // Verificar limite de números por pessoa`,
-`        const raffle = await getRaffleById(input.raffleId);
-        if (!raffle || raffle.status !== "open") return { success: false, error: "Sorteio não está aberto" };
-
-        const raffleCustomer = await getCustomerByPhone(input.customerPhone);
+`        const { reserveRaffleEntry } = await import("./db");
+        const reservation = await reserveRaffleEntry({`,
+`        const raffleCustomer = await getCustomerByPhoneNormalized(customerPhone);
         if (!raffleCustomer) {
           return { success: false, error: "Este número não está cadastrado. O sorteio é exclusivo para clientes cadastrados." };
         }
@@ -50,7 +46,8 @@ if (!routers.includes('const raffleProfileUpdateState = await getCustomerProfile
           return { success: false, error: "Atualização de cadastro necessária. Atualize seu cadastro antes de participar do sorteio." };
         }
 
-        // Verificar limite de números por pessoa`,
+        const { reserveRaffleEntry } = await import("./db");
+        const reservation = await reserveRaffleEntry({`,
     'bloqueio backend antes de reservar numero',
   );
 }
@@ -129,10 +126,16 @@ if (!raffle.includes('ATUALIZAR CADASTRO')) {
   raffle = replaceOnce(raffle, target, replacement, 'manifesto de atualizacao no layout novo');
 }
 
-raffle = raffle.replace(
-  'disabled={!selectedNumber || !name.trim() || !phone.trim() || submitting || isPhoneRegistered === false || (phoneDigits.length === 11 && isPhoneRegistered === null)}',
-  'disabled={!selectedNumber || !name.trim() || !phone.trim() || submitting || needsProfileUpdate || isPhoneRegistered === false || (phoneDigits.length === 11 && isPhoneRegistered === null)}',
-);
+if (!raffle.includes('|| needsProfileUpdate || isPhoneRegistered === false')) {
+  const paymentAwareDisabled = 'disabled={!selectedNumber || !name.trim() || !phone.trim() || submitting || isPhoneRegistered === false || (phoneDigits.length === 11 && isPhoneRegistered === null) || (hasPaymentConfigured && !hasValidCustomerSession)}';
+  const legacyDisabled = 'disabled={!selectedNumber || !name.trim() || !phone.trim() || submitting || isPhoneRegistered === false || (phoneDigits.length === 11 && isPhoneRegistered === null)}';
+  const disabledTarget = raffle.includes(paymentAwareDisabled) ? paymentAwareDisabled : legacyDisabled;
+  const disabledReplacement = disabledTarget.replace(
+    '|| isPhoneRegistered === false',
+    '|| needsProfileUpdate || isPhoneRegistered === false',
+  );
+  raffle = replaceOnce(raffle, disabledTarget, disabledReplacement, 'bloqueio no botao de reserva');
+}
 
 fs.writeFileSync(raffleFile, raffle, 'utf8');
 
