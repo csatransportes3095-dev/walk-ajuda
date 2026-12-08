@@ -6,6 +6,7 @@ on:
       - feat/loan-pix-payment-foundation-20261204
       - feat/loan-pix-activation-20261205
       - fix/loan-pix-qr-recovery-20261205
+      - ci/loan-pix-auto-recovery-20261208
       - fix/loan-pix-active-status-20261205
       - feat/loan-installment-highlights-20261205
     paths:
