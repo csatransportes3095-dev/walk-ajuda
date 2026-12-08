@@ -51,6 +51,19 @@ export async function ensureRaffleAutomationInfrastructure(): Promise<void> {
           if (!/duplicate column|already exists/i.test(message)) throw error;
         }
       }
+      // Preserve the audit of reservations expiring before any payment attempt.
+      await db.execute(sql`
+        CREATE TABLE IF NOT EXISTS raffleReservationExpiryHistory (
+          entryId INT NOT NULL PRIMARY KEY,
+          raffleId INT NOT NULL,
+          number INT NOT NULL,
+          paymentAmountCents INT NULL,
+          reservedAt TIMESTAMP NOT NULL,
+          releasedAt TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+          reason VARCHAR(64) NOT NULL,
+          INDEX idx_raffle_expiry_history_raffle (raffleId)
+        ) ENGINE=InnoDB
+      `);
       await db.execute(sql`
         UPDATE raffles
         SET autoDrawState = 'scheduled'

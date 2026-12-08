@@ -394,12 +394,28 @@ function RaffleContent({ passwordless, cpToken }: { passwordless: boolean; cpTok
   const renderPaymentEntry = (entry: (typeof paymentEntries)[number]) => {
     const automaticPayment = automaticPayments[entry.id];
     const amountCents = Number(entry.paymentAmountCents || 0);
+    const reservedAt = raffleEntries?.find(reservation => reservation.id === entry.id)?.createdAt;
+    const expiresAtMs = reservedAt ? new Date(reservedAt).getTime() + 300_000 : NaN;
+    const remainingSeconds = Number.isFinite(expiresAtMs) ? Math.max(0, Math.ceil((expiresAtMs - nowMs) / 1000)) : null;
+    const reservationExpired = remainingSeconds === 0;
+    const hasUnstartedAutomaticPayment = activeRaffle?.paymentMethod === "automatic" &&
+      entry.paymentStatus === "pending" && !entry.paymentStarted && !automaticPayment && !entry.paymentProofUrl && !entry.paymentProofMimeType;
     return (
       <article key={entry.id} className="rounded-2xl border border-white/10 bg-black/25 p-3">
         <div className="flex items-center justify-between gap-2">
           <span className="font-black text-white">Número #{entry.number}</span>
           <span className="font-bold text-cyan-200">R$ {(amountCents / 100).toLocaleString("pt-BR", { minimumFractionDigits: 2 })}</span>
         </div>
+        {hasUnstartedAutomaticPayment && remainingSeconds !== null && (
+          <div className="mt-3 rounded-xl border border-amber-400/30 bg-amber-400/10 p-3 text-center">
+            <p className="text-xs font-bold text-amber-200">Prazo para iniciar o PIX</p>
+            <p className="text-2xl font-black tabular-nums text-amber-300">{String(Math.floor(remainingSeconds / 60)).padStart(2, "0")}:{String(remainingSeconds % 60).padStart(2, "0")}</p>
+            <p className="mt-1 text-xs text-white/60">{reservationExpired ? "Prazo encerrado. Aguarde a liberação da reserva sem cobrança iniciada." : "A reserva sem cobrança iniciada será liberada após cinco minutos."}</p>
+          </div>
+        )}
+        {activeRaffle?.paymentMethod === "automatic" && entry.paymentStatus !== "paid" && entry.paymentStarted && (
+          <p className="mt-2 text-xs text-amber-200">PIX iniciado. A reserva permanece protegida até a conciliação bancária.</p>
+        )}
         {entry.paymentStatus === "paid" ? (
           <p className="mt-2 text-sm font-bold text-emerald-300">Pagamento confirmado.</p>
         ) : activeRaffle?.paymentMethod === "manual" ? (
@@ -477,7 +493,7 @@ function RaffleContent({ passwordless, cpToken }: { passwordless: boolean; cpTok
                 onClick={() => void handleStartAutomaticPayment(entry.id)}
                 disabled={startAutomaticPaymentMutation.isPending || !hasValidCustomerSession || (
                   !entry.paymentStarted &&
-                  (activeRaffle?.automaticPaymentAuthorized !== true || automaticPaymentReadiness?.ready !== true)
+                  (reservationExpired || activeRaffle?.automaticPaymentAuthorized !== true || automaticPaymentReadiness?.ready !== true)
                 )}
                 className="rounded-lg bg-cyan-500 px-3 py-2 text-xs font-black text-slate-950 disabled:opacity-50">
                 {automaticPayment ? "Atualizar PIX" : entry.paymentStarted ? "Recuperar PIX" : "GERAR PIX"}

@@ -1118,7 +1118,7 @@ export default function AdminRaffles() {
                             const entry = viewingRaffle.entries?.find((e: RaffleEntry) => e.number === num);
                             const isWinner = raffle.winnerNumber === num;
                             const isPending = entry?.paymentStatus === 'pending';
-                            const canReleasePending = Boolean(entry && isPending && raffle.status === 'open' && !isWinner);
+                            const canReleasePending = Boolean(entry && isPending && raffle.status === 'open' && !isWinner && !entry.paymentExternalId && !entry.paymentProofUrl && !entry.paymentProofMimeType);
                             return (
                               <button
                                 type="button"
@@ -1145,7 +1145,7 @@ export default function AdminRaffles() {
                         </div>
                         <div className="flex items-center gap-4 mt-2 text-[10px] text-white/50">
                           <span className="flex items-center gap-1"><span className="w-2.5 h-2.5 rounded bg-white/5"></span> Disponível</span>
-                          <span className="flex items-center gap-1"><span className="w-2.5 h-2.5 rounded bg-orange-600/60"></span> Não pago — clique para liberar</span>
+                          <span className="flex items-center gap-1"><span className="w-2.5 h-2.5 rounded bg-orange-600/60"></span> Não pago — clique se a reserva estiver liberável</span>
                           <span className="flex items-center gap-1"><span className="w-2.5 h-2.5 rounded bg-green-600/60"></span> Pago</span>
                           <span className="flex items-center gap-1"><span className="w-2.5 h-2.5 rounded bg-yellow-500"></span> Ganhador</span>
                         </div>
@@ -1165,7 +1165,7 @@ export default function AdminRaffles() {
           <div className="bg-gray-900 border border-red-500/40 rounded-2xl shadow-2xl max-w-sm w-full p-6" onClick={e => e.stopPropagation()}>
             <h3 className="text-lg font-bold text-white mb-2">Liberar número {confirmRemoveEntry.number}?</h3>
             <p className="text-white/60 text-sm mb-6">
-              O número <span className="text-yellow-400 font-bold">#{confirmRemoveEntry.number}</span>, reservado por <span className="text-white font-semibold">{confirmRemoveEntry.name}</span>, está sem pagamento e será liberado imediatamente para outro cliente escolher.
+              O número <span className="text-yellow-400 font-bold">#{confirmRemoveEntry.number}</span>, reservado por <span className="text-white font-semibold">{confirmRemoveEntry.name}</span>, será liberado somente se não houver pagamento, cobrança iniciada ou comprovante pendente.
             </p>
             <div className="flex gap-3">
               <button onClick={() => setConfirmRemoveEntry(null)} className="flex-1 py-2 rounded-lg bg-white/10 hover:bg-white/20 text-white text-sm transition-colors">Cancelar</button>
