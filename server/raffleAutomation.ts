@@ -85,6 +85,22 @@ export async function ensureRaffleAutomationInfrastructure(): Promise<void> {
           INDEX idx_raffle_unpaid_review (reviewRequired, lastCheckedAt)
         ) ENGINE=InnoDB
       `);
+      // One immutable bank reference for each group of reserved numbers.
+      await db.execute(sql`
+        CREATE TABLE IF NOT EXISTS rafflePaymentBatches (
+          externalId VARCHAR(64) NOT NULL PRIMARY KEY,
+          raffleId INT NOT NULL,
+          customerPhone VARCHAR(32) NOT NULL,
+          entryIdsJson TEXT NOT NULL,
+          amountCents BIGINT NOT NULL,
+          chargeId VARCHAR(36) NULL,
+          state ENUM('pending','paid','released','review') NOT NULL DEFAULT 'pending',
+          providerStatus VARCHAR(32) NULL,
+          createdAt TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+          checkedAt TIMESTAMP NULL,
+          INDEX idx_raffle_batch_checks (state, checkedAt)
+        ) ENGINE=InnoDB
+      `);
       await db.execute(sql`
         UPDATE raffles
         SET autoDrawState = 'scheduled'

@@ -4006,11 +4006,12 @@ export const appRouter = router({
     chooseNumber: publicProcedure
       .input(z.object({
         raffleId: z.number(),
-        number: z.number().min(1).max(100),
+        number: z.number().int().min(1).max(100).optional(),
+        numbers: z.array(z.number().int().min(1).max(100)).min(2).max(10).optional(),
         customerName: z.string().min(1),
         customerPhone: z.string().min(10),
         cpToken: z.string().min(32).max(256).optional(),
-      }))
+      }).refine(input => (input.number !== undefined) !== (input.numbers !== undefined), "Selecione um número ou um conjunto de números."))
       .mutation(async ({ input }) => {
         const raffle = await getRaffleById(input.raffleId);
         if (!raffle || raffle.status !== "open") return { success: false, error: "Sorteio não está aberto" };
@@ -4024,13 +4025,11 @@ export const appRouter = router({
           }
           customerPhone = identity.phone;
         }
-        const { reserveRaffleEntry } = await import("./db");
-        const reservation = await reserveRaffleEntry({
-          raffleId: input.raffleId,
-          number: input.number,
-          customerName: input.customerName,
-          customerPhone,
-        });
+        const { reserveRaffleEntry, reserveRaffleEntries } = await import("./db");
+        const sharedReservation = { raffleId: input.raffleId, customerName: input.customerName, customerPhone };
+        const reservation = input.numbers
+          ? await reserveRaffleEntries({ ...sharedReservation, numbers: input.numbers })
+          : await reserveRaffleEntry({ ...sharedReservation, number: input.number! });
         if (reservation.kind === "raffle_unavailable") return { success: false, error: "Sorteio não está aberto" };
         if (reservation.kind === "number_taken") return { success: false, error: "Número já escolhido por outro participante" };
         if (reservation.kind === "limit_reached") {
@@ -4040,6 +4039,7 @@ export const appRouter = router({
           }
           return { success: false, error: `Você já escolheu ${reservation.existingNumbers.length} número(s). Limite máximo: ${maxAllowed}.` };
         }
+        const reservedEntries = "entries" in reservation ? reservation.entries : [reservation.entry];
         // Notificar admin por e-mail
         const phoneFormatted = customerPhone.replace(/(\d{2})(\d{5})(\d{4})/, '($1) $2-$3');
         const raffleNotifTitle = `Í°Å¸Å½« Novo participante no sorteio!`;
@@ -4054,13 +4054,14 @@ export const appRouter = router({
             from: '"H2 COLOMBIANO" <h2@h2colombiano.com>',
             to: await getSetting('contact_email') || 'h2@h2colombiano.com',
             subject: raffleNotifTitle,
-            html: `<h2>${raffleNotifTitle}</h2><p>Nome: <strong>${input.customerName}</strong></p><p>Número: <strong>${input.number}</strong></p><p>Telefone: ${phoneFormatted}</p><p>Sorteio: ${raffle.title}</p>`,
+            html: `<h2>${raffleNotifTitle}</h2><p>Nome: <strong>${input.customerName}</strong></p><p>Números: <strong>${reservedEntries.map(entry => entry.number).join(", ")}</strong></p><p>Telefone: ${phoneFormatted}</p><p>Sorteio: ${raffle.title}</p>`,
           });
         } catch (e) { console.warn('[RaffleEmail] Erro ao enviar e-mail:', e); }
         return {
           success: true,
-          entryId: Number(reservation.entry.id),
-          paymentAmountCents: reservation.entry.paymentAmountCents,
+          entryId: Number(reservedEntries[0].id),
+          entryIds: reservedEntries.map(entry => Number(entry.id)),
+          paymentAmountCents: raffle.pricePerNumberCents == null ? null : reservedEntries.reduce((sum, entry) => sum + Number(entry.paymentAmountCents), 0),
           paymentMethod: raffle.pricePerNumberCents === null ? null : raffle.paymentMethod,
         };
       }),
@@ -4092,6 +4093,7 @@ export const appRouter = router({
           paymentStatus: entry.paymentStatus,
           paymentAmountCents: entry.paymentAmountCents,
           paymentStarted: Boolean(entry.paymentExternalId),
+          paymentGroupId: typeof entry.paymentExternalId === "string" && entry.paymentExternalId.startsWith("raffle_batch_") ? entry.paymentExternalId : null,
           paymentProofUrl: entry.paymentProofUrl,
           paymentProofMimeType: entry.paymentProofMimeType,
         })) : [];
@@ -4117,6 +4119,19 @@ export const appRouter = router({
         return entries.map(({ id, raffleId, number, customerName, customerPhone, paymentStatus, createdAt, profilePhotoUrl }) => ({
           id, raffleId, number, customerName, customerPhone, paymentStatus, createdAt, profilePhotoUrl,
         }));
+      }),
+
+    startBatchPayment: publicProcedure
+      .input(z.object({ entryIds: z.array(z.number().int().positive()).min(2).max(10), cpToken: z.string().min(32).max(256), phone: z.string().min(8).max(32) }))
+      .mutation(async ({ input }) => {
+        const { startRaffleBatchPayment } = await import("./rafflePayments");
+        return startRaffleBatchPayment(input);
+      }),
+    confirmBatchPayment: publicProcedure
+      .input(z.object({ entryId: z.number().int().positive(), cpToken: z.string().min(32).max(256), phone: z.string().min(8).max(32) }))
+      .mutation(async ({ input }) => {
+        const { confirmRaffleBatchPayment } = await import("./rafflePayments");
+        return confirmRaffleBatchPayment(input);
       }),
 
     startAutomaticPayment: publicProcedure
