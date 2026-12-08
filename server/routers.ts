@@ -177,7 +177,7 @@ import {
   listOptionDocuments, createOptionDocument, updateOptionDocument, deleteOptionDocument, deleteOptionDocumentsByOptionId,
   getAllSettings, upsertSettings, upsertSetting, getSetting, getSettings,
   getCustomerByPhone, getCustomerByPhoneNormalized, getCustomerByCpf, createCustomer, listCustomers, updateCustomer, deleteCustomer, updateCustomerLastAccess, validateMainCustomerProfile,
-  createRaffle, getAllRaffles, getRaffleById, updateRaffle, deleteRaffle, getRaffleEntryById, releaseRaffleEntry, updateRaffleEntryPayment,
+  createRaffle, getAllRaffles, getRaffleById, updateRaffle, deleteRaffle, getRaffleEntryById, updateRaffleEntryPayment,
   getRaffleEntries, createRaffleEntry, checkNumberTaken, getActiveRaffle, getLatestDrawnRaffle,
   getAdminCredential, updateAdminPassword,
   addOrderStatus, getOrderStatusHistory, getLatestOrderStatus, getOrderStatusHistoryByPhone,
@@ -3904,7 +3904,8 @@ export const appRouter = router({
     removeEntry: adminProcedure
       .input(z.object({ entryId: z.number(), raffleId: z.number() }))
       .mutation(async ({ input }) => {
-        const result = await releaseRaffleEntry(input.raffleId, input.entryId);
+        const { releaseRaffleEntrySafely } = await import("./rafflePayments");
+        const result = await releaseRaffleEntrySafely(input.raffleId, input.entryId);
         if (result.status === "raffle_not_found") throw new TRPCError({ code: "NOT_FOUND", message: "Sorteio não encontrado." });
         if (result.status === "raffle_not_open") {
           throw new TRPCError({ code: "BAD_REQUEST", message: "Só é possível liberar números enquanto o sorteio estiver aberto." });
@@ -3917,6 +3918,15 @@ export const appRouter = router({
         }
         if (result.status === "payment_in_progress") {
           throw new TRPCError({ code: "CONFLICT", message: "A cobrança ValidraPay já foi iniciada. Não libere este número enquanto o pagamento é conciliado." });
+        }
+        if (result.status === "payment_proof_pending") {
+          throw new TRPCError({ code: "CONFLICT", message: "Comprovante enviado. Aguarde a conciliação do pagamento antes de liberar este número." });
+        }
+        if (result.status === "not_owned") {
+          throw new TRPCError({ code: "FORBIDDEN", message: "Esta reserva pertence a outro cliente." });
+        }
+        if (result.status === "release_failed") {
+          throw new TRPCError({ code: "CONFLICT", message: "A reserva mudou durante a liberação. Atualize os dados e tente novamente." });
         }
         return { success: true, number: result.number };
       }),
@@ -4085,6 +4095,16 @@ export const appRouter = router({
         })) : [];
         if (myEntries.length === 0) return { hasEntry: false, number: null, numbers: [] as number[], count: 0, paymentEntries };
         return { hasEntry: true, number: myEntries[0].number, numbers: myEntries.map((e: any) => e.number), count: myEntries.length, paymentEntries };
+      }),
+
+    releaseMyEntry: publicProcedure
+      .input(z.object({
+        entryId: z.number().int().positive(),
+        cpToken: z.string().min(32).max(256),
+      }))
+      .mutation(async ({ input }) => {
+        const { releaseCustomerRaffleEntry } = await import("./rafflePayments");
+        return releaseCustomerRaffleEntry(input);
       }),
 
     // Público: listar números já escolhidos (para exibir no grid)

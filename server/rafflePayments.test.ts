@@ -28,7 +28,12 @@ vi.mock("./validraPay", () => ({
 }));
 
 import { VALIDRA_CHECKOUT_READY } from "./checkoutPaymentProvider";
-import { createRaffleAutomaticCharge, getRaffleAutomaticPaymentReadiness, submitRafflePaymentProof } from "./rafflePayments";
+import {
+  createRaffleAutomaticCharge,
+  getRaffleAutomaticPaymentReadiness,
+  releaseCustomerRaffleEntry,
+  submitRafflePaymentProof,
+} from "./rafflePayments";
 
 describe("raffle payments", () => {
   beforeEach(() => {
@@ -196,8 +201,9 @@ describe("raffle payments", () => {
     };
     const tx = {
       execute: vi.fn()
+        .mockResolvedValueOnce([[{ paymentMethod: "manual" }]])
         .mockResolvedValueOnce([[
-          { paymentStatus: "pending", customerPhone: row.customerPhone, paymentMethod: "manual" },
+          { paymentStatus: "pending", customerPhone: row.customerPhone },
         ]])
         .mockResolvedValueOnce([[]]),
     };
@@ -216,5 +222,81 @@ describe("raffle payments", () => {
       mimeType: "image/jpeg",
     })).resolves.toEqual({ success: true });
     expect(db.transaction).toHaveBeenCalledOnce();
+  });
+
+  it("releases only the authenticated customer's unpaid reservation", async () => {
+    const tx = {
+      execute: vi.fn()
+        .mockResolvedValueOnce([[{ status: "open", paymentMethod: "automatic" }]])
+        .mockResolvedValueOnce([[
+          {
+            number: 12,
+            customerPhone: "5511999999999",
+            paymentStatus: "pending",
+            paymentExternalId: null,
+            paymentChargeId: null,
+            paymentProofUrl: null,
+            paymentProofMimeType: null,
+          },
+        ]])
+        .mockResolvedValueOnce([{ affectedRows: 1 }]),
+    };
+    const db = {
+      execute: vi.fn().mockResolvedValueOnce([[{ raffleId: 3 }]]),
+      transaction: vi.fn(async (callback: (transaction: typeof tx) => unknown) => callback(tx)),
+    };
+    getDbMock.mockResolvedValue(db);
+    requireCustomerSessionMock.mockResolvedValue({ phone: "5511999999999" });
+
+    await expect(releaseCustomerRaffleEntry({
+      entryId: 7,
+      cpToken: "c".repeat(32),
+    })).resolves.toEqual({ success: true, number: 12 });
+    expect(db.transaction).toHaveBeenCalledOnce();
+    expect(tx.execute).toHaveBeenCalledTimes(3);
+  });
+
+  it("blocks release of paid, charge-started, proof-pending, closed, foreign, and manual-mode reservations", async () => {
+    const cases = [
+      { entry: { paymentStatus: "paid", paymentExternalId: null, paymentChargeId: null, paymentProofUrl: null, paymentProofMimeType: null }, status: "open", paymentMethod: "automatic", phone: "5511999999999", code: "CONFLICT" },
+      { entry: { paymentStatus: "pending", paymentExternalId: "raffle_7", paymentChargeId: null, paymentProofUrl: null, paymentProofMimeType: null }, status: "open", paymentMethod: "automatic", phone: "5511999999999", code: "CONFLICT" },
+      { entry: { paymentStatus: "pending", paymentExternalId: null, paymentChargeId: "charge_7", paymentProofUrl: null, paymentProofMimeType: null }, status: "open", paymentMethod: "automatic", phone: "5511999999999", code: "CONFLICT" },
+      { entry: { paymentStatus: "pending", paymentExternalId: null, paymentChargeId: null, paymentProofUrl: "https://proof.test/file", paymentProofMimeType: "image/png" }, status: "open", paymentMethod: "automatic", phone: "5511999999999", code: "CONFLICT" },
+      { entry: { paymentStatus: "pending", paymentExternalId: null, paymentChargeId: null, paymentProofUrl: null, paymentProofMimeType: null }, status: "closed", paymentMethod: "automatic", phone: "5511999999999", code: "BAD_REQUEST" },
+      { entry: { paymentStatus: "pending", paymentExternalId: null, paymentChargeId: null, paymentProofUrl: null, paymentProofMimeType: null }, status: "open", paymentMethod: "automatic", phone: "5511888888888", code: "FORBIDDEN" },
+      { entry: { paymentStatus: "pending", paymentExternalId: null, paymentChargeId: null, paymentProofUrl: null, paymentProofMimeType: null }, status: "open", paymentMethod: "manual", phone: "5511999999999", code: "BAD_REQUEST" },
+    ] as const;
+
+    for (const testCase of cases) {
+      const tx = {
+        execute: vi.fn()
+          .mockResolvedValueOnce([[{ status: testCase.status, paymentMethod: testCase.paymentMethod }]])
+          .mockResolvedValueOnce([[
+            {
+              number: 12,
+              customerPhone: testCase.phone,
+              paymentStatus: testCase.entry.paymentStatus,
+              paymentExternalId: testCase.entry.paymentExternalId,
+              paymentChargeId: testCase.entry.paymentChargeId,
+              paymentProofUrl: testCase.entry.paymentProofUrl,
+              paymentProofMimeType: testCase.entry.paymentProofMimeType,
+            },
+          ]])
+          .mockResolvedValueOnce([{ affectedRows: 1 }]),
+      };
+      const db = {
+        execute: vi.fn().mockResolvedValueOnce([[{ raffleId: 3 }]]),
+        transaction: vi.fn(async (callback: (transaction: typeof tx) => unknown) => callback(tx)),
+      };
+      getDbMock.mockResolvedValue(db);
+      requireCustomerSessionMock.mockResolvedValue({ phone: "5511999999999" });
+
+      await expect(releaseCustomerRaffleEntry({
+        entryId: 7,
+        cpToken: "c".repeat(32),
+      })).rejects.toMatchObject({ code: testCase.code });
+      expect(db.transaction).toHaveBeenCalledOnce();
+      expect(tx.execute).toHaveBeenCalledTimes(2);
+    }
   });
 });
