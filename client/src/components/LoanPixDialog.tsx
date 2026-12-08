@@ -1,11 +1,11 @@
 import {useEffect,useRef,useState} from "react";
 import {QRCodeSVG} from "qrcode.react";
-import {Copy,CheckCircle2,Clock,RefreshCw,AlertTriangle} from "lucide-react";
+import {Copy,CheckCircle2,Clock,AlertTriangle} from "lucide-react";
 import {toast} from "sonner";
 import {trpc} from "@/lib/trpc";
 import {Button} from "@/components/ui/button";
 import {Dialog,DialogContent,DialogDescription,DialogHeader,DialogTitle} from "@/components/ui/dialog";
-import {canCopyLoanPix,loanPixCanStart,loanPixCanResume,loanPixRemainingSeconds,loanPixStatusText,
+import {canCopyLoanPix,loanPixCanStart,loanPixCanResume,loanPixCanAutoRecover,loanPixRemainingSeconds,loanPixStatusText,
   type LoanPixViewCharge,type LoanPixPurpose} from "@/lib/loanPixView";
 
 type Props={token:string;installmentId:number;installmentNumber:number;onClose:()=>void;onSettled:()=>void};
@@ -15,6 +15,8 @@ export function LoanPixDialog({token,installmentId,installmentNumber,onClose,onS
   const [seconds,setSeconds]=useState(0);
   const started=useRef(0);
   const notified=useRef(false);
+  const requestBusy=useRef(false);
+  const lastAutoRead=useRef<{externalId:string;at:number}|null>(null);
   const statusQuery=trpc.loans.getLoanPixStatus.useQuery({token,installmentId},{
     refetchInterval:5000,refetchOnWindowFocus:true,refetchOnMount:"always",retry:false,staleTime:0,
   });
@@ -26,11 +28,12 @@ export function LoanPixDialog({token,installmentId,installmentNumber,onClose,onS
       setSeconds(loanPixRemainingSeconds(result.expiresAt,result.serverNow,performance.now()-started.current));
       void statusQuery.refetch();
     },
-    onError:error=>{
+    onError:(error,input)=>{
       setCharge(null);setSeconds(0);
-      toast.error(error.message||"Não foi possível consultar o PIX. Atualize a situação antes de tentar novamente.");
+      if (!input.resumeOnly) toast.error(error.message||"A consulta continuará automaticamente.");
       void statusQuery.refetch();
     },
+    onSettled:()=>{requestBusy.current=false;},
   });
   useEffect(()=>{
     if (!charge)return;
@@ -43,21 +46,41 @@ export function LoanPixDialog({token,installmentId,installmentNumber,onClose,onS
       notified.current=true;setCharge(null);onSettled();
     }
   },[status?.settled,onSettled]);
-  // No storage and no new charge from effects, timers or status polling.
+  // No storage and no new bank charge from effects, timers or status polling.
   useEffect(()=>{
     if (charge&&status&&(status.mode!=="automatic"||status.settled||
       (status.attempt?.externalId===charge.externalId&&!["pending","posting","reserved"].includes(status.attempt.state))||
       (status.attempt?.active&&status.attempt.externalId!==charge.externalId))) setCharge(null);
   },[charge,status]);
   const showCode=canCopyLoanPix(charge,status,seconds,statusQuery.isError);
-  const canGenerate=!statusQuery.isError&&!create.isPending&&!statusQuery.isFetching;
+  const canGenerate=!!status&&!statusQuery.isError&&!create.isPending;
+  const expired=!!charge&&charge.status==="pending"&&seconds<=0;
+  const recoveryId=loanPixCanAutoRecover(status)?status!.attempt!.externalId:null;
+  const recoveryPurpose=loanPixCanAutoRecover(status)?status!.attempt!.purpose:null;
+  const codeAlreadyReceived=!!charge?.pixCopyPaste&&charge.externalId===recoveryId&&seconds>0;
+  const shouldRecover=!!recoveryId&&!!recoveryPurpose&&!showCode&&!expired&&!codeAlreadyReceived;
+  const mutate=create.mutate;
+  useEffect(()=>{
+    if (!shouldRecover||!recoveryId||!recoveryPurpose||create.isPending||statusQuery.isFetching||statusQuery.isError) return;
+    const last=lastAutoRead.current;
+    const delay=last?.externalId===recoveryId?Math.max(0,3000-(performance.now()-last.at)):0;
+    const timer=window.setTimeout(()=>{
+      if (requestBusy.current) return;
+      requestBusy.current=true;
+      lastAutoRead.current={externalId:recoveryId,at:performance.now()};
+      started.current=performance.now();
+      mutate({token,installmentId,purpose:recoveryPurpose,resumeExternalId:recoveryId,resumeOnly:true});
+    },delay);
+    return()=>window.clearTimeout(timer);
+  },[shouldRecover,recoveryId,recoveryPurpose,create.isPending,statusQuery.isFetching,statusQuery.isError,mutate,token,installmentId]);
   const issue=(purpose:LoanPixPurpose,resumeExternalId?:string)=>{
-    if (!canGenerate) return;
+    if (!canGenerate||requestBusy.current) return;
     if (resumeExternalId) {
       if (!loanPixCanResume(status)||status?.attempt?.externalId!==resumeExternalId) return;
     } else if (!loanPixCanStart(status,purpose)) return;
+    requestBusy.current=true;
     setCharge(null);setSeconds(0);started.current=performance.now();
-    create.mutate({token,installmentId,purpose,resumeExternalId});
+    mutate({token,installmentId,purpose,resumeExternalId});
   };
   const copy=async()=>{
     if (!charge || !canCopyLoanPix(charge,status,
@@ -68,7 +91,6 @@ export function LoanPixDialog({token,installmentId,installmentNumber,onClose,onS
   const active=status?.attempt?.active===true;
   const inReview=status?.attempt?.state==="review";
   const paid=status?.settled&&!inReview;
-  const expired=!!charge&&charge.status==="pending"&&seconds<=0;
   const time=String(Math.floor(seconds/60)).padStart(2,"0")+":"+String(seconds%60).padStart(2,"0");
   return <Dialog open onOpenChange={open=>{if(!open)onClose();}}>
     <DialogContent className="w-[calc(100%-1rem)] max-w-sm sm:max-w-sm max-h-[calc(100dvh-1rem)] min-w-0 overflow-y-auto overflow-x-hidden p-4 sm:p-5 gap-3">
@@ -99,15 +121,13 @@ export function LoanPixDialog({token,installmentId,installmentNumber,onClose,onS
         {loanPixCanStart(status,"full")&&<Button className="w-full min-w-0 min-h-10 h-auto whitespace-normal" disabled={!canGenerate} onClick={()=>issue("full")}>Gerar PIX integral · {money(status.quotes.full!)}</Button>}
         {loanPixCanStart(status,"interest")&&<Button variant="outline" className="w-full min-w-0 min-h-10 h-auto whitespace-normal" disabled={!canGenerate} onClick={()=>issue("interest")}>Pagar somente juros · {money(status.quotes.interest!)}</Button>}
         {loanPixCanStart(status,"interest")&&<p className="text-xs text-muted-foreground">O principal não é quitado: uma nova parcela será criada conforme as condições do contrato.</p>}
-        {active&&status?.attempt?.state==="posting"&&!showCode&&<p className="text-xs text-muted-foreground">A cobrança foi solicitada. Recupere o código da mesma cobrança, sem criar outra.</p>}
-        {active&&!showCode&&!expired&&loanPixCanResume(status)&&<Button variant="outline" className="w-full min-w-0 min-h-10 h-auto whitespace-normal" disabled={!canGenerate}
-          onClick={()=>issue(status.attempt!.purpose,status.attempt!.externalId)}>Recuperar PIX anterior · {money(status.attempt!.amountCents)}</Button>}
+        {!active&&(status.quoteWindowBlocked?.full||status.quoteWindowBlocked?.interest)&&<p role="status" className="rounded-lg border border-amber-500/30 p-3 text-xs text-amber-400">O valor está prestes a mudar. A tela será atualizada automaticamente; confirme o novo valor quando estiver disponível.</p>}
+        {active&&!showCode&&!expired&&loanPixCanAutoRecover(status)&&<p role="status" className="text-xs text-muted-foreground">Buscando o QR Code automaticamente. Nenhuma nova cobrança será emitida.</p>}
+        {active&&status.attempt?.state==="reserved"&&loanPixCanResume(status)&&<Button variant="outline" className="w-full min-w-0 min-h-10 h-auto whitespace-normal" disabled={!canGenerate}
+          onClick={()=>issue(status.attempt!.purpose,status.attempt!.externalId)}>Continuar emissão · {money(status.attempt!.amountCents)}</Button>}
       </>}
       {create.isPending&&<p className="text-sm text-muted-foreground" role="status">Consultando cobrança no banco…</p>}
-      <Button variant="outline" className="w-full min-w-0 min-h-10 h-auto whitespace-normal gap-2" disabled={statusQuery.isFetching||create.isPending} onClick={()=>void statusQuery.refetch()}>
-        <RefreshCw className={`w-4 h-4 ${statusQuery.isFetching?"animate-spin":""}`}/>Atualizar situação
-      </Button>
-      <p className="text-xs text-muted-foreground">Você pode fechar esta tela. O sistema continua conciliando o PIX mesmo sem o aplicativo aberto.</p>
+      <p className="text-xs text-muted-foreground">A situação é consultada automaticamente. Você pode fechar esta tela; o sistema continua conciliando o PIX.</p>
       <Button variant="ghost" className="w-full min-w-0 min-h-10 h-auto whitespace-normal" onClick={onClose}>Fechar</Button>
     </DialogContent>
   </Dialog>;

@@ -226,8 +226,10 @@ export function assessLoanPixCharge(attempt: LoanPixAttempt, charge: ValidraChar
 }
 
 /** A network failure never authorizes a second POST. Later calls use the same external ID. */
-export async function fetchOrCreateLoanPixCharge(db: any, externalId: string, provider: Provider, now = new Date()) {
+export async function fetchOrCreateLoanPixCharge(db: any, externalId: string, provider: Provider, now = new Date(), allowCreate = true) {
   let attempt = await readLoanPixAttempt(db, externalId);
+  // Automatic recovery is strictly read-only at the bank: never claim POST permission.
+  if (!allowCreate && attempt.state === "reserved") return { attempt, charge: null };
   if (["settled", "review", "awaiting_settlement", "released"].includes(attempt.state)) return { attempt, charge: null };
   if (attempt.state === "reserved" && now.getTime() + LOAN_PIX_EXPIRY_SECONDS * 1000 > Date.parse(attempt.validUntil)) {
     await db.execute(sql`UPDATE loan_pix_attempts SET state='released',active_installment_id=NULL,review_reason='quote_expired_before_post' WHERE external_id=${externalId} AND state='reserved'`);
@@ -236,7 +238,7 @@ export async function fetchOrCreateLoanPixCharge(db: any, externalId: string, pr
   // Serialize permission to POST against the same setting row updated by the ADM.
   // Never hold the transaction open while contacting the bank. A POST already
   // authorized before the switch is in flight, and must still be reconciled.
-  const claimed = await db.transaction(async (tx:any) => {
+  const claimed = allowCreate ? await db.transaction(async (tx:any) => {
     const mode = await readLoanPaymentMode(tx,true);
     if (mode !== "automatic") {
       // Only reservations that have never obtained POST permission may be released.
@@ -247,7 +249,7 @@ export async function fetchOrCreateLoanPixCharge(db: any, externalId: string, pr
     const [claim] = await tx.execute(sql`UPDATE loan_pix_attempts SET state='posting'
       WHERE external_id=${externalId} AND state='reserved'`);
     return Number(claim.affectedRows) === 1;
-  },{isolationLevel:"read committed"});
+  },{isolationLevel:"read committed"}) : false;
   if (!claimed) {
     attempt = await readLoanPixAttempt(db, externalId);
     if (["settled","review","awaiting_settlement","released","reserved"].includes(attempt.state)) return { attempt, charge:null };
