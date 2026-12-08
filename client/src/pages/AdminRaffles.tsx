@@ -22,6 +22,7 @@ type Raffle = {
   maxNumbersPerPerson: number | null;
   pricePerNumberCents?: number | null;
   paymentMethod?: "manual" | "automatic";
+  automaticPaymentAuthorized?: number;
   drawMode?: "manual" | "automatic";
   scheduledDrawAt?: Date | null;
   drawEligibility?: "all" | "paid";
@@ -54,6 +55,9 @@ export default function AdminRaffles() {
     onError: (error) => toast.error(error.message || "Erro ao criar sorteio"),
   });
   const updateMutation = trpc.raffles.update.useMutation({ onSuccess: () => { utils.raffles.list.invalidate(); utils.raffles.getById.invalidate(); } });
+  const automaticPaymentAuthorizationMutation = trpc.raffles.setAutomaticPaymentAuthorization.useMutation({
+    onSuccess: () => { utils.raffles.list.invalidate(); utils.raffles.getById.invalidate(); },
+  });
   const deleteMutation = trpc.raffles.delete.useMutation({
     onSuccess: () => { utils.raffles.list.invalidate(); toast.success("Sorteio excluído!"); },
     onError: (error) => toast.error(error.message || "Não foi possível excluir o sorteio"),
@@ -82,6 +86,7 @@ export default function AdminRaffles() {
   const [newMaxNumbers, setNewMaxNumbers] = useState(1);
   const [newPricePerNumber, setNewPricePerNumber] = useState("");
   const [newPaymentMethod, setNewPaymentMethod] = useState<"manual" | "automatic">("manual");
+  const [newAutomaticPaymentAuthorized, setNewAutomaticPaymentAuthorized] = useState(false);
   const [newDrawMode, setNewDrawMode] = useState<"manual" | "automatic">("manual");
   const [newScheduledAt, setNewScheduledAt] = useState("");
   const [newDrawEligibility, setNewDrawEligibility] = useState<"all" | "paid">("paid");
@@ -171,6 +176,10 @@ export default function AdminRaffles() {
       toast.error("O pagamento automático ainda não está liberado e validado pela ValidraPay.");
       return;
     }
+    if (newPaymentMethod === "automatic" && !newAutomaticPaymentAuthorized) {
+      toast.error("Confirme a autorização para cobranças PIX reais nesta rifa.");
+      return;
+    }
     if (newDrawMode === "automatic" && !newScheduledAt) { toast.error("Informe data e hora do sorteio automático."); return; }
     await createMutation.mutateAsync({
       title: newTitle.trim(),
@@ -178,6 +187,7 @@ export default function AdminRaffles() {
       maxNumbersPerPerson: newMaxNumbers,
       pricePerNumberCents,
       paymentMethod: newPaymentMethod,
+      automaticPaymentAuthorized: newPaymentMethod === "automatic" && newAutomaticPaymentAuthorized,
       drawMode: newDrawMode,
       scheduledDrawAt: newDrawMode === "automatic" ? saoPauloInputToDate(newScheduledAt) : null,
       drawEligibility: newDrawEligibility,
@@ -187,6 +197,7 @@ export default function AdminRaffles() {
     setNewMaxNumbers(1);
     setNewPricePerNumber("");
     setNewPaymentMethod("manual");
+    setNewAutomaticPaymentAuthorized(false);
     setNewDrawMode("manual");
     setNewScheduledAt("");
     setNewDrawEligibility("paid");
@@ -206,6 +217,21 @@ export default function AdminRaffles() {
     });
     setEditingId(null);
     toast.success("Sorteio atualizado!");
+  };
+
+  const handleAutomaticPaymentAuthorization = async (raffle: Raffle) => {
+    const authorized = Number(raffle.automaticPaymentAuthorized) === 1;
+    const nextAuthorized = !authorized;
+    const confirmation = nextAuthorized
+      ? `Confirma a autorização de cobranças PIX reais via ValidraPay para "${raffle.title}"?`
+      : `Bloquear novas cobranças PIX para "${raffle.title}"? Cobranças já emitidas continuarão disponíveis para confirmação e conciliação.`;
+    if (!confirm(confirmation)) return;
+    try {
+      await automaticPaymentAuthorizationMutation.mutateAsync({ id: raffle.id, authorized: nextAuthorized });
+      toast.success(nextAuthorized ? "Cobranças PIX autorizadas para esta rifa." : "Novas cobranças PIX bloqueadas para esta rifa.");
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : "Não foi possível atualizar a autorização do PIX.");
+    }
   };
 
   const handleToggleStatus = async (raffle: Raffle) => {
@@ -728,11 +754,11 @@ export default function AdminRaffles() {
               <div className="rounded-xl border border-cyan-500/30 bg-cyan-500/[0.07] p-3">
                 <label className="text-white/70 text-sm mb-2 block">Pagamento desta rifa</label>
                 <div className="grid grid-cols-2 gap-2">
-                  <button type="button" onClick={() => setNewPaymentMethod("manual")}
+                  <button type="button" onClick={() => { setNewPaymentMethod("manual"); setNewAutomaticPaymentAuthorized(false); }}
                     className={`rounded-lg border px-3 py-2 text-sm font-bold ${newPaymentMethod === "manual" ? "border-cyan-300 bg-cyan-500/20 text-cyan-100" : "border-white/10 bg-white/5 text-white/60"}`}>
                     PIX manual
                   </button>
-                  <button type="button" onClick={() => setNewPaymentMethod("automatic")}
+                  <button type="button" onClick={() => { setNewPaymentMethod("automatic"); setNewAutomaticPaymentAuthorized(false); }}
                     disabled={paymentReadinessLoading || !paymentReadiness?.ready}
                     title={paymentReadiness?.ready ? "Pagamento ValidraPay disponível" : "Aguarda liberação e validação da ValidraPay"}
                     className={`rounded-lg border px-3 py-2 text-sm font-bold disabled:cursor-not-allowed disabled:opacity-40 ${newPaymentMethod === "automatic" ? "border-emerald-300 bg-emerald-500/20 text-emerald-100" : "border-white/10 bg-white/5 text-white/60"}`}>
@@ -743,6 +769,17 @@ export default function AdminRaffles() {
                   <p className="mt-2 text-xs text-amber-200/80">
                     {paymentReadinessLoading ? "Verificando ValidraPay..." : "Automático indisponível até a ValidraPay estar liberada e validada."}
                   </p>
+                )}
+                {newPaymentMethod === "automatic" && (
+                  <label className="mt-3 flex items-start gap-2 text-xs text-emerald-100">
+                    <input
+                      type="checkbox"
+                      checked={newAutomaticPaymentAuthorized}
+                      onChange={(event) => setNewAutomaticPaymentAuthorized(event.target.checked)}
+                      className="mt-0.5 accent-emerald-400"
+                    />
+                    <span>Autorizo cobranças PIX reais via ValidraPay exclusivamente nesta rifa.</span>
+                  </label>
                 )}
               </div>
             </div>
@@ -852,6 +889,32 @@ export default function AdminRaffles() {
                       ? "Rifa antiga sem preço por número configurado."
                       : `R$ ${(raffle.pricePerNumberCents / 100).toLocaleString("pt-BR", { minimumFractionDigits: 2 })} por número · PIX ${raffle.paymentMethod === "automatic" ? "automático" : "manual"}`}
                   </div>
+                  {raffle.paymentMethod === "automatic" && (
+                    <div className="mb-3 flex flex-wrap items-center justify-between gap-3 rounded-lg border border-emerald-500/25 bg-emerald-500/[0.06] p-3">
+                      <p className="text-sm text-emerald-100">
+                        {Number(raffle.automaticPaymentAuthorized) === 1
+                          ? "Cobranças automáticas autorizadas. Pagamentos existentes seguem com confirmação e conciliação."
+                          : "Novas cobranças estão bloqueadas até autorização explícita para esta rifa."}
+                      </p>
+                      <button
+                        type="button"
+                        onClick={() => void handleAutomaticPaymentAuthorization(raffle)}
+                        disabled={automaticPaymentAuthorizationMutation.isPending || (
+                          Number(raffle.automaticPaymentAuthorized) !== 1 &&
+                          (!paymentReadiness?.ready || raffle.status !== "open" || Number(raffle.pricePerNumberCents || 0) < 51)
+                        )}
+                        className="rounded-lg border border-emerald-300/30 bg-emerald-500/15 px-3 py-1.5 text-xs font-bold text-emerald-100 disabled:cursor-not-allowed disabled:opacity-40"
+                      >
+                        {Number(raffle.automaticPaymentAuthorized) === 1 ? "Bloquear novas cobranças" : "Autorizar PIX automático"}
+                      </button>
+                      {Number(raffle.automaticPaymentAuthorized) !== 1 && !paymentReadiness?.ready && (
+                        <p className="w-full text-xs text-amber-200">ValidraPay precisa estar pronta antes de autorizar cobranças reais.</p>
+                      )}
+                      {Number(raffle.automaticPaymentAuthorized) !== 1 && raffle.status !== "open" && (
+                        <p className="w-full text-xs text-amber-200">Abra a rifa antes de autorizar novas cobranças.</p>
+                      )}
+                    </div>
+                  )}
                   {raffle.status !== "drawn" && (
                     <div className={`mb-3 rounded-lg border p-3 text-sm ${raffle.drawMode === "automatic" ? "border-fuchsia-500/30 bg-fuchsia-500/10" : "border-white/10 bg-white/5"}`}>
                       <div className="flex flex-wrap items-center gap-2">

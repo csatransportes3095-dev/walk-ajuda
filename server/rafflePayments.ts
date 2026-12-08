@@ -1,9 +1,9 @@
 import { TRPCError } from "@trpc/server";
 import { sql } from "drizzle-orm";
 import { buildR2PublicUrl } from "./r2Storage";
-import { VALIDRA_CHECKOUT_READY } from "./checkoutPaymentProvider";
 import { requireCustomerSession } from "./customerSession";
 import { getDb } from "./db";
+import { ensureRaffleAutomationInfrastructure } from "./raffleAutomation";
 import { validraApiConfigured, ValidraPayClient, validraChargeIsPaid } from "./validraPay";
 import type { ValidraCharge } from "./validraPay";
 
@@ -19,6 +19,7 @@ type RafflePaymentRow = {
   paymentProofUrl: string | null;
   rafflePaymentMethod: "manual" | "automatic";
   raffleStatus: "open" | "closed" | "drawn";
+  raffleAutomaticPaymentAuthorized: number | string | null;
 };
 
 function phoneKey(value: string) {
@@ -44,7 +45,8 @@ async function loadOwnedEntry(entryId: number, cpToken: string, phone?: string) 
   const [rows] = await db.execute(sql`
     SELECT e.id, e.raffleId, e.number, e.customerPhone, e.paymentStatus,
       e.paymentAmountCents, e.paymentExternalId, e.paymentChargeId,
-      e.paymentProofUrl, r.paymentMethod AS rafflePaymentMethod, r.status AS raffleStatus
+      e.paymentProofUrl, r.paymentMethod AS rafflePaymentMethod, r.status AS raffleStatus,
+      r.automaticPaymentAuthorized AS raffleAutomaticPaymentAuthorized
     FROM raffleEntries e
     JOIN raffles r ON r.id = e.raffleId
     WHERE e.id = ${entryId}
@@ -59,7 +61,6 @@ async function loadOwnedEntry(entryId: number, cpToken: string, phone?: string) 
 }
 
 export async function getRaffleAutomaticPaymentReadiness() {
-  if (!VALIDRA_CHECKOUT_READY) return { ready: false, reason: "checkout_not_released" as const };
   if (!validraApiConfigured()) return { ready: false, reason: "provider_not_configured" as const };
   try {
     const readiness = await new ValidraPayClient().checkReadiness();
@@ -70,6 +71,73 @@ export async function getRaffleAutomaticPaymentReadiness() {
     console.warn("[RafflePayment] ValidraPay readiness check failed.");
     return { ready: false, reason: "provider_unavailable" as const };
   }
+}
+
+function assertAutomaticPaymentCanBeAuthorized(raffle: {
+  paymentMethod: "manual" | "automatic";
+  status: "open" | "closed" | "drawn";
+  pricePerNumberCents: number | string | null;
+}) {
+  if (raffle.paymentMethod !== "automatic") {
+    throw new TRPCError({ code: "BAD_REQUEST", message: "Configure esta rifa para PIX automático antes de autorizar cobranças." });
+  }
+  if (raffle.status !== "open") {
+    throw new TRPCError({ code: "PRECONDITION_FAILED", message: "A rifa precisa estar aberta para autorizar novas cobranças." });
+  }
+  const amountCents = Number(raffle.pricePerNumberCents);
+  if (!Number.isSafeInteger(amountCents) || amountCents < 51) {
+    throw new TRPCError({ code: "PRECONDITION_FAILED", message: "O PIX automático exige valor mínimo de R$ 0,51 por número." });
+  }
+}
+
+export async function setRaffleAutomaticPaymentAuthorization(raffleId: number, authorized: boolean): Promise<void> {
+  await ensureRaffleAutomationInfrastructure();
+  const db = await getDb();
+  if (!db) throw new TRPCError({ code: "SERVICE_UNAVAILABLE", message: "Banco indisponível." });
+
+  const [rows] = await db.execute(sql`
+    SELECT paymentMethod, status, pricePerNumberCents
+    FROM raffles
+    WHERE id = ${raffleId}
+    LIMIT 1
+  `);
+  const raffle = (rows as unknown as Array<{
+    paymentMethod: "manual" | "automatic";
+    status: "open" | "closed" | "drawn";
+    pricePerNumberCents: number | string | null;
+  }>)[0];
+  if (!raffle) throw new TRPCError({ code: "NOT_FOUND", message: "Sorteio não encontrado." });
+
+  if (authorized) {
+    assertAutomaticPaymentCanBeAuthorized(raffle);
+    const readiness = await getRaffleAutomaticPaymentReadiness();
+    if (!readiness.ready) {
+      throw new TRPCError({ code: "PRECONDITION_FAILED", message: "ValidraPay ainda não está pronta para receber cobranças reais." });
+    }
+  }
+
+  await db.transaction(async (tx) => {
+    const [lockedRows] = await tx.execute(sql`
+      SELECT paymentMethod, status, pricePerNumberCents
+      FROM raffles
+      WHERE id = ${raffleId}
+      LIMIT 1
+      FOR UPDATE
+    `);
+    const current = (lockedRows as unknown as Array<{
+      paymentMethod: "manual" | "automatic";
+      status: "open" | "closed" | "drawn";
+      pricePerNumberCents: number | string | null;
+    }>)[0];
+    if (!current) throw new TRPCError({ code: "NOT_FOUND", message: "Sorteio não encontrado." });
+    if (authorized) assertAutomaticPaymentCanBeAuthorized(current);
+
+    await tx.execute(sql`
+      UPDATE raffles
+      SET automaticPaymentAuthorized = ${authorized ? 1 : 0}
+      WHERE id = ${raffleId}
+    `);
+  }, { isolationLevel: "read committed" });
 }
 
 async function markPaymentPaid(
@@ -116,14 +184,17 @@ export async function createRaffleAutomaticCharge(input: {
   let externalId = row.paymentExternalId;
   let chargeId = row.paymentChargeId;
   if (!chargeId) {
+    if (Number(row.raffleAutomaticPaymentAuthorized) !== 1) {
+      throw new TRPCError({ code: "PRECONDITION_FAILED", message: "As cobranças PIX automáticas ainda não foram autorizadas para este sorteio." });
+    }
     const readiness = await getRaffleAutomaticPaymentReadiness();
     if (!readiness.ready) {
-      throw new TRPCError({ code: "PRECONDITION_FAILED", message: "Pagamento automático ainda não está liberado e validado pela ValidraPay." });
+      throw new TRPCError({ code: "PRECONDITION_FAILED", message: "ValidraPay ainda não está pronta para receber cobranças reais." });
     }
 
     externalId = await db.transaction(async (tx) => {
       const [raffleRows] = await tx.execute(sql`
-        SELECT paymentMethod, status FROM raffles
+        SELECT paymentMethod, status, automaticPaymentAuthorized FROM raffles
         WHERE id = ${Number(row.raffleId)}
         LIMIT 1
         FOR UPDATE
@@ -131,8 +202,10 @@ export async function createRaffleAutomaticCharge(input: {
       const raffle = (raffleRows as unknown as Array<{
         paymentMethod: "manual" | "automatic";
         status: "open" | "closed" | "drawn";
+        automaticPaymentAuthorized: number | string;
       }>)[0];
-      if (!raffle || raffle.paymentMethod !== "automatic" || raffle.status !== "open") {
+      if (!raffle || raffle.paymentMethod !== "automatic" || raffle.status !== "open" ||
+          Number(raffle.automaticPaymentAuthorized) !== 1) {
         throw new TRPCError({ code: "CONFLICT", message: "O sorteio não está disponível para pagamento automático." });
       }
 

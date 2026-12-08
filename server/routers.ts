@@ -3781,6 +3781,14 @@ export const appRouter = router({
       return getRaffleAutomaticPaymentReadiness();
     }),
 
+    setAutomaticPaymentAuthorization: adminProcedure
+      .input(z.object({ id: z.number(), authorized: z.boolean() }))
+      .mutation(async ({ input }) => {
+        const { setRaffleAutomaticPaymentAuthorization } = await import("./rafflePayments");
+        await setRaffleAutomaticPaymentAuthorization(input.id, input.authorized);
+        return { success: true };
+      }),
+
     // Admin: listar todos os sorteios
     list: adminProcedure.query(async () => {
       const items = await getAllRaffles();
@@ -3806,12 +3814,16 @@ export const appRouter = router({
         maxNumbersPerPerson: z.number().min(1).max(10).optional(),
         pricePerNumberCents: z.number().int().min(1).max(2147483647),
         paymentMethod: z.enum(["manual", "automatic"]).default("manual"),
+        automaticPaymentAuthorized: z.boolean().default(false),
         drawMode: z.enum(["manual", "automatic"]).default("manual"),
         scheduledDrawAt: z.coerce.date().nullable().optional(),
         drawEligibility: z.enum(["all", "paid"]).default("paid"),
       }))
       .mutation(async ({ input }) => {
         if (input.paymentMethod === "automatic") {
+          if (!input.automaticPaymentAuthorized) {
+            throw new TRPCError({ code: "BAD_REQUEST", message: "Confirme a autorização para cobranças PIX reais nesta rifa." });
+          }
           if (input.pricePerNumberCents < 51) {
             throw new TRPCError({ code: "BAD_REQUEST", message: "O pagamento automático exige valor mínimo de R$ 0,51 por número." });
           }
@@ -3820,6 +3832,8 @@ export const appRouter = router({
           if (!readiness.ready) {
             throw new TRPCError({ code: "PRECONDITION_FAILED", message: "Pagamento automático ainda não está liberado e validado pela ValidraPay." });
           }
+        } else if (input.automaticPaymentAuthorized) {
+          throw new TRPCError({ code: "BAD_REQUEST", message: "A autorização de cobranças automáticas só se aplica ao PIX automático." });
         }
         const raffle = await createRaffle({
           title: input.title,
@@ -3827,6 +3841,7 @@ export const appRouter = router({
           maxNumbersPerPerson: input.maxNumbersPerPerson ?? 1,
           pricePerNumberCents: input.pricePerNumberCents,
           paymentMethod: input.paymentMethod,
+          automaticPaymentAuthorized: input.automaticPaymentAuthorized,
         });
         if (!raffle) throw new TRPCError({ code: "INTERNAL_SERVER_ERROR", message: "Não foi possível criar o sorteio." });
         await configureRaffleAutomation(raffle.id, {
@@ -3937,6 +3952,7 @@ export const appRouter = router({
         maxNumbersPerPerson: raffle.maxNumbersPerPerson ?? 1,
         pricePerNumberCents: raffle.pricePerNumberCents ?? null,
         paymentMethod: raffle.paymentMethod ?? "manual",
+        automaticPaymentAuthorized: Number(raffle.automaticPaymentAuthorized) === 1,
         drawMode: (raffle as any).drawMode ?? "manual",
         scheduledDrawAt: (raffle as any).scheduledDrawAt ?? null,
         drawEligibility: (raffle as any).drawEligibility ?? "paid",
