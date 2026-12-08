@@ -1379,7 +1379,7 @@ export async function permanentlyDeleteCustomer(id: number): Promise<void> {
 
 // ===== SORTEIOS =====
 
-export async function createRaffle(data: { title: string; description?: string; maxNumbersPerPerson?: number; pricePerNumberCents: number; paymentMethod: "manual" | "automatic" }): Promise<Raffle | null> {
+export async function createRaffle(data: { title: string; description?: string; maxNumbersPerPerson?: number; pricePerNumberCents: number; paymentMethod: "manual" | "automatic"; automaticPaymentAuthorized?: boolean }): Promise<Raffle | null> {
   const db = await getDb();
   if (!db) return null;
   const [result] = await db.insert(raffles).values({
@@ -1388,6 +1388,7 @@ export async function createRaffle(data: { title: string; description?: string; 
     maxNumbersPerPerson: data.maxNumbersPerPerson ?? 1,
     pricePerNumberCents: data.pricePerNumberCents,
     paymentMethod: data.paymentMethod,
+    automaticPaymentAuthorized: data.paymentMethod === "automatic" && data.automaticPaymentAuthorized ? 1 : 0,
   }).$returningId();
   const [raffle] = await db.select().from(raffles).where(eq(raffles.id, result.id));
   return raffle || null;

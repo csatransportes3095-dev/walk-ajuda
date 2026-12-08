@@ -868,15 +868,21 @@ function RaffleContent({ passwordless, cpToken }: { passwordless: boolean; cpTok
                             </>
                           )}
                           {automaticPayment && <p className="text-xs text-white/50">Status do PIX: {automaticPayment.status}</p>}
-                          {!automaticPayment && automaticPaymentReadiness?.ready === false && (
+                          {!entry.paymentStarted && activeRaffle?.automaticPaymentAuthorized !== true && (
+                            <p className="text-xs text-amber-200">O PIX automático ainda não foi autorizado para este sorteio.</p>
+                          )}
+                          {!entry.paymentStarted && automaticPaymentReadiness?.ready === false && (
                             <p className="text-xs text-amber-200">ValidraPay está temporariamente indisponível para gerar uma cobrança.</p>
                           )}
                           <div className="flex flex-wrap gap-2">
                             <button type="button"
                               onClick={() => void handleStartAutomaticPayment(entry.id)}
-                              disabled={startAutomaticPaymentMutation.isPending || !hasValidCustomerSession}
+                              disabled={startAutomaticPaymentMutation.isPending || !hasValidCustomerSession || (
+                                !entry.paymentStarted &&
+                                (activeRaffle?.automaticPaymentAuthorized !== true || automaticPaymentReadiness?.ready !== true)
+                              )}
                               className="rounded-lg bg-cyan-500 px-3 py-2 text-xs font-black text-slate-950 disabled:opacity-50">
-                              {automaticPayment ? "Atualizar PIX" : "Gerar PIX"}
+                              {automaticPayment ? "Atualizar PIX" : entry.paymentStarted ? "Recuperar PIX" : "Gerar PIX"}
                             </button>
                             {automaticPayment && (
                               <button type="button"

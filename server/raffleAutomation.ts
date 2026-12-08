@@ -15,6 +15,7 @@ export async function ensureRaffleAutomationInfrastructure(): Promise<void> {
         "drawMode ENUM('manual','automatic') NOT NULL DEFAULT 'manual'",
         "pricePerNumberCents INT NULL",
         "paymentMethod ENUM('manual','automatic') NOT NULL DEFAULT 'manual'",
+        "automaticPaymentAuthorized TINYINT NOT NULL DEFAULT 0",
         "scheduledDrawAt TIMESTAMP NULL",
         "drawEligibility ENUM('all','paid') NOT NULL DEFAULT 'paid'",
         "autoDrawState ENUM('idle','scheduled','processing','completed','failed') NOT NULL DEFAULT 'idle'",

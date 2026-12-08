@@ -1,4 +1,4 @@
-import { bigint, char, decimal, index, int, mysqlEnum, mysqlTable, text, timestamp, uniqueIndex, varchar } from "drizzle-orm/mysql-core";
+import { bigint, char, decimal, index, int, mysqlEnum, mysqlTable, text, timestamp, tinyint, uniqueIndex, varchar } from "drizzle-orm/mysql-core";
 
 export const users = mysqlTable("users", {
   id: int("id").autoincrement().primaryKey(),
@@ -356,6 +356,7 @@ export const raffles = mysqlTable("raffles", {
   drawMode: mysqlEnum("drawMode", ["manual", "automatic"]).notNull().default("manual"),
   pricePerNumberCents: int("pricePerNumberCents"),
   paymentMethod: mysqlEnum("paymentMethod", ["manual", "automatic"]).notNull().default("manual"),
+  automaticPaymentAuthorized: tinyint("automaticPaymentAuthorized").notNull().default(0),
   scheduledDrawAt: timestamp("scheduledDrawAt"),
   drawEligibility: mysqlEnum("drawEligibility", ["all", "paid"]).notNull().default("paid"),
   autoDrawState: mysqlEnum("autoDrawState", ["idle", "scheduled", "processing", "completed", "failed"]).notNull().default("idle"),
