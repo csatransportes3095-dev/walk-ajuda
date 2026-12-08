@@ -29,14 +29,14 @@ const now=()=>new Date().toISOString();
 function makeStatus(){return{mode:"automatic",serverNow:now(),installmentStatus:"pendente",settled:false,
   quotes:{full:15000,interest:3000},canResume:false,attempt:null};}
 function response(data){return JSON.stringify({result:{data:{json:data}}});}
-async function scenario(name,width,height,{purpose="full",ttl=300000,transition="settled",clipboard=false}={}){
+async function scenario(name,width,height,{purpose="full",ttl=300000,transition="settled",clipboard=false,delayed=false,reopen=false}={}){
   const context=await browser.newContext({viewport:{width,height},locale:"pt-BR",deviceScaleFactor:1});
   if(clipboard)await context.grantPermissions(["clipboard-read","clipboard-write"],{origin});
   const page=await context.newPage();
   const errors=[];
   page.on("pageerror",error=>errors.push(error.message));
   let status=makeStatus();
-  let postCount=0,queryCount=0,expiresAt=null;
+  let postCount=0,recoveryCount=0,queryCount=0,expiresAt=null;
   await context.route("**/*",async route=>{
     const url=new URL(route.request().url());
     if(url.origin!==origin)return route.abort(); // no real server, provider, or external network
@@ -50,14 +50,19 @@ async function scenario(name,width,height,{purpose="full",ttl=300000,transition=
       assert.equal(payload.installmentId,1);
       assert.equal(payload.token,"visual-test-token");
       assert.equal(payload.purpose,purpose);
-      if(postCount>0)assert.equal(payload.resumeExternalId,externalId,"recovery must reuse the same attempt");
-      postCount++;
+      if(payload.resumeOnly){
+        assert.equal(postCount,1,"recovery must follow the original emission");
+        assert.equal(payload.resumeExternalId,externalId,"recovery must reuse the same attempt");
+        recoveryCount++;
+      }else{assert.equal(postCount,0,"only one emission is allowed");postCount++;}
       expiresAt??=new Date(Date.now()+ttl).toISOString();
       const amountCents=purpose==="interest"?3000:15000;
+      const waiting=delayed&&recoveryCount===0;
+      const state=waiting?"posting":"pending";
       status={...status,quotes:{full:null,interest:null},canResume:true,
-        attempt:{externalId,purpose,amountCents,state:"pending",active:true}};
-      return route.fulfill({contentType:"application/json",body:response({externalId,purpose,status:"pending",
-        amountCents,pixCopyPaste:code,qrCode:null,expiresAt,serverNow:now()})});
+        attempt:{externalId,purpose,amountCents,state,active:true}};
+      return route.fulfill({contentType:"application/json",body:response({externalId,purpose,status:state,
+        amountCents,pixCopyPaste:waiting?null:code,qrCode:null,expiresAt,serverNow:now()})});
     }
     return route.fulfill({status:404,body:"Unexpected mock procedure"});
   });
@@ -85,6 +90,15 @@ async function scenario(name,width,height,{purpose="full",ttl=300000,transition=
     assert.equal(await pix.inputValue(),code);
     const qr=page.locator("svg").filter({has:page.locator("title",{hasText:"QR Code PIX da parcela"})});
     await qr.waitFor();
+    if(delayed)assert.ok(recoveryCount>=1,"first emission must recover delayed QR without a click");
+    if(reopen){
+      const readsBefore=recoveryCount;
+      await page.getByRole("button",{name:"Fechar",exact:true}).click();
+      await page.getByRole("button",{name:"Abrir PIX simulado"}).click();
+      await pix.waitFor();
+      await qr.waitFor();
+      assert.ok(recoveryCount>readsBefore,"reopened dialog must recover automatically");
+    }
     const qrBox=await qr.boundingBox();
     assert.ok(qrBox&&qrBox.width>120&&qrBox.width<=232&&Math.abs(qrBox.height-qrBox.width)<2,"QR geometry invalid");
     await geometry();
@@ -128,7 +142,7 @@ async function scenario(name,width,height,{purpose="full",ttl=300000,transition=
     assert.equal(postCount,1,"polling must not generate new charges");
     assert.ok(queryCount>=2,"status was not rechecked");
     assert.deepEqual(errors,[]);
-    report.push({name,width,height,purpose,transition,status:"passed",postCount,queryCount});
+    report.push({name,width,height,purpose,transition,status:"passed",postCount,recoveryCount,queryCount});
   }catch(error){
     await shot("falha").catch(()=>{});
     report.push({name,width,height,purpose,transition,status:"failed",error:String(error)});
@@ -389,6 +403,7 @@ async function highlightsScenario(name,width,height,mode){
 
 try{
   await scenario("desktop-integral",1280,900,{clipboard:true});
+  await scenario("celular-qr-atrasado-e-reabertura",390,844,{delayed:true,reopen:true});
   await scenario("celular-juros",390,844,{purpose:"interest"});
   await scenario("celular-estreito",320,640,{transition:"review"});
   await scenario("celular-expiracao",360,740,{ttl:10000,transition:"expired"});

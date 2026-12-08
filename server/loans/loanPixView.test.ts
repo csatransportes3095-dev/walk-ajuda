@@ -1,7 +1,7 @@
 import {describe,it,expect} from "vitest";
 import fs from "node:fs";
 import path from "node:path";
-import {canCopyLoanPix,loanPixCanStart,loanPixCanResume,loanPixRemainingSeconds,loanPixStatusText,type LoanPixViewCharge,type LoanPixViewStatus} from "../../client/src/lib/loanPixView";
+import {canCopyLoanPix,loanPixCanStart,loanPixCanResume,loanPixCanAutoRecover,loanPixRemainingSeconds,loanPixStatusText,type LoanPixViewCharge,type LoanPixViewStatus} from "../../client/src/lib/loanPixView";
 const charge:LoanPixViewCharge={externalId:"loan_example",purpose:"full",status:"pending",amountCents:12500,pixCopyPaste:"mock-code",
   expiresAt:"2026-12-04T22:05:00Z",serverNow:"2026-12-04T22:00:00Z"};
 const status:LoanPixViewStatus={mode:"automatic",serverNow:charge.serverNow,installmentStatus:"pendente",settled:false,
@@ -34,6 +34,15 @@ describe("loan PIX customer view",()=>{
     expect(loanPixCanStart(released,"full")).toBe(true);
     expect(loanPixCanStart(released,"interest")).toBe(false);
   });
+  it("automatically reads only posted, still-payable PIX and never starts a new one",()=>{
+    expect(loanPixCanAutoRecover(status)).toBe(true);
+    expect(loanPixCanAutoRecover({...status,attempt:{...status.attempt!,state:"posting"}})).toBe(true);
+    for(const state of ["reserved","released","review","settled","awaiting_settlement"] as const)
+      expect(loanPixCanAutoRecover({...status,attempt:{...status.attempt!,state}})).toBe(false);
+    expect(loanPixCanAutoRecover({...status,canResume:false})).toBe(false);
+    expect(loanPixCanAutoRecover({...status,mode:"manual"})).toBe(false);
+    expect(loanPixCanStart({...status,attempt:null,quotes:{full:12500,interest:null},quoteWindowBlocked:{full:true,interest:false}},"full")).toBe(false);
+  });
   it("distinguishes bank confirmation, manual settlement and review",()=>{
     expect(loanPixStatusText({...status,settled:true,attempt:{...status.attempt!,state:"settled",active:false}})).toContain("confirmado pelo banco");
     expect(loanPixStatusText({...status,settled:true,attempt:null})).toBe("Pagamento registrado");
@@ -49,6 +58,10 @@ describe("loan PIX customer view",()=>{
     expect(poll).not.toContain("new ValidraPayClient");
     expect(router).toContain("active?.externalId!==input.resumeExternalId");
     expect(dialog).toContain("refetchInterval:5000");
+    expect(dialog).toContain("resumeExternalId:recoveryId,resumeOnly:true");
+    expect(router).toContain("new Date(), !input.resumeOnly");
+    expect(dialog).not.toContain(">Recuperar PIX anterior");
+    expect(dialog).not.toContain(">Atualizar situação");
     expect(dialog).toContain("QRCodeSVG value={charge.pixCopyPaste!}");
     expect(dialog).not.toContain("localStorage");
     expect(dialog).not.toContain("sessionStorage");

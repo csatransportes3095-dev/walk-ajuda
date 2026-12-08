@@ -2813,19 +2813,24 @@ export const loanRouter = router({
       const config=(await qRows(tx,drizzleSql`SELECT * FROM loan_late_fee_config WHERE id=1 LIMIT 1`))[0];
       const now=new Date();
       const quotes:{full:number|null;interest:number|null}={full:null,interest:null};
+      const quoteWindowBlocked={full:false,interest:false};
       let canResume=false;
       if (mode==="automatic" && !["bloqueado","inativo"].includes(owner.status)) {
         for (const purpose of ["full","interest"] as const) {
           try {
-            const quote=quoteLoanPix({customerId:Number(customer.id),loan,installment,purpose,
-              clientLateFeeDisabled:Number(owner.late_fee_disabled||0)===1,config},now);
-            if (!active) quotes[purpose]=quote.amountCents;
-            else if (active.quote.purpose===purpose && sameLoanPixQuote(active.quote,quote)) canResume=true;
+            const quoteInput={customerId:Number(customer.id),loan,installment,purpose,
+              clientLateFeeDisabled:Number(owner.late_fee_disabled||0)===1,config};
+            const quote=quoteLoanPix(quoteInput,now);
+            if (!active) {
+              quotes[purpose]=quote.amountCents;
+              try { buildLoanPixReservation(quoteInput,now); }
+              catch { quoteWindowBlocked[purpose]=true; }
+            } else if (active.quote.purpose===purpose && sameLoanPixQuote(active.quote,quote)) canResume=true;
           } catch { /* Ineligible purpose: do not offer it. */ }
         }
       }
       return {mode,serverNow:now.toISOString(),installmentStatus:String(installment.status),
-        settled:isSettledLoanInstallment(installment.status),quotes,canResume,
+        settled:isSettledLoanInstallment(installment.status),quotes,canResume,quoteWindowBlocked,
         attempt:latest?{externalId:latest.externalId,purpose:latest.quote.purpose,amountCents:latest.quote.amountCents,
           state:latest.state,active:Boolean(active)}:null};
     });
@@ -2852,7 +2857,8 @@ export const loanRouter = router({
     installmentId: z.number().int().positive(),
     purpose: z.enum(["full", "interest"]),
     resumeExternalId: z.string().regex(/^loan_[a-f0-9]{32}$/).optional(),
-  })).mutation(async ({ input }) => {
+    resumeOnly: z.boolean().optional(),
+  }).refine(value=>!value.resumeOnly||Boolean(value.resumeExternalId),"Recuperação automática exige a referência anterior.")).mutation(async ({ input }) => {
     if (!LOAN_AUTOMATIC_READY || isSystemRestoreLocked()) {
       throw new TRPCError({ code: "PRECONDITION_FAILED", message: "PIX automático ainda não liberado para empréstimos." });
     }
@@ -2888,10 +2894,11 @@ export const loanRouter = router({
         if (!sameLoanPixQuote(active.quote, quoteLoanPix(quoteInput, now))) throw new TRPCError({ code: "CONFLICT", message: "Cobrança anterior aguarda conciliação." });
         return active;
       }
+      if (input.resumeOnly) throw new TRPCError({code:"CONFLICT",message:"Cobrança anterior encerrada. Nenhum PIX novo foi emitido."});
       return reserveLoanPixAttempt(tx, buildLoanPixReservation(quoteInput, now), now);
     });
     const provider = new ValidraPayClient();
-    const result = await fetchOrCreateLoanPixCharge(db, attempt.externalId, provider);
+    const result = await fetchOrCreateLoanPixCharge(db, attempt.externalId, provider, new Date(), !input.resumeOnly);
     // Recheck ownership, mode and the financial amount after network I/O, before showing any QR.
     if (result.charge) {
       const stillPayable = await withLoanPaymentTransaction(db, input.installmentId, async (tx, { loan, installment }) => {

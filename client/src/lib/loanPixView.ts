@@ -2,7 +2,7 @@ export type LoanPixPurpose = "full" | "interest";
 export type LoanPixState = "reserved" | "posting" | "pending" | "awaiting_settlement" | "review" | "settled" | "released";
 export type LoanPixViewAttempt = { externalId:string; purpose:LoanPixPurpose; amountCents:number; state:LoanPixState; active:boolean };
 export type LoanPixViewStatus = { mode:"manual"|"automatic"; serverNow:string; installmentStatus:string; settled:boolean;
-  quotes:{full:number|null;interest:number|null};canResume:boolean;attempt:LoanPixViewAttempt|null };
+  quotes:{full:number|null;interest:number|null};quoteWindowBlocked?:{full:boolean;interest:boolean};canResume:boolean;attempt:LoanPixViewAttempt|null };
 export type LoanPixViewCharge = { externalId:string; purpose:LoanPixPurpose; status:LoanPixState;
   amountCents:number; pixCopyPaste:string|null; expiresAt:string|null; serverNow:string };
 export function loanPixRemainingSeconds(expiresAt:string|null, serverNow:string, elapsedMs:number) {
@@ -20,11 +20,15 @@ export function canCopyLoanPix(charge:LoanPixViewCharge|null,status:LoanPixViewS
 }
 export function loanPixCanStart(status:LoanPixViewStatus|undefined,purpose:LoanPixPurpose) {
   return !!status && !status.settled && status.mode==="automatic" && !status.attempt?.active &&
-    typeof status.quotes[purpose]==="number" && status.quotes[purpose]!>0;
+    !status.quoteWindowBlocked?.[purpose] && typeof status.quotes[purpose]==="number" && status.quotes[purpose]!>0;
 }
 export function loanPixCanResume(status:LoanPixViewStatus|undefined) {
   return !!status && !status.settled && status.mode==="automatic" && status.canResume && status.attempt?.active===true &&
     ["reserved","posting","pending"].includes(status.attempt.state);
+}
+/** An effect may only recover an already-posted charge, never start a reserved one. */
+export function loanPixCanAutoRecover(status:LoanPixViewStatus|undefined) {
+  return loanPixCanResume(status) && ["posting","pending"].includes(status!.attempt!.state);
 }
 export function loanPixStatusText(status:LoanPixViewStatus|undefined) {
   if (!status) return "Consultando situação do pagamento";
