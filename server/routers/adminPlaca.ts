@@ -152,7 +152,9 @@ export const adminPlacaRouter = router({
         SELECT COUNT(*) AS total,
           COALESCE(SUM(status='available'),0) AS available,
           COALESCE(SUM(status='used'),0) AS used
-        FROM admin_placa_vault
+        FROM admin_placa_vault v
+        JOIN admin_placa_records r ON r.id=v.recordId
+        WHERE r.authorizationConfirmedAt IS NOT NULL
       `),
       db.execute(sql`
         SELECT COALESCE(SUM(generatedCount),0) AS generated,
@@ -554,7 +556,10 @@ export const adminPlacaRouter = router({
     };
   }),
 
-  confirmCandidate: adminProcedure.input(z.object({ recordId: idInput })).mutation(async ({ input, ctx }) => {
+  confirmCandidate: adminProcedure.input(z.object({
+    recordId: idInput,
+    authorizationConfirmed: z.literal(true),
+  })).mutation(async ({ input, ctx }) => {
     const db = await requireDb();
     const actor = requireAdminActor(ctx);
     const initial = getRows<{ lotId: number | string }>(
@@ -601,8 +606,10 @@ export const adminPlacaRouter = router({
         if (!vaultId) throw new TRPCError({ code: "INTERNAL_SERVER_ERROR", message: "Não foi possível guardar a placa." });
         const updated = await tx.execute(sql`
           UPDATE admin_placa_records
-          SET status='stored', storedAt=CURRENT_TIMESTAMP
+          SET status='stored', storedAt=CURRENT_TIMESTAMP,
+            authorizationConfirmedAt=CURRENT_TIMESTAMP, authorizationConfirmedBy=${actor}
           WHERE id=${input.recordId} AND lotId=${lotId} AND status='pending'
+            AND authorizationConfirmedAt IS NULL
         `);
         if (getAffectedRows(updated) !== 1) {
           throw new TRPCError({ code: "CONFLICT", message: "O registro mudou. Atualize a lista e tente novamente." });
@@ -619,7 +626,11 @@ export const adminPlacaRouter = router({
           entityType: "vault",
           entityId: vaultId,
           lotId,
-          details: { recordId: input.recordId },
+          details: {
+            recordId: input.recordId,
+            authorizationConfirmed: input.authorizationConfirmed,
+            authorizationConfirmedBy: actor,
+          },
         });
         return { success: true, vaultId, plate: record.plate };
       });
@@ -645,7 +656,7 @@ export const adminPlacaRouter = router({
     path: ["yearMin"],
   })).query(async ({ input }) => {
     const db = await requireDb();
-    const conditions: SQL[] = [];
+    const conditions: SQL[] = [sql`r.authorizationConfirmedAt IS NOT NULL`];
     const plate = input.plate ? normalizePlate(input.plate) : "";
     if (input.plate && !isValidMercosulPlate(plate)) {
       throw new TRPCError({ code: "BAD_REQUEST", message: "Informe uma placa Mercosul válida para filtrar." });
@@ -699,6 +710,7 @@ export const adminPlacaRouter = router({
           v.status, v.storedAt, v.lastUsedAt, v.version
         FROM admin_placa_vault v
         JOIN admin_placa_lots l ON l.id=v.lotId
+        JOIN admin_placa_records r ON r.id=v.recordId
         ${where}
         ORDER BY ${order}
         LIMIT ${input.pageSize} OFFSET ${offset}
@@ -707,6 +719,7 @@ export const adminPlacaRouter = router({
         SELECT COUNT(*) AS total
         FROM admin_placa_vault v
         JOIN admin_placa_lots l ON l.id=v.lotId
+        JOIN admin_placa_records r ON r.id=v.recordId
         ${where}
       `),
     ]);
@@ -740,14 +753,27 @@ export const adminPlacaRouter = router({
     const db = await requireDb();
     const actor = requireAdminActor(ctx);
     const initial = getRows<{ lotId: number | string }>(
-      await db.execute(sql`SELECT lotId FROM admin_placa_vault WHERE id=${input.id} LIMIT 1`),
+      await db.execute(sql`
+        SELECT v.lotId
+        FROM admin_placa_vault v
+        JOIN admin_placa_records r ON r.id=v.recordId
+        WHERE v.id=${input.id} AND r.authorizationConfirmedAt IS NOT NULL
+        LIMIT 1
+      `),
     )[0];
     if (!initial) throw new TRPCError({ code: "NOT_FOUND", message: "Registro do cofre não encontrado." });
     const lotId = Number(initial.lotId);
     return db.transaction(async (tx) => {
       await tx.execute(sql`SELECT id FROM admin_placa_lots WHERE id=${lotId} LIMIT 1 FOR UPDATE`);
       const current = getRows<{ status: "available" | "used"; version: number | string }>(
-        await tx.execute(sql`SELECT status, version FROM admin_placa_vault WHERE id=${input.id} AND lotId=${lotId} LIMIT 1 FOR UPDATE`),
+        await tx.execute(sql`
+          SELECT v.status, v.version
+          FROM admin_placa_vault v
+          JOIN admin_placa_records r ON r.id=v.recordId
+          WHERE v.id=${input.id} AND v.lotId=${lotId}
+            AND r.authorizationConfirmedAt IS NOT NULL
+          LIMIT 1 FOR UPDATE
+        `),
       )[0];
       if (!current) throw new TRPCError({ code: "NOT_FOUND", message: "Registro do cofre não encontrado." });
       if (Number(current.version) !== input.version) {

@@ -360,9 +360,12 @@ export default function AdminPlaca() {
     });
   };
 
-  const storeCandidate = async (recordId: number) => {
+  const storeCandidate = async (recordId: number, plate: string) => {
+    if (!window.confirm(`Confirma que a placa ${plate} foi obtida por uma consulta autorizada e pode ser armazenada no cofre?`)) {
+      return;
+    }
     try {
-      const result = await confirmCandidateMutation.mutateAsync({ recordId });
+      const result = await confirmCandidateMutation.mutateAsync({ recordId, authorizationConfirmed: true });
       setCandidateResult(null);
       toast.success(`Placa ${result.plate} armazenada no cofre.`);
       await refreshModule();
@@ -704,8 +707,8 @@ export default function AdminPlaca() {
                     {!candidateResult && <button className={`${primaryButton} mt-3`} type="button" disabled={submitCandidateMutation.isPending} onClick={() => void submitCandidate(candidate)}>Registrar conferência</button>}
                     {candidateResult && <p className="mt-2 text-xs text-white/75">{candidateResult.message}</p>}
                     {candidateResult?.status === "matched" && candidateResult.recordId && (
-                      <button className={`${primaryButton} mt-3`} type="button" disabled={confirmCandidateMutation.isPending} onClick={() => void storeCandidate(candidateResult.recordId!)}>
-                        {confirmCandidateMutation.isPending ? <Loader2 className="h-4 w-4 animate-spin" /> : <Database className="h-4 w-4" />} Confirmar armazenamento no cofre
+                      <button className={`${primaryButton} mt-3`} type="button" disabled={confirmCandidateMutation.isPending} onClick={() => void storeCandidate(candidateResult.recordId!, candidate.plate)}>
+                        {confirmCandidateMutation.isPending ? <Loader2 className="h-4 w-4 animate-spin" /> : <Database className="h-4 w-4" />} Confirmar autorização e armazenamento
                       </button>
                     )}
                   </div>
@@ -719,8 +722,8 @@ export default function AdminPlaca() {
                 {pendingQuery.data?.items.map((item) => (
                   <article key={item.id} className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-amber-300/10 bg-amber-400/[0.04] p-3">
                     <div><b className="font-mono text-amber-100">{item.plate}</b><p className="mt-1 text-xs text-white/65">{item.model} · {item.modelYear} · {item.lotName}</p><p className="text-[10px] text-white/35">{displayDate(item.createdAt)}</p></div>
-                    <button className={primaryButton} type="button" disabled={confirmCandidateMutation.isPending} onClick={() => void storeCandidate(item.id)}>
-                      <Check className="h-4 w-4" /> Armazenar
+                    <button className={primaryButton} type="button" disabled={confirmCandidateMutation.isPending} onClick={() => void storeCandidate(item.id, item.plate)}>
+                      <Check className="h-4 w-4" /> Confirmar autorização
                     </button>
                   </article>
                 ))}

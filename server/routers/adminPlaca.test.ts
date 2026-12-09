@@ -68,7 +68,7 @@ describe("adminPlacaRouter", () => {
       () => caller.updateSettings({ extensionEnabled: true, defaultLotId: null }),
       () => caller.submitCandidate({ lotId: 1, plate: "ABC1D23", model: "Corolla", year: 2022, source: "manual" }),
       () => caller.pendingCandidates({ page: 1, pageSize: 10 }),
-      () => caller.confirmCandidate({ recordId: 1 }),
+      () => caller.confirmCandidate({ recordId: 1, authorizationConfirmed: true }),
       () => caller.searchVault({ page: 1, pageSize: 10, plateMatch: "all", usageStatus: "all" }),
       () => caller.setVaultStatus({ id: 1, status: "used", version: 0 }),
       () => caller.history({ page: 1, pageSize: 10 }),
@@ -158,7 +158,20 @@ describe("adminPlacaRouter", () => {
     expect(tx.execute).toHaveBeenCalledTimes(5);
   });
 
-  it("confirms a matched record into the vault and updates its lot in one transaction", async () => {
+  it("requires an explicit operator authorization attestation before storage", async () => {
+    const caller = createCaller(adminCookie());
+    const attempts = [
+      Reflect.apply(caller.confirmCandidate, caller, [{ recordId: 9 }]),
+      Reflect.apply(caller.confirmCandidate, caller, [{ recordId: 9, authorizationConfirmed: false }]),
+    ];
+
+    const results = await Promise.allSettled(attempts);
+
+    expect(results.every((result) => result.status === "rejected" && result.reason.code === "BAD_REQUEST")).toBe(true);
+    expect(getDbMock).not.toHaveBeenCalled();
+  });
+
+  it("confirms an authorized matched record into the vault and updates its lot in one transaction", async () => {
     const tx = {
       execute: vi.fn()
         .mockResolvedValueOnce(rows({ status: "running" }))
@@ -180,11 +193,19 @@ describe("adminPlacaRouter", () => {
     const db = transactionDb(tx, vi.fn().mockResolvedValue(rows({ lotId: 7 })));
     getDbMock.mockResolvedValue(db);
 
-    const result = await createCaller(adminCookie()).confirmCandidate({ recordId: 9 });
+    const result = await createCaller(adminCookie()).confirmCandidate({
+      recordId: 9,
+      authorizationConfirmed: true,
+    });
 
     expect(result).toEqual({ success: true, vaultId: 55, plate: "ABC1D23" });
     expect(db.transaction).toHaveBeenCalledOnce();
     expect(tx.execute).toHaveBeenCalledTimes(7);
+    const statements = tx.execute.mock.calls.map(([query]) => new MySqlDialect().sqlToQuery(query));
+    const recordUpdate = statements.find(({ sql: query }) => query.includes("UPDATE admin_placa_records"));
+    expect(recordUpdate?.sql).toContain("authorizationConfirmedAt");
+    expect(recordUpdate?.sql).toContain("authorizationConfirmedBy");
+    expect(statements.some(({ sql: query }) => query.includes("INSERT INTO admin_placa_history"))).toBe(true);
   });
 
   it("returns paginated vault rows with a deterministic plate distance", async () => {
@@ -216,6 +237,9 @@ describe("adminPlacaRouter", () => {
     expect(result.total).toBe(1);
     expect(result.items[0]).toMatchObject({ plate: "ABC1D24", plateDifference: 1, status: "available" });
     expect(execute).toHaveBeenCalledTimes(2);
+    const queries = execute.mock.calls.map(([query]) => compileSql(query));
+    expect(queries.every((query) => query.includes("JOIN admin_placa_records r ON r.id=v.recordId"))).toBe(true);
+    expect(queries.every((query) => query.includes("r.authorizationConfirmedAt IS NOT NULL"))).toBe(true);
   });
 
   it("requires a matrix for comparison searches and applies standalone sequential filtering", async () => {
@@ -339,6 +363,8 @@ describe("adminPlacaRouter", () => {
     expect(db.transaction).toHaveBeenCalledOnce();
     expect(tx.execute).toHaveBeenCalledTimes(6);
     const queries = tx.execute.mock.calls.map(([query]) => compileSql(query));
+    expect(compileSql(initialQuery.mock.calls[0][0])).toContain("r.authorizationConfirmedAt IS NOT NULL");
+    expect(queries[1]).toContain("r.authorizationConfirmedAt IS NOT NULL");
     expect(queries.some((query) => query.includes("UPDATE admin_placa_vault"))).toBe(true);
     expect(queries.some((query) => query.includes("UPDATE admin_placa_lots"))).toBe(true);
     expect(queries.some((query) => query.includes("INSERT INTO admin_placa_history"))).toBe(true);
@@ -366,7 +392,10 @@ describe("adminPlacaRouter", () => {
     const db = transactionDb(tx, vi.fn().mockResolvedValue(rows({ lotId: 7 })));
     getDbMock.mockResolvedValue(db);
 
-    await expect(createCaller(adminCookie()).confirmCandidate({ recordId: 9 }))
+    await expect(createCaller(adminCookie()).confirmCandidate({
+      recordId: 9,
+      authorizationConfirmed: true,
+    }))
       .rejects.toMatchObject({ code: "CONFLICT" });
     expect(tx.execute).toHaveBeenCalledTimes(3);
   });

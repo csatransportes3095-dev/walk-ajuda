@@ -52,6 +52,8 @@ const statements = [
     status ENUM('pending','stored','discarded') NOT NULL,
     source ENUM('extension','manual') NOT NULL,
     createdBy VARCHAR(128) NOT NULL,
+    authorizationConfirmedAt TIMESTAMP NULL DEFAULT NULL,
+    authorizationConfirmedBy VARCHAR(128) NULL,
     createdAt TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
     storedAt TIMESTAMP NULL DEFAULT NULL,
     PRIMARY KEY (id),
@@ -151,6 +153,37 @@ async function main() {
   const connection = await mysql.createConnection(url);
   try {
     for (const statement of statements) await connection.query(statement);
+    const [columns] = await connection.query(`
+      SELECT COLUMN_NAME
+      FROM INFORMATION_SCHEMA.COLUMNS
+      WHERE TABLE_SCHEMA = DATABASE()
+        AND TABLE_NAME = 'admin_placa_records'
+        AND COLUMN_NAME IN ('authorizationConfirmedAt', 'authorizationConfirmedBy')
+    `);
+    if (!Array.isArray(columns)) {
+      throw new Error("Não foi possível verificar as colunas de autorização.");
+    }
+    const existingColumns = new Set<string>();
+    for (const column of columns) {
+      if (
+        typeof column === "object" &&
+        column !== null &&
+        "COLUMN_NAME" in column &&
+        typeof column.COLUMN_NAME === "string"
+      ) {
+        existingColumns.add(column.COLUMN_NAME);
+      }
+    }
+    if (!existingColumns.has("authorizationConfirmedAt")) {
+      await connection.query(
+        "ALTER TABLE admin_placa_records ADD COLUMN authorizationConfirmedAt TIMESTAMP NULL DEFAULT NULL",
+      );
+    }
+    if (!existingColumns.has("authorizationConfirmedBy")) {
+      await connection.query(
+        "ALTER TABLE admin_placa_records ADD COLUMN authorizationConfirmedBy VARCHAR(128) NULL",
+      );
+    }
     await connection.query("INSERT IGNORE INTO admin_placa_config (id, extensionEnabled) VALUES (1, 1)");
     console.log("[admin-placa] Estrutura criada ou já existente.");
   } finally {
