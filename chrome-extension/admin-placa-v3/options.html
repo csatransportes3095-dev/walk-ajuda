@@ -1,0 +1,28 @@
+<!doctype html>
+<html lang="pt-BR">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Configuração · Central de Placas</title>
+    <link rel="stylesheet" href="options.css">
+  </head>
+  <body>
+    <main>
+      <span class="eyebrow">WALK AJUDA · ADMIN</span>
+      <h1>Configuração da extensão</h1>
+      <p>Importe as preferências de um lote pelo JSON copiado na aba “Configuração da extensão” do painel. As preferências ficam no armazenamento sincronizado do Chrome; nenhum token administrativo é salvo.</p>
+      <label for="config-json">Configuração do lote</label>
+      <textarea id="config-json" rows="9" spellcheck="false" placeholder='{"panelUrl":"https://h2colombiano.com/admin/placa","lotId":1,"model":"Corolla","yearMode":"range","yearFrom":2020,"yearTo":2024}'></textarea>
+      <div class="actions">
+        <button id="import" class="primary" type="button">Importar e salvar</button>
+        <button id="clear" class="secondary" type="button">Remover configuração local</button>
+      </div>
+      <p id="status" role="status"></p>
+      <section class="permissions">
+        <h2>Permissões mínimas</h2>
+        <p>activeTab: lê o título somente após clique no ícone. storage: memoriza URL e filtros. A extensão não tem acesso amplo a sites, não lê DOM e não faz consultas externas.</p>
+      </section>
+    </main>
+    <script type="module" src="options.js"></script>
+  </body>
+</html>

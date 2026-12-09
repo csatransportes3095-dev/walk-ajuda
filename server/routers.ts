@@ -50,6 +50,7 @@ import { privateTransportRouter } from "./routers/privateTransport";
 import { locadoraRouter } from "./routers/locadora";
 import { h2AssistantRouter } from "./routers/h2Assistant";
 import { adminAuthenticatorRouter } from "./routers/adminAuthenticator";
+import { adminPlacaRouter } from "./routers/adminPlaca";
 import { MAINTENANCE_ROUTE_OPTIONS, parseMaintenanceManifest } from "../shared/maintenanceManifest";
 import bcrypt from "bcryptjs";
 import nodemailer from "nodemailer";
@@ -3429,6 +3430,7 @@ export const appRouter = router({
 
   // ========== STATUS DO PEDIDO ==========
   adminAuthenticator: adminAuthenticatorRouter,
+  adminPlaca: adminPlacaRouter,
 
   orderStatus: router({
     // Buscar nome do cliente pelo telefone (para exibir na página de acompanhamento)
