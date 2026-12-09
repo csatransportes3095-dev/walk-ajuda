@@ -408,18 +408,19 @@ async function startServer() {
         return;
       }
       const raffle = await getRaffleById(raffleId);
-      if (!raffle?.winnerPhone) {
-        res.status(404).end();
-        return;
-      }
+      const rank = Number(req.query.rank ?? 1);
+      if (!Number.isInteger(rank) || rank < 1 || rank > 100) { res.status(400).end(); return; }
+      const { readPrizeWinners } = await import("../../shared/rafflePrizes");
+      const winner = raffle?.status === "drawn" ? readPrizeWinners(raffle).find(item => item.rank === rank) : undefined;
+      if (!raffle || !winner?.phone) { res.status(404).end(); return; }
       const { getCustomerByPhoneNormalized, updateRaffle } = await import("../db");
-      const customer = await getCustomerByPhoneNormalized(String(raffle.winnerPhone));
-      const photoUrl = String(raffle.winnerProfilePhotoUrl || customer?.profilePhotoUrl || "").trim();
+      const customer = await getCustomerByPhoneNormalized(winner.phone);
+      const photoUrl = String(winner.photoUrl || customer?.profilePhotoUrl || "").trim();
       if (!photoUrl) {
         res.status(404).end();
         return;
       }
-      if (!raffle.winnerProfilePhotoUrl && customer?.profilePhotoUrl) {
+      if (rank === 1 && !raffle.winnerProfilePhotoUrl && customer?.profilePhotoUrl) {
         await updateRaffle(raffleId, { winnerProfilePhotoUrl: customer.profilePhotoUrl });
       }
       const absoluteUrl = photoUrl.startsWith("http")

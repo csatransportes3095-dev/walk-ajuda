@@ -6136,6 +6136,7 @@ export default function Home() {
               </div>
               <h2 className="text-3xl md:text-4xl font-bold mb-3" style={{ color: '#FFD700' }}>{activeRaffle.title}</h2>
               {activeRaffle.description && <p className="text-lg text-white/70">{activeRaffle.description}</p>}
+              {!!activeRaffle.prizes?.some(Boolean) && <div className="mt-4 grid gap-2 sm:grid-cols-2">{activeRaffle.prizes.map((prize, index) => <div key={index} className="rounded-lg border border-yellow-500/30 bg-yellow-500/10 p-3 break-words"><strong className="text-yellow-300">{index + 1}º prêmio</strong><p className="text-white">{prize || "Conforme as regras"}</p></div>)}</div>}
               {!(myRaffleEntry?.hasEntry || raffleSubmitted) && <p className="text-white/60 mt-2">Escolha um número de 1 a 100 para participar!</p>}
             </div>
 
@@ -6234,26 +6235,19 @@ export default function Home() {
               <div className="text-5xl mb-4">🏆</div>
               <h2 className="text-3xl font-bold text-yellow-400 mb-2">Resultado do Sorteio</h2>
               <p className="text-white/70 mb-6">{raffleResult.title}</p>
-              <div className="bg-yellow-500/10 border border-yellow-500/30 rounded-xl p-6">
-                <p className="text-white/60 text-sm mb-1">Número Sorteado</p>
-                <p className="text-5xl font-bold text-yellow-400 mb-4">{raffleResult.winnerNumber}</p>
-                <p className="text-white/60 text-sm mb-2">Ganhador</p>
-                {/* Foto de perfil do ganhador */}
-                <div className="flex justify-center mb-4">
-                  {raffleResult.winnerProfilePhotoUrl ? (
-                    <img
-                      src={raffleResult.winnerProfilePhotoUrl}
-                      alt="Foto do ganhador"
-                      className="w-24 h-24 rounded-full object-cover border-4 border-yellow-400 shadow-lg shadow-yellow-500/30"
-                    />
-                  ) : (
-                    <div className="w-24 h-24 rounded-full bg-yellow-500/20 border-4 border-yellow-400/50 flex items-center justify-center">
-                      <Users className="w-12 h-12 text-yellow-400/70" />
+              <div className="grid gap-3 sm:grid-cols-2">
+                {raffleResult.winners.map(winner => (
+                  <div key={winner.rank} className="bg-yellow-500/10 border border-yellow-500/30 rounded-xl p-5">
+                    <p className="text-yellow-300 font-bold">{winner.rank}º prêmio</p>
+                    {winner.prizeDescription && <p className="text-white/80 break-words">{winner.prizeDescription}</p>}
+                    <p className="text-white/60 text-sm mt-3">Número sorteado</p>
+                    <p className="text-5xl font-bold text-yellow-400 mb-4">{winner.winnerNumber}</p>
+                    <div className="flex justify-center mb-4">
+                      {winner.winnerProfilePhotoUrl ? <img src={winner.winnerProfilePhotoUrl} alt="Foto do ganhador" className="w-24 h-24 rounded-full object-cover border-4 border-yellow-400" /> : <div className="w-24 h-24 rounded-full bg-yellow-500/20 border-4 border-yellow-400/50 flex items-center justify-center"><Users className="w-12 h-12 text-yellow-400/70" /></div>}
                     </div>
-                  )}
-                </div>
-                <p className="text-2xl font-bold text-white mb-1">{raffleResult.winnerName}</p>
-                <p className="text-white/50">{raffleResult.winnerPhone?.replace(/(\d{2})(\d{5})(\d{4})/, '($1) $2-$3')}</p>
+                    <p className="text-xl font-bold text-white break-words">{winner.winnerName}</p>
+                  </div>
+                ))}
               </div>
             </div>
           </div>

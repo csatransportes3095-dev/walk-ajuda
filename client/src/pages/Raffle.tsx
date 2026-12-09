@@ -643,7 +643,7 @@ function RaffleContent({ passwordless, cpToken }: { passwordless: boolean; cpTok
 
   // Resultado / galeria de ganhadores
   if (!activeRaffle && raffleResult) {
-    const winners = raffleHistory?.length ? raffleHistory : [raffleResult];
+    const winners = raffleHistory?.length ? raffleHistory : raffleResult.winners.map(winner => ({ ...winner, id: raffleResult.id, title: raffleResult.title, drawnAt: raffleResult.drawnAt }));
     return (
       <div className="min-h-screen bg-[#070912] text-white px-4 py-8 md:px-6 relative overflow-hidden">
         <div className="fixed inset-0 pointer-events-none bg-[radial-gradient(circle_at_top_left,rgba(124,58,237,0.18),transparent_34%),radial-gradient(circle_at_top_right,rgba(245,158,11,0.14),transparent_30%)]" />
@@ -662,7 +662,7 @@ function RaffleContent({ passwordless, cpToken }: { passwordless: boolean; cpTok
           <div className="mt-8 grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
             {winners.map((winner: any, index: number) => (
               <article
-                key={winner.id}
+                key={`${winner.id}-${winner.rank ?? 1}`}
                 className={`relative overflow-hidden rounded-3xl border ${index === 0 ? "border-yellow-400/50 bg-gradient-to-br from-yellow-500/15 via-[#11152a] to-orange-500/10 shadow-xl shadow-yellow-950/20" : "border-white/10 bg-[#0c1120]/92"} p-5`}
               >
                 {index === 0 && (
@@ -681,9 +681,10 @@ function RaffleContent({ passwordless, cpToken }: { passwordless: boolean; cpTok
                     )}
                   </div>
                   <div className="min-w-0">
-                    <p className="text-xs font-black uppercase tracking-wider text-yellow-300">Ganhador</p>
+                    <p className="text-xs font-black uppercase tracking-wider text-yellow-300">{winner.rank ?? 1}º prêmio — Ganhador</p>
                     <h2 className="mt-1 truncate text-lg font-black text-white">{winner.winnerName}</h2>
                     <p className="mt-1 text-sm text-white/45">{winner.title}</p>
+                    {winner.prizeDescription && <p className="text-sm text-yellow-200 break-words">{winner.prizeDescription}</p>}
                   </div>
                 </div>
 
@@ -815,7 +816,7 @@ function RaffleContent({ passwordless, cpToken }: { passwordless: boolean; cpTok
                 <div className="rounded-2xl border border-yellow-400/20 bg-yellow-400/[0.07] p-4">
                   <Gift className="mb-2 h-5 w-5 text-yellow-300" />
                   <p className="text-[10px] font-bold uppercase tracking-wider text-white/40">Prêmio</p>
-                  <p className="mt-1 font-black text-yellow-200">Confira nas regras</p>
+                  <p className="mt-1 font-black text-yellow-200">{activeRaffle?.prizes?.length ?? 1} prêmio(s)</p>
                 </div>
                 <div className="rounded-2xl border border-blue-400/15 bg-blue-400/[0.05] p-4">
                   <Hash className="mb-2 h-5 w-5 text-blue-300" />
@@ -865,6 +866,14 @@ function RaffleContent({ passwordless, cpToken }: { passwordless: boolean; cpTok
           </div>
         </section>
 
+        {!!activeRaffle?.prizes?.some(Boolean) && (
+          <section className="mt-5 rounded-2xl border border-yellow-500/25 bg-yellow-500/5 p-4 md:p-5">
+            <h2 className="font-black text-yellow-200 mb-3">Premiação</h2>
+            <div className="grid gap-2 sm:grid-cols-2">{activeRaffle.prizes.map((prize, index) => (
+              <div key={index} className="rounded-xl bg-black/20 border border-yellow-500/20 p-3 break-words"><strong className="text-yellow-300">{index + 1}º prêmio</strong><p>{prize || "Conforme as regras"}</p></div>
+            ))}</div>
+          </section>
+        )}
         {activeRaffle?.description && (
           <section className="mt-5 rounded-2xl border border-white/10 bg-white/[0.03] p-4 md:p-5">
             <div className="flex items-start gap-3">
