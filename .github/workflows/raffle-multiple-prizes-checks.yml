@@ -5,6 +5,7 @@ on:
   pull_request:
     branches: [feat/jacare-dourado-demo-20261129]
     paths:
+      - 'client/src/pages/Raffle.tsx'
       - 'shared/rafflePrizes.ts'
       - 'server/rafflePrizes*.test.ts'
       - 'server/raffleAutomation.ts'

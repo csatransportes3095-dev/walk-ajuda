@@ -4,7 +4,7 @@ import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } f
 import { isValidCPF, normalizeCpf } from "@shared/cpf";
 import { toast } from "sonner";
 import { CustomerOtpLogin, type CustomerOtpResult } from "@/components/CustomerOtpLogin";
-import { Gift, Lock, Trophy, Users, Ticket, CheckCircle2, Star, Phone, User, RefreshCw, Hash, LogOut, CalendarClock, Clock3, ShieldCheck, Sparkles, Info, AlertTriangle, UserPlus, ArrowLeft, Copy, Upload } from "lucide-react";
+import { Gift, Lock, Trophy, Ticket, CheckCircle2, Phone, User, RefreshCw, LogOut, CalendarClock, Clock3, Info, AlertTriangle, UserPlus, ArrowLeft, Copy, Upload, ChevronDown } from "lucide-react";
 import { uploadOrderFileReliably } from "@/lib/reliableOrderUpload";
 
 const RAFFLE_SESSION_KEY = "walk_raffle_access";
@@ -29,6 +29,13 @@ function normalizeRafflePhone(value: string) {
   let digits = value.replace(/\D/g, "");
   if (digits.length > 11 && digits.startsWith("55")) digits = digits.slice(2);
   return digits.slice(0, 11);
+}
+
+// Display-only: do not rewrite the configured prize description in the database.
+function displayPrizeDescription(description: string, rank: number): string {
+  const value = description.trim();
+  const prefix = value.match(/^(?:[🥇🥈🥉]\s*)?(\d+)\s*[º°ªo.]?\s*pr[eê]mio\s*[:–—-]\s*([\s\S]+)$/iu);
+  return prefix && Number(prefix[1]) === rank ? prefix[2].trim() || value : value || "Conforme as regras";
 }
 
 export default function Raffle() {
@@ -709,15 +716,17 @@ function RaffleContent({ passwordless, cpToken }: { passwordless: boolean; cpTok
   }
 
   // Sorteio ativo
+  const prizes = activeRaffle?.prizes?.length ? activeRaffle.prizes : [""];
+  const showContinueBar = canChooseMore && !submitted && selectedNumbers.length > 0;
   return (
-    <div className="min-h-screen bg-[#070912] text-white pb-12">
+    <div className={`min-h-screen bg-[#070912] text-white ${showContinueBar ? "pb-28 lg:pb-8" : "pb-8"}`}>
       <div className="fixed inset-0 pointer-events-none bg-[radial-gradient(circle_at_top_left,rgba(124,58,237,0.16),transparent_34%),radial-gradient(circle_at_top_right,rgba(245,158,11,0.10),transparent_32%)]" />
 
       <header className="sticky top-0 z-30 border-b border-white/10 bg-[#070912]/92 backdrop-blur-xl">
-        <div className="mx-auto flex max-w-7xl items-center justify-between px-4 py-3 md:px-6">
-          <div className="flex items-center gap-3 min-w-0">
-            <div className="flex h-10 w-10 items-center justify-center rounded-xl border border-yellow-400/30 bg-yellow-400/10">
-              <Gift className="h-5 w-5 text-yellow-300" />
+        <div className="mx-auto flex max-w-7xl items-center justify-between px-3 py-2 md:px-6">
+          <div className="flex items-center gap-2 min-w-0">
+            <div className="flex h-9 w-9 items-center justify-center rounded-lg border border-yellow-400/30 bg-yellow-400/10">
+              <Gift className="h-4 w-4 text-yellow-300" />
             </div>
             <div className="min-w-0">
               <p className="text-[10px] font-black uppercase tracking-[0.18em] text-yellow-300">H2 Colombiano</p>
@@ -725,10 +734,6 @@ function RaffleContent({ passwordless, cpToken }: { passwordless: boolean; cpTok
             </div>
           </div>
           <div className="flex items-center gap-3">
-            <div className="hidden sm:flex items-center gap-2 rounded-full border border-emerald-400/20 bg-emerald-500/10 px-3 py-1.5">
-              <span className="h-2 w-2 rounded-full bg-emerald-400 animate-pulse" />
-              <span className="text-xs font-black text-emerald-300">SORTEIO ATIVO</span>
-            </div>
             <button
               onClick={() => {
                 sessionStorage.removeItem(RAFFLE_SESSION_KEY);
@@ -799,92 +804,33 @@ function RaffleContent({ passwordless, cpToken }: { passwordless: boolean; cpTok
         </div>
       )}
 
-      <main className="relative z-10 mx-auto max-w-7xl px-4 pt-5 md:px-6 md:pt-8">
-        <section className="overflow-hidden rounded-3xl border border-purple-400/20 bg-gradient-to-br from-[#11152a] via-[#0b1020] to-[#1a0f29] shadow-2xl shadow-purple-950/20">
-          <div className="grid lg:grid-cols-[1.15fr_.85fr]">
-            <div className="p-5 md:p-8 lg:p-10">
-              <div className="mb-4 inline-flex items-center gap-2 rounded-full border border-yellow-400/30 bg-yellow-400/10 px-3 py-1.5 text-xs font-black text-yellow-300">
-                <span className="h-2 w-2 rounded-full bg-yellow-300 animate-pulse" /> SORTEIO ATIVO
-              </div>
-              <h1 className="text-3xl font-black tracking-tight sm:text-4xl lg:text-5xl">
-                {activeRaffle?.title || config?.title || "Sorteio H2 Colombiano"}
-              </h1>
-              <p className="mt-3 max-w-2xl text-sm leading-relaxed text-white/60 md:text-base">
-                Escolha até <strong className="text-white">{maxAllowed}</strong> número(s) de 1 a 100. Participe com seu cadastro validado e acompanhe o resultado diretamente nesta página.
-              </p>
-              <div className="mt-6 grid gap-3 sm:grid-cols-3">
-                <div className="rounded-2xl border border-yellow-400/20 bg-yellow-400/[0.07] p-4">
-                  <Gift className="mb-2 h-5 w-5 text-yellow-300" />
-                  <p className="text-[10px] font-bold uppercase tracking-wider text-white/40">Prêmio</p>
-                  <p className="mt-1 font-black text-yellow-200">{activeRaffle?.prizes?.length ?? 1} prêmio(s)</p>
-                </div>
-                <div className="rounded-2xl border border-blue-400/15 bg-blue-400/[0.05] p-4">
-                  <Hash className="mb-2 h-5 w-5 text-blue-300" />
-                  <p className="text-[10px] font-bold uppercase tracking-wider text-white/40">Por pessoa</p>
-                  <p className="mt-1 font-black">{maxAllowed} número(s)</p>
-                </div>
-                <div className="rounded-2xl border border-emerald-400/15 bg-emerald-400/[0.05] p-4">
-                  <ShieldCheck className="mb-2 h-5 w-5 text-emerald-300" />
-                  <p className="text-[10px] font-bold uppercase tracking-wider text-white/40">Participação</p>
-                  <p className="mt-1 font-black">Cadastro validado</p>
-                </div>
-              </div>
-            </div>
-
-            <div className="border-t border-white/10 bg-black/20 p-5 md:p-8 lg:border-l lg:border-t-0 lg:p-10">
-              {activeRaffle?.drawMode === "automatic" && scheduledLabel ? (
-                <>
-                  <div className="flex items-center gap-2 text-sm font-bold text-purple-200">
-                    <CalendarClock className="h-5 w-5 text-yellow-300" /> SORTEIO PROGRAMADO
-                  </div>
-                  <p className="mt-2 text-sm text-white/55">{scheduledLabel} • horário de São Paulo</p>
-                  <div className="mt-5 grid grid-cols-4 gap-2">
-                    {[
-                      [format2(countdown.days), "DIAS"],
-                      [format2(countdown.hours), "HORAS"],
-                      [format2(countdown.minutes), "MIN"],
-                      [format2(countdown.seconds), "SEG"],
-                    ].map(([value,label]) => (
-                      <div key={label} className="rounded-2xl border border-purple-400/20 bg-[#11162a] px-2 py-4 text-center">
-                        <div className="text-2xl font-black tabular-nums md:text-3xl">{value}</div>
-                        <div className="mt-1 text-[9px] font-black tracking-wider text-white/35">{label}</div>
-                      </div>
-                    ))}
-                  </div>
-                  <div className="mt-4 flex items-center gap-2 rounded-xl border border-yellow-400/20 bg-yellow-400/[0.06] px-3 py-2 text-xs text-yellow-100/80">
-                    <Clock3 className="h-4 w-4 text-yellow-300" /> Contagem regressiva em tempo real.
-                  </div>
-                </>
-              ) : (
-                <div className="flex min-h-[180px] flex-col justify-center rounded-2xl border border-white/10 bg-white/[0.03] p-5">
-                  <CalendarClock className="h-8 w-8 text-yellow-300" />
-                  <p className="mt-3 text-lg font-black">Sorteio manual</p>
-                  <p className="mt-1 text-sm text-white/45">A equipe H2 realizará o sorteio e publicará o resultado aqui.</p>
-                </div>
-              )}
-            </div>
+      <main className="relative z-10 mx-auto max-w-7xl px-2.5 pt-3 sm:px-4 md:px-6 md:pt-5">
+        <section className="rounded-2xl border border-yellow-400/20 bg-gradient-to-br from-[#17151d] via-[#10121c] to-[#10111b] p-3 sm:p-5">
+          <div className="flex items-center gap-1.5 text-[10px] font-black tracking-wide text-emerald-300">
+            <span className="h-1.5 w-1.5 rounded-full bg-emerald-400" /> SORTEIO ATIVO
           </div>
-        </section>
-
-        {!!activeRaffle?.prizes?.some(Boolean) && (
-          <section className="mt-5 rounded-2xl border border-yellow-500/25 bg-yellow-500/5 p-4 md:p-5">
-            <h2 className="font-black text-yellow-200 mb-3">Premiação</h2>
-            <div className="grid gap-2 sm:grid-cols-2">{activeRaffle.prizes.map((prize, index) => (
-              <div key={index} className="rounded-xl bg-black/20 border border-yellow-500/20 p-3 break-words"><strong className="text-yellow-300">{index + 1}º prêmio</strong><p>{prize || "Conforme as regras"}</p></div>
-            ))}</div>
-          </section>
-        )}
-        {activeRaffle?.description && (
-          <section className="mt-5 rounded-2xl border border-white/10 bg-white/[0.03] p-4 md:p-5">
-            <div className="flex items-start gap-3">
-              <Info className="mt-0.5 h-5 w-5 flex-shrink-0 text-yellow-300" />
-              <div>
-                <p className="text-xs font-black uppercase tracking-wider text-white/55">Regras e informações</p>
-                <p className="mt-2 whitespace-pre-wrap text-sm leading-relaxed text-white/65">{activeRaffle.description}</p>
+          <h1 className="mt-2 text-center text-xl font-black leading-tight tracking-tight text-white sm:text-3xl">
+            {activeRaffle?.title || config?.title || "Sorteio H2 Colombiano"}
+          </h1>
+          <div role="region" aria-label="Premiação do sorteio" tabIndex={prizes.length > 3 ? 0 : undefined}
+            className="mt-3 grid grid-flow-col gap-1.5 overflow-x-auto overscroll-x-contain snap-x snap-proximity pb-1 sm:gap-3"
+            style={{ gridAutoColumns: prizes.length > 3 ? "minmax(6rem, 31%)" : "minmax(0, 1fr)" }}>
+            {prizes.map((prize, index) => (
+              <div key={index} className={`min-w-0 snap-start rounded-xl border px-1.5 py-2 text-center sm:p-3 ${index === 0 ? "border-yellow-400/40 bg-yellow-400/10" : "border-white/10 bg-white/[0.04]"}`}>
+                <p className={`text-[10px] font-black uppercase tracking-wide sm:text-xs ${index === 0 ? "text-yellow-300" : index === 1 ? "text-slate-300" : index === 2 ? "text-orange-200" : "text-white/60"}`}>{index + 1}º prêmio</p>
+                <p className={`mt-1 break-words text-sm font-black leading-snug [overflow-wrap:anywhere] sm:text-lg ${index === 0 ? "text-yellow-200" : "text-white/90"}`}>{displayPrizeDescription(prize, index + 1)}</p>
               </div>
+            ))}
+          </div>
+          {prizes.length > 3 && <p className="text-right text-[10px] text-white/45">Deslize para ver os {prizes.length} prêmios →</p>}
+          {activeRaffle?.drawMode === "automatic" && scheduledLabel && (
+            <div className="mt-2 flex flex-wrap items-center justify-center gap-x-2 gap-y-1 border-t border-white/10 pt-2 text-[11px] text-white/65">
+              <CalendarClock className="h-3.5 w-3.5 text-yellow-300" />
+              <span>{scheduledLabel} · horário de São Paulo</span>
+              <span className="font-bold tabular-nums text-yellow-200">{format2(countdown.days)}d {format2(countdown.hours)}h {format2(countdown.minutes)}m {format2(countdown.seconds)}s</span>
             </div>
-          </section>
-        )}
+          )}
+        </section>
 
         {needsCpfUpdate && (
           <section className="mt-5 rounded-2xl border border-yellow-500/30 bg-yellow-500/[0.08] p-5">
@@ -930,29 +876,30 @@ function RaffleContent({ passwordless, cpToken }: { passwordless: boolean; cpTok
           </section>
         )}
 
-        <div className="mt-5 grid gap-5 lg:grid-cols-[1fr_320px]">
-          <section className="rounded-3xl border border-white/10 bg-[#0c1120]/90 p-4 md:p-5">
-            <div className="mb-4 flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between">
+        <div className="mt-3 grid gap-3 lg:grid-cols-[minmax(0,1fr)_320px]">
+          <section className="min-w-0 rounded-2xl border border-white/10 bg-[#0c1120]/90 p-2.5 sm:p-4">
+            <div className="mb-2 flex flex-col gap-2">
               <div>
-                <div className="flex items-center gap-2"><Sparkles className="h-5 w-5 text-yellow-300" /><h2 className="text-lg font-black md:text-xl">Escolha seus números</h2></div>
-                <p className="mt-1 text-xs text-white/40">Selecione de 1 a 100. Limite: {maxAllowed} por pessoa.</p>
+                <div className="flex items-center justify-between gap-2"><h2 className="text-base font-black sm:text-xl">Escolha seus números</h2><span aria-live="polite" className="shrink-0 text-xs font-bold tabular-nums text-yellow-300">{selectedNumbers.length}/{Math.max(0, remainingChoices)}</span></div>
+                <p className="mt-0.5 text-[11px] text-white/60">Até {maxAllowed} por pessoa · {100 - takenNumbers.length} disponíveis</p>
                 {activeRaffle && activeRaffle.pricePerNumberCents != null && (
-                  <p className="mt-2 text-sm font-bold text-cyan-200">
+                  <p className="mt-1 text-xs font-bold text-cyan-200">
                     R$ {(activeRaffle.pricePerNumberCents / 100).toLocaleString("pt-BR", { minimumFractionDigits: 2 })} por número · PIX {activeRaffle.paymentMethod === "automatic" ? "automático" : "manual"}
                   </p>
                 )}
               </div>
-              <div className="flex flex-wrap items-center gap-3 text-[10px] font-semibold text-white/50">
+              <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 text-[10px] font-semibold text-white/65">
                 <span className="flex items-center gap-1.5"><span className="h-2.5 w-2.5 rounded bg-white/10 border border-white/15" /> Disponível</span>
                 <span className="flex items-center gap-1.5"><span className="h-2.5 w-2.5 rounded bg-red-500/70" /> Ocupado</span>
                 <span className="flex items-center gap-1.5"><span className="h-2.5 w-2.5 rounded bg-yellow-400" /> Selecionado</span>
+                {myChosenNumbers.length > 0 && <span className="flex items-center gap-1.5"><span className="h-2.5 w-2.5 rounded bg-emerald-500/70" /> Seus números</span>}
               </div>
             </div>
 
             {myEntry?.hasEntry && myChosenNumbers.length > 0 && (
-              <div className="mb-4 rounded-xl border border-emerald-400/20 bg-emerald-500/[0.08] p-3">
-                <p className="text-xs font-bold text-emerald-200">Seus números: {myChosenNumbers.map(n => `#${n}`).join(" • ")}</p>
-                {canChooseMore ? <p className="mt-1 text-[11px] text-white/45">Você ainda pode escolher mais {remainingChoices}.</p> : <p className="mt-1 text-[11px] font-bold text-yellow-200">Limite de {maxAllowed} número(s) atingido.</p>}
+              <div className="mb-2 rounded-lg border border-emerald-400/20 bg-emerald-500/[0.08] px-2.5 py-2">
+                <p className="text-xs font-bold text-emerald-200 break-words">Seus números ({myChosenCount}/{maxAllowed}): {myChosenNumbers.map(n => `#${n}`).join(" · ")}</p>
+                {hasPaymentConfigured && <p className="mt-0.5 text-[11px] text-white/65">{paidCount} pagamento(s) confirmado(s) · {Math.max(0, myChosenCount - paidCount)} pendente(s)</p>}
               </div>
             )}
             {hasPaymentConfigured && !hasValidCustomerSession && (
@@ -962,7 +909,7 @@ function RaffleContent({ passwordless, cpToken }: { passwordless: boolean; cpTok
               </div>
             )}
 
-            <div className="grid grid-cols-5 gap-2 sm:grid-cols-10">
+            <div className="grid grid-cols-10 gap-1 sm:gap-2">
               {Array.from({ length: 100 }, (_, i) => i + 1).map((num) => {
                 const taken = takenNumbers.includes(num);
                 const entry: any = entryByNumber.get(num);
@@ -971,16 +918,19 @@ function RaffleContent({ passwordless, cpToken }: { passwordless: boolean; cpTok
                 return (
                   <button
                     key={num}
+                    type="button"
+                    aria-pressed={isSelected}
+                    aria-label={`Número ${num}, ${isMyNumber ? "seu número" : taken ? "ocupado" : isSelected ? "selecionado" : "disponível"}`}
                     disabled={taken || !canChooseMore || submitting || (!isSelected && multiSelect && selectedNumbers.length >= remainingChoices)}
                     onClick={() => !taken && !isMyNumber && canChooseMore && setSelectedNumbers(current =>
                       current.includes(num) ? current.filter(value => value !== num) :
                       multiSelect ? current.length < remainingChoices ? [...current, num] : current : [num])}
-                    className={`relative aspect-square overflow-hidden rounded-xl border text-xs font-black transition-all duration-150 ${isMyNumber
+                    className={`relative h-9 min-w-0 overflow-hidden rounded-md border text-[11px] font-black transition-colors duration-150 focus-visible:outline focus-visible:outline-2 focus-visible:outline-yellow-300 sm:h-11 sm:rounded-lg sm:text-sm ${isMyNumber
                       ? "border-emerald-400/50 bg-emerald-500/20 text-emerald-200"
                       : taken
                         ? "border-red-500/25 bg-red-500/15 text-white/90 cursor-not-allowed"
                         : isSelected
-                          ? "scale-105 border-yellow-300 bg-yellow-400 text-black shadow-lg shadow-yellow-500/20"
+                          ? "border-yellow-300 bg-yellow-400 text-black"
                           : !canChooseMore
                             ? "border-white/5 bg-white/[0.02] text-white/20 cursor-not-allowed"
                             : "border-white/10 bg-white/[0.04] text-white/75 hover:border-white/25 hover:bg-white/[0.08]"
@@ -993,19 +943,23 @@ function RaffleContent({ passwordless, cpToken }: { passwordless: boolean; cpTok
                 );
               })}
             </div>
+            <details className="group mt-3 rounded-lg border border-white/10 bg-white/[0.03]">
+              <summary className="flex cursor-pointer list-none items-center gap-2 px-3 py-2.5 text-xs font-bold text-white/75 [&::-webkit-details-marker]:hidden">
+                <Info className="h-4 w-4 shrink-0 text-yellow-300" />
+                Regras e informações do sorteio
+                <ChevronDown className="ml-auto h-4 w-4 shrink-0 transition-transform group-open:rotate-180" />
+              </summary>
+              <div className="space-y-2 border-t border-white/10 px-3 py-3 text-xs leading-relaxed text-white/70">
+                {activeRaffle?.drawMode === "automatic" && scheduledLabel ? (
+                  <p><strong>Sorteio programado:</strong> {scheduledLabel} (horário de São Paulo).</p>
+                ) : <p><strong>Sorteio manual:</strong> a equipe H2 realizará o sorteio e publicará o resultado aqui.</p>}
+                <p>Participação mediante cadastro validado. Limite de {maxAllowed} número(s) por pessoa.</p>
+                {activeRaffle?.description && <p className="whitespace-pre-wrap break-words">{activeRaffle.description}</p>}
+              </div>
+            </details>
           </section>
 
-          <aside className="space-y-4">
-            <div className="rounded-3xl border border-white/10 bg-[#0c1120]/90 p-5">
-              <p className="text-xs font-black uppercase tracking-wider text-white/45">Sua participação</p>
-              <div className="mt-3 flex items-end justify-between">
-                <div><div className="text-4xl font-black">{myChosenCount}<span className="text-xl text-white/30">/{maxAllowed}</span></div><p className="mt-1 text-xs text-white/40">{hasPaymentConfigured ? "números reservados" : "números confirmados"}</p></div>
-                <Ticket className="h-8 w-8 text-yellow-300" />
-              </div>
-              {hasPaymentConfigured && <p className="mt-2 text-xs text-white/65">{paidCount} pagamento(s) confirmado(s) · {Math.max(0, myChosenCount - paidCount)} pendente(s)</p>}
-              <div className="mt-4 h-2 overflow-hidden rounded-full bg-white/10"><div className="h-full rounded-full bg-gradient-to-r from-yellow-400 to-amber-300" style={{ width: `${Math.min(100, (myChosenCount / Math.max(1,maxAllowed))*100)}%` }} /></div>
-            </div>
-
+          <aside className="min-w-0 space-y-3">
             {hasPaymentConfigured && !!myEntry?.paymentEntries?.length && (
               <div className="rounded-3xl border border-cyan-400/20 bg-[#0c1120]/90 p-5">
               <p className="text-xs font-black uppercase tracking-wider text-cyan-200">Pagamento dos seus números</p>
@@ -1016,7 +970,7 @@ function RaffleContent({ passwordless, cpToken }: { passwordless: boolean; cpTok
             )}
 
             {canChooseMore && !submitted && (
-              <div className="rounded-3xl border border-yellow-400/20 bg-gradient-to-br from-yellow-400/[0.08] to-transparent p-5">
+              <div id="raffle-confirmation" className="scroll-mt-24 rounded-2xl border border-yellow-400/20 bg-gradient-to-br from-yellow-400/[0.08] to-transparent p-3 sm:p-5">
                 <p className="font-black">Confirmar participação</p>
                 <p className="mt-1 text-xs text-white/45">{multiSelect ? `Selecione até ${remainingChoices} números e confirme seus dados.` : "Selecione um número e confirme seus dados."}</p>
                 {!!selectedNumbers.length && <div className="mt-4 rounded-xl border border-yellow-400/30 bg-yellow-400/10 p-3 text-center">
@@ -1050,14 +1004,6 @@ function RaffleContent({ passwordless, cpToken }: { passwordless: boolean; cpTok
               </div>
             )}
 
-            <div className="rounded-3xl border border-white/10 bg-[#0c1120]/90 p-5">
-              <p className="text-xs font-black uppercase tracking-wider text-white/45">Resumo</p>
-              <div className="mt-4 space-y-3 text-sm">
-                <div className="flex justify-between"><span className="text-white/45">Ocupados</span><strong>{takenNumbers.length}</strong></div>
-                <div className="flex justify-between"><span className="text-white/45">Disponíveis</span><strong>{100 - takenNumbers.length}</strong></div>
-                <div className="flex justify-between"><span className="text-white/45">Limite por pessoa</span><strong>{maxAllowed}</strong></div>
-              </div>
-            </div>
           </aside>
         </div>
 
@@ -1087,6 +1033,17 @@ function RaffleContent({ passwordless, cpToken }: { passwordless: boolean; cpTok
           </section>
         )}
       </main>
+      {showContinueBar && (
+        <div className="fixed inset-x-0 bottom-0 z-40 border-t border-yellow-400/20 bg-[#0b0d17]/95 px-3 pt-2 pb-[max(0.5rem,env(safe-area-inset-bottom))] backdrop-blur lg:hidden">
+          <div className="mx-auto flex max-w-xl items-center gap-3">
+            <div className="min-w-0 flex-1">
+              <p className="text-xs font-bold text-yellow-100">{selectedNumbers.length} número(s) selecionado(s)</p>
+              {hasPaymentConfigured && <p className="text-xs font-black text-white">R$ {((Number(activeRaffle?.pricePerNumberCents || 0) * selectedNumbers.length) / 100).toLocaleString("pt-BR", { minimumFractionDigits: 2 })}</p>}
+            </div>
+            <a href="#raffle-confirmation" className="flex min-h-10 shrink-0 items-center justify-center rounded-lg bg-gradient-to-r from-yellow-400 to-amber-300 px-5 text-xs font-black text-black">CONTINUAR</a>
+          </div>
+        </div>
+      )}
     </div>
   );
 }
