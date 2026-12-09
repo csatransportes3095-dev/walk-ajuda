@@ -22,6 +22,8 @@ import { reconcileLoanPixPayment, LOAN_BANK_PAID_BY, type LoanPixSettlementHooks
 import { ensureLoanPixRecoveryStorage, runLoanPixRecovery, type LoanPixNotice } from "../loans/validraRecovery";
 import { listAdminLoanPix, getAdminLoanPixDetail, requestAdminLoanPixRecheck, inspectAdminLoanPixBank, LOAN_PIX_ADMIN_FILTERS } from "../loans/validraAdmin";
 import { escapeLoanNoticeHtml } from "../loans/adminEmailOutbox";
+import { buildLoanPixAdminEmail, trustedLoanProfilePhoto, type LoanPixAdminNoticeView } from "../loans/validraAdminEmail";
+import { buildR2PublicUrl } from "../r2Storage";
 import { LOAN_AUTOMATIC_READY, readLoanPaymentMode, writeLoanPaymentMode, manualLoanPaymentVisible, assertManualLoanPayment } from "../loans/paymentMode";
 import { isSystemRestoreLocked } from "../backupRestoreService";
 import { buildAdminParceladoContract, calculateParceladoFromAdminPlan } from "../loans/parcelado";
@@ -554,12 +556,46 @@ async function deliverLoanPixNotice(db:any, notice:LoanPixNotice):Promise<"accep
   }
   const configured=String((await getSetting("contact_email"))||(await getSetting("email_to"))||"").trim();
   const to=/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(configured)?configured:"h2@h2colombiano.com";
-  const subject=isReview?"[EMPRÉSTIMOS] PIX em análise":"[EMPRÉSTIMOS] PIX confirmado";
-  await sendMailDirect({to,subject:subject+" #"+q.loanId,
-    html:"<p>"+escape(subject)+"</p><p>Contrato #"+q.loanId+" | Parcela ID "+q.installmentId+" | "+escape(kind)+"</p>"+
-      "<p>Valor previsto: "+escape(amount)+"</p><p>Referência: "+escape(notice.externalId)+"</p>"+
-      (isReview?"<p>Motivo: "+escape(notice.reviewReason||"revisão necessária")+". Não considerar como nova baixa.</p>":
-        "<p>Recebido pelo banco: "+escape(paid?brazilDateTime(paid):"consulte o registro")+"</p>")});
+  // Only enrich the administrative notification. Never mutate financial state here.
+  // The customer id was captured with the original payment quote; validate it
+  // against the contract owner before displaying any personal information.
+  let client: LoanPixAdminNoticeView["client"] = null;
+  try {
+    const info=(await qRows(db,drizzleSql`SELECT li.installmentNumber,lc.name,lc.cpf,lc.phone,
+      c.id AS customerId,c.name AS customerName,c.cpf AS customerCpf,c.phone AS customerPhone,c.profilePhotoUrl
+      FROM loanInstallments li JOIN loans l ON l.id=li.loanId JOIN loanClients lc ON lc.id=l.clientId
+      JOIN customers c ON c.id=${q.customerId} AND c.deletedAt IS NULL
+      WHERE li.id=${q.installmentId} AND l.id=${q.loanId} LIMIT 1`))[0];
+    if (info && Number(info.customerId)===q.customerId) {
+      const contractCpf=onlyDigits(info.cpf);
+      const customerCpf=onlyDigits(info.customerCpf);
+      const contractPhone=normalizeCustomerPhone(info.phone);
+      const customerPhone=normalizeCustomerPhone(info.customerPhone);
+      const sameCpf=contractCpf.length===11 && customerCpf.length===11 && contractCpf===customerCpf;
+      const conflictingCpf=Boolean(contractCpf && customerCpf && contractCpf!==customerCpf);
+      const samePhone=Boolean(contractPhone && customerPhone && contractPhone===customerPhone);
+      if (!conflictingCpf && (sameCpf || samePhone)) {
+        const installmentNumber=Number(info.installmentNumber);
+        client={
+          name:String(info.customerName||info.name||"").trim(),
+          phone:String(info.customerPhone||info.phone||"").trim(),
+          cpf:customerCpf||contractCpf,
+          installmentNumber:Number.isSafeInteger(installmentNumber)&&installmentNumber>0?installmentNumber:null,
+          photoUrl:trustedLoanProfilePhoto(info.profilePhotoUrl,buildR2PublicUrl("profile-photos/")),
+        };
+      }
+    }
+  } catch {
+    // A missing profile must not suppress a payment notice or cause a new debit.
+    console.warn("[LoanPixNotice] customer details unavailable; sending administrative notice without personal data");
+  }
+  const email=buildLoanPixAdminEmail({
+    isReview,loanId:q.loanId,installmentId:q.installmentId,customerId:q.customerId,
+    client,totalInstallments:q.originalInstallments,kind,amount,reference:notice.externalId,
+    paidAt:paid&&Number.isFinite(paid.getTime())?brazilDateTime(paid):null,
+    reviewReason:notice.reviewReason,
+  });
+  await sendMailDirect({to,...email});
   return "accepted";
 }
 
