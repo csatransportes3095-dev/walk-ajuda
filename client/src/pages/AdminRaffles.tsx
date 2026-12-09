@@ -2,6 +2,7 @@ import { prepareWhatsappMessage } from "@shared/whatsappMessageText";
 import { formatRaffleWhatsappParticipant, joinRaffleWhatsappParticipants } from "@shared/raffleWhatsappList";
 import { buildWhatsappMessageUrl } from "@shared/whatsappUrl";
 import { useState, useEffect } from "react";
+import { MAX_RAFFLE_PRIZES, MAX_PRIZE_DESCRIPTION_LENGTH, type RafflePrizeWinner } from "@shared/rafflePrizes";
 import { trpc } from "@/lib/trpc";
 import { toast } from "sonner";
 import { Gift, Plus, Trash2, Play, Eye, EyeOff, Edit2, Trophy, Users, Shield, Key, Ticket, Package, Globe, Lock, ExternalLink, Save, Copy, MessageCircle, CalendarClock, ImageDown, CreditCard } from "lucide-react";
@@ -12,6 +13,11 @@ type Raffle = {
   title: string;
   description: string | null;
   status: "open" | "closed" | "drawn";
+  prizes?: string[];
+  prizeWinners?: RafflePrizeWinner[];
+  prizesLocked?: boolean;
+  prizeRank?: number;
+  prizeDescription?: string;
   winnerNumber: number | null;
   winnerName: string | null;
   winnerPhone: string | null;
@@ -44,6 +50,35 @@ type RaffleEntry = {
   paymentProofMimeType?: string | null;
   createdAt: Date;
 };
+
+function PrizeEditor({ values, onChange, disabled = false }: { values: string[]; onChange: (values: string[]) => void; disabled?: boolean }) {
+  return (
+    <div className="rounded-xl border border-yellow-500/30 bg-yellow-500/5 p-4 space-y-3">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <p className="text-yellow-200 font-bold flex items-center gap-2"><Trophy className="w-4 h-4" /> Configuração dos prêmios</p>
+        <div className="flex items-center gap-2">
+          <span className="text-sm text-white/70">Quantidade</span>
+          <button type="button" aria-label="Remover último prêmio" disabled={disabled || values.length <= 1} onClick={() => onChange(values.slice(0, -1))} className="px-3 py-1 rounded-lg bg-white/10 text-white disabled:opacity-40">−</button>
+          <span className="text-white font-bold tabular-nums" aria-live="polite">{values.length}</span>
+          <button type="button" aria-label="Adicionar prêmio" disabled={disabled || values.length >= MAX_RAFFLE_PRIZES} onClick={() => onChange([...values, ""])} className="px-3 py-1 rounded-lg bg-yellow-500/20 text-yellow-200 disabled:opacity-40">+</button>
+        </div>
+      </div>
+      {values.map((value, index) => (
+        <label key={index} className="block text-sm text-white/75">
+          {index + 1}º prêmio
+          <input value={value} maxLength={MAX_PRIZE_DESCRIPTION_LENGTH} disabled={disabled}
+            placeholder="Ex.: R$ 200,00 ou descrição do prêmio"
+            onChange={e => onChange(values.map((item, i) => i === index ? e.target.value : item))}
+            className="mt-1 w-full px-3 py-2 rounded-lg bg-white/10 border border-white/20 text-white placeholder-white/35 disabled:opacity-60" />
+        </label>
+      ))}
+      {disabled ? <p className="text-xs text-yellow-200/80">A premiação fica protegida após a primeira reserva de número.</p> :
+        <p className="text-xs text-white/50">Um único sorteio, um número diferente por prêmio. Até 100 prêmios (um por número disponível).</p>}
+    </div>
+  );
+}
+const isPrizeWinner = (raffle: Raffle, number: number) =>
+  raffle.winnerNumber === number || !!raffle.prizeWinners?.some(winner => winner.number === number);
 
 export default function AdminRaffles() {
   const utils = trpc.useUtils();
@@ -83,6 +118,7 @@ export default function AdminRaffles() {
 
   const [newTitle, setNewTitle] = useState("");
   const [newDescription, setNewDescription] = useState("");
+  const [newPrizes, setNewPrizes] = useState<string[]>([""]);
   const [newMaxNumbers, setNewMaxNumbers] = useState(1);
   const [newPricePerNumber, setNewPricePerNumber] = useState("");
   const [newPaymentMethod, setNewPaymentMethod] = useState<"manual" | "automatic">("manual");
@@ -93,6 +129,8 @@ export default function AdminRaffles() {
   const [editingId, setEditingId] = useState<number | null>(null);
   const [editTitle, setEditTitle] = useState("");
   const [editDescription, setEditDescription] = useState("");
+  const [editPrizes, setEditPrizes] = useState<string[]>([""]);
+  const [originalPrizes, setOriginalPrizes] = useState<string[]>([""]);
   const [editMaxNumbers, setEditMaxNumbers] = useState(1);
   const [editDrawMode, setEditDrawMode] = useState<"manual" | "automatic">("manual");
   const [editScheduledAt, setEditScheduledAt] = useState("");
@@ -161,6 +199,7 @@ export default function AdminRaffles() {
 
   const handleCreate = async () => {
     if (!newTitle.trim()) { toast.error("Informe o título do sorteio"); return; }
+    if (newPrizes.some(prize => !prize.trim())) { toast.error("Informe a descrição de cada prêmio."); return; }
     const normalizedPrice = newPricePerNumber.trim().replace(",", ".");
     if (!/^\d+(?:\.\d{1,2})?$/.test(normalizedPrice)) { toast.error("Informe um preço válido com até duas casas decimais."); return; }
     const pricePerNumberCents = Math.round(Number(normalizedPrice) * 100);
@@ -184,6 +223,7 @@ export default function AdminRaffles() {
     await createMutation.mutateAsync({
       title: newTitle.trim(),
       description: newDescription.trim() || undefined,
+      prizes: newPrizes.map(value => value.trim()),
       maxNumbersPerPerson: newMaxNumbers,
       pricePerNumberCents,
       paymentMethod: newPaymentMethod,
@@ -194,6 +234,7 @@ export default function AdminRaffles() {
     });
     setNewTitle("");
     setNewDescription("");
+    setNewPrizes([""]);
     setNewMaxNumbers(1);
     setNewPricePerNumber("");
     setNewPaymentMethod("manual");
@@ -206,8 +247,12 @@ export default function AdminRaffles() {
 
   const handleUpdate = async (id: number) => {
     if (editDrawMode === "automatic" && !editScheduledAt) { toast.error("Informe data e hora do sorteio automático."); return; }
-    await updateMutation.mutateAsync({
+    const prizesChanged = JSON.stringify(editPrizes.map(value => value.trim())) !== JSON.stringify(originalPrizes);
+    if (prizesChanged && editPrizes.some(value => !value.trim())) { toast.error("Informe a descrição de cada prêmio."); return; }
+    try {
+      await updateMutation.mutateAsync({
       id,
+      ...(prizesChanged ? { prizes: editPrizes.map(value => value.trim()) } : {}),
       title: editTitle.trim() || undefined,
       description: editDescription.trim() || undefined,
       maxNumbersPerPerson: editMaxNumbers,
@@ -217,6 +262,7 @@ export default function AdminRaffles() {
     });
     setEditingId(null);
     toast.success("Sorteio atualizado!");
+    } catch (error) { toast.error(error instanceof Error ? error.message : "Erro ao atualizar sorteio"); }
   };
 
   const handleAutomaticPaymentAuthorization = async (raffle: Raffle) => {
@@ -244,7 +290,7 @@ export default function AdminRaffles() {
     if (!confirm("Tem certeza que deseja realizar o sorteio? Esta ação não pode ser desfeita.")) return;
     const res = await drawMutation.mutateAsync({ id });
     if (res.success && res.winner) {
-      toast.success(`Sorteio realizado! Ganhador: ${res.winner.name} - Número ${res.winner.number}`);
+      toast.success(`Sorteio realizado! ${res.winners?.length ?? 1} prêmio(s) sorteado(s).`);
     } else {
       toast.error(res.error || "Erro ao realizar sorteio");
     }
@@ -277,6 +323,7 @@ export default function AdminRaffles() {
       "🏆 *H2 COLOMBIANO — GANHADOR DO SORTEIO*",
       `Olá, ${raffle.winnerName || "ganhador"}!`,
       `Número sorteado: *#${raffle.winnerNumber}*`,
+      `Prêmio: *${raffle.prizeRank ?? 1}º prêmio${raffle.prizeDescription ? " — " + raffle.prizeDescription : ""}*`,
       `Sorteio: *${raffle.title}*`,
       `Data/Hora: *${formatDrawDate(raffle.drawnAt)}*`,
       "",
@@ -291,7 +338,7 @@ export default function AdminRaffles() {
     if (!raffle.winnerPhone) return toast.error("Telefone do ganhador não disponível.");
     const url = buildWhatsappMessageUrl(raffle.winnerPhone, prepareWhatsappMessage(buildWinnerWhatsapp(raffle, askPix)));
     window.open(url, "_blank", "noopener,noreferrer");
-    if (askPix) prizeStatusMutation.mutate({ id: raffle.id, status: "pix_requested" });
+    if (askPix) prizeStatusMutation.mutate({ id: raffle.id, rank: raffle.prizeRank ?? 1, status: "pix_requested" });
   };
 
   const downloadWinnerCard = async (raffle: Raffle) => {
@@ -411,7 +458,7 @@ export default function AdminRaffles() {
     const photoCx = centerX, photoCy = 615, photoR = 205;
     let photoLoaded = false;
     try {
-      const response = await fetch(`/api/admin/raffle/winner-photo/${raffle.id}?v=${Date.now()}`, { credentials: "include", cache: "no-store" });
+      const response = await fetch(`/api/admin/raffle/winner-photo/${raffle.id}?rank=${raffle.prizeRank ?? 1}&v=${Date.now()}`, { credentials: "include", cache: "no-store" });
       if (response.ok) {
         const blob = await response.blob();
         const objectUrl = URL.createObjectURL(blob);
@@ -463,8 +510,8 @@ export default function AdminRaffles() {
     // Informações.
     neonPanel(155, 1372, 770, 108);
     ctx.fillStyle = "#ffffff"; ctx.textAlign = "center"; ctx.font = "800 42px Arial";
-    ctx.fillText("PRÊMIO", centerX - 150, 1436);
-    glowText("R$ 200,00", centerX + 165, 1434, 52, gold, 330);
+    const prizeLabel = `${raffle.prizeRank ?? 1}º PRÊMIO — ${raffle.prizeDescription || "Conforme as regras"}`;
+    glowText(prizeLabel, centerX, 1434, fitText(prizeLabel, 680, 40, 12), gold, 700);
 
     neonPanel(155, 1503, 770, 108, neonPurple, neonPurple);
     ctx.fillStyle = "#ffffff"; ctx.font = "800 42px Arial"; ctx.textAlign = "center";
@@ -789,6 +836,7 @@ export default function AdminRaffles() {
                 className="w-full px-4 py-2 rounded-lg bg-white/10 border border-white/20 text-white placeholder-white/40 focus:border-yellow-500 focus:outline-none resize-none whitespace-pre-wrap"
                 rows={8} placeholder="Regras, prêmio, data do sorteio...\nUse Enter para quebras de linha." />
             </div>
+            <PrizeEditor values={newPrizes} onChange={setNewPrizes} />
             <div>
               <label className="text-white/70 text-sm mb-1 block">Números por pessoa (máx.)</label>
               <div className="flex items-center gap-3">
@@ -842,6 +890,7 @@ export default function AdminRaffles() {
                     <textarea value={editDescription} onChange={(e) => setEditDescription(e.target.value)}
                       className="w-full px-3 py-2 rounded-lg bg-white/10 border border-white/20 text-white focus:border-yellow-500 focus:outline-none resize-none whitespace-pre-wrap" rows={8} />
                   </div>
+                  <PrizeEditor values={editPrizes} onChange={setEditPrizes} disabled={raffle.prizesLocked || raffle.autoDrawState === "processing"} />
                   <div>
                     <label className="text-white/70 text-sm mb-1 block">Números por pessoa (máx.)</label>
                     <div className="flex items-center gap-3">
@@ -884,6 +933,9 @@ export default function AdminRaffles() {
                   </div>
 
                   {raffle.description && <p className="text-white/60 text-sm mb-3 whitespace-pre-line">{raffle.description}</p>}
+                  <div className="mb-3 rounded-lg border border-yellow-500/20 p-3 text-sm text-yellow-100">
+                    {(raffle.prizes || [""]).map((prize, index) => <p key={index} className="break-words"><strong>{index + 1}º prêmio:</strong> {prize || "Conforme as regras"}</p>)}
+                  </div>
                   <div className="mb-3 rounded-lg border border-cyan-500/20 bg-cyan-500/[0.06] px-3 py-2 text-sm text-cyan-100/90">
                     {raffle.pricePerNumberCents == null
                       ? "Rifa antiga sem preço por número configurado."
@@ -927,27 +979,33 @@ export default function AdminRaffles() {
                   )}
 
                   {/* Resultado do sorteio */}
-                  {raffle.status === "drawn" && raffle.winnerName && (
-                    <div className="bg-yellow-500/10 border border-yellow-500/30 rounded-xl p-4 mb-3">
+                  {raffle.status === "drawn" && (raffle.prizeWinners || []).map(winner => {
+                    const prizeRaffle: Raffle = { ...raffle, prizeRank: winner.rank, prizeDescription: winner.description,
+                      winnerNumber: winner.number, winnerName: winner.name, winnerPhone: winner.phone,
+                      winnerEmail: winner.email, winnerProfilePhotoUrl: winner.photoUrl, prizeStatus: winner.status };
+                    return (
+                    <div key={winner.rank} className="bg-yellow-500/10 border border-yellow-500/30 rounded-xl p-4 mb-3">
                       <div className="flex flex-col md:flex-row gap-4">
-                        {raffle.winnerProfilePhotoUrl ? <img src={raffle.winnerProfilePhotoUrl} alt="Foto do ganhador" className="w-24 h-24 rounded-full object-cover border-4 border-yellow-400 self-center md:self-start" /> : <div className="w-24 h-24 rounded-full bg-yellow-500/20 border-4 border-yellow-400 flex items-center justify-center text-3xl self-center md:self-start">🏆</div>}
+                        {prizeRaffle.winnerProfilePhotoUrl ? <img src={prizeRaffle.winnerProfilePhotoUrl} alt="Foto do ganhador" className="w-24 h-24 rounded-full object-cover border-4 border-yellow-400 self-center md:self-start" /> : <div className="w-24 h-24 rounded-full bg-yellow-500/20 border-4 border-yellow-400 flex items-center justify-center text-3xl self-center md:self-start">🏆</div>}
                         <div className="flex-1">
-                          <p className="text-yellow-400 font-black flex items-center gap-1 text-lg"><Trophy className="w-5 h-5" /> GANHADOR CONFIRMADO</p>
-                          <p className="text-white font-bold text-xl">{raffle.winnerName}</p>
-                          <p className="text-yellow-300 text-3xl font-black">#{raffle.winnerNumber}</p>
-                          <p className="text-white/60 text-sm">{raffle.winnerPhone && formatPhone(raffle.winnerPhone)}</p>
-                          <p className="text-white/60 text-sm">{formatDrawDate(raffle.drawnAt)}</p>
-                          <p className="text-xs text-white/40 mt-1">Status do prêmio: {raffle.prizeStatus === "pix_requested" ? "PIX solicitado" : raffle.prizeStatus === "pix_received" ? "PIX recebido" : raffle.prizeStatus === "paid" ? "Prêmio pago" : "Aguardando contato"}</p>
+                          <p className="text-yellow-400 font-black flex items-center gap-1 text-lg"><Trophy className="w-5 h-5" /> {winner.rank}º PRÊMIO — GANHADOR</p>
+                          {winner.description && <p className="text-yellow-100 break-words">{winner.description}</p>}
+                          <p className="text-white font-bold text-xl">{prizeRaffle.winnerName}</p>
+                          <p className="text-yellow-300 text-3xl font-black">#{prizeRaffle.winnerNumber}</p>
+                          <p className="text-white/60 text-sm">{prizeRaffle.winnerPhone && formatPhone(prizeRaffle.winnerPhone)}</p>
+                          <p className="text-white/60 text-sm">{formatDrawDate(prizeRaffle.drawnAt)}</p>
+                          <p className="text-xs text-white/40 mt-1">Status do prêmio: {prizeRaffle.prizeStatus === "pix_requested" ? "PIX solicitado" : prizeRaffle.prizeStatus === "pix_received" ? "PIX recebido" : prizeRaffle.prizeStatus === "paid" ? "Prêmio pago" : "Aguardando contato"}</p>
                         </div>
                       </div>
                       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2 mt-4">
-                        <button type="button" onClick={() => openWinnerWhatsapp(raffle, false)} className="rounded-lg bg-green-600/20 border border-green-500/30 text-green-200 px-3 py-2 text-xs font-bold flex items-center justify-center gap-1"><MessageCircle className="w-4 h-4" /> WhatsApp</button>
-                        <button type="button" onClick={() => openWinnerWhatsapp(raffle, true)} className="rounded-lg bg-emerald-600/20 border border-emerald-500/30 text-emerald-200 px-3 py-2 text-xs font-bold flex items-center justify-center gap-1"><CreditCard className="w-4 h-4" /> Pedir PIX</button>
-                        <button type="button" onClick={() => void downloadWinnerCard(raffle)} className="rounded-lg bg-purple-600/20 border border-purple-500/30 text-purple-200 px-3 py-2 text-xs font-bold flex items-center justify-center gap-1"><ImageDown className="w-4 h-4" /> Arte do ganhador</button>
-                        <button type="button" onClick={() => prizeStatusMutation.mutate({ id: raffle.id, status: raffle.prizeStatus === "paid" ? "awaiting_contact" : "paid" })} className="rounded-lg bg-yellow-600/20 border border-yellow-500/30 text-yellow-200 px-3 py-2 text-xs font-bold">{raffle.prizeStatus === "paid" ? "Reabrir prêmio" : "✓ Marcar pago"}</button>
+                        <button type="button" onClick={() => openWinnerWhatsapp(prizeRaffle, false)} className="rounded-lg bg-green-600/20 border border-green-500/30 text-green-200 px-3 py-2 text-xs font-bold flex items-center justify-center gap-1"><MessageCircle className="w-4 h-4" /> WhatsApp</button>
+                        <button type="button" onClick={() => openWinnerWhatsapp(prizeRaffle, true)} className="rounded-lg bg-emerald-600/20 border border-emerald-500/30 text-emerald-200 px-3 py-2 text-xs font-bold flex items-center justify-center gap-1"><CreditCard className="w-4 h-4" /> Pedir PIX</button>
+                        <button type="button" onClick={() => void downloadWinnerCard(prizeRaffle)} className="rounded-lg bg-purple-600/20 border border-purple-500/30 text-purple-200 px-3 py-2 text-xs font-bold flex items-center justify-center gap-1"><ImageDown className="w-4 h-4" /> Arte do ganhador</button>
+                        <button type="button" onClick={() => prizeStatusMutation.mutate({ id: prizeRaffle.id, rank: winner.rank, status: prizeRaffle.prizeStatus === "paid" ? "awaiting_contact" : "paid" })} className="rounded-lg bg-yellow-600/20 border border-yellow-500/30 text-yellow-200 px-3 py-2 text-xs font-bold">{prizeRaffle.prizeStatus === "paid" ? "Reabrir prêmio" : "✓ Marcar pago"}</button>
                       </div>
                     </div>
-                  )}
+                    );
+                  })}
 
                   {/* Ações */}
                   <div className="flex flex-wrap gap-2 mt-3">
@@ -975,7 +1033,7 @@ export default function AdminRaffles() {
                     </button>
 
                     {raffle.status !== "drawn" && (
-                      <button onClick={() => { setEditingId(raffle.id); setEditTitle(raffle.title); setEditDescription(raffle.description || ""); setEditMaxNumbers(raffle.maxNumbersPerPerson ?? 1); setEditDrawMode(raffle.drawMode || "manual"); setEditScheduledAt(toSaoPauloInput(raffle.scheduledDrawAt)); setEditDrawEligibility(raffle.drawEligibility || "paid"); }}
+                      <button onClick={() => { setEditingId(raffle.id); setEditTitle(raffle.title); setEditDescription(raffle.description || ""); setEditPrizes(raffle.prizes || [""]); setOriginalPrizes(raffle.prizes || [""]); setEditMaxNumbers(raffle.maxNumbersPerPerson ?? 1); setEditDrawMode(raffle.drawMode || "manual"); setEditScheduledAt(toSaoPauloInput(raffle.scheduledDrawAt)); setEditDrawEligibility(raffle.drawEligibility || "paid"); }}
                         className="flex items-center gap-1 px-3 py-1.5 rounded-lg text-sm font-medium bg-white/10 text-white/70 hover:bg-white/20 border border-white/20 transition-all">
                         <Edit2 className="w-4 h-4" /> Editar
                       </button>
@@ -1053,9 +1111,9 @@ export default function AdminRaffles() {
                             </thead>
                             <tbody>
                               {viewingRaffle.entries.map((entry: RaffleEntry) => (
-                                <tr key={entry.id} className={`border-b border-white/5 ${raffle.winnerNumber === entry.number ? 'bg-yellow-500/10' : ''}`}>
-                                  <td className={`py-2 px-2 font-bold ${raffle.winnerNumber === entry.number ? 'text-yellow-400' : 'text-white'}`}>
-                                    {entry.number} {raffle.winnerNumber === entry.number && <Trophy className="w-3 h-3 inline text-yellow-400" />}
+                                <tr key={entry.id} className={`border-b border-white/5 ${isPrizeWinner(raffle, entry.number) ? 'bg-yellow-500/10' : ''}`}>
+                                  <td className={`py-2 px-2 font-bold ${isPrizeWinner(raffle, entry.number) ? 'text-yellow-400' : 'text-white'}`}>
+                                    {entry.number} {isPrizeWinner(raffle, entry.number) && <Trophy className="w-3 h-3 inline text-yellow-400" />}
                                   </td>
                                   <td className="py-2 px-2 text-white/80">{entry.customerName}</td>
                                   <td className="py-2 px-2 text-white/60">{formatPhone(entry.customerPhone)}</td>
@@ -1084,7 +1142,7 @@ export default function AdminRaffles() {
                                     )}
                                   </td>
                                   <td className="py-2 px-2">
-                                    {raffle.status === 'open' && raffle.winnerNumber !== entry.number && entry.paymentStatus === 'pending' &&
+                                    {raffle.status === 'open' && !isPrizeWinner(raffle, entry.number) && entry.paymentStatus === 'pending' &&
                                       !(raffle.paymentMethod === "automatic" && entry.paymentExternalId) ? (
                                       <button
                                         onClick={() => setConfirmRemoveEntry({ entryId: entry.id, raffleId: raffle.id, number: entry.number, name: entry.customerName })}
@@ -1130,7 +1188,7 @@ export default function AdminRaffles() {
                         <div className="grid grid-cols-10 gap-1">
                           {Array.from({ length: 100 }, (_, i) => i + 1).map(num => {
                             const entry = viewingRaffle.entries?.find((e: RaffleEntry) => e.number === num);
-                            const isWinner = raffle.winnerNumber === num;
+                            const isWinner = isPrizeWinner(raffle, num);
                             const isPending = entry?.paymentStatus === 'pending';
                             const canReleasePending = Boolean(entry && isPending && raffle.status === 'open' && !isWinner && !entry.paymentExternalId && !entry.paymentProofUrl && !entry.paymentProofMimeType);
                             return (

@@ -1,4 +1,4 @@
-import { bigint, char, decimal, index, int, mysqlEnum, mysqlTable, text, timestamp, tinyint, uniqueIndex, varchar } from "drizzle-orm/mysql-core";
+import { bigint, char, decimal, index, int, mediumtext, mysqlEnum, mysqlTable, text, timestamp, tinyint, uniqueIndex, varchar } from "drizzle-orm/mysql-core";
 
 export const users = mysqlTable("users", {
   id: int("id").autoincrement().primaryKey(),
@@ -347,6 +347,9 @@ export const raffles = mysqlTable("raffles", {
   description: text("description"),
   status: mysqlEnum("status", ["open", "closed", "drawn"]).notNull().default("open"),
   maxNumbersPerPerson: int("maxNumbersPerPerson").default(1).notNull(),
+  prizeDescriptionsJson: mediumtext("prizeDescriptionsJson"),
+  prizeWinnersJson: mediumtext("prizeWinnersJson"),
+  prizeConfigLocked: tinyint("prizeConfigLocked").notNull().default(0),
   winnerNumber: int("winnerNumber"),
   winnerName: varchar("winnerName", { length: 128 }),
   winnerPhone: varchar("winnerPhone", { length: 32 }),
