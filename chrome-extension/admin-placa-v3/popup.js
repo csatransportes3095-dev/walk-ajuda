@@ -1,4 +1,5 @@
 import { candidateMatchesFilters, parsePlateTitle } from "./title-parser.js";
+import { buildAdminPanelUrl } from "./panel-link.js";
 
 const connection = document.querySelector("#connection");
 const candidateCard = document.querySelector("#candidate");
@@ -52,21 +53,8 @@ sendButton.addEventListener("click", async () => {
   if (!candidate || !config?.panelUrl) return;
   sendButton.disabled = true;
   try {
-    const target = new URL(config.panelUrl);
-    if (target.protocol !== "https:" &&
-        !(target.protocol === "http:" && ["localhost", "127.0.0.1"].includes(target.hostname))) {
-      throw new Error("Configure uma URL HTTPS segura para o painel.");
-    }
-    target.pathname = "/admin/placa";
-    target.search = "";
-    target.hash = new URLSearchParams({
-      source: "chrome-extension",
-      lotId: String(config.lotId),
-      plate: candidate.plate,
-      model: candidate.model,
-      year: String(candidate.year),
-    }).toString();
-    await chrome.tabs.create({ url: target.toString(), active: true });
+    const panelUrl = buildAdminPanelUrl(config.panelUrl, config.lotId, candidate);
+    await chrome.tabs.create({ url: panelUrl, active: true });
     connection.textContent = "Painel aberto. A sessão administrativa fará a validação segura.";
     feedback.textContent = "Nenhuma credencial foi incluída no link.";
   } catch (error) {

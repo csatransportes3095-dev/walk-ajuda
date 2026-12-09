@@ -167,7 +167,7 @@ export default function AdminPlaca() {
   const [extensionNotice, setExtensionNotice] = useState("");
   const [vaultFilter, setVaultFilter] = useState({
     plate: "",
-    plateMatch: "similar" as "exact" | "similar" | "one" | "two" | "sequential" | "all",
+    plateMatch: "all" as "exact" | "similar" | "one" | "two" | "sequential" | "all",
     model: "",
     yearMin: "",
     yearMax: "",
@@ -178,7 +178,7 @@ export default function AdminPlaca() {
     page: 1,
     pageSize: 24,
     plate: "",
-    plateMatch: "similar" as "exact" | "similar" | "one" | "two" | "sequential" | "all",
+    plateMatch: "all" as "exact" | "similar" | "one" | "two" | "sequential" | "all",
     model: "",
     yearMin: "",
     yearMax: "",
@@ -386,6 +386,12 @@ export default function AdminPlaca() {
 
   const handleVaultSearch = (event: React.FormEvent) => {
     event.preventDefault();
+    if (vaultFilter.plateMatch !== "all" &&
+        vaultFilter.plateMatch !== "sequential" &&
+        !vaultFilter.plate.trim()) {
+      toast.error("Informe uma placa matriz para usar esta comparação.");
+      return;
+    }
     if (vaultFilter.yearMin && vaultFilter.yearMax && Number(vaultFilter.yearMin) > Number(vaultFilter.yearMax)) {
       toast.error("O ano inicial não pode ser maior que o final.");
       return;
@@ -730,7 +736,7 @@ export default function AdminPlaca() {
               <Field label="Placa exata ou matriz"><input className={`${inputClass} uppercase`} value={vaultFilter.plate} onChange={(event) => setVaultFilter({ ...vaultFilter, plate: event.target.value.toUpperCase() })} placeholder="ABC1D23" /></Field>
               <Field label="Comparação de placa">
                 <select className={selectClass} value={vaultFilter.plateMatch} onChange={(event) => setVaultFilter({ ...vaultFilter, plateMatch: event.target.value as typeof vaultFilter.plateMatch })}>
-                  <option value="similar">Exata e até 2 diferenças</option><option value="exact">Exata</option><option value="one">Exata ou 1 diferença</option><option value="two">Exata ou 2 diferenças</option><option value="sequential">Exata ou dígitos finais sequenciais</option><option value="all">Todas as placas</option>
+                  <option value="similar">Exata e até 2 diferenças</option><option value="exact">Exata</option><option value="one">1 caractere diferente</option><option value="two">2 caracteres diferentes</option><option value="sequential">Dígitos finais sequenciais</option><option value="all">Todas as placas</option>
                 </select>
               </Field>
               <Field label="Modelo"><input className={inputClass} value={vaultFilter.model} onChange={(event) => setVaultFilter({ ...vaultFilter, model: event.target.value })} /></Field>

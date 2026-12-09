@@ -650,7 +650,14 @@ export const adminPlacaRouter = router({
     if (input.plate && !isValidMercosulPlate(plate)) {
       throw new TRPCError({ code: "BAD_REQUEST", message: "Informe uma placa Mercosul válida para filtrar." });
     }
+    if (!plate && ["exact", "similar", "one", "two"].includes(input.plateMatch)) {
+      throw new TRPCError({ code: "BAD_REQUEST", message: "Informe uma placa matriz para este tipo de comparação." });
+    }
     let distance: SQL | null = null;
+    const sequential = sql`
+      ABS(CAST(SUBSTRING(v.plateNormalized,6,1) AS UNSIGNED) -
+          CAST(SUBSTRING(v.plateNormalized,7,1) AS UNSIGNED))=1
+    `;
     if (plate) {
       const perPosition = Array.from({ length: 7 }, (_, index) =>
         sql`(SUBSTRING(v.plateNormalized, ${index + 1}, 1) <> SUBSTRING(${plate}, ${index + 1}, 1))`,
@@ -659,22 +666,22 @@ export const adminPlacaRouter = router({
       if (input.plateMatch === "exact") {
         conditions.push(sql`v.plateNormalized=${plate}`);
       } else if (input.plateMatch === "one") {
-        conditions.push(sql`(v.plateNormalized=${plate} OR ${distance}=1)`);
+        conditions.push(sql`${distance}=1`);
       } else if (input.plateMatch === "two") {
-        conditions.push(sql`(v.plateNormalized=${plate} OR ${distance}=2)`);
+        conditions.push(sql`${distance}=2`);
       } else if (input.plateMatch === "similar") {
         conditions.push(sql`${distance}<=2`);
-      } else if (input.plateMatch === "sequential") {
-        conditions.push(sql`
-          (v.plateNormalized=${plate} OR
-            ABS(CAST(SUBSTRING(v.plateNormalized,6,1) AS UNSIGNED) -
-                CAST(SUBSTRING(v.plateNormalized,7,1) AS UNSIGNED))=1)
-        `);
       }
+    }
+    if (input.plateMatch === "sequential") {
+      conditions.push(sequential);
     }
     if (input.model) {
       const model = normalizeVehicleModel(input.model);
-      if (model) conditions.push(sql`LOCATE(${model},v.modelNormalized)>0`);
+      if (!model) {
+        throw new TRPCError({ code: "BAD_REQUEST", message: "Informe um modelo válido para filtrar." });
+      }
+      conditions.push(sql`LOCATE(${model},v.modelNormalized)>0`);
     }
     if (input.yearMin !== undefined) conditions.push(sql`v.modelYear>=${input.yearMin}`);
     if (input.yearMax !== undefined) conditions.push(sql`v.modelYear<=${input.yearMax}`);
@@ -683,8 +690,8 @@ export const adminPlacaRouter = router({
 
     const where = conditions.length ? sql`WHERE ${sql.join(conditions, sql` AND `)}` : sql``;
     const offset = (input.page - 1) * input.pageSize;
-    const order = plate
-      ? sql`CASE WHEN v.plateNormalized=${plate} THEN 0 ELSE 1 END, v.storedAt DESC, v.id DESC`
+    const order = plate && distance
+      ? sql`${distance} ASC, v.storedAt DESC, v.id DESC`
       : sql`v.storedAt DESC, v.id DESC`;
     const [items, count] = await Promise.all([
       db.execute(sql`

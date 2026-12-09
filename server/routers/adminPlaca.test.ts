@@ -1,4 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { type SQL } from "drizzle-orm";
+import { MySqlDialect } from "drizzle-orm/mysql-core";
 import jwt from "jsonwebtoken";
 
 const { getDbMock } = vi.hoisted(() => ({ getDbMock: vi.fn() }));
@@ -36,6 +38,10 @@ function transactionDb(tx: { execute: ReturnType<typeof vi.fn> }, execute = vi.f
     execute,
     transaction: vi.fn(async (work: (executor: typeof tx) => Promise<unknown>) => work(tx)),
   };
+}
+
+function compileSql(query: SQL): string {
+  return new MySqlDialect().sqlToQuery(query).sql;
 }
 
 describe("adminPlacaRouter", () => {
@@ -210,5 +216,175 @@ describe("adminPlacaRouter", () => {
     expect(result.total).toBe(1);
     expect(result.items[0]).toMatchObject({ plate: "ABC1D24", plateDifference: 1, status: "available" });
     expect(execute).toHaveBeenCalledTimes(2);
+  });
+
+  it("requires a matrix for comparison searches and applies standalone sequential filtering", async () => {
+    const execute = vi.fn()
+      .mockResolvedValueOnce(rows())
+      .mockResolvedValueOnce(rows({ total: 0 }));
+    getDbMock.mockResolvedValue({ execute });
+    const caller = createCaller(adminCookie());
+    const filters = { page: 1, pageSize: 24, usageStatus: "all" as const };
+
+    await expect(caller.searchVault({ ...filters, plateMatch: "exact" }))
+      .rejects.toMatchObject({ code: "BAD_REQUEST" });
+    expect(execute).not.toHaveBeenCalled();
+
+    const result = await caller.searchVault({ ...filters, plateMatch: "sequential" });
+    expect(result.total).toBe(0);
+    const query = compileSql(execute.mock.calls[0][0]);
+    const where = query.slice(query.indexOf("WHERE"), query.indexOf("ORDER BY"));
+    expect(where).toContain("ABS(CAST(SUBSTRING(v.plateNormalized");
+    expect(where).toContain("AS UNSIGNED) -");
+    expect(where).not.toContain(" OR ");
+  });
+
+  it("limits one- and two-character filters to their selected difference count", async () => {
+    for (const [plateMatch, differenceCount] of [["one", 1], ["two", 2]] as const) {
+      const execute = vi.fn()
+        .mockResolvedValueOnce(rows())
+        .mockResolvedValueOnce(rows({ total: 0 }));
+      getDbMock.mockResolvedValue({ execute });
+
+      await createCaller(adminCookie()).searchVault({
+        page: 1,
+        pageSize: 24,
+        plate: "ABC1D23",
+        plateMatch,
+      });
+
+      const query = compileSql(execute.mock.calls[0][0]);
+      const where = query.slice(query.indexOf("WHERE"), query.indexOf("ORDER BY"));
+      expect(where).not.toContain(" OR ");
+      expect(where).not.toContain("v.plateNormalized = ?");
+      expect(where.trimEnd().endsWith(`)=${differenceCount}`)).toBe(true);
+    }
+  });
+
+  it("does not include the exact matrix as an exception in sequential searches", async () => {
+    const execute = vi.fn()
+      .mockResolvedValueOnce(rows())
+      .mockResolvedValueOnce(rows({ total: 0 }));
+    getDbMock.mockResolvedValue({ execute });
+
+    await createCaller(adminCookie()).searchVault({
+      page: 1,
+      pageSize: 24,
+      plate: "ABC1D23",
+      plateMatch: "sequential",
+    });
+
+    const query = compileSql(execute.mock.calls[0][0]);
+    const where = query.slice(query.indexOf("WHERE"), query.indexOf("ORDER BY"));
+    expect(where).toContain("ABS(CAST(SUBSTRING(v.plateNormalized");
+    expect(where).not.toContain(" OR ");
+  });
+
+  it("rejects a non-empty model filter that cannot be normalized", async () => {
+    const execute = vi.fn();
+    getDbMock.mockResolvedValue({ execute });
+
+    await expect(createCaller(adminCookie()).searchVault({
+      page: 1,
+      pageSize: 24,
+      plateMatch: "all",
+      model: "!!!",
+    })).rejects.toMatchObject({ code: "BAD_REQUEST" });
+
+    expect(execute).not.toHaveBeenCalled();
+  });
+
+  it("orders plate matches by difference count before recency", async () => {
+    const execute = vi.fn()
+      .mockResolvedValueOnce(rows())
+      .mockResolvedValueOnce(rows({ total: 0 }));
+    getDbMock.mockResolvedValue({ execute });
+
+    await createCaller(adminCookie()).searchVault({
+      page: 1,
+      pageSize: 24,
+      plate: "ABC1D23",
+      plateMatch: "similar",
+    });
+
+    const query = compileSql(execute.mock.calls[0][0]);
+    const orderBy = query.slice(query.lastIndexOf("ORDER BY"));
+    const distancePosition = orderBy.indexOf("SUBSTRING(v.plateNormalized");
+    const recencyPosition = orderBy.indexOf("v.storedAt DESC");
+    expect(distancePosition).toBeGreaterThanOrEqual(0);
+    expect(recencyPosition).toBeGreaterThan(distancePosition);
+    expect(orderBy.indexOf("v.id DESC")).toBeGreaterThan(recencyPosition);
+  });
+
+  it("keeps vault status, lot counters and audit history in one transaction", async () => {
+    const tx = {
+      execute: vi.fn()
+        .mockResolvedValueOnce(rows({ id: 7 }))
+        .mockResolvedValueOnce(rows({ status: "available", version: 3 }))
+        .mockResolvedValueOnce(header({ affectedRows: 1 }))
+        .mockResolvedValueOnce(header({ affectedRows: 1 }))
+        .mockResolvedValueOnce(header({ affectedRows: 1 }))
+        .mockResolvedValueOnce(header({ affectedRows: 1 })),
+    };
+    const initialQuery = vi.fn().mockResolvedValue(rows({ lotId: 7 }));
+    const db = transactionDb(tx, initialQuery);
+    getDbMock.mockResolvedValue(db);
+
+    await expect(createCaller(adminCookie()).setVaultStatus({
+      id: 12,
+      status: "used",
+      version: 3,
+    })).resolves.toEqual({ success: true });
+
+    expect(db.transaction).toHaveBeenCalledOnce();
+    expect(tx.execute).toHaveBeenCalledTimes(6);
+    const queries = tx.execute.mock.calls.map(([query]) => compileSql(query));
+    expect(queries.some((query) => query.includes("UPDATE admin_placa_vault"))).toBe(true);
+    expect(queries.some((query) => query.includes("UPDATE admin_placa_lots"))).toBe(true);
+    expect(queries.some((query) => query.includes("INSERT INTO admin_placa_history"))).toBe(true);
+    expect(queries.some((query) => query.includes("INSERT INTO admin_placa_audit"))).toBe(true);
+  });
+
+  it("maps a concurrent duplicate vault insert to a conflict", async () => {
+    const duplicateError = Object.assign(new Error("duplicate plate"), { code: "ER_DUP_ENTRY" });
+    const tx = {
+      execute: vi.fn()
+        .mockResolvedValueOnce(rows({ status: "running" }))
+        .mockResolvedValueOnce(rows({
+          id: 9,
+          lotId: 7,
+          plate: "ABC1D23",
+          plateNormalized: "ABC1D23",
+          model: "Toyota Corolla",
+          modelNormalized: "TOYOTA COROLLA",
+          modelYear: 2022,
+          matchStatus: "matched",
+          status: "pending",
+        }))
+        .mockRejectedValueOnce(duplicateError),
+    };
+    const db = transactionDb(tx, vi.fn().mockResolvedValue(rows({ lotId: 7 })));
+    getDbMock.mockResolvedValue(db);
+
+    await expect(createCaller(adminCookie()).confirmCandidate({ recordId: 9 }))
+      .rejects.toMatchObject({ code: "CONFLICT" });
+    expect(tx.execute).toHaveBeenCalledTimes(3);
+  });
+
+  it("keeps generated simulation variants isolated from authorized records and the vault", async () => {
+    const tx = { execute: vi.fn().mockResolvedValue(header({ affectedRows: 1 })) };
+    getDbMock.mockResolvedValue(transactionDb(tx));
+
+    const result = await createCaller(adminCookie()).simulate({
+      referencePlate: "ABC1D23",
+      mode: "one",
+    });
+
+    expect(result.items).toHaveLength(111);
+    expect(result.items[0]).toMatchObject({ testId: "SIM-1", simulationOnly: true });
+    expect(result.items.every((item) => item.simulationOnly)).toBe(true);
+    const queries = tx.execute.mock.calls.map(([query]) => compileSql(query));
+    expect(queries.some((query) => query.includes("INSERT INTO admin_placa_simulations"))).toBe(true);
+    expect(queries.some((query) => /admin_placa_(records|vault)/.test(query))).toBe(false);
   });
 });
