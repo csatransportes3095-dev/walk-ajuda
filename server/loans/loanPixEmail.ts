@@ -1,9 +1,20 @@
-import { escapeLoanNoticeHtml as esc } from "./adminEmailOutbox";
+function esc(value: unknown): string {
+  return String(value ?? "").replace(/[&<>"']/g, char => ({
+    "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;",
+  }[char] || char));
+}
+
+export function loanPixIdentityMatches(customerId: number, loanCpf: unknown,
+  owner: {id: number; cpf?: string | null} | null | undefined): boolean {
+  if (!owner || Number(owner.id) !== customerId) return false;
+  const digits = (v: unknown) => String(v || "").replace(/\D/g, "");
+  return !(digits(loanCpf) && digits(owner.cpf) && digits(loanCpf) !== digits(owner.cpf));
+}
 
 export const LOAN_PIX_PHOTO_CID = "loan-pix-customer-photo";
 
 // Never fetch arbitrary URLs or include storage URLs in outgoing email.
-export function loanPixPhotoKey(value: unknown, publicBase: string): string | null {
+export function loanPixPhotoKey(value: unknown, publicBase: string, owner: { id: number; phone?: string | null }): string | null {
   try {
     const url = new URL(String(value || ""));
     const base = new URL(publicBase);
@@ -12,7 +23,12 @@ export function loanPixPhotoKey(value: unknown, publicBase: string): string | nu
     if (!url.pathname.startsWith(root)) return null;
     const key = url.pathname.slice(root.length);
     if (!/^profile-photos\/[a-zA-Z0-9_-]+\.(?:jpe?g|png|webp)$/i.test(key)) return null;
-    return key;
+    const filename = key.slice("profile-photos/".length);
+    const phone = String(owner.phone || "").replace(/\D/g, "");
+    const local = phone.length >= 12 && phone.startsWith("55") ? phone.slice(2) : phone;
+    const prefixes = ["customer-" + owner.id + "-"];
+    if (/^\d{10,11}$/.test(local)) prefixes.push(local + "-", "55" + local + "-");
+    return prefixes.some(prefix => filename.startsWith(prefix)) ? key : null;
   } catch { return null; }
 }
 
