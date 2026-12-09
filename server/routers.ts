@@ -90,7 +90,6 @@ import { ensureAutomaticScheduleForOrder, regenerateAutomaticScheduleForOrder } 
 import { resolveLegacyCommissionValue, type CommissionCandidate } from "./commissionResolver";
 import { resolveReferralCommissionState } from "../shared/referralCommissionPolicy";
 import { backupRouter } from "./routers/backup";
-import { adminPlacaRouter } from "./routers/adminPlaca";
 import { MAINTENANCE_ROUTE_OPTIONS, parseMaintenanceManifest } from "../shared/maintenanceManifest";
 import { getConfiguredGlobalProgressKeys, sanitizeGlobalProgressKeys } from "../shared/orderProgressSequence";
 import { isRecoveredCustomerName } from "../shared/customerProfile";
@@ -4334,7 +4333,6 @@ export const appRouter = router({
   h2bicoReview: h2bicoReviewRouter,
   h2bicoIntelligence: h2bicoIntelligenceRouter,
   backup: backupRouter,
-  adminPlaca: adminPlacaRouter,
 
   orderStatus: router({
     // Buscar nome do cliente pelo telefone (para exibir na página de acompanhamento)
