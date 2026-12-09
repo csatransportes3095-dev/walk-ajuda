@@ -1,6 +1,7 @@
 import {useEffect,useRef,useState} from "react";
 import {QRCodeSVG} from "qrcode.react";
-import {Copy,CheckCircle2,Clock,AlertTriangle} from "lucide-react";
+import {Copy,CheckCircle2,Clock,AlertTriangle,QrCode,Zap,ChevronRight} from "lucide-react";
+import "./LoanPixDialog.css";
 import {toast} from "sonner";
 import {trpc} from "@/lib/trpc";
 import {Button} from "@/components/ui/button";
@@ -93,12 +94,19 @@ export function LoanPixDialog({token,installmentId,installmentNumber,onClose,onS
   const paid=status?.settled&&!inReview;
   const time=String(Math.floor(seconds/60)).padStart(2,"0")+":"+String(seconds%60).padStart(2,"0");
   return <Dialog open onOpenChange={open=>{if(!open)onClose();}}>
-    <DialogContent className="w-[calc(100%-1rem)] max-w-sm sm:max-w-sm max-h-[calc(100dvh-1rem)] min-w-0 overflow-y-auto overflow-x-hidden p-4 sm:p-5 gap-3">
-      <DialogHeader className="pr-6"><DialogTitle>PIX automático · Parcela #{installmentNumber}</DialogTitle><DialogDescription className="sr-only">Pagamento individual do empréstimo e consulta da confirmação bancária.</DialogDescription></DialogHeader>
-      <div role="status" className={`rounded-xl border p-3 text-sm ${paid?"border-emerald-500/40 bg-emerald-500/10":inReview?"border-amber-500/40 bg-amber-500/10":"border-border"}`}>
-        <div className="flex items-center gap-2 font-semibold">
-          {paid?<CheckCircle2 className="w-5 h-5 text-emerald-400"/>:inReview?<AlertTriangle className="w-5 h-5 text-amber-400"/>:<Clock className="w-5 h-5"/>}
-          {statusQuery.isError?"Não foi possível confirmar a situação":loanPixStatusText(status)}
+    <DialogContent className="loan-pix-gamer w-[calc(100%-1rem)] max-w-sm sm:max-w-sm max-h-[calc(100dvh-1rem)] min-w-0 overflow-y-auto overflow-x-hidden p-4 sm:p-5 gap-3">
+      <DialogHeader className="loan-pix-header pr-10 text-left">
+        <DialogTitle className="loan-pix-title flex min-w-0 items-center gap-3 text-left leading-tight font-black">
+          <span className="loan-pix-brand-icon" aria-hidden="true"><QrCode className="size-5"/></span>
+          <span className="min-w-0">PIX automático · Parcela #{installmentNumber}</span>
+        </DialogTitle>
+        <DialogDescription className="sr-only">Pagamento individual do empréstimo e consulta da confirmação bancária.</DialogDescription>
+      </DialogHeader>
+      <div className="loan-pix-divider" aria-hidden="true"><span/><i/><i/><i/><span/></div>
+      <div role="status" className={`loan-pix-status rounded-xl border p-3 text-sm ${paid?"loan-pix-status-paid border-emerald-500/40 bg-emerald-500/10":inReview?"loan-pix-status-review border-amber-500/40 bg-amber-500/10":"border-border"}`}>
+        <div className="flex items-center gap-3 font-bold leading-snug">
+          <span className="loan-pix-status-icon" aria-hidden="true">{paid?<CheckCircle2 className="size-5 text-emerald-300"/>:inReview?<AlertTriangle className="size-5 text-amber-300"/>:<Clock className="size-5 text-cyan-200"/>}</span>
+          <span className="min-w-0">{statusQuery.isError?"Não foi possível confirmar a situação":loanPixStatusText(status)}</span>
         </div>
         {inReview&&<p className="mt-2 text-xs">O banco ainda não confirmou uma situação segura para este PIX. Não faça outro pagamento até a conferência.</p>}
         {paid&&<p className="mt-2 text-xs">{status?.installmentStatus==="pago_juros"?"Juros registrados; a dívida renovada aparece no seu contrato.":"A parcela foi atualizada no seu contrato."}</p>}
@@ -106,29 +114,29 @@ export function LoanPixDialog({token,installmentId,installmentNumber,onClose,onS
         {active&&!paid&&!inReview&&status?.mode==="automatic"&&!status.canResume&&
           <p className="mt-2 text-xs text-amber-400">O valor ou a situação mudou. Aguarde a conciliação; não faça outro pagamento.</p>}
       </div>
-      {showCode&&charge&&<div className="min-w-0 space-y-3 rounded-xl border border-emerald-500/30 bg-emerald-500/5 p-3">
+      {showCode&&charge&&<div className="loan-pix-code-panel min-w-0 space-y-3 rounded-xl border border-emerald-500/30 bg-emerald-500/5 p-3">
         <div className="flex items-center justify-between">
           <div><p className="text-xs text-muted-foreground">{charge.purpose==="interest"?"Somente juros":"Pagamento integral"}</p><p className="text-xl font-black">{money(charge.amountCents)}</p></div>
           <div className="text-right"><p className="text-xs text-muted-foreground">Expira em</p><p className="font-mono font-bold text-amber-400">{time}</p></div>
         </div>
-        <div className="mx-auto w-full max-w-[232px] rounded-xl bg-white p-3"><QRCodeSVG value={charge.pixCopyPaste!} size={208} className="block h-auto w-full" level="M" marginSize={4} title="QR Code PIX da parcela"/></div>
+        <div className="loan-pix-qr mx-auto w-full max-w-[232px] rounded-xl bg-white p-3"><QRCodeSVG value={charge.pixCopyPaste!} size={208} className="block h-auto w-full" level="M" marginSize={4} title="QR Code PIX da parcela"/></div>
         <label className="block text-xs font-semibold">PIX copia e cola</label>
-        <textarea aria-label="Código PIX copia e cola" readOnly value={charge.pixCopyPaste!} rows={3} className="w-full rounded-lg border bg-background p-2 font-mono text-xs break-all" onFocus={event=>event.currentTarget.select()}/>
-        <Button className="w-full min-w-0 min-h-10 h-auto whitespace-normal gap-2" onClick={()=>void copy()}><Copy className="w-4 h-4"/>Copiar PIX</Button>
+        <textarea aria-label="Código PIX copia e cola" readOnly value={charge.pixCopyPaste!} rows={3} className="loan-pix-copy-code w-full rounded-lg border bg-background p-2 font-mono text-xs break-all" onFocus={event=>event.currentTarget.select()}/>
+        <Button className="loan-pix-primary w-full min-w-0 min-h-11 h-auto whitespace-normal gap-2" onClick={()=>void copy()}><Copy className="w-4 h-4"/>Copiar PIX</Button>
       </div>}
       {expired&&!paid&&<p className="rounded-lg border border-amber-500/30 p-3 text-sm text-amber-400">Validade encerrada. Aguarde a confirmação de encerramento pelo banco antes de gerar outro PIX.</p>}
       {!paid&&!inReview&&!statusQuery.isError&&status?.mode==="automatic"&&<>
-        {loanPixCanStart(status,"full")&&<Button className="w-full min-w-0 min-h-10 h-auto whitespace-normal" disabled={!canGenerate} onClick={()=>issue("full")}>Gerar PIX integral · {money(status.quotes.full!)}</Button>}
-        {loanPixCanStart(status,"interest")&&<Button variant="outline" className="w-full min-w-0 min-h-10 h-auto whitespace-normal" disabled={!canGenerate} onClick={()=>issue("interest")}>Pagar somente juros · {money(status.quotes.interest!)}</Button>}
+        {loanPixCanStart(status,"full")&&<Button className="loan-pix-primary w-full min-w-0 min-h-12 h-auto whitespace-normal" disabled={!canGenerate} onClick={()=>issue("full")}><QrCode className="size-5" aria-hidden="true"/><span className="min-w-0 flex-1">Gerar PIX integral · {money(status.quotes.full!)}</span><ChevronRight className="size-4" aria-hidden="true"/></Button>}
+        {loanPixCanStart(status,"interest")&&<Button variant="outline" className="loan-pix-secondary w-full min-w-0 min-h-11 h-auto whitespace-normal" disabled={!canGenerate} onClick={()=>issue("interest")}>Pagar somente juros · {money(status.quotes.interest!)}</Button>}
         {loanPixCanStart(status,"interest")&&<p className="text-xs text-muted-foreground">O principal não é quitado: uma nova parcela será criada conforme as condições do contrato.</p>}
         {!active&&(status.quoteWindowBlocked?.full||status.quoteWindowBlocked?.interest)&&<p role="status" className="rounded-lg border border-amber-500/30 p-3 text-xs text-amber-400">O valor está prestes a mudar. A tela será atualizada automaticamente; confirme o novo valor quando estiver disponível.</p>}
         {active&&!showCode&&!expired&&loanPixCanAutoRecover(status)&&<p role="status" className="text-xs text-muted-foreground">Buscando o QR Code automaticamente. Nenhuma nova cobrança será emitida.</p>}
-        {active&&status.attempt?.state==="reserved"&&loanPixCanResume(status)&&<Button variant="outline" className="w-full min-w-0 min-h-10 h-auto whitespace-normal" disabled={!canGenerate}
+        {active&&status.attempt?.state==="reserved"&&loanPixCanResume(status)&&<Button variant="outline" className="loan-pix-secondary w-full min-w-0 min-h-11 h-auto whitespace-normal" disabled={!canGenerate}
           onClick={()=>issue(status.attempt!.purpose,status.attempt!.externalId)}>Continuar emissão · {money(status.attempt!.amountCents)}</Button>}
       </>}
-      {create.isPending&&<p className="text-sm text-muted-foreground" role="status">Consultando cobrança no banco…</p>}
-      <p className="text-xs text-muted-foreground">A situação é consultada automaticamente. Você pode fechar esta tela; o sistema continua conciliando o PIX.</p>
-      <Button variant="ghost" className="w-full min-w-0 min-h-10 h-auto whitespace-normal" onClick={onClose}>Fechar</Button>
+      {create.isPending&&<p className="loan-pix-loading flex items-center gap-2 text-sm" role="status"><span className="loan-pix-loading-dot" aria-hidden="true"/>Consultando cobrança no banco…</p>}
+      <div className="loan-pix-note flex items-start gap-2"><Zap className="size-4 shrink-0 text-violet-300" aria-hidden="true"/><p className="text-xs leading-relaxed">A situação é consultada automaticamente. Você pode fechar esta tela; o sistema continua conciliando o PIX.</p></div>
+      <Button variant="ghost" className="loan-pix-close w-full min-w-0 min-h-11 h-auto whitespace-normal" onClick={onClose}>Fechar</Button>
     </DialogContent>
   </Dialog>;
 }
