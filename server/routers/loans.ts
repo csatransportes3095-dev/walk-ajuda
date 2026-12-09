@@ -21,7 +21,9 @@ import { ValidraPayClient } from "../validraPay";
 import { reconcileLoanPixPayment, LOAN_BANK_PAID_BY, type LoanPixSettlementHooks } from "../loans/validraSettlement";
 import { ensureLoanPixRecoveryStorage, runLoanPixRecovery, type LoanPixNotice } from "../loans/validraRecovery";
 import { listAdminLoanPix, getAdminLoanPixDetail, requestAdminLoanPixRecheck, inspectAdminLoanPixBank, LOAN_PIX_ADMIN_FILTERS } from "../loans/validraAdmin";
-import { escapeLoanNoticeHtml } from "../loans/adminEmailOutbox";
+import { buildLoanPixEmail, loanPixIdentityMatches, loanPixPhotoKey, LOAN_PIX_PHOTO_CID } from "../loans/loanPixEmail";
+import { ENV } from "../_core/env";
+import { r2GetObjectBuffer, r2HeadObject } from "../r2Storage";
 import { LOAN_AUTOMATIC_READY, readLoanPaymentMode, writeLoanPaymentMode, manualLoanPaymentVisible, assertManualLoanPayment } from "../loans/paymentMode";
 import { isSystemRestoreLocked } from "../backupRestoreService";
 import { buildAdminParceladoContract, calculateParceladoFromAdminPlan } from "../loans/parcelado";
@@ -519,47 +521,82 @@ const loanPixSettlementHooks: LoanPixSettlementHooks = {
   },
 };
 
+// A missing or incompatible photo must never block the receipt.
+async function loadLoanPixNoticePhoto(owner: {id:number;phone?:string|null;profilePhotoUrl?:string|null}) {
+  const key=loanPixPhotoKey(owner.profilePhotoUrl,ENV.r2PublicUrl,owner);
+  if (!key) return undefined;
+  try {
+    const limit=5*1024*1024;
+    const meta=await r2HeadObject(key);
+    if (!meta.contentLength || meta.contentLength>limit) return undefined;
+    const raw=await r2GetObjectBuffer(key);
+    if (!raw.length || raw.length>limit) return undefined;
+    const content=await sharp(raw,{limitInputPixels:16_000_000}).rotate()
+      .resize(176,176,{fit:"cover"}).jpeg({quality:82}).toBuffer();
+    return {filename:"foto-cliente.jpg",content,contentType:"image/jpeg",cid:LOAN_PIX_PHOTO_CID};
+  } catch {
+    console.warn("[LoanPixNotice] foto indisponível; enviando dados sem imagem");
+    return undefined;
+  }
+}
+
 async function deliverLoanPixNotice(db:any, notice:LoanPixNotice):Promise<"accepted"|"skipped"> {
   const {quote:q}=notice.attempt;
-  const escape=escapeLoanNoticeHtml;
   const isReview=notice.kind==="admin_review";
   const paid=notice.providerPaidAt ? new Date(notice.providerPaidAt) : null;
+  const validPaid=paid && Number.isFinite(paid.getTime()) ? paid : null;
   const amount=(q.amountCents/100).toLocaleString("pt-BR",{style:"currency",currency:"BRL"});
-  const kind=q.purpose==="interest" ? "Juros" : "Parcela integral";
-  if (notice.kind==="client_settled") {
-    if (notice.attempt.state!=="settled" || !paid || !Number.isFinite(paid.getTime())) throw new Error("loan_notice_not_settled");
-    const info=(await qRows(db,drizzleSql`SELECT li.installmentNumber,lc.name,lc.cpf,lc.phone
+  if (notice.kind==="client_settled" && (notice.attempt.state!=="settled" || !validPaid))
+    throw new Error("loan_notice_not_settled");
+
+  const info=(await qRows(db,isReview
+    ? drizzleSql`SELECT li.installmentNumber,lc.name,lc.cpf,lc.phone
+      FROM loanInstallments li JOIN loans l ON l.id=li.loanId JOIN loanClients lc ON lc.id=l.clientId
+      WHERE li.id=${q.installmentId} AND l.id=${q.loanId} LIMIT 1`
+    : drizzleSql`SELECT li.installmentNumber,lc.name,lc.cpf,lc.phone
       FROM loanInstallments li JOIN loans l ON l.id=li.loanId JOIN loanClients lc ON lc.id=l.clientId
       WHERE li.id=${q.installmentId} AND l.id=${q.loanId} AND li.paidBy=${LOAN_BANK_PAID_BY}
       AND li.status IN ('pago','pago_juros') LIMIT 1`))[0];
-    if (!info) throw new Error("loan_notice_history_changed");
-    const owner=await findMainCustomerByIdentity({cpf:info.cpf,phone:info.phone},db);
-    if (!owner || Number(owner.id)!==q.customerId ||
-        (onlyDigits(info.cpf)&&onlyDigits(owner.cpf)&&onlyDigits(info.cpf)!==onlyDigits(owner.cpf))) throw new Error("loan_notice_owner_changed");
-    const email=String(owner.email||"").trim();
+  if (notice.kind==="client_settled" && !info) throw new Error("loan_notice_history_changed");
+  const candidate=info ? await findMainCustomerByIdentity({cpf:info.cpf,phone:info.phone},db) : null;
+  const owner=candidate && loanPixIdentityMatches(q.customerId,info?.cpf,candidate) ? candidate : null;
+  if (notice.kind==="client_settled" && !owner) throw new Error("loan_notice_owner_changed");
+
+  const common={
+    identityVerified:!!owner, customerId:q.customerId,
+    customerName:owner?.name || (owner ? info?.name : null),
+    customerNumber:owner?.customerNumber,
+    installmentNumber:info ? Number(info.installmentNumber) : null,
+    totalInstallments:q.originalInstallments, loanId:q.loanId,
+    purpose:q.purpose, amount, paidAt:validPaid ? brazilDateTime(validPaid) : null,
+    reference:notice.externalId, review:isReview, reviewReason:notice.reviewReason
+  };
+
+  if (notice.kind==="client_settled") {
+    const email=String(owner?.email||"").trim();
     if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) return "skipped";
     const receiptNumber=(q.purpose==="interest"?"JUR-":"REC-")+String(q.loanId).padStart(4,"0")+"-"+String(info.installmentNumber).padStart(3,"0")+"-"+notice.externalId.slice(-12);
     const next=q.purpose==="interest"?(await qRows(db,drizzleSql`SELECT dueDate FROM loanInstallments
       WHERE loanId=${q.loanId} AND notes LIKE ${"%validra_external_id="+notice.externalId+"%"} LIMIT 1`))[0]?.dueDate:undefined;
     const pdf=await generateReceiptPdf({receiptNumber,clientName:String(info.name||"Cliente"),clientCpf:info.cpf||undefined,
       installmentNumber:Number(info.installmentNumber),totalInstallments:q.originalInstallments,
-      amountPaid:(q.amountCents/100).toFixed(2),paidAt:getBrazilClock(paid).today,
+      amountPaid:(q.amountCents/100).toFixed(2),paidAt:getBrazilClock(validPaid!).today,
       confirmedBy:LOAN_BANK_PAID_BY,emittedAt:brazilDateTime(new Date()),
       originalAmount:(q.baseCents/100).toFixed(2),feeApplied:q.feeCents>0?(q.feeCents/100).toFixed(2):undefined,
       nextDueDate:next?String(next).slice(0,10):undefined,isInterestOnly:q.purpose==="interest"});
-    await sendMailDirect({to:email,subject:"PIX confirmado - "+receiptNumber,
-      html:"<p>Olá, "+escape(info.name||"Cliente")+".</p><p>Seu pagamento de "+escape(amount)+" foi confirmado pelo ValidraPay.</p><p>Segue o recibo bancário do empréstimo #"+q.loanId+".</p>",
-      attachments:[{filename:"recibo-"+receiptNumber+".pdf",content:pdf,contentType:"application/pdf"}]});
+    const photo=owner ? await loadLoanPixNoticePhoto(owner) : undefined;
+    const model=buildLoanPixEmail({...common,audience:"client",hasPhoto:!!photo,receiptNumber,
+      nextDueDate:next?String(next).slice(0,10):undefined});
+    await sendMailDirect({to:email,...model,privateNotice:true,
+      attachments:[{filename:"recibo-"+receiptNumber+".pdf",content:pdf,contentType:"application/pdf"},...(photo?[photo]:[])]});
     return "accepted";
   }
+
   const configured=String((await getSetting("contact_email"))||(await getSetting("email_to"))||"").trim();
   const to=/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(configured)?configured:"h2@h2colombiano.com";
-  const subject=isReview?"[EMPRÉSTIMOS] PIX em análise":"[EMPRÉSTIMOS] PIX confirmado";
-  await sendMailDirect({to,subject:subject+" #"+q.loanId,
-    html:"<p>"+escape(subject)+"</p><p>Contrato #"+q.loanId+" | Parcela ID "+q.installmentId+" | "+escape(kind)+"</p>"+
-      "<p>Valor previsto: "+escape(amount)+"</p><p>Referência: "+escape(notice.externalId)+"</p>"+
-      (isReview?"<p>Motivo: "+escape(notice.reviewReason||"revisão necessária")+". Não considerar como nova baixa.</p>":
-        "<p>Recebido pelo banco: "+escape(paid?brazilDateTime(paid):"consulte o registro")+"</p>")});
+  const photo=owner ? await loadLoanPixNoticePhoto(owner) : undefined;
+  const model=buildLoanPixEmail({...common,audience:"admin",hasPhoto:!!photo});
+  await sendMailDirect({to,...model,privateNotice:true,...(photo?{attachments:[photo]}:{})});
   return "accepted";
 }
 

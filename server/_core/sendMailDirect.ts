@@ -12,7 +12,9 @@ export interface MailOptions {
   subject: string;
   html: string;
   text?: string;
-  attachments?: Array<{ filename: string; content: Buffer | string; contentType?: string }>;
+  attachments?: Array<{ filename: string; content: Buffer | string; contentType?: string; cid?: string }>;
+  /** Do not record personal identity from loan notices in transport logs. */
+  privateNotice?: boolean;
 }
 
 /**
@@ -59,7 +61,8 @@ export async function sendMailDirect(options: MailOptions): Promise<void> {
     text: options.text ? repairKnownMojibake(options.text) : undefined,
   };
 
-  console.log(`[sendMailDirect] to=${normalizedOptions.to} subject="${normalizedOptions.subject}" resend=${!!RESEND_API_KEY}`);
+  const logTarget = options.privateNotice ? "[loan private notice]" : `to=${normalizedOptions.to} subject="${normalizedOptions.subject}"`;
+  console.log(`[sendMailDirect] ${logTarget} resend=${!!RESEND_API_KEY}`);
 
   const channelErrors: string[] = [];
 
@@ -75,6 +78,7 @@ export async function sendMailDirect(options: MailOptions): Promise<void> {
       if (normalizedOptions.attachments?.length) {
         body.attachments = normalizedOptions.attachments.map((a) => ({
           filename: a.filename,
+          ...(a.cid ? { content_id: a.cid, ...(a.contentType ? { content_type: a.contentType } : {}) } : {}),
           content: Buffer.isBuffer(a.content)
             ? a.content.toString("base64")
             : Buffer.from(a.content as string).toString("base64"),
@@ -92,10 +96,10 @@ export async function sendMailDirect(options: MailOptions): Promise<void> {
         const err = await res.text();
         throw new Error(`Resend API error ${res.status}: ${err}`);
       }
-      console.log(`[sendMailDirect] Resend OK to=${normalizedOptions.to}`);
+      console.log(`[sendMailDirect] Resend OK ${options.privateNotice ? "[loan private notice]" : "to=" + normalizedOptions.to}`);
       return;
     } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
+      const msg = options.privateNotice ? "provider rejected or unavailable" : err instanceof Error ? err.message : String(err);
       channelErrors.push(`resend=${msg}`);
       console.error(`[sendMailDirect] Resend failed, trying SMTP fallback: ${msg}`);
     }
@@ -134,10 +138,10 @@ export async function sendMailDirect(options: MailOptions): Promise<void> {
         ...(normalizedOptions.attachments ? { attachments: normalizedOptions.attachments } : {}),
       });
 
-      console.log(`[sendMailDirect] SMTP OK to=${normalizedOptions.to}`);
+      console.log(`[sendMailDirect] SMTP OK ${options.privateNotice ? "[loan private notice]" : "to=" + normalizedOptions.to}`);
       return;
     } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
+      const msg = options.privateNotice ? "provider rejected or unavailable" : err instanceof Error ? err.message : String(err);
       channelErrors.push(`smtp=${msg}`);
       console.error(`[sendMailDirect] SMTP failed: ${msg}`);
     }

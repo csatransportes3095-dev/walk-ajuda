@@ -1,0 +1,43 @@
+name: Emprestimos - notificacoes PIX identidade
+on:
+  push:
+    branches:
+      - fix/loan-pix-email-identity-20261209
+    paths:
+      - 'server/loans/**'
+      - 'server/routers/loans.ts'
+      - 'server/_core/sendMailDirect.ts'
+      - '.github/workflows/loan-pix-email-identity-validation.yml'
+  pull_request:
+    branches:
+      - feat/jacare-dourado-demo-20261129
+    paths:
+      - 'server/loans/loanPixEmail*'
+      - 'server/_core/sendMailDirect.ts'
+      - 'server/routers/loans.ts'
+      - '.github/workflows/loan-pix-email-identity-validation.yml'
+permissions:
+  contents: read
+jobs:
+  validate:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    env:
+      CI: 'true'
+      RESEND_API_KEY: ''
+      SMTP_PASS: ''
+      ZOHO_EMAIL_PASSWORD: ''
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile --ignore-scripts
+      - name: Testes de identidade e regressao PIX sem envio real
+        run: pnpm exec vitest run --no-file-parallelism server/loans/loanPixEmail.test.ts server/loans/loanPixEmailTransport.test.ts server/loans/validraRecovery.test.ts server/loans/validraSettlement.test.ts server/loans/validraPayments.test.ts server/loans/paymentQuote.test.ts
+      - name: Compilar arquivos alterados
+        run: pnpm exec esbuild server/routers/loans.ts server/loans/loanPixEmail.ts server/_core/sendMailDirect.ts --format=esm --target=es2022 --outbase=. --outdir="$RUNNER_TEMP/loan-pix-email"
