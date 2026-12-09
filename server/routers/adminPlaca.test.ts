@@ -203,9 +203,14 @@ describe("adminPlacaRouter", () => {
     expect(tx.execute).toHaveBeenCalledTimes(7);
     const statements = tx.execute.mock.calls.map(([query]) => new MySqlDialect().sqlToQuery(query));
     const recordUpdate = statements.find(({ sql: query }) => query.includes("UPDATE admin_placa_records"));
+    const historyInsert = statements.find(({ sql: query }) => query.includes("INSERT INTO admin_placa_history"));
     expect(recordUpdate?.sql).toContain("authorizationConfirmedAt");
     expect(recordUpdate?.sql).toContain("authorizationConfirmedBy");
-    expect(statements.some(({ sql: query }) => query.includes("INSERT INTO admin_placa_history"))).toBe(true);
+    expect(historyInsert?.params).toContain(JSON.stringify({
+      recordId: 9,
+      authorizationConfirmed: true,
+      authorizationConfirmedBy: "placa-test-operator",
+    }));
   });
 
   it("returns paginated vault rows with a deterministic plate distance", async () => {

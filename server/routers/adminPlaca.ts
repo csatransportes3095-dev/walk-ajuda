@@ -125,11 +125,11 @@ async function writeActivity(
   const lotId = input.lotId ?? null;
   await executor.execute(sql`
     INSERT INTO admin_placa_history (lotId, entityType, entityId, action, details, actor)
-    VALUES (${lotId}, ${input.entityType}, ${entityId}, ${input.action}, CAST(${details} AS JSON), ${input.actor})
+    VALUES (${lotId}, ${input.entityType}, ${entityId}, ${input.action}, ${details}, ${input.actor})
   `);
   await executor.execute(sql`
     INSERT INTO admin_placa_audit (actor, action, entityType, entityId, details)
-    VALUES (${input.actor}, ${input.action}, ${input.entityType}, ${entityId}, CAST(${details} AS JSON))
+    VALUES (${input.actor}, ${input.action}, ${input.entityType}, ${entityId}, ${details})
   `);
 }
 
@@ -150,8 +150,8 @@ export const adminPlacaRouter = router({
       `),
       db.execute(sql`
         SELECT COUNT(*) AS total,
-          COALESCE(SUM(status='available'),0) AS available,
-          COALESCE(SUM(status='used'),0) AS used
+          COALESCE(SUM(v.status='available'),0) AS available,
+          COALESCE(SUM(v.status='used'),0) AS used
         FROM admin_placa_vault v
         JOIN admin_placa_records r ON r.id=v.recordId
         WHERE r.authorizationConfirmedAt IS NOT NULL
