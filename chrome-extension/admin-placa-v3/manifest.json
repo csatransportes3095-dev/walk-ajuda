@@ -1,0 +1,12 @@
+{
+  "manifest_version": 3,
+  "name": "Walk Ajuda · Central de Placas",
+  "version": "3.0.0",
+  "description": "Confere manualmente título de consulta e encaminha placa, modelo e ano ao painel administrativo.",
+  "permissions": ["activeTab", "storage"],
+  "action": {
+    "default_title": "Conferir consulta manual",
+    "default_popup": "popup.html"
+  },
+  "options_page": "options.html"
+}

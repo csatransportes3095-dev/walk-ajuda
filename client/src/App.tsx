@@ -98,6 +98,7 @@ import AdminSimilarity from "./pages/AdminSimilarity";
 import AdminH2Bico from "./pages/AdminH2Bico";
 import H2Ads from "./pages/H2Ads";
 import AdminH2Android from "./pages/AdminH2Android";
+import AdminPlaca from "./pages/AdminPlaca";
 import AdminReferrals from "./pages/AdminReferrals";
 import AdminPreRegistrations from "./pages/AdminPreRegistrations";
 import AdminPreCadastroQuestions from "./pages/AdminPreCadastroQuestions";
@@ -234,6 +235,9 @@ function Router() {
       </Route>
       <Route path={"/admin/authenticator"}>
         <AdminGuard><AdminAuthenticator /></AdminGuard>
+      </Route>
+      <Route path={"/admin/placa"}>
+        <AdminGuard><AdminPlaca /></AdminGuard>
       </Route>
       <Route path={"/admin/gastos"}>
         <AdminGuard><AdminGastosPage /></AdminGuard>
