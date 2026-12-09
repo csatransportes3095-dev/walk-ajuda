@@ -40,6 +40,33 @@ const statements = [
     CONSTRAINT fk_admin_placa_config_default_lot FOREIGN KEY (defaultLotId)
       REFERENCES admin_placa_lots(id) ON DELETE SET NULL
   ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`,
+  `CREATE TABLE IF NOT EXISTS admin_placa_queue (
+    id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+    lotId INT UNSIGNED NOT NULL,
+    plate CHAR(7) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+    model VARCHAR(140) NOT NULL,
+    modelYear SMALLINT UNSIGNED NOT NULL,
+    source ENUM('fixture','extension') NOT NULL DEFAULT 'fixture',
+    queriesPerMinute TINYINT UNSIGNED NOT NULL DEFAULT 30,
+    status ENUM('queued','claimed','completed','failed') NOT NULL DEFAULT 'queued',
+    attempts TINYINT UNSIGNED NOT NULL DEFAULT 0,
+    leaseToken CHAR(36) NULL,
+    leaseUntil TIMESTAMP NULL DEFAULT NULL,
+    claimedBy VARCHAR(128) NULL,
+    claimedAt TIMESTAMP NULL DEFAULT NULL,
+    completedAt TIMESTAMP NULL DEFAULT NULL,
+    resultStatus ENUM('matched','discarded','duplicate','error') NULL,
+    lastError VARCHAR(255) NULL,
+    createdBy VARCHAR(128) NOT NULL,
+    createdAt TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updatedAt TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+    PRIMARY KEY (id),
+    UNIQUE KEY uq_admin_placa_queue_lot_plate (lotId,plate),
+    KEY idx_admin_placa_queue_claim (lotId,status,id),
+    KEY idx_admin_placa_queue_lease (status,leaseUntil),
+    CONSTRAINT fk_admin_placa_queue_lot FOREIGN KEY (lotId)
+      REFERENCES admin_placa_lots(id) ON DELETE RESTRICT
+  ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`,
   `CREATE TABLE IF NOT EXISTS admin_placa_records (
     id INT UNSIGNED NOT NULL AUTO_INCREMENT,
     lotId INT UNSIGNED NOT NULL,

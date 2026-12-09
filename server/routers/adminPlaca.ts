@@ -17,6 +17,7 @@ import {
   plateDifferenceCount,
   type PlateSimulationMode,
 } from "../adminPlacaDomain";
+import { QUEUE_LEASE_SECONDS, estimateQueueMinutes, isWithinRateLimit, queueProgress } from "../adminPlacaQueueDomain";
 
 type SqlExecutor = { execute: (query: SQL) => Promise<unknown> };
 type EntityType = "lot" | "record" | "vault" | "simulation" | "settings";
@@ -357,6 +358,101 @@ export const adminPlacaRouter = router({
         details: { extensionEnabled: input.extensionEnabled, defaultLotId: input.defaultLotId },
       });
       return { success: true };
+    });
+  }),
+
+  queueStatus: adminProcedure.input(z.object({ lotId: idInput })).query(async ({ input }) => {
+    const db = await requireDb();
+    const result = await db.execute(sql`
+      SELECT COUNT(*) AS total,
+        COALESCE(SUM(status='queued'),0) AS queued,
+        COALESCE(SUM(status='claimed'),0) AS claimed,
+        COALESCE(SUM(status='completed'),0) AS completed,
+        COALESCE(SUM(status='failed'),0) AS failed,
+        COALESCE(MAX(queriesPerMinute),30) AS queriesPerMinute,
+        MAX(updatedAt) AS updatedAt
+      FROM admin_placa_queue WHERE lotId=${input.lotId}
+    `);
+    const row = getRows<Record<string, unknown>>(result)[0] ?? {};
+    const total = Number(row.total || 0);
+    const completed = Number(row.completed || 0);
+    const failed = Number(row.failed || 0);
+    const queriesPerMinute = Number(row.queriesPerMinute || 30);
+    const progress = queueProgress({ total, completed, failed });
+    return { total, queued: Number(row.queued || 0), claimed: Number(row.claimed || 0), completed, failed,
+      queriesPerMinute, ...progress, etaMinutes: estimateQueueMinutes(progress.remaining, queriesPerMinute), updatedAt: dbDate(row.updatedAt) };
+  }),
+
+  enqueueFixture: adminProcedure.input(z.object({
+    lotId: idInput,
+    queriesPerMinute: z.number().int().min(1).max(60).default(30),
+    items: z.array(z.object({ plate: z.string().trim().min(1).max(20), model: z.string().trim().min(1).max(140), year: yearInput })).min(1).max(500),
+  })).mutation(async ({ input, ctx }) => {
+    const db = await requireDb();
+    const actor = requireAdminActor(ctx);
+    return db.transaction(async (tx) => {
+      const lot = getRows<{ status: string }>(await tx.execute(sql`SELECT status FROM admin_placa_lots WHERE id=${input.lotId} LIMIT 1 FOR UPDATE`))[0];
+      if (!lot || lot.status === "closed") throw new TRPCError({ code: "BAD_REQUEST", message: "Escolha um lote não encerrado." });
+      let inserted = 0;
+      for (const item of input.items) {
+        const plate = normalizePlate(item.plate);
+        if (!isValidMercosulPlate(plate) || !normalizeVehicleModel(item.model)) continue;
+        try {
+          const result = await tx.execute(sql`
+            INSERT INTO admin_placa_queue (lotId, plate, model, modelYear, source, queriesPerMinute, createdBy)
+            VALUES (${input.lotId}, ${plate}, ${item.model.trim()}, ${item.year}, 'fixture', ${input.queriesPerMinute}, ${actor})
+          `);
+          inserted += getAffectedRows(result);
+        } catch (error) {
+          if (!isDuplicateEntry(error)) throw error;
+        }
+      }
+      await writeActivity(tx, { actor, action: "queue_fixture_enqueued", entityType: "lot", entityId: input.lotId, lotId: input.lotId,
+        details: { requested: input.items.length, inserted, queriesPerMinute: input.queriesPerMinute, source: "fixture" } });
+      return { inserted, requested: input.items.length, source: "fixture" as const };
+    });
+  }),
+
+  claimNext: adminProcedure.input(z.object({ lotId: idInput })).mutation(async ({ input, ctx }) => {
+    const db = await requireDb();
+    const actor = requireAdminActor(ctx);
+    return db.transaction(async (tx) => {
+      const lot = getRows<{ status: string }>(await tx.execute(sql`SELECT status FROM admin_placa_lots WHERE id=${input.lotId} LIMIT 1 FOR UPDATE`))[0];
+      if (!lot) throw new TRPCError({ code: "NOT_FOUND", message: "Lote não encontrado." });
+      if (lot.status !== "running") return { item: null, reason: lot.status === "paused" ? "paused" as const : "stopped" as const };
+      await tx.execute(sql`UPDATE admin_placa_queue SET status='queued', leaseToken=NULL, leaseUntil=NULL, claimedBy=NULL, claimedAt=NULL
+        WHERE lotId=${input.lotId} AND status='claimed' AND leaseUntil IS NOT NULL AND leaseUntil < CURRENT_TIMESTAMP`);
+      const rate = getRows<{ queriesPerMinute: number | string }>(await tx.execute(sql`SELECT COALESCE(MAX(queriesPerMinute),30) AS queriesPerMinute FROM admin_placa_queue WHERE lotId=${input.lotId}`))[0];
+      const recent = getRows<{ total: number | string }>(await tx.execute(sql`SELECT COUNT(*) AS total FROM admin_placa_queue
+        WHERE lotId=${input.lotId} AND status IN ('claimed','completed') AND COALESCE(claimedAt,completedAt) >= CURRENT_TIMESTAMP - INTERVAL 1 MINUTE`))[0];
+      if (isWithinRateLimit(Number(recent?.total || 0), Number(rate?.queriesPerMinute || 30))) {
+        throw new TRPCError({ code: "TOO_MANY_REQUESTS", message: "Limite de consultas por minuto atingido." });
+      }
+      const item = getRows<Record<string, unknown>>(await tx.execute(sql`SELECT id, plate, model, modelYear FROM admin_placa_queue
+        WHERE lotId=${input.lotId} AND status='queued' ORDER BY id ASC LIMIT 1 FOR UPDATE`))[0];
+      if (!item) return { item: null, reason: "empty" as const };
+      const leaseToken = randomUUID();
+      await tx.execute(sql`UPDATE admin_placa_queue SET status='claimed', attempts=attempts+1, leaseToken=${leaseToken},
+        leaseUntil=DATE_ADD(CURRENT_TIMESTAMP, INTERVAL ${QUEUE_LEASE_SECONDS} SECOND), claimedBy=${actor}, claimedAt=CURRENT_TIMESTAMP
+        WHERE id=${Number(item.id)} AND status='queued'`);
+      return { item: { id: Number(item.id), plate: dbText(item.plate), model: dbText(item.model), year: Number(item.modelYear), leaseToken }, reason: null };
+    });
+  }),
+
+  completeQueueItem: adminProcedure.input(z.object({ id: idInput, leaseToken: z.string().uuid(),
+    resultStatus: z.enum(["matched", "discarded", "duplicate", "error"]), errorMessage: z.string().trim().max(255).optional() })).mutation(async ({ input, ctx }) => {
+    const db = await requireDb();
+    const actor = requireAdminActor(ctx);
+    return db.transaction(async (tx) => {
+      const item = getRows<{ lotId: number | string; status: string }>(await tx.execute(sql`SELECT lotId, status FROM admin_placa_queue
+        WHERE id=${input.id} AND leaseToken=${input.leaseToken} LIMIT 1 FOR UPDATE`))[0];
+      if (!item || item.status !== "claimed") throw new TRPCError({ code: "CONFLICT", message: "Lease inválido, expirado ou já concluído." });
+      const status = input.resultStatus === "error" ? "failed" : "completed";
+      await tx.execute(sql`UPDATE admin_placa_queue SET status=${status}, resultStatus=${input.resultStatus}, lastError=${input.errorMessage ?? null},
+        completedAt=CURRENT_TIMESTAMP, leaseToken=NULL, leaseUntil=NULL WHERE id=${input.id} AND status='claimed' AND leaseToken=${input.leaseToken}`);
+      await writeActivity(tx, { actor, action: "queue_item_completed", entityType: "lot", entityId: item.lotId, lotId: Number(item.lotId),
+        details: { queueId: input.id, resultStatus: input.resultStatus, source: "fixture" } });
+      return { success: true, status };
     });
   }),
 
