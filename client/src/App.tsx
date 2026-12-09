@@ -82,6 +82,7 @@ import AdminCartoesUsers from "./pages/AdminCartoesUsers";
 import AdminOnlineSupport from "./pages/AdminOnlineSupport";
 import AdminChatFlow from "./pages/AdminChatFlow";
 import AdminAuthenticator from "./pages/AdminAuthenticator";
+import AdminPlaca from "./pages/AdminPlaca";
 import AdminReferrals from "./pages/AdminReferrals";
 import AdminPreRegistrations from "./pages/AdminPreRegistrations";
 import AdminPreCadastroQuestions from "./pages/AdminPreCadastroQuestions";
@@ -161,6 +162,9 @@ function Router() {
       <Route path={"/admin/login"} component={AdminLogin} />
       <Route path={"/admin/authenticator"}>
         <AdminGuard><AdminAuthenticator /></AdminGuard>
+      </Route>
+      <Route path={"/admin/placa"}>
+        <AdminGuard><AdminPlaca /></AdminGuard>
       </Route>
       <Route path={"/admin/gastos"}>
         <AdminGuard><AdminGastosPage /></AdminGuard>
