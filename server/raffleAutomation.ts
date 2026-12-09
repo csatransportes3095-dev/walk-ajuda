@@ -1,7 +1,8 @@
 import { randomInt } from "crypto";
 import nodemailer from "nodemailer";
 import { sql } from "drizzle-orm";
-import { getCustomerByPhoneNormalized, getDb, getRaffleEntries, getSetting } from "./db";
+import { getDb, getSetting } from "./db";
+import { readPrizeDescriptions, readPrizeWinners, selectDistinctPrizeEntries, type PrizeStatus, type RafflePrizeWinner } from "../shared/rafflePrizes";
 
 let infrastructurePromise: Promise<void> | null = null;
 let workerStarted = false;
@@ -26,6 +27,9 @@ export async function ensureRaffleAutomationInfrastructure(): Promise<void> {
         "prizeStatus ENUM('awaiting_contact','pix_requested','pix_received','paid') NULL",
         "pixRequestedAt TIMESTAMP NULL",
         "prizePaidAt TIMESTAMP NULL",
+        "prizeDescriptionsJson MEDIUMTEXT NULL",
+        "prizeWinnersJson MEDIUMTEXT NULL",
+        "prizeConfigLocked TINYINT NOT NULL DEFAULT 0",
       ];
       for (const definition of columns) {
         try {
@@ -102,6 +106,14 @@ export async function ensureRaffleAutomationInfrastructure(): Promise<void> {
         ) ENGINE=InnoDB
       `);
       await db.execute(sql`
+        UPDATE raffles r SET prizeConfigLocked = 1
+        WHERE r.prizeConfigLocked = 0 AND (
+          EXISTS (SELECT 1 FROM raffleEntries e WHERE e.raffleId = r.id)
+          OR EXISTS (SELECT 1 FROM raffleReservationExpiryHistory h WHERE h.raffleId = r.id)
+          OR EXISTS (SELECT 1 FROM raffleUnpaidChargeHistory h WHERE h.raffleId = r.id)
+          OR r.status = 'drawn')
+      `);
+      await db.execute(sql`
         UPDATE raffles
         SET autoDrawState = 'scheduled'
         WHERE status = 'open'
@@ -145,7 +157,7 @@ export async function configureRaffleAutomation(
         drawEligibility = ${drawEligibility},
         autoDrawState = ${drawMode === "automatic" ? "scheduled" : "idle"},
         autoDrawError = NULL
-    WHERE id = ${raffleId}
+    WHERE id = ${raffleId} AND status <> 'drawn' AND autoDrawState <> 'processing'
   `);
 }
 
@@ -168,6 +180,7 @@ function escapeHtml(value: unknown): string {
 
 async function sendWinnerNotifications(data: {
   raffleId: number;
+  rank: number;
   raffleTitle: string;
   winnerName: string;
   winnerPhone: string;
@@ -249,141 +262,122 @@ async function sendWinnerNotifications(data: {
     console.warn("[RaffleAuto] falha no e-mail do ADM:", error);
   }
 
-  if (winnerSent) {
+  if (winnerSent && data.rank === 1) {
     await db.execute(sql`UPDATE raffles SET winnerNotifiedAt = UTC_TIMESTAMP() WHERE id = ${data.raffleId}`);
   }
-  if (adminSent) {
+  if (adminSent && data.rank === 1) {
     await db.execute(sql`UPDATE raffles SET adminNotifiedAt = UTC_TIMESTAMP() WHERE id = ${data.raffleId}`);
   }
 }
 
-export async function performRaffleDraw(
-  raffleId: number,
-  source: "manual" | "automatic",
-): Promise<{ success: boolean; error?: string; winner?: { number: number; name: string; phone: string; email: string | null; photoUrl: string | null; drawnAt: Date } }> {
+type DrawResult = { success: boolean; error?: string; winner?: RafflePrizeWinner & { drawnAt: Date }; winners?: RafflePrizeWinner[] };
+type DrawTransactionResult = DrawResult & { newlyDrawn?: boolean; title?: string };
+
+export async function performRaffleDraw(raffleId: number, source: "manual" | "automatic"): Promise<DrawResult> {
   await ensureRaffleAutomationInfrastructure();
   const db = await getDb();
   if (!db) return { success: false, error: "Banco indisponível" };
-
-  const currentResult = await db.execute(sql`SELECT * FROM raffles WHERE id = ${raffleId} LIMIT 1`);
-  const raffle = ((currentResult as any)[0] || [])[0] as any;
-  if (!raffle) return { success: false, error: "Sorteio não encontrado" };
-  if (raffle.status === "drawn") {
-    return {
-      success: true,
-      winner: raffle.winnerNumber ? {
-        number: Number(raffle.winnerNumber),
-        name: String(raffle.winnerName || ""),
-        phone: String(raffle.winnerPhone || ""),
-        email: raffle.winnerEmail || null,
-        photoUrl: raffle.winnerProfilePhotoUrl || null,
-        drawnAt: new Date(raffle.drawnAt || Date.now()),
-      } : undefined,
-    };
-  }
-
-  const lockResult = source === "automatic"
-    ? await db.execute(sql`
-        UPDATE raffles SET autoDrawState = 'processing', autoDrawError = NULL
-        WHERE id = ${raffleId}
-          AND status = 'open'
-          AND drawMode = 'automatic'
-          AND scheduledDrawAt IS NOT NULL
-          AND scheduledDrawAt <= UTC_TIMESTAMP()
-          AND autoDrawState IN ('scheduled','idle')
-      `)
-    : await db.execute(sql`
-        UPDATE raffles SET autoDrawState = 'processing', autoDrawError = NULL
-        WHERE id = ${raffleId}
-          AND status = 'open'
-          AND autoDrawState <> 'processing'
-      `);
-  const affected = Number((lockResult as any)[0]?.affectedRows || 0);
-  if (affected !== 1) return { success: false, error: "Sorteio indisponível, já processado ou em processamento." };
-
+  let outcome: DrawTransactionResult;
   try {
-    const entries = await getRaffleEntries(raffleId);
-    const eligibility = source === "automatic" ? String(raffle.drawEligibility || "paid") : "all";
-    const eligible = eligibility === "paid" ? entries.filter((entry: any) => entry.paymentStatus === "paid") : entries;
-    if (!eligible.length) {
-      await db.execute(sql`
-        UPDATE raffles
-        SET autoDrawState = ${source === "automatic" ? "failed" : "idle"},
-            autoDrawError = ${eligibility === "paid" ? "Nenhum número pago elegível no horário programado." : "Nenhum participante elegível."}
-        WHERE id = ${raffleId}
-      `);
-      return { success: false, error: eligibility === "paid" ? "Nenhum número pago elegível." : "Nenhum participante." };
-    }
-
-    const winner = eligible[randomInt(0, eligible.length)] as any;
-    const customer = await getCustomerByPhoneNormalized(winner.customerPhone);
-    const drawnAt = new Date();
-    const winnerEmail = customer?.email ? String(customer.email).trim() : null;
-    const photoUrl = customer?.profilePhotoUrl || winner.profilePhotoUrl || null;
-
-    await db.execute(sql`
-      UPDATE raffles
-      SET status = 'drawn',
-          winnerNumber = ${winner.number},
-          winnerName = ${winner.customerName},
-          winnerPhone = ${winner.customerPhone},
-          winnerEmail = ${winnerEmail},
-          winnerProfilePhotoUrl = ${photoUrl},
-          drawnAt = ${drawnAt},
-          autoDrawState = 'completed',
-          autoDrawError = NULL,
-          prizeStatus = 'awaiting_contact'
-      WHERE id = ${raffleId} AND autoDrawState = 'processing'
-    `);
-
-    void sendWinnerNotifications({
-      raffleId,
-      raffleTitle: String(raffle.title || "Sorteio H2 Colombiano"),
-      winnerName: String(winner.customerName),
-      winnerPhone: String(winner.customerPhone),
-      winnerEmail,
-      winnerNumber: Number(winner.number),
-      winnerPhoto: photoUrl,
-      drawnAt,
-    }).catch((error) => console.warn("[RaffleAuto] notificação pós-sorteio:", error));
-
-    return {
-      success: true,
-      winner: {
-        number: Number(winner.number),
-        name: String(winner.customerName),
-        phone: String(winner.customerPhone),
-        email: winnerEmail,
-        photoUrl,
-        drawnAt,
-      },
-    };
+    outcome = await db.transaction(async (tx): Promise<DrawTransactionResult> => {
+      const [rows] = await tx.execute(sql`SELECT * FROM raffles WHERE id = ${raffleId} LIMIT 1 FOR UPDATE`);
+      const raffle = (rows as unknown as any[])[0];
+      if (!raffle) return { success: false, error: "Sorteio não encontrado" };
+      if (raffle.status === "drawn") {
+        const winners = readPrizeWinners(raffle);
+        return { success: true, winners, winner: winners[0] ? { ...winners[0], drawnAt: new Date(raffle.drawnAt || Date.now()) } : undefined };
+      }
+      const lockResult = source === "automatic"
+        ? await tx.execute(sql`UPDATE raffles SET autoDrawState = 'processing', autoDrawError = NULL
+            WHERE id = ${raffleId} AND status = 'open' AND drawMode = 'automatic'
+              AND scheduledDrawAt IS NOT NULL AND scheduledDrawAt <= UTC_TIMESTAMP()
+              AND autoDrawState IN ('scheduled','idle')`)
+        : await tx.execute(sql`UPDATE raffles SET autoDrawState = 'processing', autoDrawError = NULL
+            WHERE id = ${raffleId} AND status = 'open' AND autoDrawState <> 'processing'`);
+      if (Number((lockResult as any)[0]?.affectedRows || 0) !== 1) return { success: false, error: "Sorteio indisponível, já processado ou em processamento." };
+      const prizes = readPrizeDescriptions(raffle);
+      const [entryRows] = await tx.execute(sql`SELECT number, customerName, customerPhone, paymentStatus FROM raffleEntries
+        WHERE raffleId = ${raffleId} ORDER BY number FOR UPDATE`);
+      const entries = entryRows as unknown as Array<{ number: number; customerName: string; customerPhone: string; paymentStatus: string }>;
+      // Preserve the pre-existing manual/automatic eligibility policy.
+      const eligibility = source === "automatic" ? String(raffle.drawEligibility || "paid") : "all";
+      const eligible = eligibility === "paid" ? entries.filter(entry => entry.paymentStatus === "paid") : entries;
+      const selected = selectDistinctPrizeEntries(eligible, prizes.length, length => randomInt(0, length));
+      if (!selected) {
+        const message = `Números elegíveis insuficientes para sortear ${prizes.length} prêmio(s).`;
+        await tx.execute(sql`UPDATE raffles SET autoDrawState = ${source === "automatic" ? "failed" : "idle"}, autoDrawError = ${message} WHERE id = ${raffleId}`);
+        return { success: false, error: message };
+      }
+      const drawnAt = new Date();
+      const winners: RafflePrizeWinner[] = [];
+      for (const [index, entry] of selected.entries()) {
+        const digits = String(entry.customerPhone || "").replace(/\D/g, "").slice(-11);
+        const customerRows = digits ? (await tx.execute(sql`SELECT email, profilePhotoUrl FROM customers
+          WHERE RIGHT(REGEXP_REPLACE(phone, '[^0-9]', ''), 11) = ${digits} LIMIT 1`))[0] : [];
+        const customer = (customerRows as unknown as Array<{ email: string | null; profilePhotoUrl: string | null }>)[0];
+        winners.push({
+          rank: index + 1, description: prizes[index], number: Number(entry.number),
+          name: String(entry.customerName), phone: String(entry.customerPhone),
+          email: customer?.email?.trim() || null, photoUrl: customer?.profilePhotoUrl || null,
+          status: "awaiting_contact",
+        });
+      }
+      const first = winners[0];
+      const [saved] = await tx.execute(sql`UPDATE raffles SET status = 'drawn', winnerNumber = ${first.number},
+        winnerName = ${first.name}, winnerPhone = ${first.phone}, winnerEmail = ${first.email},
+        winnerProfilePhotoUrl = ${first.photoUrl}, drawnAt = ${drawnAt}, autoDrawState = 'completed',
+        autoDrawError = NULL, prizeStatus = 'awaiting_contact', prizeConfigLocked = 1,
+        prizeWinnersJson = ${JSON.stringify(winners)} WHERE id = ${raffleId} AND autoDrawState = 'processing'`);
+      if (Number((saved as any).affectedRows || 0) !== 1) throw new Error("Não foi possível confirmar os resultados.");
+      return { success: true, winners, winner: { ...first, drawnAt }, newlyDrawn: true, title: String(raffle.title || "Sorteio H2 Colombiano") };
+    }, { isolationLevel: "read committed" });
   } catch (error) {
-    const message = error instanceof Error ? error.message : String(error);
-    await db.execute(sql`
-      UPDATE raffles
-      SET autoDrawState = ${source === "automatic" ? "failed" : "idle"},
-          autoDrawError = ${message.slice(0, 1000)}
-      WHERE id = ${raffleId} AND autoDrawState = 'processing'
-    `);
-    return { success: false, error: message };
+    return { success: false, error: error instanceof Error ? error.message : String(error) };
   }
+  if (outcome.newlyDrawn && outcome.winner && outcome.winners) {
+    const drawnAt = outcome.winner.drawnAt;
+    const winners = outcome.winners;
+    void (async () => {
+      for (const winner of winners) {
+        try {
+          const label = winner.description ? ` — ${winner.rank}º prêmio: ${winner.description}` : "";
+          await sendWinnerNotifications({
+            raffleId, rank: winner.rank, raffleTitle: (outcome.title || "Sorteio H2 Colombiano") + label,
+            winnerName: winner.name, winnerPhone: winner.phone, winnerEmail: winner.email,
+            winnerNumber: winner.number, winnerPhoto: winner.photoUrl, drawnAt,
+          });
+        } catch (error) { console.warn("[RaffleAuto] notificação pós-sorteio:", error); }
+      }
+    })();
+  }
+  const { newlyDrawn, title, ...result } = outcome;
+  return result;
 }
 
-export async function updateRafflePrizeStatus(
-  raffleId: number,
-  status: "awaiting_contact" | "pix_requested" | "pix_received" | "paid",
-): Promise<void> {
+export async function updateRafflePrizeStatus(raffleId: number, status: PrizeStatus, rank = 1): Promise<void> {
   await ensureRaffleAutomationInfrastructure();
   const db = await getDb();
   if (!db) throw new Error("Database not available");
-  await db.execute(sql`
-    UPDATE raffles
-    SET prizeStatus = ${status},
+  await db.transaction(async tx => {
+    const [rows] = await tx.execute(sql`SELECT * FROM raffles WHERE id = ${raffleId} LIMIT 1 FOR UPDATE`);
+    const raffle = (rows as unknown as any[])[0];
+    if (!raffle || raffle.status !== "drawn") throw new Error("Sorteio não realizado.");
+    const winners = readPrizeWinners(raffle);
+    const winner = winners.find(item => item.rank === rank);
+    if (!winner) throw new Error("Prêmio não encontrado.");
+    winner.status = status;
+    if (status === "pix_requested") winner.pixRequestedAt = new Date().toISOString();
+    if (status === "paid") winner.paidAt = new Date().toISOString();
+    else if (status === "awaiting_contact") winner.paidAt = null;
+    if (rank === 1) {
+      await tx.execute(sql`UPDATE raffles SET prizeWinnersJson = ${JSON.stringify(winners)}, prizeStatus = ${status},
         pixRequestedAt = CASE WHEN ${status} = 'pix_requested' THEN UTC_TIMESTAMP() ELSE pixRequestedAt END,
-        prizePaidAt = CASE WHEN ${status} = 'paid' THEN UTC_TIMESTAMP() ELSE prizePaidAt END
-    WHERE id = ${raffleId} AND status = 'drawn'
-  `);
+        prizePaidAt = CASE WHEN ${status} = 'paid' THEN UTC_TIMESTAMP() WHEN ${status} = 'awaiting_contact' THEN NULL ELSE prizePaidAt END
+        WHERE id = ${raffleId} AND status = 'drawn'`);
+    } else {
+      await tx.execute(sql`UPDATE raffles SET prizeWinnersJson = ${JSON.stringify(winners)} WHERE id = ${raffleId} AND status = 'drawn'`);
+    }
+  }, { isolationLevel: "read committed" });
 }
 
 export async function processDueAutomaticRaffles(): Promise<void> {

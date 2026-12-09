@@ -229,6 +229,7 @@ import { storagePut } from "./storage";
 import { r2DeleteObjects, r2GetObjectBuffer } from "./r2Storage";
 import { getAdminJwtSecret } from "./adminJwt";
 import { configureRaffleAutomation, performRaffleDraw, updateRafflePrizeStatus } from "./raffleAutomation";
+import { MAX_RAFFLE_PRIZES, MAX_PRIZE_DESCRIPTION_LENGTH, readPrizeDescriptions, readPrizeWinners, publicPrizeWinners } from "../shared/rafflePrizes";
 import { requireCustomerSession } from "./customerSession";
 import { authorizeValidraCart,validraCartPrepareInput,validraCartSubmitInput,validraCartDocumentInput,validraCartAudioInput } from "./validraCartApi";
 import { clientReferralsRouter } from "./clientReferralsRouter";
@@ -3793,7 +3794,10 @@ export const appRouter = router({
     // Admin: listar todos os sorteios
     list: adminProcedure.query(async () => {
       const items = await getAllRaffles();
-      return Promise.all(items.map(item => withResolvedRaffleWinnerPhoto(item)));
+      return Promise.all(items.map(async item => {
+        const raffle = await withResolvedRaffleWinnerPhoto(item);
+        return { ...raffle, prizes: readPrizeDescriptions(raffle), prizeWinners: readPrizeWinners(raffle), prizesLocked: Number(raffle.prizeConfigLocked) === 1 };
+      }));
     }),
 
     // Admin: obter sorteio por ID com entradas
@@ -3806,7 +3810,7 @@ export const appRouter = router({
         const entries = await getRaffleEntries(input.id);
         const { listRaffleUnpaidChargeHistory } = await import("./rafflePayments");
         const unpaidChargeHistory = await listRaffleUnpaidChargeHistory(input.id);
-        return { ...raffle, entries, unpaidChargeHistory };
+        return { ...raffle, entries, unpaidChargeHistory, prizes: readPrizeDescriptions(raffle), prizeWinners: readPrizeWinners(raffle), prizesLocked: Number(raffle.prizeConfigLocked) === 1 || entries.length > 0 };
       }),
 
     // Admin: criar sorteio
@@ -3821,6 +3825,7 @@ export const appRouter = router({
         drawMode: z.enum(["manual", "automatic"]).default("manual"),
         scheduledDrawAt: z.coerce.date().nullable().optional(),
         drawEligibility: z.enum(["all", "paid"]).default("paid"),
+        prizes: z.array(z.string().trim().min(1).max(MAX_PRIZE_DESCRIPTION_LENGTH)).min(1).max(MAX_RAFFLE_PRIZES).optional(),
       }))
       .mutation(async ({ input }) => {
         if (input.paymentMethod === "automatic") {
@@ -3845,6 +3850,7 @@ export const appRouter = router({
           pricePerNumberCents: input.pricePerNumberCents,
           paymentMethod: input.paymentMethod,
           automaticPaymentAuthorized: input.automaticPaymentAuthorized,
+          prizes: input.prizes,
         });
         if (!raffle) throw new TRPCError({ code: "INTERNAL_SERVER_ERROR", message: "Não foi possível criar o sorteio." });
         await configureRaffleAutomation(raffle.id, {
@@ -3866,6 +3872,7 @@ export const appRouter = router({
         drawMode: z.enum(["manual", "automatic"]).optional(),
         scheduledDrawAt: z.coerce.date().nullable().optional(),
         drawEligibility: z.enum(["all", "paid"]).optional(),
+        prizes: z.array(z.string().trim().min(1).max(MAX_PRIZE_DESCRIPTION_LENGTH)).min(1).max(MAX_RAFFLE_PRIZES).optional(),
       }))
       .mutation(async ({ input }) => {
         const { id, drawMode, scheduledDrawAt, drawEligibility, ...data } = input;
@@ -3945,9 +3952,10 @@ export const appRouter = router({
       .input(z.object({
         id: z.number(),
         status: z.enum(["awaiting_contact", "pix_requested", "pix_received", "paid"]),
+        rank: z.number().int().min(1).max(MAX_RAFFLE_PRIZES).default(1),
       }))
       .mutation(async ({ input }) => {
-        await updateRafflePrizeStatus(input.id, input.status);
+        await updateRafflePrizeStatus(input.id, input.status, input.rank);
         return { success: true };
       }),
 
@@ -3961,6 +3969,7 @@ export const appRouter = router({
         id: raffle.id,
         title: raffle.title,
         description: raffle.description,
+        prizes: readPrizeDescriptions(raffle),
         takenNumbers,
         maxNumbersPerPerson: raffle.maxNumbersPerPerson ?? 1,
         pricePerNumberCents: raffle.pricePerNumberCents ?? null,
@@ -3977,7 +3986,7 @@ export const appRouter = router({
       const raffleRaw = await getLatestDrawnRaffle();
       if (!raffleRaw) return null;
       const raffle = await withResolvedRaffleWinnerPhoto(raffleRaw);
-      return { id: raffle.id, title: raffle.title, winnerNumber: raffle.winnerNumber, winnerName: raffle.winnerName, winnerPhone: raffle.winnerPhone, winnerProfilePhotoUrl: raffle.winnerProfilePhotoUrl, drawnAt: raffle.drawnAt };
+      return { id: raffle.id, title: raffle.title, winnerNumber: raffle.winnerNumber, winnerName: raffle.winnerName, winnerPhone: raffle.winnerPhone, winnerProfilePhotoUrl: raffle.winnerProfilePhotoUrl, drawnAt: raffle.drawnAt, winners: publicPrizeWinners(raffle) };
     }),
 
     // Público: galeria com todos os ganhadores já sorteados.
@@ -3993,14 +4002,9 @@ export const appRouter = router({
       const resolved = await Promise.all(drawn.map((item: any) => withResolvedRaffleWinnerPhoto(item)));
       return resolved
         .sort((a: any, b: any) => new Date(b.drawnAt || b.createdAt || 0).getTime() - new Date(a.drawnAt || a.createdAt || 0).getTime())
-        .map((raffle: any) => ({
-          id: raffle.id,
-          title: raffle.title,
-          winnerNumber: raffle.winnerNumber,
-          winnerName: raffle.winnerName,
-          winnerProfilePhotoUrl: raffle.winnerProfilePhotoUrl,
-          drawnAt: raffle.drawnAt,
-        }));
+        .flatMap((raffle: any) => publicPrizeWinners(raffle).map(winner => ({
+          id: raffle.id, title: raffle.title, drawnAt: raffle.drawnAt, ...winner,
+        })));
     }),
 
     // Público: escolher um número no sorteio ativo

@@ -1,3 +1,4 @@
+import { normalizePrizeDescriptions, readPrizeDescriptions } from "../shared/rafflePrizes";
 import { emailBelongsToAnotherCustomer, CUSTOMER_EMAIL_IN_USE_MESSAGE } from "./customerEmailOwnership";
 import { couponAppliesToProductIds, couponAppliesToOptionIds } from "../shared/couponProductScope";
 import { couponOwnerAllows, type AutomaticCoupon } from "../shared/automaticCouponPolicy";
@@ -1379,7 +1380,7 @@ export async function permanentlyDeleteCustomer(id: number): Promise<void> {
 
 // ===== SORTEIOS =====
 
-export async function createRaffle(data: { title: string; description?: string; maxNumbersPerPerson?: number; pricePerNumberCents: number; paymentMethod: "manual" | "automatic"; automaticPaymentAuthorized?: boolean }): Promise<Raffle | null> {
+export async function createRaffle(data: { title: string; description?: string; maxNumbersPerPerson?: number; pricePerNumberCents: number; paymentMethod: "manual" | "automatic"; automaticPaymentAuthorized?: boolean; prizes?: string[] }): Promise<Raffle | null> {
   const db = await getDb();
   if (!db) return null;
   const [result] = await db.insert(raffles).values({
@@ -1389,6 +1390,7 @@ export async function createRaffle(data: { title: string; description?: string; 
     pricePerNumberCents: data.pricePerNumberCents,
     paymentMethod: data.paymentMethod,
     automaticPaymentAuthorized: data.paymentMethod === "automatic" && data.automaticPaymentAuthorized ? 1 : 0,
+    prizeDescriptionsJson: data.prizes ? JSON.stringify(normalizePrizeDescriptions(data.prizes)) : null,
   }).$returningId();
   const [raffle] = await db.select().from(raffles).where(eq(raffles.id, result.id));
   return raffle || null;
@@ -1407,10 +1409,29 @@ export async function getRaffleById(id: number): Promise<Raffle | null> {
   return raffle || null;
 }
 
-export async function updateRaffle(id: number, data: { title?: string; description?: string; status?: "open" | "closed" | "drawn"; maxNumbersPerPerson?: number; winnerNumber?: number; winnerName?: string; winnerPhone?: string; winnerProfilePhotoUrl?: string | null; drawnAt?: Date }): Promise<void> {
+export async function updateRaffle(id: number, data: { title?: string; description?: string; status?: "open" | "closed" | "drawn"; maxNumbersPerPerson?: number; winnerNumber?: number; winnerName?: string; winnerPhone?: string; winnerProfilePhotoUrl?: string | null; drawnAt?: Date; prizes?: string[] }): Promise<void> {
   const db = await getDb();
   if (!db) return;
-  await db.update(raffles).set(data).where(eq(raffles.id, id));
+  const { prizes, ...fields } = data;
+  if (prizes === undefined) {
+    await db.update(raffles).set(fields).where(eq(raffles.id, id));
+    return;
+  }
+  const normalized = normalizePrizeDescriptions(prizes);
+  await db.transaction(async tx => {
+    const [rows] = await tx.execute(sql`SELECT status, autoDrawState, prizeConfigLocked, prizeDescriptionsJson FROM raffles WHERE id = ${id} LIMIT 1 FOR UPDATE`);
+    const current = (rows as unknown as Array<{ status: string; autoDrawState: string; prizeConfigLocked: number; prizeDescriptionsJson: string | null }>)[0];
+    if (!current) throw new TRPCError({ code: "NOT_FOUND", message: "Sorteio não encontrado." });
+    if (current.status === "drawn" || current.autoDrawState === "processing") throw new TRPCError({ code: "CONFLICT", message: "A premiação não pode ser alterada após o sorteio começar." });
+    const changed = JSON.stringify(readPrizeDescriptions(current)) !== JSON.stringify(normalized);
+    if (changed) {
+      const [entries] = await tx.execute(sql`SELECT id FROM raffleEntries WHERE raffleId = ${id} LIMIT 1 FOR UPDATE`);
+      if (Number(current.prizeConfigLocked) || (entries as unknown as unknown[]).length) throw new TRPCError({ code: "CONFLICT", message: "A premiação não pode ser alterada depois da primeira reserva de número." });
+      await tx.update(raffles).set({ ...fields, prizeDescriptionsJson: JSON.stringify(normalized) }).where(eq(raffles.id, id));
+    } else if (Object.values(fields).some(value => value !== undefined)) {
+      await tx.update(raffles).set(fields).where(eq(raffles.id, id));
+    }
+  }, { isolationLevel: "read committed" });
 }
 
 export async function deleteRaffle(id: number): Promise<"deleted" | "not_found" | "payment_in_progress"> {
@@ -1579,6 +1600,7 @@ export async function reserveRaffleEntry(data: { raffleId: number; number: numbe
     }).$returningId();
     const [entry] = await tx.select().from(raffleEntries).where(eq(raffleEntries.id, result.id));
     if (!entry) throw new Error("Raffle entry insert could not be confirmed");
+    await tx.update(raffles).set({ prizeConfigLocked: 1 }).where(and(eq(raffles.id, data.raffleId), eq(raffles.prizeConfigLocked, 0)));
     return { kind: "created", entry };
   }, { isolationLevel: "read committed" });
 }
@@ -1626,6 +1648,7 @@ export async function reserveRaffleEntries(data: { raffleId: number; numbers: nu
     }))).$returningId();
     const created = await tx.select().from(raffleEntries).where(inArray(raffleEntries.id, ids.map(row => row.id)));
     if (created.length !== numbers.length) throw new Error("Não foi possível confirmar a reserva completa.");
+    await tx.update(raffles).set({ prizeConfigLocked: 1 }).where(and(eq(raffles.id, data.raffleId), eq(raffles.prizeConfigLocked, 0)));
     return { kind: "created", entries: created };
   }, { isolationLevel: "read committed" });
 }
