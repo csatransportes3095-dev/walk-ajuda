@@ -134,6 +134,229 @@ async function writeActivity(
   `);
 }
 
+type CandidateSubmission = {
+  lotId: number;
+  plate: string;
+  model: string;
+  year: number;
+  source: "extension" | "manual";
+};
+type CandidateResult = {
+  status: "matched" | "discarded" | "duplicate" | "error";
+  recordId: number | null;
+  message: string;
+};
+type StoredCandidateRecord = {
+  id: number;
+  lotId: number;
+  plate: string;
+  plateNormalized: string;
+  model: string;
+  modelNormalized: string;
+  modelYear: number;
+};
+
+async function markDuplicateCandidate(
+  tx: SqlExecutor,
+  actor: string,
+  lotId: number,
+  recordId: number | null,
+  reason: string,
+): Promise<CandidateResult> {
+  await tx.execute(sql`
+    UPDATE admin_placa_lots
+    SET checkedCount=checkedCount+1, discardedCount=discardedCount+1, version=version+1
+    WHERE id=${lotId}
+  `);
+  await writeActivity(tx, {
+    actor,
+    action: "candidate_duplicate",
+    entityType: "lot",
+    entityId: lotId,
+    lotId,
+    details: recordId === null ? { reason } : { existingRecordId: recordId },
+  });
+  return {
+    status: "duplicate",
+    recordId,
+    message: recordId === null
+      ? "Esta placa já foi registrada em outra consulta."
+      : "Esta placa já existe no registro autorizado ou no cofre.",
+  };
+}
+
+async function registerCandidate(
+  tx: SqlExecutor,
+  actor: string,
+  input: CandidateSubmission,
+): Promise<CandidateResult> {
+  const plate = normalizePlate(input.plate);
+  const modelNormalized = normalizeVehicleModel(input.model);
+  if (input.source === "extension") {
+    const config = getRows<{ extensionEnabled: number | string }>(
+      await tx.execute(sql`SELECT extensionEnabled FROM admin_placa_config WHERE id=1 LIMIT 1 FOR UPDATE`),
+    )[0];
+    if (!config || Number(config.extensionEnabled) !== 1) {
+      throw new TRPCError({ code: "PRECONDITION_FAILED", message: "A extensão está desativada nas configurações do módulo." });
+    }
+  }
+
+  const lot = getRows<{
+    id: number | string;
+    status: z.infer<typeof lotStatus>;
+    desiredModel: string;
+    yearMode: "any" | "specific" | "range";
+    yearFrom: number | string | null;
+    yearTo: number | string | null;
+  }>(
+    await tx.execute(sql`
+      SELECT id, status, desiredModel, yearMode, yearFrom, yearTo
+      FROM admin_placa_lots WHERE id=${input.lotId} LIMIT 1 FOR UPDATE
+    `),
+  )[0];
+  if (!lot) throw new TRPCError({ code: "NOT_FOUND", message: "Lote não encontrado." });
+  if (lot.status !== "running") {
+    throw new TRPCError({ code: "PRECONDITION_FAILED", message: "O lote precisa estar em andamento para receber consultas individuais." });
+  }
+
+  const lotId = Number(lot.id);
+  const validPlate = isValidMercosulPlate(plate);
+  const invalid = !validPlate || !modelNormalized || input.year < 1886 || input.year > 2100;
+  if (invalid) {
+    await tx.execute(sql`
+      UPDATE admin_placa_lots
+      SET checkedCount=checkedCount+1, errorCount=errorCount+1, version=version+1
+      WHERE id=${lotId}
+    `);
+    await writeActivity(tx, {
+      actor,
+      action: "candidate_validation_error",
+      entityType: "lot",
+      entityId: lotId,
+      lotId,
+      details: { source: input.source, reason: !validPlate ? "invalid_plate" : !modelNormalized ? "invalid_model" : "invalid_year" },
+    });
+    return { status: "error", recordId: null, message: "Placa, modelo ou ano inválido. Nenhuma consulta externa foi realizada." };
+  }
+
+  const duplicateRecord = getRows<{ id: number | string; status: string }>(
+    await tx.execute(sql`
+      SELECT id, status FROM admin_placa_records
+      WHERE plateNormalized=${plate} LIMIT 1 FOR UPDATE
+    `),
+  )[0];
+  if (duplicateRecord) {
+    return markDuplicateCandidate(tx, actor, lotId, Number(duplicateRecord.id), "existing_record");
+  }
+
+  const matched = matchesPlateLot(
+    { model: input.model, year: input.year },
+    {
+      desiredModel: lot.desiredModel,
+      yearMode: lot.yearMode,
+      yearFrom: lot.yearFrom === null ? null : Number(lot.yearFrom),
+      yearTo: lot.yearTo === null ? null : Number(lot.yearTo),
+    },
+  );
+  const matchStatus = matched ? "matched" : "discarded";
+  const recordStatus = matched ? "pending" : "discarded";
+  let inserted: unknown;
+  try {
+    inserted = await tx.execute(sql`
+      INSERT INTO admin_placa_records
+        (lotId, plate, plateNormalized, model, modelNormalized, modelYear,
+         matchStatus, status, source, createdBy)
+      VALUES
+        (${lotId}, ${plate}, ${plate}, ${input.model.trim()}, ${modelNormalized}, ${input.year},
+         ${matchStatus}, ${recordStatus}, ${input.source}, ${actor})
+    `);
+  } catch (error) {
+    if (!isDuplicateEntry(error)) throw error;
+    return markDuplicateCandidate(tx, actor, lotId, null, "unique_plate_constraint");
+  }
+  const recordId = getInsertId(inserted);
+  if (!recordId) throw new TRPCError({ code: "INTERNAL_SERVER_ERROR", message: "Não foi possível registrar a consulta." });
+
+  await tx.execute(sql`
+    UPDATE admin_placa_lots
+    SET checkedCount=checkedCount+1,
+      matchedCount=matchedCount+${matched ? 1 : 0},
+      pendingCount=pendingCount+${matched ? 1 : 0},
+      discardedCount=discardedCount+${matched ? 0 : 1},
+      version=version+1
+    WHERE id=${lotId}
+  `);
+  await writeActivity(tx, {
+    actor,
+    action: matched ? "candidate_matched" : "candidate_discarded",
+    entityType: "record",
+    entityId: recordId,
+    lotId,
+    details: { status: recordStatus, source: input.source, year: input.year },
+  });
+  return {
+    status: matched ? "matched" : "discarded",
+    recordId,
+    message: matched
+      ? "Modelo e ano correspondem ao lote. Confirme para armazenar no cofre."
+      : "O modelo ou ano não corresponde aos filtros do lote; a consulta foi descartada.",
+  };
+}
+
+async function storeCandidateInVault(
+  tx: SqlExecutor,
+  actor: string,
+  record: StoredCandidateRecord,
+  authorizationSource: "operator" | "authorized-setting",
+): Promise<number> {
+  const inserted = await tx.execute(sql`
+    INSERT INTO admin_placa_vault
+      (recordId, lotId, plate, plateNormalized, model, modelNormalized, modelYear)
+    VALUES
+      (${record.id}, ${record.lotId}, ${record.plate}, ${record.plateNormalized},
+       ${record.model}, ${record.modelNormalized}, ${record.modelYear})
+  `);
+  const vaultId = getInsertId(inserted);
+  if (!vaultId) throw new TRPCError({ code: "INTERNAL_SERVER_ERROR", message: "Não foi possível guardar a placa." });
+  const updated = await tx.execute(sql`
+    UPDATE admin_placa_records
+    SET status='stored', storedAt=CURRENT_TIMESTAMP,
+      authorizationConfirmedAt=CURRENT_TIMESTAMP, authorizationConfirmedBy=${actor}
+    WHERE id=${record.id} AND lotId=${record.lotId} AND status='pending'
+      AND authorizationConfirmedAt IS NULL
+  `);
+  if (getAffectedRows(updated) !== 1) {
+    throw new TRPCError({ code: "CONFLICT", message: "O registro mudou. Atualize a lista e tente novamente." });
+  }
+  await tx.execute(sql`
+    UPDATE admin_placa_lots
+    SET pendingCount=GREATEST(0,pendingCount-1),
+      storedCount=storedCount+1, availableCount=availableCount+1, version=version+1
+    WHERE id=${record.lotId}
+  `);
+  await writeActivity(tx, {
+    actor,
+    action: "record_stored",
+    entityType: "vault",
+    entityId: vaultId,
+    lotId: record.lotId,
+    details: authorizationSource === "operator"
+      ? {
+          recordId: record.id,
+          authorizationConfirmed: true,
+          authorizationConfirmedBy: actor,
+        }
+      : {
+          recordId: record.id,
+          authorizationConfirmed: true,
+          authorizationConfirmedBy: actor,
+          authorizationSource,
+          autoStored: true,
+        },
+  });
+  return vaultId;
+}
+
 export const adminPlacaRouter = router({
   dashboard: adminProcedure.query(async () => {
     const db = await requireDb();
@@ -310,15 +533,21 @@ export const adminPlacaRouter = router({
 
   settings: adminProcedure.query(async () => {
     const db = await requireDb();
-    const row = getRows<{ extensionEnabled: number | string; defaultLotId: number | string | null; updatedAt: Date | string }>(
+    const row = getRows<{
+      extensionEnabled: number | string;
+      autoStoreAuthorizedRecords: number | string;
+      defaultLotId: number | string | null;
+      updatedAt: Date | string;
+    }>(
       await db.execute(sql`
-        SELECT extensionEnabled, defaultLotId, updatedAt
+        SELECT extensionEnabled, autoStoreAuthorizedRecords, defaultLotId, updatedAt
         FROM admin_placa_config WHERE id=1 LIMIT 1
       `),
     )[0];
     if (!row) throw new TRPCError({ code: "PRECONDITION_FAILED", message: "Execute a migração do módulo Central de Placas." });
     return {
       extensionEnabled: Number(row.extensionEnabled) === 1,
+      autoStoreAuthorizedRecords: Number(row.autoStoreAuthorizedRecords) === 1,
       defaultLotId: row.defaultLotId === null ? null : Number(row.defaultLotId),
       updatedAt: row.updatedAt,
     };
@@ -326,6 +555,7 @@ export const adminPlacaRouter = router({
 
   updateSettings: adminProcedure.input(z.object({
     extensionEnabled: z.boolean(),
+    autoStoreAuthorizedRecords: z.boolean(),
     defaultLotId: idInput.nullable(),
   })).mutation(async ({ input, ctx }) => {
     const db = await requireDb();
@@ -346,6 +576,7 @@ export const adminPlacaRouter = router({
       await tx.execute(sql`
         UPDATE admin_placa_config
         SET extensionEnabled=${input.extensionEnabled ? 1 : 0},
+          autoStoreAuthorizedRecords=${input.autoStoreAuthorizedRecords ? 1 : 0},
           defaultLotId=${input.defaultLotId}, updatedBy=${actor}
         WHERE id=1
       `);
@@ -355,14 +586,22 @@ export const adminPlacaRouter = router({
         entityType: "settings",
         entityId: 1,
         lotId: input.defaultLotId,
-        details: { extensionEnabled: input.extensionEnabled, defaultLotId: input.defaultLotId },
+        details: {
+          extensionEnabled: input.extensionEnabled,
+          autoStoreAuthorizedRecords: input.autoStoreAuthorizedRecords,
+          defaultLotId: input.defaultLotId,
+        },
       });
       return { success: true };
     });
   }),
 
-  queueStatus: adminProcedure.input(z.object({ lotId: idInput })).query(async ({ input }) => {
+  queueStatus: adminProcedure.input(z.object({
+    lotId: idInput,
+    source: z.enum(["fixture", "extension"]).optional(),
+  })).query(async ({ input }) => {
     const db = await requireDb();
+    const sourceFilter = input.source ? sql`AND source=${input.source}` : sql``;
     const result = await db.execute(sql`
       SELECT COUNT(*) AS total,
         COALESCE(SUM(status='queued'),0) AS queued,
@@ -371,7 +610,7 @@ export const adminPlacaRouter = router({
         COALESCE(SUM(status='failed'),0) AS failed,
         COALESCE(MAX(queriesPerMinute),30) AS queriesPerMinute,
         MAX(updatedAt) AS updatedAt
-      FROM admin_placa_queue WHERE lotId=${input.lotId}
+      FROM admin_placa_queue WHERE lotId=${input.lotId} ${sourceFilter}
     `);
     const row = getRows<Record<string, unknown>>(result)[0] ?? {};
     const total = Number(row.total || 0);
@@ -413,23 +652,94 @@ export const adminPlacaRouter = router({
     });
   }),
 
-  claimNext: adminProcedure.input(z.object({ lotId: idInput })).mutation(async ({ input, ctx }) => {
+  enqueueExtensionCandidate: adminProcedure.input(z.object({
+    lotId: idInput,
+    plate: z.string().trim().min(1).max(20),
+    model: z.string().trim().min(1).max(140),
+    year: yearInput,
+  })).mutation(async ({ input, ctx }) => {
     const db = await requireDb();
     const actor = requireAdminActor(ctx);
+    const plate = normalizePlate(input.plate);
+    const model = input.model.trim();
+    if (!isValidMercosulPlate(plate) || !normalizeVehicleModel(model)) {
+      throw new TRPCError({ code: "BAD_REQUEST", message: "Placa ou modelo inválido." });
+    }
+    return db.transaction(async (tx) => {
+      const config = getRows<{ extensionEnabled: number | string }>(
+        await tx.execute(sql`SELECT extensionEnabled FROM admin_placa_config WHERE id=1 LIMIT 1 FOR UPDATE`),
+      )[0];
+      if (!config || Number(config.extensionEnabled) !== 1) {
+        throw new TRPCError({ code: "PRECONDITION_FAILED", message: "A extensão está desativada nas configurações do módulo." });
+      }
+      const lot = getRows<{ status: string }>(
+        await tx.execute(sql`SELECT status FROM admin_placa_lots WHERE id=${input.lotId} LIMIT 1 FOR UPDATE`),
+      )[0];
+      if (!lot || lot.status !== "running") {
+        throw new TRPCError({ code: "PRECONDITION_FAILED", message: "O lote precisa estar em andamento para receber consultas individuais." });
+      }
+      let inserted: unknown;
+      try {
+        inserted = await tx.execute(sql`
+          INSERT INTO admin_placa_queue (lotId, plate, model, modelYear, source, queriesPerMinute, createdBy)
+          VALUES (${input.lotId}, ${plate}, ${model}, ${input.year}, 'extension', 30, ${actor})
+        `);
+      } catch (error) {
+        if (!isDuplicateEntry(error)) throw error;
+        const existing = getRows<{ status: string; resultStatus: string | null }>(
+          await tx.execute(sql`
+            SELECT status, resultStatus FROM admin_placa_queue
+            WHERE lotId=${input.lotId} AND plate=${plate} LIMIT 1
+          `),
+        )[0];
+        await writeActivity(tx, {
+          actor,
+          action: "queue_extension_duplicate",
+          entityType: "lot",
+          entityId: input.lotId,
+          lotId: input.lotId,
+          details: { plate, existingStatus: existing?.status ?? null },
+        });
+        return {
+          inserted: false,
+          status: existing?.status ?? "duplicate",
+          resultStatus: existing?.resultStatus ?? null,
+        };
+      }
+      const queueId = getInsertId(inserted);
+      await writeActivity(tx, {
+        actor,
+        action: "queue_extension_enqueued",
+        entityType: "lot",
+        entityId: input.lotId,
+        lotId: input.lotId,
+        details: { queueId, plate, source: "extension", manualLookup: true },
+      });
+      return { inserted: true, queueId, source: "extension" as const };
+    });
+  }),
+
+  claimNext: adminProcedure.input(z.object({
+    lotId: idInput,
+    source: z.enum(["fixture", "extension"]).optional(),
+  })).mutation(async ({ input, ctx }) => {
+    const db = await requireDb();
+    const actor = requireAdminActor(ctx);
+    const sourceFilter = input.source ? sql`AND source=${input.source}` : sql``;
     return db.transaction(async (tx) => {
       const lot = getRows<{ status: string }>(await tx.execute(sql`SELECT status FROM admin_placa_lots WHERE id=${input.lotId} LIMIT 1 FOR UPDATE`))[0];
       if (!lot) throw new TRPCError({ code: "NOT_FOUND", message: "Lote não encontrado." });
       if (lot.status !== "running") return { item: null, reason: lot.status === "paused" ? "paused" as const : "stopped" as const };
       await tx.execute(sql`UPDATE admin_placa_queue SET status='queued', leaseToken=NULL, leaseUntil=NULL, claimedBy=NULL, claimedAt=NULL
         WHERE lotId=${input.lotId} AND status='claimed' AND leaseUntil IS NOT NULL AND leaseUntil < CURRENT_TIMESTAMP`);
-      const rate = getRows<{ queriesPerMinute: number | string }>(await tx.execute(sql`SELECT COALESCE(MAX(queriesPerMinute),30) AS queriesPerMinute FROM admin_placa_queue WHERE lotId=${input.lotId}`))[0];
+      const rate = getRows<{ queriesPerMinute: number | string }>(await tx.execute(sql`SELECT COALESCE(MAX(queriesPerMinute),30) AS queriesPerMinute FROM admin_placa_queue WHERE lotId=${input.lotId} ${sourceFilter}`))[0];
       const recent = getRows<{ total: number | string }>(await tx.execute(sql`SELECT COUNT(*) AS total FROM admin_placa_queue
-        WHERE lotId=${input.lotId} AND status IN ('claimed','completed') AND COALESCE(claimedAt,completedAt) >= CURRENT_TIMESTAMP - INTERVAL 1 MINUTE`))[0];
+        WHERE lotId=${input.lotId} AND status IN ('claimed','completed') AND COALESCE(claimedAt,completedAt) >= CURRENT_TIMESTAMP - INTERVAL 1 MINUTE ${sourceFilter}`))[0];
       if (isWithinRateLimit(Number(recent?.total || 0), Number(rate?.queriesPerMinute || 30))) {
         throw new TRPCError({ code: "TOO_MANY_REQUESTS", message: "Limite de consultas por minuto atingido." });
       }
       const item = getRows<Record<string, unknown>>(await tx.execute(sql`SELECT id, plate, model, modelYear FROM admin_placa_queue
-        WHERE lotId=${input.lotId} AND status='queued' ORDER BY id ASC LIMIT 1 FOR UPDATE`))[0];
+        WHERE lotId=${input.lotId} AND status='queued' ${sourceFilter} ORDER BY id ASC LIMIT 1 FOR UPDATE`))[0];
       if (!item) return { item: null, reason: "empty" as const };
       const leaseToken = randomUUID();
       await tx.execute(sql`UPDATE admin_placa_queue SET status='claimed', attempts=attempts+1, leaseToken=${leaseToken},
@@ -444,15 +754,132 @@ export const adminPlacaRouter = router({
     const db = await requireDb();
     const actor = requireAdminActor(ctx);
     return db.transaction(async (tx) => {
-      const item = getRows<{ lotId: number | string; status: string }>(await tx.execute(sql`SELECT lotId, status FROM admin_placa_queue
+      const item = getRows<{ lotId: number | string; status: string; source: string }>(await tx.execute(sql`SELECT lotId, status, source FROM admin_placa_queue
         WHERE id=${input.id} AND leaseToken=${input.leaseToken} LIMIT 1 FOR UPDATE`))[0];
       if (!item || item.status !== "claimed") throw new TRPCError({ code: "CONFLICT", message: "Lease inválido, expirado ou já concluído." });
+      if (item.source !== "fixture") {
+        throw new TRPCError({ code: "PRECONDITION_FAILED", message: "Consultas da extensão devem ser processadas pelo fluxo autorizado." });
+      }
       const status = input.resultStatus === "error" ? "failed" : "completed";
       await tx.execute(sql`UPDATE admin_placa_queue SET status=${status}, resultStatus=${input.resultStatus}, lastError=${input.errorMessage ?? null},
         completedAt=CURRENT_TIMESTAMP, leaseToken=NULL, leaseUntil=NULL WHERE id=${input.id} AND status='claimed' AND leaseToken=${input.leaseToken}`);
       await writeActivity(tx, { actor, action: "queue_item_completed", entityType: "lot", entityId: item.lotId, lotId: Number(item.lotId),
         details: { queueId: input.id, resultStatus: input.resultStatus, source: "fixture" } });
       return { success: true, status };
+    });
+  }),
+
+  processQueueItem: adminProcedure.input(z.object({
+    id: idInput,
+    leaseToken: z.string().uuid(),
+  })).mutation(async ({ input, ctx }) => {
+    const db = await requireDb();
+    const actor = requireAdminActor(ctx);
+    const initial = getRows<{ lotId: number | string }>(
+      await db.execute(sql`SELECT lotId FROM admin_placa_queue WHERE id=${input.id} LIMIT 1`),
+    )[0];
+    if (!initial) throw new TRPCError({ code: "NOT_FOUND", message: "Consulta da fila não encontrada." });
+    const lotId = Number(initial.lotId);
+
+    return db.transaction(async (tx) => {
+      const config = getRows<{
+        extensionEnabled: number | string;
+        autoStoreAuthorizedRecords: number | string;
+      }>(
+        await tx.execute(sql`SELECT extensionEnabled, autoStoreAuthorizedRecords FROM admin_placa_config WHERE id=1 LIMIT 1 FOR UPDATE`),
+      )[0];
+      if (!config) throw new TRPCError({ code: "PRECONDITION_FAILED", message: "Execute a migração do módulo Central de Placas." });
+      const lot = getRows<{ status: string }>(
+        await tx.execute(sql`SELECT status FROM admin_placa_lots WHERE id=${lotId} LIMIT 1 FOR UPDATE`),
+      )[0];
+      if (!lot) throw new TRPCError({ code: "NOT_FOUND", message: "Lote não encontrado." });
+      const item = getRows<{
+        id: number | string;
+        lotId: number | string;
+        plate: string;
+        model: string;
+        modelYear: number | string;
+        source: string;
+        status: string;
+        leaseValid: number | string;
+      }>(
+        await tx.execute(sql`
+          SELECT id, lotId, plate, model, modelYear, source, status,
+            (leaseUntil > CURRENT_TIMESTAMP) AS leaseValid
+          FROM admin_placa_queue
+          WHERE id=${input.id} AND lotId=${lotId} AND leaseToken=${input.leaseToken}
+          LIMIT 1 FOR UPDATE
+        `),
+      )[0];
+      if (!item || item.status !== "claimed" || Number(item.leaseValid) !== 1) {
+        throw new TRPCError({ code: "CONFLICT", message: "Lease inválido, expirado ou já concluído." });
+      }
+      if (item.source !== "extension") {
+        throw new TRPCError({ code: "PRECONDITION_FAILED", message: "Dados de simulação não podem ser processados como registros reais." });
+      }
+      if (Number(config.extensionEnabled) !== 1 || lot.status !== "running") {
+        await tx.execute(sql`
+          UPDATE admin_placa_queue
+          SET status='queued', leaseToken=NULL, leaseUntil=NULL, claimedBy=NULL, claimedAt=NULL
+          WHERE id=${input.id} AND status='claimed' AND leaseToken=${input.leaseToken}
+        `);
+        return {
+          processed: false as const,
+          reason: Number(config.extensionEnabled) !== 1 ? "extension_disabled" as const : "lot_stopped" as const,
+        };
+      }
+
+      const candidate: CandidateSubmission = {
+        lotId,
+        plate: dbText(item.plate),
+        model: dbText(item.model),
+        year: Number(item.modelYear),
+        source: "extension",
+      };
+      const result = await registerCandidate(tx, actor, candidate);
+      let stored = false;
+      let vaultId: number | null = null;
+      if (result.status === "matched" && result.recordId &&
+          Number(config.autoStoreAuthorizedRecords) === 1) {
+        vaultId = await storeCandidateInVault(tx, actor, {
+          id: result.recordId,
+          lotId,
+          plate: normalizePlate(candidate.plate),
+          plateNormalized: normalizePlate(candidate.plate),
+          model: candidate.model.trim(),
+          modelNormalized: normalizeVehicleModel(candidate.model),
+          modelYear: candidate.year,
+        }, "authorized-setting");
+        stored = true;
+      }
+
+      const queueStatus = result.status === "error" ? "failed" : "completed";
+      const completed = await tx.execute(sql`
+        UPDATE admin_placa_queue
+        SET status=${queueStatus}, resultStatus=${result.status},
+          lastError=${result.status === "error" ? result.message : null},
+          completedAt=CURRENT_TIMESTAMP, leaseToken=NULL, leaseUntil=NULL
+        WHERE id=${input.id} AND status='claimed' AND leaseToken=${input.leaseToken}
+      `);
+      if (getAffectedRows(completed) !== 1) {
+        throw new TRPCError({ code: "CONFLICT", message: "A consulta mudou durante o processamento." });
+      }
+      await writeActivity(tx, {
+        actor,
+        action: "queue_item_completed",
+        entityType: "lot",
+        entityId: lotId,
+        lotId,
+        details: { queueId: input.id, resultStatus: result.status, source: "extension", stored, vaultId },
+      });
+      return {
+        processed: true as const,
+        status: result.status,
+        stored,
+        recordId: result.recordId,
+        vaultId,
+        message: stored ? "Correspondência autorizada armazenada no cofre." : result.message,
+      };
     });
   }),
 
@@ -465,155 +892,7 @@ export const adminPlacaRouter = router({
   })).mutation(async ({ input, ctx }) => {
     const db = await requireDb();
     const actor = requireAdminActor(ctx);
-    const plate = normalizePlate(input.plate);
-    const modelNormalized = normalizeVehicleModel(input.model);
-
-    const saveCandidate = () => db.transaction(async (tx) => {
-      if (input.source === "extension") {
-        const config = getRows<{ extensionEnabled: number | string }>(
-          await tx.execute(sql`SELECT extensionEnabled FROM admin_placa_config WHERE id=1 LIMIT 1 FOR UPDATE`),
-        )[0];
-        if (!config || Number(config.extensionEnabled) !== 1) {
-          throw new TRPCError({ code: "PRECONDITION_FAILED", message: "A extensão está desativada nas configurações do módulo." });
-        }
-      }
-
-      const lot = getRows<{
-        id: number | string;
-        status: z.infer<typeof lotStatus>;
-        desiredModel: string;
-        yearMode: "any" | "specific" | "range";
-        yearFrom: number | string | null;
-        yearTo: number | string | null;
-      }>(
-        await tx.execute(sql`
-          SELECT id, status, desiredModel, yearMode, yearFrom, yearTo
-          FROM admin_placa_lots WHERE id=${input.lotId} LIMIT 1 FOR UPDATE
-        `),
-      )[0];
-      if (!lot) throw new TRPCError({ code: "NOT_FOUND", message: "Lote não encontrado." });
-      if (lot.status !== "running") {
-        throw new TRPCError({ code: "PRECONDITION_FAILED", message: "O lote precisa estar em andamento para receber consultas individuais." });
-      }
-
-      const lotId = Number(lot.id);
-      const invalid = !isValidMercosulPlate(plate) || !modelNormalized || input.year < 1886 || input.year > 2100;
-      if (invalid) {
-        await tx.execute(sql`
-          UPDATE admin_placa_lots
-          SET checkedCount=checkedCount+1, errorCount=errorCount+1, version=version+1
-          WHERE id=${lotId}
-        `);
-        await writeActivity(tx, {
-          actor,
-          action: "candidate_validation_error",
-          entityType: "lot",
-          entityId: lotId,
-          lotId,
-          details: { source: input.source, reason: !isValidMercosulPlate(plate) ? "invalid_plate" : !modelNormalized ? "invalid_model" : "invalid_year" },
-        });
-        return { status: "error" as const, recordId: null, message: "Placa, modelo ou ano inválido. Nenhuma consulta externa foi realizada." };
-      }
-
-      const duplicateRecord = getRows<{ id: number | string; status: string }>(
-        await tx.execute(sql`
-          SELECT id, status FROM admin_placa_records
-          WHERE plateNormalized=${plate} LIMIT 1 FOR UPDATE
-        `),
-      )[0];
-      if (duplicateRecord) {
-        await tx.execute(sql`
-          UPDATE admin_placa_lots
-          SET checkedCount=checkedCount+1, discardedCount=discardedCount+1, version=version+1
-          WHERE id=${lotId}
-        `);
-        await writeActivity(tx, {
-          actor,
-          action: "candidate_duplicate",
-          entityType: "lot",
-          entityId: lotId,
-          lotId,
-          details: { existingRecordId: Number(duplicateRecord.id) },
-        });
-        return { status: "duplicate" as const, recordId: Number(duplicateRecord.id), message: "Esta placa já existe no registro autorizado ou no cofre." };
-      }
-
-      const matched = matchesPlateLot(
-        { model: input.model, year: input.year },
-        {
-          desiredModel: lot.desiredModel,
-          yearMode: lot.yearMode,
-          yearFrom: lot.yearFrom === null ? null : Number(lot.yearFrom),
-          yearTo: lot.yearTo === null ? null : Number(lot.yearTo),
-        },
-      );
-      const matchStatus = matched ? "matched" : "discarded";
-      const recordStatus = matched ? "pending" : "discarded";
-      const inserted = await tx.execute(sql`
-        INSERT INTO admin_placa_records
-          (lotId, plate, plateNormalized, model, modelNormalized, modelYear,
-           matchStatus, status, source, createdBy)
-        VALUES
-          (${lotId}, ${plate}, ${plate}, ${input.model.trim()}, ${modelNormalized}, ${input.year},
-           ${matchStatus}, ${recordStatus}, ${input.source}, ${actor})
-      `);
-      const recordId = getInsertId(inserted);
-      if (!recordId) throw new TRPCError({ code: "INTERNAL_SERVER_ERROR", message: "Não foi possível registrar a consulta." });
-
-      await tx.execute(sql`
-        UPDATE admin_placa_lots
-        SET checkedCount=checkedCount+1,
-          matchedCount=matchedCount+${matched ? 1 : 0},
-          pendingCount=pendingCount+${matched ? 1 : 0},
-          discardedCount=discardedCount+${matched ? 0 : 1},
-          version=version+1
-        WHERE id=${lotId}
-      `);
-      await writeActivity(tx, {
-        actor,
-        action: matched ? "candidate_matched" : "candidate_discarded",
-        entityType: "record",
-        entityId: recordId,
-        lotId,
-        details: { status: recordStatus, source: input.source, year: input.year },
-      });
-      return {
-        status: matched ? "matched" as const : "discarded" as const,
-        recordId,
-        message: matched
-          ? "Modelo e ano correspondem ao lote. Confirme para armazenar no cofre."
-          : "O modelo ou ano não corresponde aos filtros do lote; a consulta foi descartada.",
-      };
-    });
-
-    try {
-      return await saveCandidate();
-    } catch (error) {
-      if (!isDuplicateEntry(error)) throw error;
-      return db.transaction(async (tx) => {
-        const lot = getRows<{ id: number | string; status: string }>(
-          await tx.execute(sql`SELECT id, status FROM admin_placa_lots WHERE id=${input.lotId} LIMIT 1 FOR UPDATE`),
-        )[0];
-        if (!lot) throw new TRPCError({ code: "NOT_FOUND", message: "Lote não encontrado." });
-        if (lot.status !== "running") {
-          throw new TRPCError({ code: "PRECONDITION_FAILED", message: "O lote não está em andamento." });
-        }
-        await tx.execute(sql`
-          UPDATE admin_placa_lots
-          SET checkedCount=checkedCount+1, discardedCount=discardedCount+1, version=version+1
-          WHERE id=${input.lotId}
-        `);
-        await writeActivity(tx, {
-          actor,
-          action: "candidate_duplicate",
-          entityType: "lot",
-          entityId: input.lotId,
-          lotId: input.lotId,
-          details: { reason: "unique_plate_constraint" },
-        });
-        return { status: "duplicate" as const, recordId: null, message: "Esta placa já foi registrada em outra consulta." };
-      });
-    }
+    return db.transaction((tx) => registerCandidate(tx, actor, input));
   }),
 
   pendingCandidates: adminProcedure.input(pageInput.extend({ lotId: idInput.optional() })).query(async ({ input }) => {
@@ -691,43 +970,15 @@ export const adminPlacaRouter = router({
         if (!record || record.status !== "pending" || record.matchStatus !== "matched") {
           throw new TRPCError({ code: "CONFLICT", message: "O registro não está pendente de confirmação." });
         }
-        const inserted = await tx.execute(sql`
-          INSERT INTO admin_placa_vault
-            (recordId, lotId, plate, plateNormalized, model, modelNormalized, modelYear)
-          VALUES
-            (${Number(record.id)}, ${lotId}, ${record.plate}, ${record.plateNormalized},
-             ${record.model}, ${record.modelNormalized}, ${Number(record.modelYear)})
-        `);
-        const vaultId = getInsertId(inserted);
-        if (!vaultId) throw new TRPCError({ code: "INTERNAL_SERVER_ERROR", message: "Não foi possível guardar a placa." });
-        const updated = await tx.execute(sql`
-          UPDATE admin_placa_records
-          SET status='stored', storedAt=CURRENT_TIMESTAMP,
-            authorizationConfirmedAt=CURRENT_TIMESTAMP, authorizationConfirmedBy=${actor}
-          WHERE id=${input.recordId} AND lotId=${lotId} AND status='pending'
-            AND authorizationConfirmedAt IS NULL
-        `);
-        if (getAffectedRows(updated) !== 1) {
-          throw new TRPCError({ code: "CONFLICT", message: "O registro mudou. Atualize a lista e tente novamente." });
-        }
-        await tx.execute(sql`
-          UPDATE admin_placa_lots
-          SET pendingCount=GREATEST(0,pendingCount-1),
-            storedCount=storedCount+1, availableCount=availableCount+1, version=version+1
-          WHERE id=${lotId}
-        `);
-        await writeActivity(tx, {
-          actor,
-          action: "record_stored",
-          entityType: "vault",
-          entityId: vaultId,
+        const vaultId = await storeCandidateInVault(tx, actor, {
+          id: Number(record.id),
           lotId,
-          details: {
-            recordId: input.recordId,
-            authorizationConfirmed: input.authorizationConfirmed,
-            authorizationConfirmedBy: actor,
-          },
-        });
+          plate: record.plate,
+          plateNormalized: record.plateNormalized,
+          model: record.model,
+          modelNormalized: record.modelNormalized,
+          modelYear: Number(record.modelYear),
+        }, "operator");
         return { success: true, vaultId, plate: record.plate };
       });
     } catch (error) {

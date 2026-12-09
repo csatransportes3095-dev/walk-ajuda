@@ -65,7 +65,19 @@ describe("adminPlacaRouter", () => {
       }),
       () => caller.setLotStatus({ id: 1, status: "running", version: 0 }),
       () => caller.settings(),
-      () => caller.updateSettings({ extensionEnabled: true, defaultLotId: null }),
+      () => caller.updateSettings({ extensionEnabled: true, autoStoreAuthorizedRecords: false, defaultLotId: null }),
+      () => caller.queueStatus({ lotId: 1, source: "extension" }),
+      () => caller.enqueueExtensionCandidate({ lotId: 1, plate: "ABC1D23", model: "Corolla", year: 2022 }),
+      () => caller.claimNext({ lotId: 1, source: "extension" }),
+      () => caller.completeQueueItem({
+        id: 1,
+        leaseToken: "00000000-0000-4000-8000-000000000001",
+        resultStatus: "matched",
+      }),
+      () => caller.processQueueItem({
+        id: 1,
+        leaseToken: "00000000-0000-4000-8000-000000000001",
+      }),
       () => caller.submitCandidate({ lotId: 1, plate: "ABC1D23", model: "Corolla", year: 2022, source: "manual" }),
       () => caller.pendingCandidates({ page: 1, pageSize: 10 }),
       () => caller.confirmCandidate({ recordId: 1, authorizationConfirmed: true }),
@@ -95,6 +107,27 @@ describe("adminPlacaRouter", () => {
     await expect(createCaller(adminCookie()).dashboard()).rejects.toMatchObject({ code: "SERVICE_UNAVAILABLE" });
 
     expect(getDbMock).toHaveBeenCalledOnce();
+  });
+
+  it("records explicit server-side authorization for automatic storage", async () => {
+    const tx = {
+      execute: vi.fn()
+        .mockResolvedValueOnce(rows({ id: 1 }))
+        .mockResolvedValue(header({ affectedRows: 1 })),
+    };
+    getDbMock.mockResolvedValue(transactionDb(tx));
+
+    await expect(createCaller(adminCookie()).updateSettings({
+      extensionEnabled: true,
+      autoStoreAuthorizedRecords: true,
+      defaultLotId: null,
+    })).resolves.toEqual({ success: true });
+
+    const update = tx.execute.mock.calls
+      .map(([query]) => compileSql(query))
+      .find((query) => query.includes("UPDATE admin_placa_config"));
+    expect(update).toContain("autoStoreAuthorizedRecords");
+    expect(tx.execute).toHaveBeenCalledTimes(4);
   });
 
   it("uses a TiDB-compatible alias for the stored counter", async () => {
@@ -433,5 +466,172 @@ describe("adminPlacaRouter", () => {
     const queries = tx.execute.mock.calls.map(([query]) => compileSql(query));
     expect(queries.some((query) => query.includes("INSERT INTO admin_placa_simulations"))).toBe(true);
     expect(queries.some((query) => /admin_placa_(records|vault)/.test(query))).toBe(false);
+  });
+
+  it("never processes fixture queue items into authorized records", async () => {
+    const tx = {
+      execute: vi.fn()
+        .mockResolvedValueOnce(rows({ extensionEnabled: 1, autoStoreAuthorizedRecords: 1 }))
+        .mockResolvedValueOnce(rows({ status: "running" }))
+        .mockResolvedValueOnce(rows({
+          id: 5,
+          lotId: 7,
+          plate: "ABC1D23",
+          model: "Toyota Corolla",
+          modelYear: 2022,
+          source: "fixture",
+          status: "claimed",
+          leaseValid: 1,
+        })),
+    };
+    const db = transactionDb(tx, vi.fn().mockResolvedValue(rows({ lotId: 7 })));
+    getDbMock.mockResolvedValue(db);
+
+    await expect(createCaller(adminCookie()).processQueueItem({
+      id: 5,
+      leaseToken: "00000000-0000-4000-8000-000000000001",
+    })).rejects.toMatchObject({ code: "PRECONDITION_FAILED" });
+
+    const queries = tx.execute.mock.calls.map(([query]) => compileSql(query));
+    expect(queries.some((query) => query.includes("INSERT INTO admin_placa_records"))).toBe(false);
+    expect(queries.some((query) => query.includes("INSERT INTO admin_placa_vault"))).toBe(false);
+  });
+
+  it("enqueues only a validated manual extension candidate for a running lot", async () => {
+    const tx = {
+      execute: vi.fn()
+        .mockResolvedValueOnce(rows({ extensionEnabled: 1 }))
+        .mockResolvedValueOnce(rows({ status: "running" }))
+        .mockResolvedValueOnce(header({ insertId: 12 }))
+        .mockResolvedValue(header({ affectedRows: 1 })),
+    };
+    getDbMock.mockResolvedValue(transactionDb(tx));
+
+    const result = await createCaller(adminCookie()).enqueueExtensionCandidate({
+      lotId: 7,
+      plate: "abc-1d23",
+      model: "Toyota Corolla",
+      year: 2022,
+    });
+
+    expect(result).toEqual({ inserted: true, queueId: 12, source: "extension" });
+    const queries = tx.execute.mock.calls.map(([query]) => compileSql(query));
+    expect(queries.some((query) => query.includes("INSERT INTO admin_placa_queue"))).toBe(true);
+    expect(queries.some((query) => /admin_placa_(records|vault)/.test(query))).toBe(false);
+  });
+
+  it("rejects manual extension queue entries while the extension is disabled", async () => {
+    const tx = { execute: vi.fn().mockResolvedValueOnce(rows({ extensionEnabled: 0 })) };
+    getDbMock.mockResolvedValue(transactionDb(tx));
+
+    await expect(createCaller(adminCookie()).enqueueExtensionCandidate({
+      lotId: 7,
+      plate: "ABC1D23",
+      model: "Toyota Corolla",
+      year: 2022,
+    })).rejects.toMatchObject({ code: "PRECONDITION_FAILED" });
+
+    expect(tx.execute).toHaveBeenCalledOnce();
+    expect(compileSql(tx.execute.mock.calls[0][0])).toContain("SELECT extensionEnabled");
+  });
+
+  it("processes a claimed manual extension item and auto-stores only when the server setting permits it", async () => {
+    const tx = {
+      execute: vi.fn().mockImplementation(async (query: SQL) => {
+        const compiled = compileSql(query);
+        if (compiled.includes("SELECT extensionEnabled, autoStoreAuthorizedRecords")) {
+          return rows({ extensionEnabled: 1, autoStoreAuthorizedRecords: 1 });
+        }
+        if (compiled.includes("SELECT status FROM admin_placa_lots")) return rows({ status: "running" });
+        if (compiled.includes("AS leaseValid")) {
+          return rows({
+            id: 5,
+            lotId: 7,
+            plate: "ABC1D23",
+            model: "Toyota Corolla",
+            modelYear: 2022,
+            source: "extension",
+            status: "claimed",
+            leaseValid: 1,
+          });
+        }
+        if (compiled.includes("SELECT extensionEnabled FROM admin_placa_config")) return rows({ extensionEnabled: 1 });
+        if (compiled.includes("desiredModel, yearMode")) {
+          return rows({
+            id: 7,
+            status: "running",
+            desiredModel: "Toyota Corolla",
+            yearMode: "any",
+            yearFrom: null,
+            yearTo: null,
+          });
+        }
+        if (compiled.includes("FROM admin_placa_records")) return rows();
+        if (compiled.includes("INSERT INTO admin_placa_records")) return header({ insertId: 33 });
+        if (compiled.includes("INSERT INTO admin_placa_vault")) return header({ insertId: 44 });
+        return header({ affectedRows: 1 });
+      }),
+    };
+    const db = transactionDb(tx, vi.fn().mockResolvedValue(rows({ lotId: 7 })));
+    getDbMock.mockResolvedValue(db);
+
+    const result = await createCaller(adminCookie()).processQueueItem({
+      id: 5,
+      leaseToken: "00000000-0000-4000-8000-000000000001",
+    });
+
+    expect(result).toMatchObject({
+      processed: true,
+      status: "matched",
+      stored: true,
+      recordId: 33,
+      vaultId: 44,
+    });
+    const queries = tx.execute.mock.calls.map(([query]) => compileSql(query));
+    expect(queries.some((query) => query.includes("INSERT INTO admin_placa_vault"))).toBe(true);
+    expect(queries.some((query) => query.includes("authorizationConfirmedAt=CURRENT_TIMESTAMP"))).toBe(true);
+    expect(queries.some((query) => query.includes("UPDATE admin_placa_queue"))).toBe(true);
+  });
+
+  it("leaves a matched manual extension record pending when auto-storage is disabled", async () => {
+    const tx = {
+      execute: vi.fn()
+        .mockResolvedValueOnce(rows({ extensionEnabled: 1, autoStoreAuthorizedRecords: 0 }))
+        .mockResolvedValueOnce(rows({ status: "running" }))
+        .mockResolvedValueOnce(rows({
+          id: 6,
+          lotId: 7,
+          plate: "ABC1D24",
+          model: "Toyota Corolla",
+          modelYear: 2022,
+          source: "extension",
+          status: "claimed",
+          leaseValid: 1,
+        }))
+        .mockResolvedValueOnce(rows({ extensionEnabled: 1 }))
+        .mockResolvedValueOnce(rows({
+          id: 7,
+          status: "running",
+          desiredModel: "Toyota Corolla",
+          yearMode: "any",
+          yearFrom: null,
+          yearTo: null,
+        }))
+        .mockResolvedValueOnce(rows())
+        .mockResolvedValueOnce(header({ insertId: 34 }))
+        .mockResolvedValue(header({ affectedRows: 1 })),
+    };
+    const db = transactionDb(tx, vi.fn().mockResolvedValue(rows({ lotId: 7 })));
+    getDbMock.mockResolvedValue(db);
+
+    const result = await createCaller(adminCookie()).processQueueItem({
+      id: 6,
+      leaseToken: "00000000-0000-4000-8000-000000000002",
+    });
+
+    expect(result).toMatchObject({ processed: true, status: "matched", stored: false, recordId: 34 });
+    const queries = tx.execute.mock.calls.map(([query]) => compileSql(query));
+    expect(queries.some((query) => query.includes("INSERT INTO admin_placa_records"))).toBe(true);
+    expect(queries.some((query) => query.includes("INSERT INTO admin_placa_vault"))).toBe(false);
   });
 });

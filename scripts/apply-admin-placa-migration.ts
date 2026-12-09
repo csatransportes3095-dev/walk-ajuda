@@ -32,6 +32,7 @@ const statements = [
   `CREATE TABLE IF NOT EXISTS admin_placa_config (
     id TINYINT UNSIGNED NOT NULL,
     extensionEnabled TINYINT(1) NOT NULL DEFAULT 1,
+    autoStoreAuthorizedRecords TINYINT(1) NOT NULL DEFAULT 0,
     defaultLotId INT UNSIGNED NULL,
     updatedBy VARCHAR(128) NULL,
     updatedAt TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
@@ -211,7 +212,27 @@ async function main() {
         "ALTER TABLE admin_placa_records ADD COLUMN authorizationConfirmedBy VARCHAR(128) NULL",
       );
     }
-    await connection.query("INSERT IGNORE INTO admin_placa_config (id, extensionEnabled) VALUES (1, 1)");
+    const [configColumns] = await connection.query(`
+      SELECT COLUMN_NAME
+      FROM INFORMATION_SCHEMA.COLUMNS
+      WHERE TABLE_SCHEMA = DATABASE()
+        AND TABLE_NAME = 'admin_placa_config'
+        AND COLUMN_NAME = 'autoStoreAuthorizedRecords'
+    `);
+    if (!Array.isArray(configColumns)) {
+      throw new Error("Não foi possível verificar a configuração de armazenamento automático.");
+    }
+    if (!configColumns.some((column) =>
+      typeof column === "object" &&
+      column !== null &&
+      "COLUMN_NAME" in column &&
+      column.COLUMN_NAME === "autoStoreAuthorizedRecords"
+    )) {
+      await connection.query(
+        "ALTER TABLE admin_placa_config ADD COLUMN autoStoreAuthorizedRecords TINYINT(1) NOT NULL DEFAULT 0",
+      );
+    }
+    await connection.query("INSERT IGNORE INTO admin_placa_config (id, extensionEnabled, autoStoreAuthorizedRecords) VALUES (1, 1, 0)");
     console.log("[admin-placa] Estrutura criada ou já existente.");
   } finally {
     await connection.end();

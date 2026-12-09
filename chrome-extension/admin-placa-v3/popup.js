@@ -1,4 +1,4 @@
-import { candidateMatchesFilters, parsePlateTitle } from "./title-parser.js";
+import { candidateMatchesFilters, extractVehicleResult } from "./title-parser.js";
 import { buildAdminPanelUrl } from "./panel-link.js";
 
 const connection = document.querySelector("#connection");
@@ -16,7 +16,7 @@ function showCandidate(value, filterResult) {
   const plate = document.createElement("strong");
   plate.textContent = value.plate;
   const model = document.createElement("span");
-  model.textContent = `${value.model} · ${value.year}`;
+  model.textContent = `${value.make ? `${value.make} · ` : ""}${value.model} · ${value.year}`;
   const match = document.createElement("span");
   match.className = filterResult.matches ? "match" : "no-match";
   match.textContent = filterResult.matches
@@ -36,7 +36,7 @@ async function initialize() {
 
   connection.textContent = "Configuração local carregada. Lendo somente o título da aba ativa…";
   const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
-  candidate = parsePlateTitle(tab?.title || "");
+  candidate = extractVehicleResult(tab?.title || "");
   if (!candidate) {
     connection.textContent = "Aguardando uma página com título compatível.";
     feedback.textContent = "Formato esperado: Placa [PLACA] - [MODELO] [ANO] | Dados da Placa.";
@@ -53,7 +53,8 @@ sendButton.addEventListener("click", async () => {
   if (!candidate || !config?.panelUrl) return;
   sendButton.disabled = true;
   try {
-    const panelUrl = buildAdminPanelUrl(config.panelUrl, config.lotId, candidate);
+    const model = [candidate.make, candidate.model].filter(Boolean).join(" ");
+    const panelUrl = buildAdminPanelUrl(config.panelUrl, config.lotId, { ...candidate, model });
     await chrome.tabs.create({ url: panelUrl, active: true });
     connection.textContent = "Painel aberto. A sessão administrativa fará a validação segura.";
     feedback.textContent = "Nenhuma credencial foi incluída no link.";

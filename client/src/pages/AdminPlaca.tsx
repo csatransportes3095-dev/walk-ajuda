@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import {
   Activity, Car, Check, ChevronLeft, ChevronRight, CircleAlert, Clock3, Database,
   History, Loader2, Pause, Play, Plus, RefreshCw, RotateCcw, Search, Settings,
@@ -163,6 +163,10 @@ export default function AdminPlaca() {
   const [lotForm, setLotForm] = useState<LotForm>(initialLotForm);
   const [candidate, setCandidate] = useState<Candidate | null>(null);
   const [candidateResult, setCandidateResult] = useState<CandidateResult | null>(null);
+  const [candidateQueued, setCandidateQueued] = useState(false);
+  const [queueNotice, setQueueNotice] = useState("");
+  const [isProcessingQueue, setIsProcessingQueue] = useState(false);
+  const stopQueueRef = useRef(false);
   const [manualCandidate, setManualCandidate] = useState({ plate: "", model: "", year: "" });
   const [extensionNotice, setExtensionNotice] = useState("");
   const [vaultFilter, setVaultFilter] = useState({
@@ -192,6 +196,7 @@ export default function AdminPlaca() {
   const [simulationPage, setSimulationPage] = useState(1);
   const [simulationRun, setSimulationRun] = useState<SimulationRun | null>(null);
   const [extensionEnabled, setExtensionEnabled] = useState(true);
+  const [autoStoreAuthorizedRecords, setAutoStoreAuthorizedRecords] = useState(false);
   const [defaultLotId, setDefaultLotId] = useState("");
 
   const dashboardQuery = trpc.adminPlaca.dashboard.useQuery(undefined, { refetchInterval: 15000 });
@@ -203,6 +208,10 @@ export default function AdminPlaca() {
   const pendingQuery = trpc.adminPlaca.pendingCandidates.useQuery(
     { page: 1, pageSize: 50, lotId: selectedLotId ?? undefined },
     { enabled: section === "monitor" || section === "overview", refetchInterval: 10000 },
+  );
+  const queueStatusQuery = trpc.adminPlaca.queueStatus.useQuery(
+    { lotId: selectedLotId ?? 1, source: "extension" },
+    { enabled: section === "monitor" && selectedLotId !== null, refetchInterval: section === "monitor" ? 5000 : false },
   );
   const historyQuery = trpc.adminPlaca.history.useQuery(
     { page: 1, pageSize: 30, lotId: selectedLotId ?? undefined },
@@ -231,6 +240,9 @@ export default function AdminPlaca() {
   const setLotStatusMutation = trpc.adminPlaca.setLotStatus.useMutation();
   const updateSettingsMutation = trpc.adminPlaca.updateSettings.useMutation();
   const submitCandidateMutation = trpc.adminPlaca.submitCandidate.useMutation();
+  const enqueueExtensionMutation = trpc.adminPlaca.enqueueExtensionCandidate.useMutation();
+  const claimNextMutation = trpc.adminPlaca.claimNext.useMutation();
+  const processQueueItemMutation = trpc.adminPlaca.processQueueItem.useMutation();
   const confirmCandidateMutation = trpc.adminPlaca.confirmCandidate.useMutation();
   const setVaultStatusMutation = trpc.adminPlaca.setVaultStatus.useMutation();
   const simulateMutation = trpc.adminPlaca.simulate.useMutation();
@@ -246,6 +258,9 @@ export default function AdminPlaca() {
     const model = params.get("model") || "";
     if (Number.isSafeInteger(lotId) && lotId > 0 && Number.isInteger(year) && model.length > 0 && plate.length > 0) {
       setCandidate({ lotId, plate, model, year, source: "extension" });
+      setCandidateResult(null);
+      setCandidateQueued(false);
+      setQueueNotice("");
       setSection("monitor");
       setExtensionNotice("Consulta individual recebida da extensão. Revise e registre a conferência.");
       setSelectedLotId(lotId);
@@ -258,6 +273,7 @@ export default function AdminPlaca() {
   useEffect(() => {
     if (settingsQuery.data) {
       setExtensionEnabled(settingsQuery.data.extensionEnabled);
+      setAutoStoreAuthorizedRecords(settingsQuery.data.autoStoreAuthorizedRecords);
       setDefaultLotId(settingsQuery.data.defaultLotId ? String(settingsQuery.data.defaultLotId) : "");
     }
   }, [settingsQuery.data]);
@@ -277,6 +293,7 @@ export default function AdminPlaca() {
       utils.adminPlaca.dashboard.invalidate(),
       utils.adminPlaca.listLots.invalidate(),
       utils.adminPlaca.pendingCandidates.invalidate(),
+      ...(selectedLotId === null ? [] : [utils.adminPlaca.queueStatus.invalidate({ lotId: selectedLotId, source: "extension" })]),
       utils.adminPlaca.searchVault.invalidate(),
       utils.adminPlaca.history.invalidate(),
     ]);
@@ -323,6 +340,7 @@ export default function AdminPlaca() {
   const submitCandidate = async (value: Candidate) => {
     setCandidate(value);
     setCandidateResult(null);
+    setCandidateQueued(false);
     setSelectedLotId(value.lotId);
     try {
       const result = await submitCandidateMutation.mutateAsync({
@@ -337,6 +355,68 @@ export default function AdminPlaca() {
       await refreshModule();
     } catch (error) {
       toast.error(error instanceof Error ? error.message : "Não foi possível registrar a consulta.");
+    }
+  };
+
+  const enqueueExtensionCandidate = async (value: Candidate) => {
+    if (value.source !== "extension") return;
+    setSelectedLotId(value.lotId);
+    setQueueNotice("");
+    try {
+      const result = await enqueueExtensionMutation.mutateAsync({
+        lotId: value.lotId,
+        plate: value.plate,
+        model: value.model,
+        year: value.year,
+      });
+      setCandidateQueued(true);
+      const message = result.inserted
+        ? "Consulta manual adicionada à fila."
+        : `Esta placa já consta na fila (${result.status}).`;
+      setQueueNotice(message);
+      toast[result.inserted ? "success" : "warning"](message);
+      await queueStatusQuery.refetch();
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : "Não foi possível adicionar a consulta à fila.");
+    }
+  };
+
+  const processExtensionQueue = async () => {
+    if (selectedLotId === null || isProcessingQueue) return;
+    stopQueueRef.current = false;
+    setIsProcessingQueue(true);
+    let processed = 0;
+    let stored = 0;
+    try {
+      while (!stopQueueRef.current) {
+        const claim = await claimNextMutation.mutateAsync({ lotId: selectedLotId, source: "extension" });
+        if (!claim.item) {
+          setQueueNotice(claim.reason === "empty" ? "Fila de consultas manuais concluída." :
+            claim.reason === "paused" ? "O lote está pausado." : "O lote não está em andamento.");
+          break;
+        }
+        const result = await processQueueItemMutation.mutateAsync({
+          id: claim.item.id,
+          leaseToken: claim.item.leaseToken,
+        });
+        if (!result.processed) {
+          setQueueNotice(result.reason === "extension_disabled"
+            ? "A extensão foi desativada; o item voltou para a fila."
+            : "O lote foi pausado ou encerrado; o item voltou para a fila.");
+          break;
+        }
+        processed += 1;
+        stored += Number(result.stored);
+        setQueueNotice(result.message);
+        await Promise.all([queueStatusQuery.refetch(), refreshModule()]);
+      }
+      if (processed > 0) {
+        toast.success(`${processed} consulta(s) processada(s); ${stored} armazenada(s) automaticamente.`);
+      }
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : "O processamento da fila foi interrompido.");
+    } finally {
+      setIsProcessingQueue(false);
     }
   };
 
@@ -462,6 +542,7 @@ export default function AdminPlaca() {
     try {
       await updateSettingsMutation.mutateAsync({
         extensionEnabled,
+        autoStoreAuthorizedRecords,
         defaultLotId: defaultLotId ? Number(defaultLotId) : null,
       });
       await settingsQuery.refetch();
@@ -704,7 +785,15 @@ export default function AdminPlaca() {
                   <div className="rounded-xl border border-cyan-300/15 bg-cyan-500/[0.06] p-3 text-sm">
                     <p className="font-bold">Recebido: {candidate.plate} · {candidate.model} · {candidate.year}</p>
                     <p className="mt-1 text-xs text-white/45">Origem: {candidate.source === "extension" ? "extensão Chrome" : "entrada manual"}{candidateLot ? ` · lote ${candidateLot.name}` : ""}</p>
-                    {!candidateResult && <button className={`${primaryButton} mt-3`} type="button" disabled={submitCandidateMutation.isPending} onClick={() => void submitCandidate(candidate)}>Registrar conferência</button>}
+                    {candidate.source === "extension" && !candidateQueued && (
+                      <button className={`${primaryButton} mt-3`} type="button"
+                        disabled={enqueueExtensionMutation.isPending || !extensionEnabled || (candidateLot !== null && candidateLot.status !== "running")}
+                        onClick={() => void enqueueExtensionCandidate(candidate)}>
+                        {enqueueExtensionMutation.isPending ? <Loader2 className="h-4 w-4 animate-spin" /> : <Plus className="h-4 w-4" />} Adicionar à fila manual
+                      </button>
+                    )}
+                    {candidate.source === "extension" && candidateQueued && <p className="mt-2 text-xs text-emerald-200">Consulta adicionada à fila de processamento.</p>}
+                    {candidate.source === "manual" && !candidateResult && <button className={`${primaryButton} mt-3`} type="button" disabled={submitCandidateMutation.isPending} onClick={() => void submitCandidate(candidate)}>Registrar conferência</button>}
                     {candidateResult && <p className="mt-2 text-xs text-white/75">{candidateResult.message}</p>}
                     {candidateResult?.status === "matched" && candidateResult.recordId && (
                       <button className={`${primaryButton} mt-3`} type="button" disabled={confirmCandidateMutation.isPending} onClick={() => void storeCandidate(candidateResult.recordId!, candidate.plate)}>
@@ -729,6 +818,36 @@ export default function AdminPlaca() {
                 ))}
               </div>
             </div>
+            <section className="space-y-4 rounded-2xl border border-cyan-300/15 bg-slate-900/80 p-4">
+              <div>
+                <h2 className="font-black">Fila de consultas manuais</h2>
+                <p className="mt-1 text-xs text-white/45">Processa sequencialmente apenas placa, modelo e ano recebidos da extensão. Não consulta serviços externos.</p>
+              </div>
+              {queueStatusQuery.isError && <p role="alert" className="text-xs text-red-200">{queueStatusQuery.error.message}</p>}
+              {queueStatusQuery.data && (
+                <>
+                  <ProgressBar value={queueStatusQuery.data.percent} label={`Processadas ${queueStatusQuery.data.processed}/${queueStatusQuery.data.total}`} />
+                  <div className="grid grid-cols-2 gap-3 text-xs text-white/65 sm:grid-cols-4">
+                    <span>Na fila: <b>{queueStatusQuery.data.queued}</b></span>
+                    <span>Em andamento: <b>{queueStatusQuery.data.claimed}</b></span>
+                    <span>Concluídas: <b>{queueStatusQuery.data.completed}</b></span>
+                    <span>Falhas: <b>{queueStatusQuery.data.failed}</b></span>
+                  </div>
+                  {queueStatusQuery.data.etaMinutes !== null && <p className="text-[11px] text-white/40">Previsão da fila: {queueStatusQuery.data.etaMinutes} min</p>}
+                </>
+              )}
+              {queueNotice && <p role="status" className="text-xs text-cyan-100">{queueNotice}</p>}
+              <div className="flex flex-wrap gap-2">
+                <button className={primaryButton} type="button"
+                  disabled={selectedLotId === null || (selectedLot !== null && selectedLot.status !== "running") || !extensionEnabled || isProcessingQueue}
+                  onClick={() => void processExtensionQueue()}>
+                  {isProcessingQueue ? <Loader2 className="h-4 w-4 animate-spin" /> : <Play className="h-4 w-4" />} Iniciar processamento
+                </button>
+                {isProcessingQueue && <button className={secondaryButton} type="button" onClick={() => { stopQueueRef.current = true; }}>
+                  <Pause className="h-4 w-4" /> Parar após o item atual
+                </button>}
+              </div>
+            </section>
             <LotCards lots={lots} selectedLotId={selectedLotId} onSelect={setSelectedLotId} onStatus={changeLotStatus} isBusy={setLotStatusMutation.isPending} />
           </section>
         )}
@@ -807,6 +926,10 @@ export default function AdminPlaca() {
               <label className="flex items-center justify-between gap-3 rounded-xl border border-white/5 bg-black/20 p-3 text-sm">
                 <span><b>Extensão habilitada</b><span className="mt-1 block text-xs text-white/40">Quando desativada, o servidor rejeita entradas de origem da extensão.</span></span>
                 <input type="checkbox" checked={extensionEnabled} onChange={(event) => setExtensionEnabled(event.target.checked)} className="h-5 w-5 accent-cyan-400" />
+              </label>
+              <label className="flex items-center justify-between gap-3 rounded-xl border border-amber-300/10 bg-amber-400/[0.04] p-3 text-sm">
+                <span><b>Armazenar automaticamente correspondências autorizadas</b><span className="mt-1 block text-xs text-white/45">Ao salvar, você confirma a autorização da fonte consultada. Aplica-se somente à fila da extensão e nunca a fixtures ou ao simulador. Desativado por padrão.</span></span>
+                <input type="checkbox" checked={autoStoreAuthorizedRecords} onChange={(event) => setAutoStoreAuthorizedRecords(event.target.checked)} className="h-5 w-5 accent-amber-400" />
               </label>
               <Field label="Lote padrão">
                 <select className={selectClass} value={defaultLotId} onChange={(event) => setDefaultLotId(event.target.value)}>
