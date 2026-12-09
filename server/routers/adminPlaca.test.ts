@@ -97,6 +97,19 @@ describe("adminPlacaRouter", () => {
     expect(getDbMock).toHaveBeenCalledOnce();
   });
 
+  it("uses a TiDB-compatible alias for the stored counter", async () => {
+    const execute = vi.fn()
+      .mockResolvedValueOnce(rows({ storedTotal: 7 }))
+      .mockResolvedValueOnce(rows())
+      .mockResolvedValueOnce(rows());
+    getDbMock.mockResolvedValue({ execute });
+
+    const result = await createCaller(adminCookie()).dashboard();
+
+    expect(result.stored).toBe(7);
+    expect(compileSql(execute.mock.calls[0][0])).toContain("AS storedTotal");
+  });
+
   it("creates a lot and records the change in the same transaction", async () => {
     const tx = {
       execute: vi.fn()

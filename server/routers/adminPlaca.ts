@@ -143,7 +143,7 @@ export const adminPlacaRouter = router({
           COALESCE(SUM(discardedCount),0) AS discarded,
           COALESCE(SUM(pendingCount),0) AS pending,
           COALESCE(SUM(errorCount),0) AS errors,
-          COALESCE(SUM(storedCount),0) AS stored,
+          COALESCE(SUM(storedCount),0) AS storedTotal,
           COUNT(*) AS lots,
           COALESCE(SUM(status='running'),0) AS runningLots
         FROM admin_placa_lots
@@ -178,7 +178,7 @@ export const adminPlacaRouter = router({
       discarded: numeric(lots.discarded),
       pending: numeric(lots.pending),
       errors: numeric(lots.errors),
-      stored: numeric(lots.stored),
+      stored: numeric(lots.storedTotal),
       available: numeric(vault.available),
       used: numeric(vault.used),
       testGenerated: numeric(simulations.generated),
