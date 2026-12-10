@@ -3,6 +3,7 @@ import { trpc } from "@/lib/trpc";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { isValidCPF, normalizeCpf } from "@shared/cpf";
 import { toast } from "sonner";
+import { QRCodeSVG } from "qrcode.react";
 import { CustomerOtpLogin, type CustomerOtpResult } from "@/components/CustomerOtpLogin";
 import { Gift, Lock, Trophy, Ticket, CheckCircle2, Phone, User, RefreshCw, LogOut, CalendarClock, Clock3, Info, AlertTriangle, UserPlus, ArrowLeft, Copy, Upload, ChevronDown } from "lucide-react";
 import { uploadOrderFileReliably } from "@/lib/reliableOrderUpload";
@@ -17,6 +18,7 @@ type RaffleAutomaticPaymentView = {
   pixCopyPaste: string | null;
   qrCodePngBase64: string | null;
   expiresAt: string | null;
+  reservationReleased?: boolean;
 };
 
 type RaffleProofMimeType = "application/pdf" | "image/jpeg" | "image/png" | "image/webp";
@@ -80,7 +82,7 @@ function RaffleContent({ passwordless, cpToken }: { passwordless: boolean; cpTok
   const [paymentDialog, setPaymentDialog] = useState<{ raffleId: number; number: number } | null>(null);
 
   const { data: config, isLoading: configLoading } = trpc.raffleAccess.config.useQuery();
-  const { data: activeRaffle } = trpc.raffles.active.useQuery(undefined, { enabled: accessGranted });
+  const { data: activeRaffle } = trpc.raffles.active.useQuery(undefined, { enabled: accessGranted, refetchInterval: 8000, refetchOnWindowFocus: true });
   const hasPaymentConfigured = activeRaffle?.pricePerNumberCents != null;
   const customerSessionQuery = trpc.customerPassword.checkSession.useQuery(
     { token: cpToken },
@@ -218,24 +220,25 @@ function RaffleContent({ passwordless, cpToken }: { passwordless: boolean; cpTok
   const paidCount = paymentEntries.filter(entry => entry.paymentStatus === "paid").length;
   const allReservedPaid = myChosenCount > 0 && paidCount === myChosenCount;
   const currentPaymentDialog = hasPaymentConfigured && hasValidCustomerSession && paymentDialog?.raffleId === raffleId ? paymentDialog : null;
-  const multiSelect = activeRaffle?.paymentMethod === "automatic" && hasPaymentConfigured;
+  const multiSelect = hasPaymentConfigured;
+  const automaticSelection = activeRaffle?.paymentMethod === "automatic" && hasPaymentConfigured;
   const paymentGroups = useMemo(() => {
     const groups: Array<typeof paymentEntries> = [];
     const keyed = new Map<string, typeof paymentEntries>();
     for (const entry of paymentEntries) {
-      const key = multiSelect && entry.paymentGroupId ? entry.paymentGroupId :
-        multiSelect && entry.paymentStatus === "pending" && !entry.paymentStarted &&
+      const key = entry.manualPaymentGroupId ? `manual_${entry.manualPaymentGroupId}` : entry.paymentGroupId ? entry.paymentGroupId :
+        automaticSelection && entry.paymentStatus === "pending" && !entry.paymentStarted &&
         !entry.paymentProofUrl && !entry.paymentProofMimeType ? "unstarted" : `single_${entry.id}`;
       const group = keyed.get(key);
       if (group) group.push(entry);
       else { const created = [entry]; groups.push(created); keyed.set(key, created); }
     }
     return groups.map(group => [...group].sort((a, b) => a.id - b.id));
-  }, [paymentEntries, multiSelect]);
+  }, [paymentEntries, automaticSelection]);
   const dialogGroup = currentPaymentDialog ? paymentGroups.find(group => group.some(entry => entry.number === currentPaymentDialog.number)) : undefined;
   const dialogEntry = dialogGroup?.[0];
   const batchPaymentBusy = startBatchPaymentMutation.isPending || confirmBatchPaymentMutation.isPending;
-  useEffect(() => { setSelectedNumbers([]); }, [raffleId]);
+  useEffect(() => { setSelectedNumbers([]); }, [raffleId, activeRaffle?.paymentMethod]);
   useEffect(() => {
     if (submitted && myEntry && canChooseMore) setSubmitted(false);
   }, [submitted, myEntry, canChooseMore]);
@@ -325,9 +328,18 @@ function RaffleContent({ passwordless, cpToken }: { passwordless: boolean; cpTok
         ? await startBatchPaymentMutation.mutateAsync({ ...identity, entryIds: group.map(entry => entry.id) })
         : await startAutomaticPaymentMutation.mutateAsync({ ...identity, entryId });
       setAutomaticPayments(current => ({ ...current, [entryId]: payment }));
-      await refetchMyEntry();
-      if (payment.paymentStatus === "paid") {
-        toast.success("Pagamento confirmado!");
+      if (payment.reservationReleased) {
+        setPaymentDialog(null);
+        await Promise.all([refetchMyEntry(), refetchEntries()]);
+        toast.warning("PIX encerrado sem pagamento. Reserva liberada. Escolha novamente um número para gerar outro PIX.");
+      } else {
+        await refetchMyEntry();
+        if (payment.paymentStatus === "paid") toast.success("Pagamento confirmado!");
+        else if (payment.status === "cancelled" || payment.status === "expired") {
+          toast.warning("PIX encerrado. Aguardando conciliação segura da reserva.");
+        } else if (payment.status !== "active" || (!payment.pixCopyPaste && !payment.qrCodePngBase64)) {
+          toast.warning("O banco ainda não disponibilizou o QR Code. Consulte novamente; não gere outra cobrança.");
+        }
       }
     } catch (error) {
       void refetchMyEntry();
@@ -340,12 +352,20 @@ function RaffleContent({ passwordless, cpToken }: { passwordless: boolean; cpTok
     try {
       const identity = { entryId, cpToken, phone: customerSessionQuery.data?.phone || paymentParticipantPhone };
       const result = grouped ? await confirmBatchPaymentMutation.mutateAsync(identity) : await confirmAutomaticPaymentMutation.mutateAsync(identity);
-      if (result.paid) {
+      if (result.reservationReleased) {
+        setPaymentDialog(null);
+        await Promise.all([refetchMyEntry(), refetchEntries()]);
+        toast.warning("PIX encerrado sem pagamento. Reserva liberada para nova escolha.");
+      } else if (result.paid) {
         await refetchMyEntry();
         toast.success("Pagamento confirmado!");
       } else {
+        setAutomaticPayments(current => current[entryId] ? ({
+          ...current, [entryId]: { ...current[entryId], status: result.status,
+            ...(result.status !== "active" ? { pixCopyPaste: null, qrCodePngBase64: null } : {}) },
+        }) : current);
         toast.warning(result.status === "expired" || result.status === "cancelled"
-          ? "Este PIX expirou. Fale com o administrador para liberar o número."
+          ? "PIX encerrado. Aguardando conciliação segura da reserva."
           : "O pagamento ainda não foi confirmado pela ValidraPay.");
       }
     } catch (error) {
@@ -353,7 +373,7 @@ function RaffleContent({ passwordless, cpToken }: { passwordless: boolean; cpTok
     }
   };
 
-  const handleSubmitManualPaymentProof = async (entryId: number, fileInput: HTMLInputElement) => {
+  const handleSubmitManualPaymentProof = async (entryId: number, fileInput: HTMLInputElement, manualGroupId?: string) => {
     const file = fileInput.files?.[0];
     if (!file) return;
     if (!cpToken || !hasValidCustomerSession) {
@@ -373,14 +393,14 @@ function RaffleContent({ passwordless, cpToken }: { passwordless: boolean; cpTok
         return;
       }
       await submitManualPaymentProofMutation.mutateAsync({
-        entryId,
+        entryId, manualGroupId,
         cpToken,
         phone: customerSessionQuery.data?.phone || paymentParticipantPhone,
         fileKey: uploaded.fileKey,
         mimeType: uploaded.mimeType,
       });
       await refetchMyEntry();
-      toast.success("Comprovante enviado. Aguarde a confirmação do administrador.");
+      toast.success(manualGroupId ? "Comprovante único enviado para todos os números deste conjunto." : "Comprovante enviado. Aguarde a confirmação do administrador.");
     } catch (error) {
       toast.error(error instanceof Error ? error.message : "Não foi possível enviar o comprovante.");
     } finally {
@@ -421,19 +441,26 @@ function RaffleContent({ passwordless, cpToken }: { passwordless: boolean; cpTok
   const renderPaymentEntry = (entry: (typeof paymentEntries)[number], group = [entry]) => {
     const grouped = group.length > 1 || Boolean(entry.paymentGroupId);
     const automaticPayment = automaticPayments[entry.id];
+    const providerExpiry = automaticPayment?.expiresAt ? Date.parse(automaticPayment.expiresAt) : NaN;
+    const pixSeconds = Number.isFinite(providerExpiry) ? Math.max(0, Math.ceil((providerExpiry - nowMs) / 1000)) : null;
+    const terminalPix = automaticPayment?.status === "cancelled" || automaticPayment?.status === "expired";
+    const showActivePix = automaticPayment?.status === "active" && pixSeconds !== 0;
     const amountCents = group.reduce((sum, item) => sum + Number(item.paymentAmountCents || 0), 0);
     const dates = group.map(item => raffleEntries?.find(reservation => reservation.id === item.id)?.createdAt)
       .map(date => date ? new Date(date).getTime() : NaN);
     const expiresAtMs = Math.min(...dates) + 300_000;
     const remainingSeconds = Number.isFinite(expiresAtMs) ? Math.max(0, Math.ceil((expiresAtMs - nowMs) / 1000)) : null;
     const reservationExpired = remainingSeconds === 0;
-    const hasUnstartedAutomaticPayment = activeRaffle?.paymentMethod === "automatic" &&
+    // A bound PIX retains its automatic payment controls after an admin
+    // switches the raffle to manual. Never display a second payment path.
+    const entryUsesAutomaticPayment = Boolean(entry.paymentStarted) || (!entry.manualPaymentGroupId && activeRaffle?.paymentMethod === "automatic");
+    const hasUnstartedAutomaticPayment = entryUsesAutomaticPayment &&
       entry.paymentStatus === "pending" && !entry.paymentStarted && !automaticPayment && !entry.paymentProofUrl && !entry.paymentProofMimeType;
     return (
       <article key={entry.id} className="rounded-2xl border border-white/10 bg-black/25 p-3">
         <div className="flex items-center justify-between gap-2">
           <span className="font-black text-white">{grouped ? `Números ${group.map(item => "#" + item.number).join(", ")}` : `Número #${entry.number}`}</span>
-          <span className="font-bold text-cyan-200">R$ {(amountCents / 100).toLocaleString("pt-BR", { minimumFractionDigits: 2 })}</span>
+          <span className="shrink-0 font-bold text-cyan-200">R$ {(amountCents / 100).toLocaleString("pt-BR", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</span>
         </div>
         {hasUnstartedAutomaticPayment && remainingSeconds !== null && (
           <div className="mt-3 rounded-xl border border-amber-400/30 bg-amber-400/10 p-3 text-center">
@@ -442,13 +469,14 @@ function RaffleContent({ passwordless, cpToken }: { passwordless: boolean; cpTok
             <p className="mt-1 text-xs text-white/60">{reservationExpired ? "Prazo encerrado. Aguarde a liberação da reserva sem cobrança iniciada." : "A reserva sem cobrança iniciada será liberada após cinco minutos."}</p>
           </div>
         )}
-        {activeRaffle?.paymentMethod === "automatic" && entry.paymentStatus !== "paid" && entry.paymentStarted && (
-          <p className="mt-2 text-xs text-amber-200">PIX iniciado. A baixa será automática quando a cobrança encerrar sem pagamento.</p>
+        {entryUsesAutomaticPayment && entry.paymentStatus !== "paid" && entry.paymentStarted && (
+          <p className="mt-2 text-xs text-amber-200">{terminalPix ? "PIX encerrado. A reserva só será liberada após confirmação bancária de que não houve pagamento." : "PIX iniciado. A confirmação depende do pagamento recebido pelo banco."}</p>
         )}
         {entry.paymentStatus === "paid" ? (
           <p className="mt-2 text-sm font-bold text-emerald-300">Pagamento confirmado.</p>
-        ) : activeRaffle?.paymentMethod === "manual" ? (
+        ) : !entryUsesAutomaticPayment ? (
           <div className="mt-3 space-y-2 text-xs">
+            {entry.manualPaymentGroupId && <p className="rounded-lg border border-emerald-400/30 bg-emerald-500/10 p-3 text-sm font-bold text-emerald-200">Pagamento único de {group.length} números. Faça um PIX pelo valor total acima e envie apenas um comprovante.</p>}
             {activePix?.pixKey ? (
               <>
                 <div className="rounded-xl border border-white/10 bg-white/[0.04] p-3">
@@ -471,13 +499,13 @@ function RaffleContent({ passwordless, cpToken }: { passwordless: boolean; cpTok
                 ) : (
                   <label className="inline-flex cursor-pointer items-center gap-2 rounded-xl border border-cyan-300/30 bg-cyan-500/10 px-3 py-2 font-bold text-cyan-100">
                     <Upload className="h-4 w-4" />
-                    {proofUploadingEntryId === entry.id ? "Enviando comprovante..." : "Enviar comprovante"}
+                    {proofUploadingEntryId === entry.id ? "Enviando comprovante..." : entry.manualPaymentGroupId ? "Enviar comprovante único" : "Enviar comprovante"}
                     <input
                       type="file"
                       accept="image/*,application/pdf"
                       className="sr-only"
                       disabled={proofUploadingEntryId !== null}
-                      onChange={(event) => void handleSubmitManualPaymentProof(entry.id, event.currentTarget)}
+                      onChange={(event) => void handleSubmitManualPaymentProof(entry.id, event.currentTarget, entry.manualPaymentGroupId || undefined)}
                     />
                   </label>
                 )}
@@ -488,14 +516,18 @@ function RaffleContent({ passwordless, cpToken }: { passwordless: boolean; cpTok
           </div>
         ) : (
           <div className="mt-3 space-y-2">
-            {automaticPayment?.qrCodePngBase64 && (
+            {showActivePix && pixSeconds !== null && <p className="text-center text-sm font-bold text-cyan-200">PIX válido por {String(Math.floor(pixSeconds / 60)).padStart(2, "0")}:{String(pixSeconds % 60).padStart(2, "0")}</p>}
+            {showActivePix && automaticPayment?.qrCodePngBase64 && (
               <img
                 src={`data:image/png;base64,${automaticPayment.qrCodePngBase64}`}
                 alt={`QR Code PIX do número ${entry.number}`}
                 className="mx-auto max-w-48 rounded-xl bg-white p-2"
               />
             )}
-            {automaticPayment?.pixCopyPaste && (
+            {showActivePix && !automaticPayment?.qrCodePngBase64 && automaticPayment?.pixCopyPaste && (
+              <div className="mx-auto w-fit rounded-xl bg-white p-2"><QRCodeSVG value={automaticPayment.pixCopyPaste} size={176} level="M" marginSize={4} title="QR Code PIX" /></div>
+            )}
+            {showActivePix && automaticPayment?.pixCopyPaste && (
               <>
                 <p className="break-all rounded-lg bg-black/30 p-2 font-mono text-[10px] text-white/75">{automaticPayment.pixCopyPaste}</p>
                 <button type="button" onClick={async () => {
@@ -510,7 +542,7 @@ function RaffleContent({ passwordless, cpToken }: { passwordless: boolean; cpTok
                 </button>
               </>
             )}
-            {automaticPayment && <p className="text-xs text-white/50">Status do PIX: {automaticPayment.status}</p>}
+            {automaticPayment && <p className="text-xs text-white/65">Status do PIX: {terminalPix ? (automaticPayment.status === "cancelled" ? "Cancelado" : "Expirado") : automaticPayment.status === "active" ? (pixSeconds === 0 ? "Prazo encerrado — verificar" : "Aguardando pagamento") : "Em verificação"}</p>}
             {!entry.paymentStarted && activeRaffle?.automaticPaymentAuthorized !== true && (
               <p className="text-xs text-amber-200">O PIX automático ainda não foi autorizado para este sorteio.</p>
             )}
@@ -525,7 +557,7 @@ function RaffleContent({ passwordless, cpToken }: { passwordless: boolean; cpTok
                   (reservationExpired || activeRaffle?.automaticPaymentAuthorized !== true || automaticPaymentReadiness?.ready !== true)
                 )}
                 className="rounded-lg bg-cyan-500 px-3 py-2 text-xs font-black text-slate-950 disabled:opacity-50">
-                {automaticPayment ? "Atualizar PIX" : entry.paymentStarted ? "Recuperar PIX" : "GERAR PIX"}
+                {terminalPix || pixSeconds === 0 ? "Verificar cobrança" : automaticPayment ? "Atualizar PIX" : entry.paymentStarted ? "Recuperar PIX" : "GERAR PIX"}
               </button>
               {automaticPayment && (
                 <button type="button"
@@ -541,6 +573,7 @@ function RaffleContent({ passwordless, cpToken }: { passwordless: boolean; cpTok
         {activeRaffle?.paymentMethod === "automatic" &&
           entry.paymentStatus !== "paid" &&
           !entry.paymentStarted &&
+          !entry.manualPaymentGroupId &&
           !entry.paymentProofUrl &&
           !entry.paymentProofMimeType &&
           !automaticPayment && (
@@ -552,7 +585,7 @@ function RaffleContent({ passwordless, cpToken }: { passwordless: boolean; cpTok
               {grouped ? `LIBERAR #${entry.number}` : "LIBERAR / TROCAR NÚMERO"}
             </button>
           )}
-          {grouped && !entry.paymentStarted && !automaticPayment && group.slice(1).map(item => (
+          {activeRaffle?.paymentMethod === "automatic" && grouped && !entry.manualPaymentGroupId && !entry.paymentStarted && !automaticPayment && group.slice(1).map(item => (
             <button type="button" key={item.id} onClick={() => void handleReleaseMyEntry(item)}
               disabled={releaseMyEntryMutation.isPending || startAutomaticPaymentMutation.isPending || batchPaymentBusy}
               className="mt-2 w-full rounded-lg border border-rose-300/30 bg-rose-500/10 px-3 py-2 text-xs font-black text-rose-100 disabled:opacity-50">

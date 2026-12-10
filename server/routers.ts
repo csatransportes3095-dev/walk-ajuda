@@ -55,7 +55,6 @@ import { vipInstallmentsRouter } from "./routers/vipInstallments";
 import { bindVipInstallmentCheckoutOrder } from "./vipInstallmentContracts";
 import { publicProcedure, router, adminProcedure } from "./_core/trpc";
 import { TRPCError } from "@trpc/server";
-import { canManuallyUpdateRafflePayment } from "./rafflePaymentPolicy";
 import { isValidCPF, normalizeCpf } from "@shared/cpf";
 import { z } from "zod";
 import { chatRouter } from "./routers/chat";
@@ -177,7 +176,7 @@ import {
   listOptionDocuments, createOptionDocument, updateOptionDocument, deleteOptionDocument, deleteOptionDocumentsByOptionId,
   getAllSettings, upsertSettings, upsertSetting, getSetting, getSettings,
   getCustomerByPhone, getCustomerByPhoneNormalized, getCustomerByCpf, createCustomer, listCustomers, updateCustomer, deleteCustomer, updateCustomerLastAccess, validateMainCustomerProfile,
-  createRaffle, getAllRaffles, getRaffleById, updateRaffle, deleteRaffle, getRaffleEntryById, updateRaffleEntryPayment,
+  createRaffle, getAllRaffles, getRaffleById, updateRaffle, deleteRaffle,
   getRaffleEntries, createRaffleEntry, checkNumberTaken, getActiveRaffle, getLatestDrawnRaffle,
   getAdminCredential, updateAdminPassword,
   addOrderStatus, getOrderStatusHistory, getLatestOrderStatus, getOrderStatusHistoryByPhone,
@@ -3790,6 +3789,14 @@ export const appRouter = router({
         return { success: true };
       }),
 
+    // Admin: change payment independently of draw scheduling.
+    setPaymentMethod: adminProcedure
+      .input(z.object({ id: z.number().int().positive(), paymentMethod: z.enum(["manual", "automatic"]) }))
+      .mutation(async ({ input }) => {
+        const { setRafflePaymentMethod } = await import("./rafflePayments");
+        return setRafflePaymentMethod(input.id, input.paymentMethod);
+      }),
+
     // Admin: listar todos os sorteios
     list: adminProcedure.query(async () => {
       const items = await getAllRaffles();
@@ -3896,25 +3903,19 @@ export const appRouter = router({
 
     // Admin: atualizar status de pagamento de uma entrada
     updateEntryPayment: adminProcedure
-      .input(z.object({ entryId: z.number(), paymentStatus: z.enum(['pending', 'paid']) }))
+      .input(z.object({ entryId: z.number(), paymentStatus: z.enum(['pending', 'paid']), manualGroupId: z.string().uuid().optional() }))
       .mutation(async ({ input }) => {
-        const entry = await getRaffleEntryById(input.entryId);
-        if (!entry) throw new TRPCError({ code: "NOT_FOUND", message: "Número não encontrado." });
-        const raffle = await getRaffleById(entry.raffleId);
-        if (!raffle) throw new TRPCError({ code: "NOT_FOUND", message: "Sorteio não encontrado." });
-        if (!canManuallyUpdateRafflePayment(raffle.paymentMethod)) {
-          throw new TRPCError({ code: "BAD_REQUEST", message: "Pagamentos automáticos só podem ser confirmados pela ValidraPay." });
-        }
-        await updateRaffleEntryPayment(input.entryId, input.paymentStatus);
+        const { updateManualRaffleEntryPayment } = await import("./rafflePayments");
+        await updateManualRaffleEntryPayment(input.entryId, input.paymentStatus, input.manualGroupId);
         return { success: true };
       }),
 
     // Admin: liberar número não pago (remover entrada)
     removeEntry: adminProcedure
-      .input(z.object({ entryId: z.number(), raffleId: z.number() }))
+      .input(z.object({ entryId: z.number(), raffleId: z.number(), manualGroupId: z.string().uuid().optional() }))
       .mutation(async ({ input }) => {
         const { releaseRaffleEntrySafely } = await import("./rafflePayments");
-        const result = await releaseRaffleEntrySafely(input.raffleId, input.entryId);
+        const result = await releaseRaffleEntrySafely(input.raffleId, input.entryId, input.manualGroupId);
         if (result.status === "raffle_not_found") throw new TRPCError({ code: "NOT_FOUND", message: "Sorteio não encontrado." });
         if (result.status === "raffle_not_open") {
           throw new TRPCError({ code: "BAD_REQUEST", message: "Só é possível liberar números enquanto o sorteio estiver aberto." });
@@ -3937,7 +3938,7 @@ export const appRouter = router({
         if (result.status === "release_failed") {
           throw new TRPCError({ code: "CONFLICT", message: "A reserva mudou durante a liberação. Atualize os dados e tente novamente." });
         }
-        return { success: true, number: result.number };
+        return { success: true, number: result.number, numbers: result.numbers ?? [result.number] };
       }),
 
     // Admin: realizar sorteio (sortear um número entre os participantes)
@@ -4096,7 +4097,8 @@ export const appRouter = router({
           number: Number(entry.number),
           paymentStatus: entry.paymentStatus,
           paymentAmountCents: entry.paymentAmountCents,
-          paymentStarted: Boolean(entry.paymentExternalId),
+          paymentStarted: Boolean(entry.paymentExternalId || entry.paymentChargeId),
+          manualPaymentGroupId: entry.manualPaymentGroupId ?? null,
           paymentGroupId: typeof entry.paymentExternalId === "string" && entry.paymentExternalId.startsWith("raffle_batch_") ? entry.paymentExternalId : null,
           paymentProofUrl: entry.paymentProofUrl,
           paymentProofMimeType: entry.paymentProofMimeType,
@@ -4154,6 +4156,7 @@ export const appRouter = router({
 
     submitManualPaymentProof: publicProcedure
       .input(z.object({
+        manualGroupId: z.string().uuid().optional(),
         entryId: z.number().int().positive(),
         cpToken: z.string().min(32).max(256),
         phone: z.string().min(8).max(32),

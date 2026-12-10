@@ -384,6 +384,7 @@ export const raffleEntries = mysqlTable("raffleEntries", {
   customerPhone: varchar("customerPhone", { length: 32 }).notNull(),
   paymentStatus: mysqlEnum("paymentStatus", ["pending", "paid"]).default("pending").notNull(),
   paymentAmountCents: int("paymentAmountCents"),
+  manualPaymentGroupId: varchar("manualPaymentGroupId", { length: 36 }),
   paymentExternalId: varchar("paymentExternalId", { length: 64 }),
   paymentChargeId: varchar("paymentChargeId", { length: 36 }),
   paymentProofUrl: text("paymentProofUrl"),

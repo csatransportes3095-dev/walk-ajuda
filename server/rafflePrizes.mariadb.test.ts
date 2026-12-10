@@ -6,6 +6,8 @@ const { getDbMock } = vi.hoisted(() => ({ getDbMock: vi.fn() }));
 vi.mock("./db", () => ({ getDb: getDbMock, getSetting: vi.fn(async () => null) }));
 import { ensureRaffleAutomationInfrastructure, performRaffleDraw, updateRafflePrizeStatus } from "./raffleAutomation";
 import { readPrizeWinners } from "../shared/rafflePrizes";
+vi.mock("./customerSession", () => ({ requireCustomerSession: vi.fn(async () => ({phone: "5511000000000"})) }));
+import { submitRafflePaymentProof, updateManualRaffleEntryPayment, releaseRaffleEntrySafely } from "./rafflePayments";
 
 const url = process.env.RAFFLE_TEST_DATABASE_URL;
 describe.skipIf(!url)("sorteios com vários prêmios em MariaDB isolado", () => {
@@ -65,6 +67,28 @@ describe.skipIf(!url)("sorteios com vários prêmios em MariaDB isolado", () => 
     const [rows] = await pool.execute<RowDataPacket[]>("SELECT * FROM raffles WHERE id = ?", [id]);
     return rows[0];
   }
+
+  it("vincula um comprovante a dez números e confirma o grupo inteiro no MariaDB real", async () => {
+    const id = await createFixture(["A"], 0, 0);
+    await pool.execute("UPDATE raffles SET pricePerNumberCents=1200, paymentMethod='manual', maxNumbersPerPerson=10 WHERE id=?", [id]);
+    const gid = "01234567-89ab-4cde-8fab-0123456789ab";
+    for (let n=1; n<=10; n++) {
+      await pool.execute("INSERT INTO raffleEntries (raffleId, number, customerName, customerPhone, paymentAmountCents, manualPaymentGroupId) VALUES (?, ?, 'Cliente ficticio', '5511000000000', 1200, ?)", [id,n,gid]);
+    }
+    const [rows] = await pool.execute<RowDataPacket[]>("SELECT id FROM raffleEntries WHERE raffleId=? ORDER BY number", [id]);
+    const entryId = Number(rows[0].id);
+    await expect(updateManualRaffleEntryPayment(entryId,"paid",gid)).rejects.toMatchObject({code:"CONFLICT"});
+    await expect(releaseRaffleEntrySafely(id,entryId)).resolves.toEqual({status:"release_failed"});
+    await submitRafflePaymentProof({entryId,cpToken:"c".repeat(32),phone:"11000000000",fileKey:"order-docs/5511000000000-raffle-proof-abcd1234.jpg",mimeType:"image/jpeg",manualGroupId:gid});
+    await expect(releaseRaffleEntrySafely(id,entryId,gid)).resolves.toEqual({status:"payment_proof_pending"});
+    await expect(updateManualRaffleEntryPayment(entryId,"paid")).rejects.toMatchObject({code:"CONFLICT"});
+    await updateManualRaffleEntryPayment(entryId,"paid",gid);
+    const [saved] = await pool.execute<RowDataPacket[]>("SELECT paymentStatus, paymentProofUrl, paymentAmountCents FROM raffleEntries WHERE raffleId=?", [id]);
+    expect(saved).toHaveLength(10);
+    expect(saved.every(row=>row.paymentStatus==="paid" && row.paymentProofUrl)).toBe(true);
+    expect(new Set(saved.map(row=>row.paymentProofUrl)).size).toBe(1);
+    expect(saved.reduce((sum,row)=>sum+Number(row.paymentAmountCents),0)).toBe(12000);
+  });
 
   it("grava três resultados únicos e não sorteia novamente em chamadas concorrentes", async () => {
     const id = await createFixture(["A", "B", "C"], 5, 0);

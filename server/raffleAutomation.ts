@@ -41,6 +41,7 @@ export async function ensureRaffleAutomationInfrastructure(): Promise<void> {
       }
       const entryColumns = [
         "paymentAmountCents INT NULL",
+        "manualPaymentGroupId VARCHAR(36) NULL",
         "paymentExternalId VARCHAR(64) NULL",
         "paymentChargeId VARCHAR(36) NULL",
         "paymentProofUrl TEXT NULL",
