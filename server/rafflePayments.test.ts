@@ -47,6 +47,7 @@ import {
   updateManualRaffleEntryPayment,
   getRaffleAutomaticPaymentReadiness,
   releaseCustomerRaffleEntry,
+  releaseRaffleEntrySafely,
   submitRafflePaymentProof,
   processExpiredUnchargedRaffleReservations,
   verifiedUnpaidRaffleTerminal,
@@ -579,5 +580,73 @@ describe("payment mode change for an existing raffle", () => {
     expect(createChargeMock).not.toHaveBeenCalled();
     expect(getChargeMock).toHaveBeenCalledOnce();
     expect(tx.execute).toHaveBeenCalledTimes(4);
+  });
+});
+
+describe("manual grouped raffle payment", () => {
+  const gid = "01234567-89ab-4cde-8fab-0123456789ab";
+  const phone = "5511999999999";
+  const group = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10].map(id => ({
+    id, number: id, customerPhone: phone, paymentStatus: "pending",
+    paymentAmountCents: 1200, paymentExternalId: null, paymentChargeId: null,
+    manualPaymentGroupId: gid, paymentProofUrl: null, paymentProofMimeType: null,
+  }));
+  const ownerRow = {...group[0], raffleId: 3, rafflePaymentMethod: "manual", raffleStatus: "open"};
+  const proof = { entryId: 1, cpToken: "c".repeat(32), phone: "11999999999",
+    fileKey: "order-docs/5511999999999-raffle-proof-abcd1234.jpg", mimeType: "image/jpeg", manualGroupId: gid };
+  beforeEach(() => { vi.clearAllMocks(); requireCustomerSessionMock.mockResolvedValue({ phone }); });
+  function fixture(rows: unknown[], lookup: unknown = {raffleId: 3}) {
+    const tx = { execute: vi.fn() };
+    for (const row of rows) tx.execute.mockResolvedValueOnce(row);
+    const db = { execute: vi.fn().mockResolvedValueOnce([[lookup]]), transaction: vi.fn(async (cb: (transaction: typeof tx) => unknown) => cb(tx)) };
+    getDbMock.mockResolvedValue(db);
+    return tx;
+  }
+  it("accepts exactly one proof for ten numbers in one transaction", async () => {
+    const tx = fixture([[[{paymentMethod: "manual"}]], [[ownerRow]], [group], [{affectedRows: 10}]], ownerRow);
+    await expect(submitRafflePaymentProof(proof)).resolves.toEqual({success: true});
+    expect(tx.execute).toHaveBeenCalledTimes(4);
+    expect(createChargeMock).not.toHaveBeenCalled();
+  });
+  it("rejects proof for a group containing another customer or a bank charge", async () => {
+    for (const changed of [{customerPhone: "5500000000000"}, {paymentExternalId: "raffle_7"}]) {
+      const tx = fixture([[[{paymentMethod: "manual"}]], [[ownerRow]], [[...group.slice(0,9), {...group[9], ...changed}]]], ownerRow);
+      await expect(submitRafflePaymentProof(proof)).rejects.toMatchObject({code: "CONFLICT"});
+      expect(tx.execute).toHaveBeenCalledTimes(3);
+    }
+  });
+  it("does not allow partial confirmation from an old admin tab", async () => {
+    const tx = fixture([[[{paymentMethod: "manual"}]], [[ownerRow]]]);
+    await expect(updateManualRaffleEntryPayment(1, "paid")).rejects.toMatchObject({code: "CONFLICT"});
+    expect(tx.execute).toHaveBeenCalledTimes(2);
+  });
+  it("confirms all ten entries only after the shared proof is present", async () => {
+    const tx = fixture([[[{paymentMethod: "manual"}]], [[ownerRow]], [group.map(item => ({...item, paymentProofUrl: "https://example.invalid/proof", paymentProofMimeType: "image/jpeg"}))], [{affectedRows: 10}]]);
+    await expect(updateManualRaffleEntryPayment(1, "paid", gid)).resolves.toBeUndefined();
+    expect(tx.execute).toHaveBeenCalledTimes(4);
+  });
+  it("refuses to confirm the lot without a common receipt", async () => {
+    const tx = fixture([[[{paymentMethod: "manual"}]], [[ownerRow]], [group]]);
+    await expect(updateManualRaffleEntryPayment(1, "paid", gid)).rejects.toMatchObject({code: "CONFLICT"});
+    expect(tx.execute).toHaveBeenCalledTimes(3);
+  });
+  it("rejects a partial group update so the real transaction rolls back", async () => {
+    fixture([[[{paymentMethod: "manual"}]], [[ownerRow]], [group], [{affectedRows: 9}]], ownerRow);
+    await expect(submitRafflePaymentProof(proof)).rejects.toThrow("manual_group_partial_proof");
+  });
+  it("protects grouped entries from old single release calls", async () => {
+    const tx = fixture([[[{paymentMethod: "manual", status: "open"}]], [[ownerRow]]]);
+    await expect(releaseRaffleEntrySafely(3, 1)).resolves.toEqual({status: "release_failed"});
+    expect(tx.execute).toHaveBeenCalledTimes(2);
+  });
+  it("releases the whole unpaid group only on explicit request", async () => {
+    const tx = fixture([[[{paymentMethod: "manual", status: "open"}]], [[ownerRow]], [group], [{affectedRows: 10}]]);
+    await expect(releaseRaffleEntrySafely(3, 1, gid)).resolves.toEqual({status:"released",number:1,numbers:[1,2,3,4,5,6,7,8,9,10]});
+    expect(tx.execute).toHaveBeenCalledTimes(4);
+  });
+  it("protects the complete group if any proof was sent", async () => {
+    const tx = fixture([[[{paymentMethod: "manual", status: "open"}]], [[ownerRow]], [[...group.slice(0,9), {...group[9],paymentProofUrl:"https://example.invalid/proof"}]]]);
+    await expect(releaseRaffleEntrySafely(3, 1, gid)).resolves.toEqual({status: "payment_proof_pending"});
+    expect(tx.execute).toHaveBeenCalledTimes(3);
   });
 });

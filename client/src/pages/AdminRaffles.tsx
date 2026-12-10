@@ -45,6 +45,7 @@ type RaffleEntry = {
   customerPhone: string;
   paymentStatus: 'pending' | 'paid';
   paymentAmountCents?: number | null;
+  manualPaymentGroupId?: string | null;
   paymentExternalId?: string | null;
   paymentChargeId?: string | null;
   paymentProofUrl?: string | null;
@@ -142,7 +143,7 @@ export default function AdminRaffles() {
   const [editScheduledAt, setEditScheduledAt] = useState("");
   const [editDrawEligibility, setEditDrawEligibility] = useState<"all" | "paid">("paid");
   const [viewingId, setViewingId] = useState<number | null>(null);
-  const [confirmRemoveEntry, setConfirmRemoveEntry] = useState<{ entryId: number; raffleId: number; number: number; name: string } | null>(null);
+  const [confirmRemoveEntry, setConfirmRemoveEntry] = useState<{ entryId: number; raffleId: number; number: number; name: string; manualGroupId?: string; numbers?: number[] } | null>(null);
   const [releasingEntry, setReleasingEntry] = useState(false);
   const [whatsappListMode, setWhatsappListMode] = useState<"all" | "paid" | "pending">("all");
 
@@ -186,6 +187,7 @@ export default function AdminRaffles() {
         body: JSON.stringify({
           entryId: confirmRemoveEntry.entryId,
           raffleId: confirmRemoveEntry.raffleId,
+          manualGroupId: confirmRemoveEntry.manualGroupId,
         }),
       });
       const data = await response.json().catch(() => null);
@@ -194,7 +196,7 @@ export default function AdminRaffles() {
       }
       await utils.raffles.getById.invalidate();
       await utils.raffles.list.invalidate();
-      toast.success(`Número #${confirmRemoveEntry.number} liberado com sucesso!`);
+      toast.success(confirmRemoveEntry.manualGroupId ? "Conjunto de números liberado com sucesso!" : `Número #${confirmRemoveEntry.number} liberado com sucesso!`);
       setConfirmRemoveEntry(null);
     } catch (error) {
       toast.error(error instanceof Error ? error.message : "Erro ao liberar número");
@@ -1156,10 +1158,24 @@ export default function AdminRaffles() {
                               </tr>
                             </thead>
                             <tbody>
-                              {viewingRaffle.entries.map((entry: RaffleEntry) => (
+                              {viewingRaffle.entries.filter((entry: RaffleEntry, index: number, all: RaffleEntry[]) =>
+                                !entry.manualPaymentGroupId || all.findIndex(item => item.manualPaymentGroupId === entry.manualPaymentGroupId) === index
+                              ).map((entry: RaffleEntry) => {
+                                const group: RaffleEntry[] = entry.manualPaymentGroupId
+                                  ? viewingRaffle.entries.filter((item: RaffleEntry) => item.manualPaymentGroupId === entry.manualPaymentGroupId)
+                                  : [entry];
+                                const numbers = group.map(item => item.number);
+                                const groupPaid = group.every(item => item.paymentStatus === "paid");
+                                const groupPending = group.every(item => item.paymentStatus === "pending");
+                                const total = group.reduce((sum, item) => sum + Number(item.paymentAmountCents || 0), 0);
+                                const hasBank = group.some(item => item.paymentExternalId || item.paymentChargeId);
+                                const hasProof = group.some(item => item.paymentProofUrl || item.paymentProofMimeType);
+                                const sameProof = Boolean(entry.paymentProofUrl) && group.every(item => item.paymentProofUrl === entry.paymentProofUrl && item.paymentProofMimeType === entry.paymentProofMimeType);
+                                return (
                                 <tr key={entry.id} className={`border-b border-white/5 ${isPrizeWinner(raffle, entry.number) ? 'bg-yellow-500/10' : ''}`}>
                                   <td className={`py-2 px-2 font-bold ${isPrizeWinner(raffle, entry.number) ? 'text-yellow-400' : 'text-white'}`}>
-                                    {entry.number} {isPrizeWinner(raffle, entry.number) && <Trophy className="w-3 h-3 inline text-yellow-400" />}
+                                    {numbers.map(n => `#${n}`).join(", ")} {numbers.some(n => isPrizeWinner(raffle, n)) && <Trophy className="w-3 h-3 inline text-yellow-400" />}
+                                    {entry.manualPaymentGroupId && <div className="mt-1 text-xs text-cyan-200">{group.length} números · R$ {(total / 100).toLocaleString("pt-BR", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</div>}
                                   </td>
                                   <td className="py-2 px-2 text-white/80">{entry.customerName}</td>
                                   <td className="py-2 px-2 text-white/60">{formatPhone(entry.customerPhone)}</td>
@@ -1169,46 +1185,52 @@ export default function AdminRaffles() {
                                   </td>
                                   <td className="py-2 px-2">
                                     <button
-                                      onClick={() => updateEntryPaymentMutation.mutate({ entryId: entry.id, paymentStatus: entry.paymentStatus === 'paid' ? 'pending' : 'paid' })}
-                                      disabled={updateEntryPaymentMutation.isPending || raffle.paymentMethod === "automatic" || Boolean(entry.paymentExternalId || entry.paymentChargeId)}
-                                      title={raffle.paymentMethod === "automatic" || entry.paymentExternalId || entry.paymentChargeId ? "A ValidraPay confirma este pagamento automaticamente." : undefined}
+                                      onClick={() => {
+                                        if (entry.manualPaymentGroupId && !window.confirm(groupPaid
+                                          ? "Voltar todos os números deste conjunto para aguardando?"
+                                          : `Confirme que conferiu no banco o recebimento de R$ ${(total / 100).toLocaleString("pt-BR", {minimumFractionDigits: 2, maximumFractionDigits: 2})} referente aos ${group.length} números.`)) return;
+                                        updateEntryPaymentMutation.mutate({ entryId: entry.id, paymentStatus: groupPaid ? 'pending' : 'paid', manualGroupId: entry.manualPaymentGroupId || undefined });
+                                      }}
+                                      disabled={updateEntryPaymentMutation.isPending || raffle.paymentMethod === "automatic" || hasBank || (!groupPaid && !groupPending) || Boolean(entry.manualPaymentGroupId && !groupPaid && !sameProof)}
+                                      title={hasBank ? "A ValidraPay confirma este pagamento automaticamente." : entry.manualPaymentGroupId ? "Conferir o comprovante e confirmar o conjunto completo." : undefined}
                                       className={`px-2 py-1 rounded text-xs font-semibold transition-colors border ${
                                         entry.paymentStatus === 'paid'
                                           ? 'bg-green-600/30 hover:bg-green-600/60 text-green-300 border-green-500/30'
                                           : 'bg-orange-600/30 hover:bg-orange-600/60 text-orange-300 border-orange-500/30'
                                       }`}
                                     >
-                                      {entry.paymentStatus === 'paid' ? '✓ Pago' : 'Aguardando'}
+                                      {groupPaid ? (entry.manualPaymentGroupId ? '✓ Todos pagos' : '✓ Pago') : entry.manualPaymentGroupId ? (sameProof ? 'Conferir e confirmar todos' : 'Aguardando comprovante único') : 'Aguardando'}
                                     </button>
                                     {entry.paymentProofUrl && (
                                       <a href={entry.paymentProofUrl} target="_blank" rel="noopener noreferrer"
                                         className="mt-1 block text-xs text-cyan-300 underline underline-offset-2">
-                                        Ver comprovante
+                                        {entry.manualPaymentGroupId ? "Ver comprovante único" : "Ver comprovante"}
                                       </a>
                                     )}
                                   </td>
                                   <td className="py-2 px-2">
-                                    {raffle.status === 'open' && !isPrizeWinner(raffle, entry.number) && entry.paymentStatus === 'pending' &&
-                                      !entry.paymentExternalId && !entry.paymentChargeId ? (
+                                    {raffle.status === 'open' && !numbers.some(n => isPrizeWinner(raffle, n)) && groupPending &&
+                                      !hasBank && !hasProof ? (
                                       <button
-                                        onClick={() => setConfirmRemoveEntry({ entryId: entry.id, raffleId: raffle.id, number: entry.number, name: entry.customerName })}
+                                        onClick={() => setConfirmRemoveEntry({ entryId: entry.id, raffleId: raffle.id, number: entry.number, name: entry.customerName, manualGroupId: entry.manualPaymentGroupId || undefined, numbers })}
                                         className="inline-flex items-center gap-1 rounded-lg border border-red-400/40 bg-red-500/15 px-2.5 py-1.5 text-xs font-black text-red-200 transition hover:bg-red-500/30 hover:text-white"
                                         title="Remover reserva não paga e devolver o número para disponível"
                                       >
-                                        <Trash2 className="w-3.5 h-3.5" /> LIBERAR Nº
+                                        <Trash2 className="w-3.5 h-3.5" /> {entry.manualPaymentGroupId ? "LIBERAR CONJUNTO" : "LIBERAR Nº"}
                                       </button>
-                                    ) : entry.paymentStatus === 'paid' ? (
+                                    ) : groupPaid ? (
                                       <span className="inline-flex items-center gap-1 rounded-lg border border-green-500/20 bg-green-500/10 px-2 py-1 text-[10px] font-bold text-green-300">
                                         <Lock className="w-3 h-3" /> PROTEGIDO
                                       </span>
-                                    ) : entry.paymentExternalId || entry.paymentChargeId ? (
+                                    ) : hasBank ? (
                                       <span className="inline-flex items-center gap-1 rounded-lg border border-cyan-500/20 bg-cyan-500/10 px-2 py-1 text-[10px] font-bold text-cyan-200">
                                         <Lock className="w-3 h-3" /> PIX EM CONCILIAÇÃO AUTOMÁTICA
                                       </span>
                                     ) : null}
                                   </td>
                                 </tr>
-                              ))}
+                                );
+                              })}
                             </tbody>
                           </table>
                         </div>
@@ -1236,7 +1258,7 @@ export default function AdminRaffles() {
                             const entry = viewingRaffle.entries?.find((e: RaffleEntry) => e.number === num);
                             const isWinner = isPrizeWinner(raffle, num);
                             const isPending = entry?.paymentStatus === 'pending';
-                            const canReleasePending = Boolean(entry && isPending && raffle.status === 'open' && !isWinner && !entry.paymentExternalId && !entry.paymentProofUrl && !entry.paymentProofMimeType);
+                            const canReleasePending = Boolean(entry && isPending && raffle.status === 'open' && !isWinner && !entry.manualPaymentGroupId && !entry.paymentExternalId && !entry.paymentChargeId && !entry.paymentProofUrl && !entry.paymentProofMimeType);
                             return (
                               <button
                                 type="button"
@@ -1281,9 +1303,9 @@ export default function AdminRaffles() {
       {confirmRemoveEntry && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 backdrop-blur-sm p-4" onClick={() => setConfirmRemoveEntry(null)}>
           <div className="bg-gray-900 border border-red-500/40 rounded-2xl shadow-2xl max-w-sm w-full p-6" onClick={e => e.stopPropagation()}>
-            <h3 className="text-lg font-bold text-white mb-2">Liberar número {confirmRemoveEntry.number}?</h3>
+            <h3 className="text-lg font-bold text-white mb-2">{confirmRemoveEntry.manualGroupId ? "Liberar todos os números do conjunto?" : `Liberar número ${confirmRemoveEntry.number}?`}</h3>
             <p className="text-white/60 text-sm mb-6">
-              O número <span className="text-yellow-400 font-bold">#{confirmRemoveEntry.number}</span>, reservado por <span className="text-white font-semibold">{confirmRemoveEntry.name}</span>, será liberado somente se não houver pagamento, cobrança iniciada ou comprovante pendente.
+              {confirmRemoveEntry.manualGroupId ? "Números " : "Número "}<span className="text-yellow-400 font-bold">{(confirmRemoveEntry.numbers || [confirmRemoveEntry.number]).map(n => `#${n}`).join(", ")}</span>, de <span className="text-white font-semibold">{confirmRemoveEntry.name}</span>. Confira no banco que não houve pagamento antes de liberar. Cobranças e comprovantes pendentes permanecem protegidos.
             </p>
             <div className="flex gap-3">
               <button onClick={() => setConfirmRemoveEntry(null)} className="flex-1 py-2 rounded-lg bg-white/10 hover:bg-white/20 text-white text-sm transition-colors">Cancelar</button>
@@ -1292,7 +1314,7 @@ export default function AdminRaffles() {
                 disabled={releasingEntry}
                 className="flex-1 py-2 rounded-lg bg-red-600 hover:bg-red-700 text-white text-sm font-bold transition-colors disabled:opacity-50"
               >
-                {releasingEntry ? 'Liberando...' : 'LIBERAR NÚMERO'}
+                {releasingEntry ? 'Liberando...' : confirmRemoveEntry.manualGroupId ? 'LIBERAR CONJUNTO' : 'LIBERAR NÚMERO'}
               </button>
             </div>
           </div>

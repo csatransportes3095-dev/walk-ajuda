@@ -3903,19 +3903,19 @@ export const appRouter = router({
 
     // Admin: atualizar status de pagamento de uma entrada
     updateEntryPayment: adminProcedure
-      .input(z.object({ entryId: z.number(), paymentStatus: z.enum(['pending', 'paid']) }))
+      .input(z.object({ entryId: z.number(), paymentStatus: z.enum(['pending', 'paid']), manualGroupId: z.string().uuid().optional() }))
       .mutation(async ({ input }) => {
         const { updateManualRaffleEntryPayment } = await import("./rafflePayments");
-        await updateManualRaffleEntryPayment(input.entryId, input.paymentStatus);
+        await updateManualRaffleEntryPayment(input.entryId, input.paymentStatus, input.manualGroupId);
         return { success: true };
       }),
 
     // Admin: liberar número não pago (remover entrada)
     removeEntry: adminProcedure
-      .input(z.object({ entryId: z.number(), raffleId: z.number() }))
+      .input(z.object({ entryId: z.number(), raffleId: z.number(), manualGroupId: z.string().uuid().optional() }))
       .mutation(async ({ input }) => {
         const { releaseRaffleEntrySafely } = await import("./rafflePayments");
-        const result = await releaseRaffleEntrySafely(input.raffleId, input.entryId);
+        const result = await releaseRaffleEntrySafely(input.raffleId, input.entryId, input.manualGroupId);
         if (result.status === "raffle_not_found") throw new TRPCError({ code: "NOT_FOUND", message: "Sorteio não encontrado." });
         if (result.status === "raffle_not_open") {
           throw new TRPCError({ code: "BAD_REQUEST", message: "Só é possível liberar números enquanto o sorteio estiver aberto." });
@@ -3938,7 +3938,7 @@ export const appRouter = router({
         if (result.status === "release_failed") {
           throw new TRPCError({ code: "CONFLICT", message: "A reserva mudou durante a liberação. Atualize os dados e tente novamente." });
         }
-        return { success: true, number: result.number };
+        return { success: true, number: result.number, numbers: result.numbers ?? [result.number] };
       }),
 
     // Admin: realizar sorteio (sortear um número entre os participantes)
@@ -4098,6 +4098,7 @@ export const appRouter = router({
           paymentStatus: entry.paymentStatus,
           paymentAmountCents: entry.paymentAmountCents,
           paymentStarted: Boolean(entry.paymentExternalId || entry.paymentChargeId),
+          manualPaymentGroupId: entry.manualPaymentGroupId ?? null,
           paymentGroupId: typeof entry.paymentExternalId === "string" && entry.paymentExternalId.startsWith("raffle_batch_") ? entry.paymentExternalId : null,
           paymentProofUrl: entry.paymentProofUrl,
           paymentProofMimeType: entry.paymentProofMimeType,
@@ -4155,6 +4156,7 @@ export const appRouter = router({
 
     submitManualPaymentProof: publicProcedure
       .input(z.object({
+        manualGroupId: z.string().uuid().optional(),
         entryId: z.number().int().positive(),
         cpToken: z.string().min(32).max(256),
         phone: z.string().min(8).max(32),

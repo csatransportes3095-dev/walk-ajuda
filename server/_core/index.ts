@@ -31,7 +31,7 @@ import { startLoanAdminEmailWorker } from "../loans/adminEmailOutbox";
 import { createContext } from "./context";
 import { isAdminJwtValid } from "./trpc";
 import { serveStatic, setupVite } from "./vite";
-import { isIpBlocked, getSetting, getDb, getRaffleById, releaseRaffleEntry, getAppointmentById, reopenAppointment } from "../db";
+import { isIpBlocked, getSetting, getDb, getRaffleById, getAppointmentById, reopenAppointment } from "../db";
 import { broadcastEmailHandler } from "../broadcastEmailHandler";
 import { registerPingRoute } from "./pingRoute";
 import { registerRaffleIntegrityRoutes } from "../raffleIntegrityRoutes";
@@ -454,7 +454,13 @@ async function startServer() {
         res.status(400).json({ success: false, error: "Dados inválidos para liberar o número." });
         return;
       }
-      const result = await releaseRaffleEntry(raffleId, entryId);
+      const manualGroupId = req.body?.manualGroupId;
+      if (manualGroupId !== undefined && (typeof manualGroupId !== "string" || !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(manualGroupId))) {
+        res.status(400).json({ success: false, error: "Identificador de conjunto inválido." });
+        return;
+      }
+      const { releaseRaffleEntrySafely } = await import("../rafflePayments");
+      const result = await releaseRaffleEntrySafely(raffleId, entryId, manualGroupId);
       if (result.status === "raffle_not_found") {
         res.status(404).json({ success: false, error: "Sorteio não encontrado." });
         return;
@@ -475,8 +481,12 @@ async function startServer() {
         res.status(409).json({ success: false, error: "A cobrança ValidraPay já foi iniciada. Não libere este número enquanto o pagamento é conciliado." });
         return;
       }
+      if (result.status !== "released") {
+        res.status(409).json({ success: false, error: "Reserva protegida por comprovante ou conjunto. Atualize e confira antes de liberar." });
+        return;
+      }
       res.setHeader("Cache-Control", "no-store");
-      res.status(200).json({ success: true, number: result.number });
+      res.status(200).json({ success: true, number: result.number, numbers: result.numbers ?? [result.number] });
     } catch (error) {
       console.error("[Raffle] falha ao liberar número:", error);
       res.status(500).json({ success: false, error: "Não foi possível liberar o número." });
