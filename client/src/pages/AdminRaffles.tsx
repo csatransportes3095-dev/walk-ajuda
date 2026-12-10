@@ -46,6 +46,7 @@ type RaffleEntry = {
   paymentStatus: 'pending' | 'paid';
   paymentAmountCents?: number | null;
   paymentExternalId?: string | null;
+  paymentChargeId?: string | null;
   paymentProofUrl?: string | null;
   paymentProofMimeType?: string | null;
   createdAt: Date;
@@ -90,6 +91,11 @@ export default function AdminRaffles() {
     onError: (error) => toast.error(error.message || "Erro ao criar sorteio"),
   });
   const updateMutation = trpc.raffles.update.useMutation({ onSuccess: () => { utils.raffles.list.invalidate(); utils.raffles.getById.invalidate(); } });
+  const paymentMethodMutation = trpc.raffles.setPaymentMethod.useMutation({
+    onSuccess: async () => {
+      await Promise.all([utils.raffles.list.invalidate(), utils.raffles.getById.invalidate(), utils.raffles.active.invalidate(), utils.raffles.myEntry.invalidate()]);
+    },
+  });
   const automaticPaymentAuthorizationMutation = trpc.raffles.setAutomaticPaymentAuthorization.useMutation({
     onSuccess: () => { utils.raffles.list.invalidate(); utils.raffles.getById.invalidate(); },
   });
@@ -263,6 +269,44 @@ export default function AdminRaffles() {
     setEditingId(null);
     toast.success("Sorteio atualizado!");
     } catch (error) { toast.error(error instanceof Error ? error.message : "Erro ao atualizar sorteio"); }
+  };
+
+  const handlePaymentMethodChange = async (raffle: Raffle, method: "manual" | "automatic") => {
+    if ((raffle.paymentMethod ?? "manual") === method) return;
+    const confirmation = method === "manual"
+      ? "Ativar PIX manual neste sorteio? Novas cobranças automáticas serão bloqueadas. PIX já emitidos continuam em conciliação, sem alterar os números pagos."
+      : "Ativar PIX automático via ValidraPay? Reservas manuais pendentes precisam ser resolvidas antes da mudança. Você autoriza novas cobranças reais neste sorteio?";
+    if (!window.confirm(confirmation)) return;
+    try {
+      const saved = await paymentMethodMutation.mutateAsync({ id: raffle.id, paymentMethod: method });
+      toast.success(saved.paymentMethod === "manual" ? "PIX manual ativado neste sorteio!" : "PIX automático ativado neste sorteio!");
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : "Não foi possível alterar a forma de pagamento.");
+    }
+  };
+
+  const renderPaymentMethodControl = (raffle: Raffle) => {
+    if (raffle.status === "drawn" || raffle.pricePerNumberCents == null) return null;
+    const mode = raffle.paymentMethod ?? "manual";
+    return (
+      <div className="rounded-xl border border-cyan-500/30 bg-cyan-500/10 p-3 space-y-2">
+        <div className="flex items-center gap-2 font-bold text-cyan-100"><CreditCard className="w-4 h-4" /> Forma de pagamento</div>
+        <div className="grid grid-cols-2 gap-2">
+          {(["manual", "automatic"] as const).map(method => (
+            <button key={method} type="button"
+              disabled={paymentMethodMutation.isPending || raffle.autoDrawState === "processing" || mode === method}
+              onClick={() => void handlePaymentMethodChange(raffle, method)}
+              aria-pressed={mode === method}
+              className={`rounded-lg border p-2 text-left text-sm font-bold disabled:cursor-default ${mode === method ? "border-emerald-400 bg-emerald-500/20 text-emerald-200" : "border-white/15 bg-white/5 text-white/80 disabled:opacity-50"}`}>
+              {method === "manual" ? "PIX manual" : "PIX automático"}{mode === method ? " · ATIVO" : ""}
+              <span className="block text-xs font-normal opacity-80">{method === "manual" ? "Chave PIX e comprovante" : "ValidraPay"}</span>
+            </button>
+          ))}
+        </div>
+        <p className="text-xs text-white/65">A alteração é salva ao confirmar a opção. Não altera a realização do sorteio, os números vendidos nem os PIX já iniciados.</p>
+        {mode === "manual" && <p className="text-xs text-amber-200">Para voltar ao automático, resolva as reservas manuais pendentes primeiro.</p>}
+      </div>
+    );
   };
 
   const handleAutomaticPaymentAuthorization = async (raffle: Raffle) => {
@@ -899,6 +943,7 @@ export default function AdminRaffles() {
                       <span className="text-white/50 text-sm">número(s) por cadastro</span>
                     </div>
                   </div>
+                  {renderPaymentMethodControl(raffle)}
                   <div className="rounded-xl border border-purple-500/30 bg-purple-500/10 p-4 space-y-3">
                     <div className="flex items-center gap-2 text-purple-200 font-bold"><CalendarClock className="w-4 h-4" /> Execução do sorteio</div>
                     <div className="grid grid-cols-2 gap-2">
@@ -941,6 +986,7 @@ export default function AdminRaffles() {
                       ? "Rifa antiga sem preço por número configurado."
                       : `R$ ${(raffle.pricePerNumberCents / 100).toLocaleString("pt-BR", { minimumFractionDigits: 2 })} por número · PIX ${raffle.paymentMethod === "automatic" ? "automático" : "manual"}`}
                   </div>
+                  <div className="mb-3">{renderPaymentMethodControl(raffle)}</div>
                   {raffle.paymentMethod === "automatic" && (
                     <div className="mb-3 flex flex-wrap items-center justify-between gap-3 rounded-lg border border-emerald-500/25 bg-emerald-500/[0.06] p-3">
                       <p className="text-sm text-emerald-100">
@@ -1124,8 +1170,8 @@ export default function AdminRaffles() {
                                   <td className="py-2 px-2">
                                     <button
                                       onClick={() => updateEntryPaymentMutation.mutate({ entryId: entry.id, paymentStatus: entry.paymentStatus === 'paid' ? 'pending' : 'paid' })}
-                                      disabled={updateEntryPaymentMutation.isPending || raffle.paymentMethod === "automatic"}
-                                      title={raffle.paymentMethod === "automatic" ? "A ValidraPay confirma este pagamento automaticamente." : undefined}
+                                      disabled={updateEntryPaymentMutation.isPending || raffle.paymentMethod === "automatic" || Boolean(entry.paymentExternalId || entry.paymentChargeId)}
+                                      title={raffle.paymentMethod === "automatic" || entry.paymentExternalId || entry.paymentChargeId ? "A ValidraPay confirma este pagamento automaticamente." : undefined}
                                       className={`px-2 py-1 rounded text-xs font-semibold transition-colors border ${
                                         entry.paymentStatus === 'paid'
                                           ? 'bg-green-600/30 hover:bg-green-600/60 text-green-300 border-green-500/30'
@@ -1143,7 +1189,7 @@ export default function AdminRaffles() {
                                   </td>
                                   <td className="py-2 px-2">
                                     {raffle.status === 'open' && !isPrizeWinner(raffle, entry.number) && entry.paymentStatus === 'pending' &&
-                                      !(raffle.paymentMethod === "automatic" && entry.paymentExternalId) ? (
+                                      !entry.paymentExternalId && !entry.paymentChargeId ? (
                                       <button
                                         onClick={() => setConfirmRemoveEntry({ entryId: entry.id, raffleId: raffle.id, number: entry.number, name: entry.customerName })}
                                         className="inline-flex items-center gap-1 rounded-lg border border-red-400/40 bg-red-500/15 px-2.5 py-1.5 text-xs font-black text-red-200 transition hover:bg-red-500/30 hover:text-white"
@@ -1155,7 +1201,7 @@ export default function AdminRaffles() {
                                       <span className="inline-flex items-center gap-1 rounded-lg border border-green-500/20 bg-green-500/10 px-2 py-1 text-[10px] font-bold text-green-300">
                                         <Lock className="w-3 h-3" /> PROTEGIDO
                                       </span>
-                                    ) : raffle.paymentMethod === "automatic" && entry.paymentExternalId ? (
+                                    ) : entry.paymentExternalId || entry.paymentChargeId ? (
                                       <span className="inline-flex items-center gap-1 rounded-lg border border-cyan-500/20 bg-cyan-500/10 px-2 py-1 text-[10px] font-bold text-cyan-200">
                                         <Lock className="w-3 h-3" /> PIX EM CONCILIAÇÃO AUTOMÁTICA
                                       </span>

@@ -82,7 +82,7 @@ function RaffleContent({ passwordless, cpToken }: { passwordless: boolean; cpTok
   const [paymentDialog, setPaymentDialog] = useState<{ raffleId: number; number: number } | null>(null);
 
   const { data: config, isLoading: configLoading } = trpc.raffleAccess.config.useQuery();
-  const { data: activeRaffle } = trpc.raffles.active.useQuery(undefined, { enabled: accessGranted });
+  const { data: activeRaffle } = trpc.raffles.active.useQuery(undefined, { enabled: accessGranted, refetchInterval: 8000, refetchOnWindowFocus: true });
   const hasPaymentConfigured = activeRaffle?.pricePerNumberCents != null;
   const customerSessionQuery = trpc.customerPassword.checkSession.useQuery(
     { token: cpToken },
@@ -225,7 +225,7 @@ function RaffleContent({ passwordless, cpToken }: { passwordless: boolean; cpTok
     const groups: Array<typeof paymentEntries> = [];
     const keyed = new Map<string, typeof paymentEntries>();
     for (const entry of paymentEntries) {
-      const key = multiSelect && entry.paymentGroupId ? entry.paymentGroupId :
+      const key = entry.paymentGroupId ? entry.paymentGroupId :
         multiSelect && entry.paymentStatus === "pending" && !entry.paymentStarted &&
         !entry.paymentProofUrl && !entry.paymentProofMimeType ? "unstarted" : `single_${entry.id}`;
       const group = keyed.get(key);
@@ -237,7 +237,7 @@ function RaffleContent({ passwordless, cpToken }: { passwordless: boolean; cpTok
   const dialogGroup = currentPaymentDialog ? paymentGroups.find(group => group.some(entry => entry.number === currentPaymentDialog.number)) : undefined;
   const dialogEntry = dialogGroup?.[0];
   const batchPaymentBusy = startBatchPaymentMutation.isPending || confirmBatchPaymentMutation.isPending;
-  useEffect(() => { setSelectedNumbers([]); }, [raffleId]);
+  useEffect(() => { setSelectedNumbers([]); }, [raffleId, activeRaffle?.paymentMethod]);
   useEffect(() => {
     if (submitted && myEntry && canChooseMore) setSubmitted(false);
   }, [submitted, myEntry, canChooseMore]);
@@ -450,7 +450,10 @@ function RaffleContent({ passwordless, cpToken }: { passwordless: boolean; cpTok
     const expiresAtMs = Math.min(...dates) + 300_000;
     const remainingSeconds = Number.isFinite(expiresAtMs) ? Math.max(0, Math.ceil((expiresAtMs - nowMs) / 1000)) : null;
     const reservationExpired = remainingSeconds === 0;
-    const hasUnstartedAutomaticPayment = activeRaffle?.paymentMethod === "automatic" &&
+    // A bound PIX retains its automatic payment controls after an admin
+    // switches the raffle to manual. Never display a second payment path.
+    const entryUsesAutomaticPayment = Boolean(entry.paymentStarted) || activeRaffle?.paymentMethod === "automatic";
+    const hasUnstartedAutomaticPayment = entryUsesAutomaticPayment &&
       entry.paymentStatus === "pending" && !entry.paymentStarted && !automaticPayment && !entry.paymentProofUrl && !entry.paymentProofMimeType;
     return (
       <article key={entry.id} className="rounded-2xl border border-white/10 bg-black/25 p-3">
@@ -465,12 +468,12 @@ function RaffleContent({ passwordless, cpToken }: { passwordless: boolean; cpTok
             <p className="mt-1 text-xs text-white/60">{reservationExpired ? "Prazo encerrado. Aguarde a liberação da reserva sem cobrança iniciada." : "A reserva sem cobrança iniciada será liberada após cinco minutos."}</p>
           </div>
         )}
-        {activeRaffle?.paymentMethod === "automatic" && entry.paymentStatus !== "paid" && entry.paymentStarted && (
+        {entryUsesAutomaticPayment && entry.paymentStatus !== "paid" && entry.paymentStarted && (
           <p className="mt-2 text-xs text-amber-200">{terminalPix ? "PIX encerrado. A reserva só será liberada após confirmação bancária de que não houve pagamento." : "PIX iniciado. A confirmação depende do pagamento recebido pelo banco."}</p>
         )}
         {entry.paymentStatus === "paid" ? (
           <p className="mt-2 text-sm font-bold text-emerald-300">Pagamento confirmado.</p>
-        ) : activeRaffle?.paymentMethod === "manual" ? (
+        ) : !entryUsesAutomaticPayment ? (
           <div className="mt-3 space-y-2 text-xs">
             {activePix?.pixKey ? (
               <>

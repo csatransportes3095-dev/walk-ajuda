@@ -1517,7 +1517,7 @@ export async function deleteRaffleEntry(entryId: number): Promise<void> {
 
 export async function getRaffleEntries(raffleId: number): Promise<Array<Pick<RaffleEntry,
   "id" | "raffleId" | "number" | "customerName" | "customerPhone" | "paymentStatus" |
-  "paymentAmountCents" | "paymentExternalId" | "paymentProofUrl" | "paymentProofMimeType" | "createdAt"
+  "paymentAmountCents" | "paymentExternalId" | "paymentChargeId" | "paymentProofUrl" | "paymentProofMimeType" | "createdAt"
 > & {
   profilePhotoUrl: string | null;
 }>> {
@@ -1533,6 +1533,7 @@ export async function getRaffleEntries(raffleId: number): Promise<Array<Pick<Raf
       paymentStatus: raffleEntries.paymentStatus,
       paymentAmountCents: raffleEntries.paymentAmountCents,
       paymentExternalId: raffleEntries.paymentExternalId,
+      paymentChargeId: raffleEntries.paymentChargeId,
       paymentProofUrl: raffleEntries.paymentProofUrl,
       paymentProofMimeType: raffleEntries.paymentProofMimeType,
       createdAt: raffleEntries.createdAt,

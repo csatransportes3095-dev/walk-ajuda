@@ -55,7 +55,6 @@ import { vipInstallmentsRouter } from "./routers/vipInstallments";
 import { bindVipInstallmentCheckoutOrder } from "./vipInstallmentContracts";
 import { publicProcedure, router, adminProcedure } from "./_core/trpc";
 import { TRPCError } from "@trpc/server";
-import { canManuallyUpdateRafflePayment } from "./rafflePaymentPolicy";
 import { isValidCPF, normalizeCpf } from "@shared/cpf";
 import { z } from "zod";
 import { chatRouter } from "./routers/chat";
@@ -177,7 +176,7 @@ import {
   listOptionDocuments, createOptionDocument, updateOptionDocument, deleteOptionDocument, deleteOptionDocumentsByOptionId,
   getAllSettings, upsertSettings, upsertSetting, getSetting, getSettings,
   getCustomerByPhone, getCustomerByPhoneNormalized, getCustomerByCpf, createCustomer, listCustomers, updateCustomer, deleteCustomer, updateCustomerLastAccess, validateMainCustomerProfile,
-  createRaffle, getAllRaffles, getRaffleById, updateRaffle, deleteRaffle, getRaffleEntryById, updateRaffleEntryPayment,
+  createRaffle, getAllRaffles, getRaffleById, updateRaffle, deleteRaffle,
   getRaffleEntries, createRaffleEntry, checkNumberTaken, getActiveRaffle, getLatestDrawnRaffle,
   getAdminCredential, updateAdminPassword,
   addOrderStatus, getOrderStatusHistory, getLatestOrderStatus, getOrderStatusHistoryByPhone,
@@ -3790,6 +3789,14 @@ export const appRouter = router({
         return { success: true };
       }),
 
+    // Admin: change payment independently of draw scheduling.
+    setPaymentMethod: adminProcedure
+      .input(z.object({ id: z.number().int().positive(), paymentMethod: z.enum(["manual", "automatic"]) }))
+      .mutation(async ({ input }) => {
+        const { setRafflePaymentMethod } = await import("./rafflePayments");
+        return setRafflePaymentMethod(input.id, input.paymentMethod);
+      }),
+
     // Admin: listar todos os sorteios
     list: adminProcedure.query(async () => {
       const items = await getAllRaffles();
@@ -3898,14 +3905,8 @@ export const appRouter = router({
     updateEntryPayment: adminProcedure
       .input(z.object({ entryId: z.number(), paymentStatus: z.enum(['pending', 'paid']) }))
       .mutation(async ({ input }) => {
-        const entry = await getRaffleEntryById(input.entryId);
-        if (!entry) throw new TRPCError({ code: "NOT_FOUND", message: "Número não encontrado." });
-        const raffle = await getRaffleById(entry.raffleId);
-        if (!raffle) throw new TRPCError({ code: "NOT_FOUND", message: "Sorteio não encontrado." });
-        if (!canManuallyUpdateRafflePayment(raffle.paymentMethod)) {
-          throw new TRPCError({ code: "BAD_REQUEST", message: "Pagamentos automáticos só podem ser confirmados pela ValidraPay." });
-        }
-        await updateRaffleEntryPayment(input.entryId, input.paymentStatus);
+        const { updateManualRaffleEntryPayment } = await import("./rafflePayments");
+        await updateManualRaffleEntryPayment(input.entryId, input.paymentStatus);
         return { success: true };
       }),
 
@@ -4096,7 +4097,7 @@ export const appRouter = router({
           number: Number(entry.number),
           paymentStatus: entry.paymentStatus,
           paymentAmountCents: entry.paymentAmountCents,
-          paymentStarted: Boolean(entry.paymentExternalId),
+          paymentStarted: Boolean(entry.paymentExternalId || entry.paymentChargeId),
           paymentGroupId: typeof entry.paymentExternalId === "string" && entry.paymentExternalId.startsWith("raffle_batch_") ? entry.paymentExternalId : null,
           paymentProofUrl: entry.paymentProofUrl,
           paymentProofMimeType: entry.paymentProofMimeType,

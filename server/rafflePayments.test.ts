@@ -43,6 +43,8 @@ vi.mock("./validraPay", () => ({
 import { VALIDRA_CHECKOUT_READY } from "./checkoutPaymentProvider";
 import {
   createRaffleAutomaticCharge,
+  setRafflePaymentMethod,
+  updateManualRaffleEntryPayment,
   getRaffleAutomaticPaymentReadiness,
   releaseCustomerRaffleEntry,
   submitRafflePaymentProof,
@@ -478,5 +480,104 @@ describe("grouped reservation validation", () => {
       expect(() => normalizedRaffleBatchIds(ids)).toThrow();
     }
     expect(() => raffleBatchTotal([{ paymentAmountCents: 500 }, { paymentAmountCents: null }])).toThrow();
+  });
+});
+
+describe("payment mode change for an existing raffle", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    validraApiConfiguredMock.mockReturnValue(true);
+    checkReadinessMock.mockResolvedValue({ ready: true });
+  });
+  it("switches an open automatic raffle to manual even when the provider is unavailable", async () => {
+    const tx = { execute: vi.fn()
+      .mockResolvedValueOnce([[{ paymentMethod: "automatic", status: "open", autoDrawState: "idle", pricePerNumberCents: 1200 }]])
+      .mockResolvedValueOnce([{ affectedRows: 1 }]) };
+    getDbMock.mockResolvedValue({ transaction: vi.fn(async callback => callback(tx)) });
+    validraApiConfiguredMock.mockReturnValue(false);
+    await expect(setRafflePaymentMethod(3, "manual")).resolves.toEqual({ success: true, paymentMethod: "manual" });
+    expect(tx.execute).toHaveBeenCalledTimes(2);
+    expect(checkReadinessMock).not.toHaveBeenCalled();
+    expect(createChargeMock).not.toHaveBeenCalled();
+  });
+  it("blocks return to automatic if a manual reservation is not reconciled", async () => {
+    const tx = { execute: vi.fn()
+      .mockResolvedValueOnce([[{ paymentMethod: "manual", status: "open", autoDrawState: "idle", pricePerNumberCents: 1200 }]])
+      .mockResolvedValueOnce([[{ id: 8 }]]) };
+    getDbMock.mockResolvedValue({ transaction: vi.fn(async callback => callback(tx)) });
+    await expect(setRafflePaymentMethod(3, "automatic")).rejects.toMatchObject({ code: "CONFLICT" });
+    expect(tx.execute).toHaveBeenCalledTimes(2);
+    expect(createChargeMock).not.toHaveBeenCalled();
+  });
+  it("allows return to automatic after manual reservations are resolved", async () => {
+    const tx = { execute: vi.fn()
+      .mockResolvedValueOnce([[{ paymentMethod: "manual", status: "open", autoDrawState: "idle", pricePerNumberCents: 1200 }]])
+      .mockResolvedValueOnce([[]]).mockResolvedValueOnce([{ affectedRows: 1 }]) };
+    getDbMock.mockResolvedValue({ transaction: vi.fn(async callback => callback(tx)) });
+    await expect(setRafflePaymentMethod(3, "automatic")).resolves.toEqual({ success: true, paymentMethod: "automatic" });
+    expect(tx.execute).toHaveBeenCalledTimes(3);
+  });
+  it("does not permit changing the payment mode of a drawn raffle", async () => {
+    const tx = { execute: vi.fn().mockResolvedValueOnce([[{ paymentMethod: "automatic", status: "drawn", autoDrawState: "completed", pricePerNumberCents: 1200 }]]) };
+    getDbMock.mockResolvedValue({ transaction: vi.fn(async callback => callback(tx)) });
+    await expect(setRafflePaymentMethod(3, "manual")).rejects.toMatchObject({ code: "CONFLICT" });
+    expect(tx.execute).toHaveBeenCalledTimes(1);
+  });
+  it("forbids manual confirmation or reversal of a bank-linked entry even after switching", async () => {
+    const tx = { execute: vi.fn()
+      .mockResolvedValueOnce([[{ paymentMethod: "manual" }]])
+      .mockResolvedValueOnce([[{ paymentStatus: "paid", paymentExternalId: "raffle_8", paymentChargeId: "chg_0123456789abcdef0123456789abcdef" }]]) };
+    getDbMock.mockResolvedValue({ execute: vi.fn().mockResolvedValueOnce([[{ raffleId: 3 }]]),
+      transaction: vi.fn(async callback => callback(tx)) });
+    await expect(updateManualRaffleEntryPayment(8, "pending")).rejects.toMatchObject({ code: "CONFLICT" });
+    expect(tx.execute).toHaveBeenCalledTimes(2);
+  });
+  it("allows normal manual confirmation for an unbound entry", async () => {
+    const tx = { execute: vi.fn()
+      .mockResolvedValueOnce([[{ paymentMethod: "manual" }]])
+      .mockResolvedValueOnce([[{ paymentStatus: "pending", paymentExternalId: null, paymentChargeId: null }]])
+      .mockResolvedValueOnce([{ affectedRows: 1 }]) };
+    getDbMock.mockResolvedValue({ execute: vi.fn().mockResolvedValueOnce([[{ raffleId: 3 }]]),
+      transaction: vi.fn(async callback => callback(tx)) });
+    await expect(updateManualRaffleEntryPayment(8, "paid")).resolves.toBeUndefined();
+    expect(tx.execute).toHaveBeenCalledTimes(3);
+  });
+  it("rejects new automatic PIX and proof uploads for bank-linked reservations in manual mode", async () => {
+    const row = { id: 8, raffleId: 3, number: 76, customerPhone: "5511999999999",
+      paymentStatus: "pending", paymentAmountCents: 1200, paymentExternalId: null, paymentChargeId: null,
+      paymentProofUrl: null, rafflePaymentMethod: "manual", raffleStatus: "open", raffleAutomaticPaymentAuthorized: 0 };
+    const execute = vi.fn().mockResolvedValueOnce([[row]]).mockResolvedValueOnce([[{...row, paymentExternalId: "raffle_8"}]]);
+    const db = { execute, transaction: vi.fn() };
+    getDbMock.mockResolvedValue(db);
+    requireCustomerSessionMock.mockResolvedValue({ phone: row.customerPhone });
+    await expect(createRaffleAutomaticCharge({ entryId: 8, cpToken: "c".repeat(32), phone: "11999999999" }))
+      .rejects.toMatchObject({ code: "BAD_REQUEST" });
+    await expect(submitRafflePaymentProof({ entryId: 8, cpToken: "c".repeat(32), phone: "11999999999",
+      fileKey: "order-docs/5511999999999-raffle-proof-abcd1234.jpg", mimeType: "image/jpeg" }))
+      .rejects.toMatchObject({ code: "BAD_REQUEST" });
+    expect(db.transaction).not.toHaveBeenCalled();
+    expect(createChargeMock).not.toHaveBeenCalled();
+  });
+  it("reconciles a cancelled legacy PIX after the raffle has switched to manual", async () => {
+    const reference = { id: 8, raffleId: 3, paymentExternalId: "raffle_8",
+      paymentChargeId: "chg_0123456789abcdef0123456789abcdef", paymentAmountCents: 1200 };
+    const row = {...reference, number: 76, customerPhone: "5511999999999", paymentStatus: "pending",
+      paymentProofUrl: null, paymentProofMimeType: null, rafflePaymentMethod: "manual", raffleStatus: "open",
+      raffleAutomaticPaymentAuthorized: 0 };
+    const tx = { execute: vi.fn()
+      .mockResolvedValueOnce([[{ status: "open", autoDrawState: "idle", paymentMethod: "manual" }]])
+      .mockResolvedValueOnce([[row]]).mockResolvedValueOnce([{ affectedRows: 1 }]).mockResolvedValueOnce([{ affectedRows: 1 }]) };
+    getDbMock.mockResolvedValue({ execute: vi.fn().mockResolvedValueOnce([[row]]),
+      transaction: vi.fn(async callback => callback(tx)) });
+    requireCustomerSessionMock.mockResolvedValue({ phone: row.customerPhone });
+    getChargeMock.mockResolvedValue({ id: reference.paymentChargeId, external_id: reference.paymentExternalId,
+      amount: "12.00", status: "cancelled", pix_copy_paste: null, qr_code_png_base64: null, expires_at: null,
+      payment: null, amount_refunded: "0.00" });
+    validraChargeIsPaidMock.mockReturnValue(false);
+    await expect(createRaffleAutomaticCharge({entryId: 8, cpToken: "c".repeat(32), phone: "11999999999"}))
+      .resolves.toMatchObject({ status: "cancelled", reservationReleased: true });
+    expect(createChargeMock).not.toHaveBeenCalled();
+    expect(getChargeMock).toHaveBeenCalledOnce();
+    expect(tx.execute).toHaveBeenCalledTimes(4);
   });
 });
