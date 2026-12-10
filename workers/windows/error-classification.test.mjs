@@ -25,4 +25,6 @@ test("generic verifier 403 responses stay separate from proxy CONNECT denials", 
   assert.equal(runnerContext.classify({ message: "tunnel connection failed: 403" }).category, "proxy_connect_denied");
   assert.equal(sessionContext.classify({ message: "curl: (22) HTTP error 403" }), "verifier_unavailable");
   assert.equal(sessionContext.classify({ message: "tunnel connection failed: 403" }), "proxy_connect_denied");
+  assert.equal(sessionContext.classify({ message: "proxy connection refused" }), "proxy_connection_refused");
+  assert.equal(sessionContext.classify({ message: "curl: (28) Operation timed out" }), "verifier_unavailable");
 });

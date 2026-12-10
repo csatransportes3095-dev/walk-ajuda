@@ -12,6 +12,8 @@ import { readJsonWithRecovery, writeJsonWithRecovery } from "./session-json-io.m
 const execFileAsync = promisify(execFile);
 const IP_CHECK_INTERVAL_MS = 15_000;
 const KILL_SWITCH_CHECK_INTERVAL_MS = 5_000;
+const LOCAL_RELAY_PROBE_TIMEOUT_MS = 2_000;
+const LOCAL_RELAY_PROBE_RETRY_DELAY_MS = 200;
 const ROTATION_DRAIN_MS = 500;
 const CHROME_PROBE_TIMEOUT_MS = 35_000;
 const H2ADS_ERROR_CATEGORIES = new Set([
@@ -95,8 +97,8 @@ let sessionIpChanged = false;
 let runnerLockOwned = false;
 let browserProbeInProgress = false;
 let stopMobileRemote = null;
-let verifierRetryCount = 0;
-let nextVerifierRetryAt = 0;
+let recoveryRetryCount = 0;
+let nextRecoveryRetryAt = 0;
 let runtimeTelemetryInProgress = false;
 let lastTelemetryErrorCategory = null;
 const mobileRemoteRequested = process.env.H2ADS_REMOTE_DEBUG === "1";
@@ -244,24 +246,42 @@ function classifyNetworkError(error, fallback = "proxy_path_unverified") {
 }
 
 async function verifyLocalRelay(localPort) {
-  await new Promise((resolve, reject) => {
-    const socket = createConnection({ host: "127.0.0.1", port: localPort });
-    let settled = false;
-    const timer = setTimeout(() => finish(Object.assign(new Error("local_relay_down"), { category: "local_relay_down" })), 2_000);
-    const finish = (error) => {
-      if (settled) return;
-      settled = true;
-      clearTimeout(timer);
-      socket.destroy();
-      if (error) reject(error); else resolve();
-    };
-    socket.once("connect", () => finish());
-    socket.once("error", () => finish(Object.assign(new Error("local_relay_down"), { category: "local_relay_down" })));
+  if (!Number.isInteger(localPort) || localPort < 1 || localPort > 65_535) {
+    throw Object.assign(new Error("local_relay_down"), { category: "local_relay_down", stage: "relay" });
+  }
+  let lastError;
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    try {
+      await new Promise((resolve, reject) => {
+        const socket = createConnection({ host: "127.0.0.1", port: localPort });
+        let settled = false;
+        const timer = setTimeout(() => finish(Object.assign(new Error("local_relay_probe_timeout"), { code: "ETIMEDOUT" })), LOCAL_RELAY_PROBE_TIMEOUT_MS);
+        const finish = (error) => {
+          if (settled) return;
+          settled = true;
+          clearTimeout(timer);
+          socket.destroy();
+          if (error) reject(error); else resolve();
+        };
+        socket.once("connect", () => finish());
+        socket.once("error", finish);
+      });
+      return;
+    } catch (error) {
+      lastError = error;
+      if (attempt === 0) await new Promise((resolve) => setTimeout(resolve, LOCAL_RELAY_PROBE_RETRY_DELAY_MS));
+    }
+  }
+  const stage = String(lastError?.code || "").toUpperCase() === "ETIMEDOUT" ? "relay_timeout" : "relay";
+  throw Object.assign(new Error("local_relay_down"), {
+    category: "local_relay_down",
+    stage,
+    cause: lastError,
   });
 }
 
 async function checkIpThroughPort(localPort) {
-  if (!localPort) throw Object.assign(new Error("local_relay_down"), { category: "local_relay_down" });
+  if (!localPort) throw Object.assign(new Error("local_relay_down"), { category: "local_relay_down", stage: "relay" });
   const endpoints = [
     { name: "ipify_json", url: "https://api.ipify.org?format=json", parse: (body) => JSON.parse(body).ip, connectTimeout: "10", maxTime: "20", processTimeout: 25_000 },
     { name: "ipapi_json", url: "https://ipapi.co/json/", parse: (body) => JSON.parse(body).ip, connectTimeout: "5", maxTime: "10", processTimeout: 12_000 },
@@ -281,22 +301,38 @@ async function checkIpThroughPort(localPort) {
       if (!isPublicExitIp(ip)) throw Object.assign(new Error("invalid_verifier_response"), { category: "verifier_unavailable" });
       return ip;
     } catch (error) {
-      const category = classifyNetworkError(error, "verifier_unavailable");
-      if (category !== "verifier_unavailable") {
+      const classifiedCategory = classifyNetworkError(error, "verifier_unavailable");
+      const errorMessage = `${error?.message || ""}\n${error?.stderr || ""}`.toLowerCase();
+      const verifierTimeout = String(error?.code || "").toUpperCase() === "ETIMEDOUT" ||
+        errorMessage.includes("timed out") || errorMessage.includes("timeout") || errorMessage.includes("etimedout");
+      const category = classifiedCategory === "verifier_unavailable" && verifierTimeout
+        ? "verifier_timeout"
+        : classifiedCategory;
+      if (category === "local_relay_down") {
+        try {
+          await verifyLocalRelay(localPort);
+        } catch (relayError) {
+          throw relayError;
+        }
+        failures.push({ endpoint: endpoint.name, category: "local_relay_recovered" });
+        continue;
+      }
+      if (category !== "verifier_unavailable" && category !== "verifier_timeout") {
         throw Object.assign(new Error(category), { category, cause: error, stage: "ip_verifier" });
       }
-      failures.push({ endpoint: endpoint.name, cause: error });
+      failures.push({ endpoint: endpoint.name, category });
     }
   }
   throw Object.assign(new Error("verifier_unavailable"), {
     category: "verifier_unavailable",
     stage: "ip_verifier",
     failedVerifiers: failures.map(({ endpoint }) => endpoint),
+    failedVerifierCategories: failures.map(({ endpoint, category }) => ({ endpoint, category })),
   });
 }
 
 async function checkIp() {
-  if (!relayPort) throw new Error("local_relay_down");
+  if (!relayPort) throw Object.assign(new Error("local_relay_down"), { category: "local_relay_down", stage: "relay" });
   return checkIpThroughPort(relayPort);
 }
 
@@ -487,11 +523,27 @@ async function suspendProxyTraffic(reason = "proxy_path_unverified") {
   const failureStage = typeof reason?.stage === "string" && /^[a-z0-9_]{1,48}$/i.test(reason.stage)
     ? reason.stage
     : null;
+  const failureAt = new Date().toISOString();
+  const failedVerifiers = Array.isArray(reason?.failedVerifiers)
+    ? reason.failedVerifiers.filter((value) => typeof value === "string" && /^[a-z0-9_]{1,32}$/i.test(value)).slice(0, 4)
+    : [];
+  const failedVerifierCategories = Array.isArray(reason?.failedVerifierCategories)
+    ? reason.failedVerifierCategories.flatMap((value) =>
+      value && typeof value.endpoint === "string" && /^[a-z0-9_]{1,32}$/i.test(value.endpoint) &&
+      typeof value.category === "string" && /^[a-z0-9_]{1,48}$/i.test(value.category)
+        ? [{ endpoint: value.endpoint, category: value.category }]
+        : [],
+    ).slice(0, 4)
+    : [];
   networkSuspended = true;
   activeBackendPort = undefined;
   if (suspendingProxyTraffic) {
     await suspendingProxyTraffic;
     return;
+  }
+  if (typeof reason !== "string") {
+    recoveryRetryCount += 1;
+    nextRecoveryRetryAt = Date.now() + Math.min(60_000, 5_000 * (2 ** Math.min(recoveryRetryCount - 1, 4)));
   }
   const transition = (async () => {
     const previousBackend = backendRelay;
@@ -524,7 +576,16 @@ async function suspendProxyTraffic(reason = "proxy_path_unverified") {
         networkState: "suspended", privacyGuard: "blocked", killSwitch: "armed",
         networkFailureCategory: category, networkFailureStage: failureStage,
         networkRecoveryFailureCategory: recoveryFailureCategory,
-        networkSuspendedAt: new Date().toISOString(),
+        networkSuspendedAt: failureAt,
+        lastNetworkFailureCategory: category,
+        lastNetworkFailureStage: failureStage,
+        lastNetworkFailureAt: failureAt,
+        lastFailedVerifiers: failedVerifiers,
+        lastFailedVerifierCategories: failedVerifierCategories,
+        ipVerifierUnavailableAt: category === "verifier_unavailable" ? failureAt : null,
+        ipVerifierRetryAt: category === "verifier_unavailable" && nextRecoveryRetryAt > Date.now()
+          ? new Date(nextRecoveryRetryAt).toISOString()
+          : null,
       });
     } catch { }
     void reportRuntimeTelemetry(category);
@@ -541,7 +602,7 @@ async function resumeProxyTraffic() {
   // and Chrome path; provider exit IPs may change under either saved policy.
   // Never substitute credentials, bypass the proxy, reload tabs or interact
   // with a destination site's authentication or security challenges.
-  if (!networkSuspended || browserExitHandled || browserProbeInProgress || Date.now() < nextVerifierRetryAt) return;
+  if (!networkSuspended || browserExitHandled || browserProbeInProgress || Date.now() < nextRecoveryRetryAt) return;
   if (suspendingProxyTraffic) await suspendingProxyTraffic;
   if (!networkSuspended || browserExitHandled) return;
   try {
@@ -567,8 +628,8 @@ async function resumeProxyTraffic() {
     const previousLockedIp = sessionLockedIp;
     activeBackendPort = backendRelay.port;
     networkSuspended = false;
-    verifierRetryCount = 0;
-    nextVerifierRetryAt = 0;
+    recoveryRetryCount = 0;
+    nextRecoveryRetryAt = 0;
 
     const frontIp = await checkIp();
     sessionLockedIp = frontIp;
@@ -580,6 +641,8 @@ async function resumeProxyTraffic() {
       privacyGuard: "protected",
       killSwitch: "armed",
       networkFailureCategory: null,
+      networkFailureStage: null,
+      networkRecoveryFailureCategory: null,
       killSwitchReason: null,
       networkRestoredAt: new Date().toISOString(),
       previousSessionLockedIp: previousLockedIp || null,
@@ -593,6 +656,8 @@ async function resumeProxyTraffic() {
       browserObservedIp,
       browserProxyVerified: true,
       browserProxyVerification: "verified",
+      ipVerifierUnavailableAt: null,
+      ipVerifierRetryAt: null,
     });
     lastReportedIp = frontIp;
     try {
@@ -612,14 +677,6 @@ async function resumeProxyTraffic() {
     }
     void syncPanelOpening(frontIp);
   } catch (error) {
-    const category = classifyNetworkError(error);
-    if (category === "verifier_unavailable") {
-      verifierRetryCount += 1;
-      nextVerifierRetryAt = Date.now() + Math.min(60_000, 5_000 * (2 ** (verifierRetryCount - 1)));
-    } else {
-      verifierRetryCount = 0;
-      nextVerifierRetryAt = 0;
-    }
     await suspendProxyTraffic(error);
   }
 }
@@ -666,6 +723,8 @@ async function applyVerifiedManualProxySwap(next) {
     committed = true;
     configureProxyRotationTimer();
     const frontIp = await checkIp();
+    recoveryRetryCount = 0;
+    nextRecoveryRetryAt = 0;
     const previousIp = sessionLockedIp;
     sessionLockedIp = frontIp;
     sessionIpChanged = false; // only after both candidate and front relay verified
@@ -679,7 +738,8 @@ async function applyVerifiedManualProxySwap(next) {
       browserProxyVerified: true, browserProxyVerification: "verified",
       observedIp: frontIp, browserObservedIp,
       proxyHotSwapDetectedAt: new Date().toISOString(), hotSwapState: "online",
-      hotSwapCompletedAt: new Date().toISOString(), networkFailureCategory: null,
+      hotSwapCompletedAt: new Date().toISOString(), networkFailureCategory: null, networkFailureStage: null,
+      ipVerifierUnavailableAt: null, ipVerifierRetryAt: null,
     });
     await post("/api/h2ads/worker/runs/" + instanceId + "/state", { state: "browser_open", observedIp: frontIp }).catch(panelFailure);
     void syncPanelOpening(frontIp);
@@ -744,37 +804,48 @@ async function reportObservedIp() {
   if (!browser || browser.exitCode !== null || !relayPort || rotationInProgress || ipCheckInProgress ||
       killSwitchCheckInProgress || browserProbeInProgress || networkSuspended || browserExitHandled) return;
   ipCheckInProgress = true;
-  let observedIp;
   try {
-    observedIp = await checkIp();
-    writeSession({ observedIp, lastIpCheckedAt: new Date().toISOString(), killSwitch: "armed" });
-  } catch (error) {
-    await suspendProxyTraffic(error);
-    ipCheckInProgress = false;
-    return;
-  }
-  try {
-    const previousLockedIp = sessionLockedIp;
-    const ipChanged = Boolean(previousLockedIp && normalizeIp(previousLockedIp) !== normalizeIp(observedIp));
-    sessionLockedIp = observedIp;
-    sessionIpChanged = false;
-    if (ipChanged) {
+    let observedIp;
+    try {
+      observedIp = await checkIp();
+    } catch (error) {
+      await suspendProxyTraffic(error);
+      return;
+    }
+    recoveryRetryCount = 0;
+    nextRecoveryRetryAt = 0;
+    try {
       writeSession({
-        previousSessionLockedIp: previousLockedIp,
-        sessionLockedIp,
-        proxyIpChangedAt: new Date().toISOString(),
-        sessionIpChanged: false,
-        networkState: "online",
+        observedIp,
+        lastIpCheckedAt: new Date().toISOString(),
+        killSwitch: "armed",
+        networkFailureCategory: null,
+        networkFailureStage: null,
+        ipVerifierUnavailableAt: null,
+        ipVerifierRetryAt: null,
       });
+      const previousLockedIp = sessionLockedIp;
+      const ipChanged = Boolean(previousLockedIp && normalizeIp(previousLockedIp) !== normalizeIp(observedIp));
+      sessionLockedIp = observedIp;
+      sessionIpChanged = false;
+      if (ipChanged) {
+        writeSession({
+          previousSessionLockedIp: previousLockedIp,
+          sessionLockedIp,
+          proxyIpChangedAt: new Date().toISOString(),
+          sessionIpChanged: false,
+          networkState: "online",
+        });
+      }
+      if (observedIp !== lastReportedIp) {
+        await post("/api/h2ads/worker/runs/" + instanceId + "/state", { state: "browser_open", observedIp });
+        lastReportedIp = observedIp;
+        writeSession({ observedIp, lastIpReportedAt: new Date().toISOString(), panelConnection: "online" });
+      }
+      void reportRuntimeTelemetry(null);
+    } catch (error) {
+      panelFailure(error);
     }
-    if (observedIp !== lastReportedIp) {
-      await post("/api/h2ads/worker/runs/" + instanceId + "/state", { state: "browser_open", observedIp });
-      lastReportedIp = observedIp;
-      writeSession({ observedIp, lastIpReportedAt: new Date().toISOString(), panelConnection: "online" });
-    }
-    void reportRuntimeTelemetry(null);
-  } catch (error) {
-    panelFailure(error);
   } finally {
     ipCheckInProgress = false;
   }
@@ -789,29 +860,14 @@ async function enforceKillSwitch() {
       await resumeProxyTraffic();
     } else {
       if (!frontRelay || !backendRelay || !activeBackendPort) {
-        throw Object.assign(new Error("local_relay_down"), { category: "local_relay_down" });
+        throw Object.assign(new Error("local_relay_down"), { category: "local_relay_down", stage: "relay" });
       }
       await verifyLocalRelay(relayPort);
       await verifyLocalRelay(activeBackendPort);
-      const observedIp = await checkIp();
-      const previousLockedIp = sessionLockedIp;
-      const ipChanged = Boolean(previousLockedIp && normalizeIp(previousLockedIp) !== normalizeIp(observedIp));
-      sessionLockedIp = observedIp;
-      sessionIpChanged = false;
-      if (ipChanged) {
-        writeSession({
-          previousSessionLockedIp: previousLockedIp,
-          sessionLockedIp,
-          proxyIpChangedAt: new Date().toISOString(),
-          sessionIpChanged: false,
-          observedIp,
-          networkState: "online",
-        });
-      }
-      writeSession({ killSwitch: "armed", killSwitchLastVerifiedAt: new Date().toISOString(), sessionLockedIp });
+      writeSession({ killSwitch: "armed", killSwitchLastVerifiedAt: new Date().toISOString() });
     }
   } catch (error) {
-    await suspendProxyTraffic(error instanceof Error ? error.message : "proxy_path_unverified");
+    await suspendProxyTraffic(error);
   } finally {
     killSwitchCheckInProgress = false;
   }
@@ -1186,7 +1242,18 @@ async function run() {
         browserProxyFailureAt: null,
         privacyGuard: "protected", googleSorryPrivacyGuard: "enabled",
         killSwitch: "armed", killSwitchReason: null,
-        networkState: "online", networkFailureCategory: null, networkSuspendedAt: null,
+        networkState: "online",
+        networkFailureCategory: null,
+        networkFailureStage: null,
+        networkRecoveryFailureCategory: null,
+        networkSuspendedAt: null,
+        lastNetworkFailureCategory: null,
+        lastNetworkFailureStage: null,
+        lastNetworkFailureAt: null,
+        lastFailedVerifiers: [],
+        lastFailedVerifierCategories: [],
+        ipVerifierUnavailableAt: null,
+        ipVerifierRetryAt: null,
         panelConnection: "pending", panelLastErrorCategory: null, panelLastFailureAt: null,
         directBrowserEgress: "blocked_by_windows_firewall",
         proxyMode: getProxyMode(),
