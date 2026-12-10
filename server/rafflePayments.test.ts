@@ -199,7 +199,7 @@ describe("raffle payments", () => {
     requireCustomerSessionMock.mockResolvedValue({ phone: row.customerPhone });
     createChargeMock.mockResolvedValue({ id: chargeId, external_id: externalId, amount: "5.00",
       status: "cancelled", pix_copy_paste: null, qr_code_png_base64: null,
-      expires_at: "2099-01-01T00:00:00Z", updated_at: "2026-12-10T00:00:00Z",
+      expires_at: null, updated_at: "2026-12-10T00:00:00Z",
       payment: null, amount_refunded: "0.00" });
     validraChargeIsPaidMock.mockReturnValue(false);
     await expect(createRaffleAutomaticCharge({ entryId: 8, cpToken: "c".repeat(32), phone: "11999999999" }))
@@ -421,6 +421,37 @@ describe("automatic reconciliation of unpaid terminal PIX", () => {
       { payment: { end_to_end_id: "example", amount: "5.00", paid_at: "2026-12-07T00:05:02Z" } },
       { expires_at: "2099-12-08T00:00:00Z" }, { expires_at: null },
     ]) expect(verifiedUnpaidRaffleTerminal(reference, { ...charge, ...override }, Date.parse("2026-12-08T00:00:00Z"))).toBe(false);
+  });
+  it("accepts authenticated cancellation without expiry but never with mismatched identity or money evidence", () => {
+    const cancelled = { ...charge, status: "cancelled", expires_at: null };
+    expect(verifiedUnpaidRaffleTerminal(reference, cancelled)).toBe(true);
+    for (const override of [
+      { status: "active" }, { status: "expired" }, { status: "paid" },
+      { external_id: "wrong" }, { id: "chg_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" }, { amount: "12.00" },
+      { amount_refunded: "5.00" }, { paid_after_expiration: true }, { paid_after_cancellation: true },
+      { payment: { end_to_end_id: "example", amount: "5.00", paid_at: "2026-12-10T00:00:00Z" } },
+    ]) expect(verifiedUnpaidRaffleTerminal(reference, { ...cancelled, ...override })).toBe(false);
+  });
+  it("releases a legacy bound cancelled PIX without expiry without creating another charge", async () => {
+    const row = { ...reference, number: 76, customerPhone: "5511999999999", paymentStatus: "pending",
+      paymentProofUrl: null, paymentProofMimeType: null, rafflePaymentMethod: "automatic",
+      raffleStatus: "open", raffleAutomaticPaymentAuthorized: 1 };
+    const tx = { execute: vi.fn()
+      .mockResolvedValueOnce([[{ status: "open", autoDrawState: "idle", paymentMethod: "automatic" }]])
+      .mockResolvedValueOnce([[row]])
+      .mockResolvedValueOnce([{ affectedRows: 1 }])
+      .mockResolvedValueOnce([{ affectedRows: 1 }]) };
+    const db = { execute: vi.fn().mockResolvedValueOnce([[row]]),
+      transaction: vi.fn(async (callback: (transaction: typeof tx) => unknown) => callback(tx)) };
+    getDbMock.mockResolvedValue(db);
+    requireCustomerSessionMock.mockResolvedValue({ phone: row.customerPhone });
+    getChargeMock.mockResolvedValue({ ...charge, status: "cancelled", expires_at: null });
+    validraChargeIsPaidMock.mockReturnValue(false);
+    createChargeMock.mockClear();
+    await expect(createRaffleAutomaticCharge({ entryId: 8, cpToken: "c".repeat(32), phone: "11999999999" }))
+      .resolves.toMatchObject({ status: "cancelled", reservationReleased: true, qrCodePngBase64: null });
+    expect(createChargeMock).not.toHaveBeenCalled();
+    expect(tx.execute).toHaveBeenCalledTimes(4);
   });
   it("archives and releases a verified unpaid reservation in one transaction", async () => {
     const tx = { execute: vi.fn()

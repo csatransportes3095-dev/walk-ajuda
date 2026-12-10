@@ -3,6 +3,7 @@ on:
   push:
     branches:
       - fix/raffle-pix-first-charge-20261210
+      - fix/raffle-cancelled-release-20261210
     paths:
       - 'server/rafflePayments.ts'
       - 'server/rafflePayments.test.ts'

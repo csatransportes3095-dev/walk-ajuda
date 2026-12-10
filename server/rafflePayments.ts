@@ -410,10 +410,9 @@ export async function createRaffleAutomaticCharge(input: {
 
   const currentEntry = { ...row, paymentExternalId: externalId, paymentChargeId: chargeId };
   const paid = await markPaymentPaid(db, currentEntry, charge);
-  const reservationReleased = !paid && verifiedUnpaidRaffleTerminal(
-    { id: row.id, raffleId: row.raffleId, paymentExternalId: externalId, paymentChargeId: chargeId, paymentAmountCents: amountCents }, charge
-  ) && await archiveVerifiedUnpaidReservation(db,
-    { id: row.id, raffleId: row.raffleId, paymentExternalId: externalId, paymentChargeId: chargeId, paymentAmountCents: amountCents }, charge);
+  const reference = { id: row.id, raffleId: row.raffleId, paymentExternalId: externalId,
+    paymentChargeId: chargeId, paymentAmountCents: amountCents };
+  const reservationReleased = !paid && await reconcileRaffleTerminalReservation(db, reference, charge);
   return {
     reservationReleased,
     entryId: Number(row.id),
@@ -450,8 +449,7 @@ export async function confirmRaffleAutomaticPayment(input: {
   const paid = await markPaymentPaid(db, row, charge);
   const reference = { id: row.id, raffleId: row.raffleId, paymentExternalId: row.paymentExternalId,
     paymentChargeId: row.paymentChargeId, paymentAmountCents: amountCents };
-  const reservationReleased = !paid && verifiedUnpaidRaffleTerminal(reference, charge) &&
-    await archiveVerifiedUnpaidReservation(db, reference, charge);
+  const reservationReleased = !paid && await reconcileRaffleTerminalReservation(db, reference, charge);
   if (!paid && !reservationReleased) {
     await db.execute(sql`
       UPDATE raffleEntries
@@ -620,9 +618,13 @@ export function verifiedUnpaidRaffleTerminal(entry: RaffleBankReference, charge:
       !["expired", "cancelled"].includes(charge.status) ||
       charge.payment !== null || charge.amount_refunded !== "0.00" ||
       charge.paid_after_expiration || charge.paid_after_cancellation) return false;
+  // The authenticated bank response explicitly confirms cancellation.
+  // A cancelled charge may never have received an expiration timestamp.
+  // Still require the matching charge, amount and absence of money evidence above.
+  if (charge.status === "cancelled") return true;
   if (!charge.expires_at || !/^\d{4}-\d{2}-\d{2}T.*(?:Z|[+-]\d{2}:\d{2})$/.test(charge.expires_at)) return false;
   const expiresAt = Date.parse(charge.expires_at);
-  return Number.isFinite(expiresAt) && (charge.status === "cancelled" || expiresAt <= now);
+  return Number.isFinite(expiresAt) && expiresAt <= now;
 }
 
 /** Archive the original bank reference atomically with releasing its number. */
@@ -676,6 +678,30 @@ async function archiveVerifiedUnpaidReservation(
   }, { isolationLevel: "read committed" });
 }
 
+// Diagnostics deliberately omit charge IDs, QR payloads, phone numbers and tokens.
+async function reconcileRaffleTerminalReservation(
+  db: NonNullable<Awaited<ReturnType<typeof getDb>>>,
+  reference: RaffleBankReference,
+  charge: ValidraCharge,
+): Promise<boolean> {
+  if (charge.status !== "cancelled" && charge.status !== "expired") return false;
+  if (!verifiedUnpaidRaffleTerminal(reference, charge)) {
+    console.warn("[RafflePayment] Terminal PIX retained:", {
+      status: charge.status,
+      bindingMatches: bankMatchesRaffleReference(reference, charge),
+      hasPayment: charge.payment !== null,
+      hasRefund: charge.amount_refunded !== "0.00",
+      hasLatePayment: Boolean(charge.paid_after_expiration || charge.paid_after_cancellation),
+      hasExpiry: Boolean(charge.expires_at),
+    });
+    return false;
+  }
+  const released = await archiveVerifiedUnpaidReservation(db, reference, charge);
+  if (!released) console.warn("[RafflePayment] Verified unpaid PIX retained by reservation state guard.");
+  else console.info("[RafflePayment] Verified unpaid PIX archived and reservation released.");
+  return released;
+}
+
 export async function listRaffleUnpaidChargeHistory(raffleId: number) {
   await ensureRaffleAutomationInfrastructure();
   const db = await getDb();
@@ -711,7 +737,7 @@ export async function processPendingRafflePaymentChecks(client = new ValidraPayC
         ? await client.getCharge({ ...attempt, chargeId: entry.paymentChargeId })
         : await client.getChargeByExternalId(attempt);
       if (!bankMatchesRaffleReference(entry, charge)) throw new Error("validra_charge_mismatch");
-      if (verifiedUnpaidRaffleTerminal(entry, charge) && await archiveVerifiedUnpaidReservation(db, entry, charge)) return;
+      if (await reconcileRaffleTerminalReservation(db, entry, charge)) return;
       const paid = validraChargeIsPaid(charge, attempt);
       await db.execute(sql`
         UPDATE raffleEntries
