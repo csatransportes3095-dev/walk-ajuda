@@ -1,0 +1,51 @@
+name: H2ADS saved links isolated checks
+on:
+  push:
+    branches:
+      - feat/h2ads-global-links-sidebar-20261210
+  pull_request:
+    paths:
+      - 'server/h2adsSavedLinks*'
+      - 'workers/windows/h2ads-phone-window.ps1'
+      - 'client/src/components/H2AdsSavedLinks.tsx'
+      - '.github/workflows/h2ads-saved-links-isolated.yml'
+permissions:
+  contents: read
+jobs:
+  server:
+    runs-on: ubuntu-latest
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: pnpm install --frozen-lockfile
+      - name: Catalog and Worker regression tests
+        run: |
+          pnpm exec vitest run server/h2adsSavedLinks.test.ts server/h2adsSavedLinksNative.test.ts server/h2adsWorkerRoute.test.ts server/h2adsWorkerFoundation.test.ts server/h2adsFinalPrivacyGuard.test.ts server/h2adsProxySecurity.test.ts
+          node --test workers/windows/browser-session-recovery.test.mjs workers/windows/browser-session-network-probes.test.mjs workers/windows/browser-session-panel-diagnostics.test.mjs workers/windows/browser-session-manual-swap.test.mjs workers/windows/browser-session-rotating.test.mjs workers/windows/error-classification.test.mjs workers/windows/session-json-io.test.mjs
+      - name: Build production bundle
+        run: pnpm build
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Parse and compile independent native sidebar and original phone
+        shell: powershell
+        run: |
+          $ErrorActionPreference = "Stop"
+          $tokens=$null; $errorsFound=$null
+          $path=Resolve-Path "workers/windows/h2ads-phone-window.ps1"
+          [System.Management.Automation.Language.Parser]::ParseFile($path,[ref]$tokens,[ref]$errorsFound)|Out-Null
+          if ($errorsFound.Count -gt 0) { $errorsFound|ForEach-Object { Write-Error $_.Message }; exit 1 }
+          & powershell.exe -NoProfile -NonInteractive -STA -ExecutionPolicy Bypass -File $path -BrowserPid 2147483646 -LinksSidebarSelfTest
+          if ($LASTEXITCODE -ne 0) { throw "Sidebar self test failed" }
+          & powershell.exe -NoProfile -NonInteractive -STA -ExecutionPolicy Bypass -File $path -BrowserPid 2147483646 -VisualSelfTest
+          if ($LASTEXITCODE -ne 0) { throw "Original phone self test failed" }
