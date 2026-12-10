@@ -70,6 +70,7 @@ function makeHarness({
       if (failConfirmation && route.endsWith("/confirm")) throw new Error("panel_http_409");
     },
     panelFailure: () => {},
+    reportRuntimeTelemetry: () => {},
     syncPanelOpening: async () => {},
     closeRelay: async () => events.push("closed-candidate"),
     classifyNetworkError: (e) => e.message,

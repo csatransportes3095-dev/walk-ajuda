@@ -225,7 +225,10 @@ function explicitNetworkErrorCategory(error) {
 function classifyNetworkError(error, fallback = "proxy_path_unverified") {
   const explicit = explicitNetworkErrorCategory(error);
   if (explicit) return explicit;
-  const message = `${error?.message || ""}\n${error?.stderr || ""}`.toLowerCase();
+  // execFile includes the entire curl command in its error message. The local
+  // proxy argument alone is not evidence of a listener outage.
+  const diagnostic = String(error?.message || "").replace(/^Command failed:[^\r\n]*(?:\r?\n|$)/i, "");
+  const message = `${diagnostic}\n${error?.stderr || ""}`.toLowerCase();
   if (message.includes("google.com/sorry") || message.includes("unusual traffic") || message.includes("google challenge")) return "proxy_google_challenge";
   if (message.includes("407") || message.includes("proxy authentication") || message.includes("authentication required")) return "proxy_auth_407";
   if (message.includes("could not resolve proxy")) return "proxy_dns_failed";
@@ -504,7 +507,8 @@ async function syncPanelOpening(observedIp = initialObservedIp) {
       panelRuntimeConfirmed = true;
     }
     writeSession({ panelConnection: "online", panelLastErrorCategory: null, panelLastSyncedAt: new Date().toISOString() });
-    void reportRuntimeTelemetry(null);
+    // Panel connectivity is not a successful proxy-path verification.
+    void reportRuntimeTelemetry();
   } catch (error) {
     panelFailure(error);
   } finally {
@@ -675,6 +679,8 @@ async function resumeProxyTraffic() {
     } catch (error) {
       panelFailure(error);
     }
+    // Clear the network alarm only after successful path verification.
+    void reportRuntimeTelemetry(null);
     void syncPanelOpening(frontIp);
   } catch (error) {
     await suspendProxyTraffic(error);
@@ -742,6 +748,8 @@ async function applyVerifiedManualProxySwap(next) {
       ipVerifierUnavailableAt: null, ipVerifierRetryAt: null,
     });
     await post("/api/h2ads/worker/runs/" + instanceId + "/state", { state: "browser_open", observedIp: frontIp }).catch(panelFailure);
+    // Clear the network alarm only after successful path verification.
+    void reportRuntimeTelemetry(null);
     void syncPanelOpening(frontIp);
   } catch (error) {
     // Failed preflight leaves the previously working browser path unchanged;

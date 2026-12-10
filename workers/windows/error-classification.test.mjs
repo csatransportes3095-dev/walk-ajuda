@@ -28,3 +28,11 @@ test("generic verifier 403 responses stay separate from proxy CONNECT denials", 
   assert.equal(sessionContext.classify({ message: "proxy connection refused" }), "proxy_connection_refused");
   assert.equal(sessionContext.classify({ message: "curl: (28) Operation timed out" }), "verifier_unavailable");
 });
+
+test("curl command echo is not evidence of a local relay failure", () => {
+  const command = 'Command failed: curl.exe --proxy http://127.0.0.1:9000 https://example.invalid/ip';
+  assert.equal(sessionContext.classify({ message: command + "\n", stderr: "curl: (28) Operation timed out" }), "verifier_unavailable");
+  assert.equal(sessionContext.classify({ message: command + "\ncurl: (28) Operation timed out" }), "verifier_unavailable");
+  assert.equal(sessionContext.classify({ message: command, stderr: "curl: (7) Failed to connect to 127.0.0.1 port 9000: Connection refused" }), "local_relay_down");
+  assert.equal(sessionContext.classify({ message: command, stderr: "curl: (56) CONNECT tunnel failed, response 407" }), "proxy_auth_407");
+});
