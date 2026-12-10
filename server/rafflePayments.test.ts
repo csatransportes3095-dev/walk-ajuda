@@ -1,11 +1,18 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
+vi.mock("node:crypto", async (importOriginal) => ({
+  ...await importOriginal<typeof import("node:crypto")>(),
+  randomUUID: () => "01234567-89ab-4cde-8fab-0123456789ab",
+}));
+
 const {
   getDbMock,
   requireCustomerSessionMock,
   checkReadinessMock,
   validraApiConfiguredMock,
   createChargeMock,
+  getChargeMock,
+  getChargeByExternalIdMock,
   validraChargeIsPaidMock,
 } = vi.hoisted(() => ({
   getDbMock: vi.fn(),
@@ -13,6 +20,8 @@ const {
   checkReadinessMock: vi.fn(),
   validraApiConfiguredMock: vi.fn(),
   createChargeMock: vi.fn(),
+  getChargeMock: vi.fn(),
+  getChargeByExternalIdMock: vi.fn(),
   validraChargeIsPaidMock: vi.fn(),
 }));
 
@@ -24,6 +33,8 @@ vi.mock("./validraPay", () => ({
   ValidraPayClient: class {
     checkReadiness = checkReadinessMock;
     createCharge = createChargeMock;
+    getCharge = getChargeMock;
+    getChargeByExternalId = getChargeByExternalIdMock;
   },
   validraChargeIsPaid: validraChargeIsPaidMock,
   validraAmount: (cents: number) => (cents / 100).toFixed(2),
@@ -110,7 +121,7 @@ describe("raffle payments", () => {
         .mockResolvedValueOnce([[{ paymentMethod: "automatic", status: "open", automaticPaymentAuthorized: 1 }]])
         .mockResolvedValueOnce([[{ paymentStatus: "pending", paymentExternalId: null }]])
         .mockResolvedValueOnce([[]])
-        .mockResolvedValueOnce([[{ paymentChargeId: null, paymentExternalId: "raffle_8" }]])
+        .mockResolvedValueOnce([[{ paymentChargeId: null, paymentExternalId: "raffle_8_0123456789ab4cde8fab0123456789ab" }]])
         .mockResolvedValueOnce([[]]),
     };
     const db = {
@@ -140,11 +151,61 @@ describe("raffle payments", () => {
     });
     expect(checkReadinessMock).toHaveBeenCalledOnce();
     expect(createChargeMock).toHaveBeenCalledWith(
-      { externalId: "raffle_8", amountCents: 500 },
+      { externalId: "raffle_8_0123456789ab4cde8fab0123456789ab", amountCents: 500 },
       300,
       "Sorteio #3 - número #12",
     );
     expect(db.transaction).toHaveBeenCalledTimes(2);
+  });
+
+  it("recovers a previously bound active PIX without creating another charge", async () => {
+    const row = { id: 8, raffleId: 3, number: 12, customerPhone: "5511999999999",
+      paymentStatus: "pending", paymentAmountCents: 500, paymentExternalId: "raffle_8",
+      paymentChargeId: "chg_0123456789abcdef0123456789abcdef", paymentProofUrl: null,
+      rafflePaymentMethod: "automatic", raffleStatus: "open", raffleAutomaticPaymentAuthorized: 1 };
+    const db = { execute: vi.fn().mockResolvedValue([[row]]), transaction: vi.fn() };
+    getDbMock.mockResolvedValue(db);
+    requireCustomerSessionMock.mockResolvedValue({ phone: row.customerPhone });
+    getChargeMock.mockResolvedValue({ id: row.paymentChargeId, external_id: row.paymentExternalId,
+      amount: "5.00", status: "active", pix_copy_paste: "pix", qr_code_png_base64: null,
+      expires_at: "2099-01-01T00:00:00Z", payment: null, amount_refunded: "0.00" });
+    validraChargeIsPaidMock.mockReturnValue(false);
+    await expect(createRaffleAutomaticCharge({ entryId: 8, cpToken: "c".repeat(32), phone: "11999999999" }))
+      .resolves.toMatchObject({ status: "active", pixCopyPaste: "pix", reservationReleased: false });
+    expect(createChargeMock).not.toHaveBeenCalled();
+    expect(db.transaction).not.toHaveBeenCalled();
+  });
+
+  it("archives a cancelled unpaid first PIX and releases only its verified reservation", async () => {
+    const externalId = "raffle_8_0123456789ab4cde8fab0123456789ab";
+    const chargeId = "chg_0123456789abcdef0123456789abcdef";
+    const row = { id: 8, raffleId: 3, number: 12, customerPhone: "5511999999999",
+      paymentStatus: "pending", paymentAmountCents: 500, paymentExternalId: null,
+      paymentChargeId: null, paymentProofUrl: null, paymentProofMimeType: null,
+      rafflePaymentMethod: "automatic", raffleStatus: "open", raffleAutomaticPaymentAuthorized: 1 };
+    const tx = { execute: vi.fn()
+      .mockResolvedValueOnce([[{ paymentMethod: "automatic", status: "open", autoDrawState: "idle", automaticPaymentAuthorized: 1 }]])
+      .mockResolvedValueOnce([[{ paymentStatus: "pending", paymentExternalId: null, paymentChargeId: null, reservationExpired: 0 }]])
+      .mockResolvedValueOnce([{ affectedRows: 1 }])
+      .mockResolvedValueOnce([[{ paymentChargeId: null, paymentExternalId: externalId }]])
+      .mockResolvedValueOnce([{ affectedRows: 1 }])
+      .mockResolvedValueOnce([[{ status: "open", autoDrawState: "idle", paymentMethod: "automatic" }]])
+      .mockResolvedValueOnce([[{ ...row, paymentExternalId: externalId, paymentChargeId: chargeId }]])
+      .mockResolvedValueOnce([{ affectedRows: 1 }])
+      .mockResolvedValueOnce([{ affectedRows: 1 }]) };
+    const db = { execute: vi.fn().mockResolvedValueOnce([[row]]),
+      transaction: vi.fn(async callback => callback(tx)) };
+    getDbMock.mockResolvedValue(db);
+    requireCustomerSessionMock.mockResolvedValue({ phone: row.customerPhone });
+    createChargeMock.mockResolvedValue({ id: chargeId, external_id: externalId, amount: "5.00",
+      status: "cancelled", pix_copy_paste: null, qr_code_png_base64: null,
+      expires_at: "2099-01-01T00:00:00Z", updated_at: "2026-12-10T00:00:00Z",
+      payment: null, amount_refunded: "0.00" });
+    validraChargeIsPaidMock.mockReturnValue(false);
+    await expect(createRaffleAutomaticCharge({ entryId: 8, cpToken: "c".repeat(32), phone: "11999999999" }))
+      .resolves.toMatchObject({ status: "cancelled", reservationReleased: true, qrCodePngBase64: null });
+    expect(createChargeMock).toHaveBeenCalledOnce();
+    expect(db.transaction).toHaveBeenCalledTimes(3);
   });
 
   it("rejects a proof upload associated with another customer's storage key", async () => {
