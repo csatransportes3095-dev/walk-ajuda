@@ -1,5 +1,6 @@
 import { getH2AdsAutoRefreshPolicy } from "./h2adsAutoRefreshPolicy";
 import { listH2AdsStartupSites } from "./h2adsGlobalStartupSites";
+import { addSavedLink, consumeSavedLinkGrant, listSavedLinks, savedLinkInput } from "./h2adsSavedLinks";
 import type { Express, Request, Response } from "express";
 import { safeH2AdsWorkerRoute } from "./h2adsWorkerErrorGuard";
 import { listH2AdsGlobalExtensions } from "./h2adsGlobalExtensions";
@@ -138,6 +139,33 @@ export function registerH2AdsWorkerRoute(app: Express): void {
     }
     const policy = await getH2AdsAutoRefreshPolicy(instanceId);
     res.status(200).json(policy);
+  }));
+
+  // Isolated management traffic. No access to profiles, proxy or browser commands.
+  app.get("/api/h2ads/worker/saved-links", safeH2AdsWorkerRoute(async (req: Request, res: Response) => {
+    noStore(res);
+    const worker = await authenticateRequest(req, res);
+    if (!worker) return;
+    res.status(200).json((await listSavedLinks()).filter(item => item.enabled));
+  }));
+  app.post("/api/h2ads/worker/saved-links", safeH2AdsWorkerRoute(async (req: Request, res: Response) => {
+    noStore(res);
+    const worker = await authenticateRequest(req, res);
+    if (!worker) return;
+    if (isSystemRestoreLocked()) { res.status(409).json({ error: "Sistema em restauração." }); return; }
+    const parsed = savedLinkInput.safeParse(req.body);
+    if (!parsed.success) { res.status(400).json({ error: "Nome, grupo ou endereço inválido." }); return; }
+    if (!consumeSavedLinkGrant(worker.id, req.header("x-h2ads-links-grant"))) {
+      res.status(403).json({ error: "Autorize o cadastro no painel administrativo." }); return;
+    }
+    try {
+      res.status(201).json((await addSavedLink(parsed.data)).filter(item => item.enabled));
+    } catch (error) {
+      if (error instanceof Error && ["Link já cadastrado.", "Limite de 100 links atingido.", "Catálogo atingiu o limite de armazenamento."].includes(error.message)) {
+        res.status(409).json({ error: error.message }); return;
+      }
+      throw error;
+    }
   }));
 
   app.get("/api/h2ads/worker/startup-sites", safeH2AdsWorkerRoute(async (req: Request, res: Response) => {
