@@ -8,6 +8,7 @@ on:
       - 'server/h2adsSavedLinks*'
       - 'workers/windows/h2ads-phone-window.ps1'
       - 'client/src/components/H2AdsSavedLinks.tsx'
+      - 'workers/windows/h2ads-links-ui.test.ps1'
       - '.github/workflows/h2ads-saved-links-isolated.yml'
 permissions:
   contents: read
@@ -49,3 +50,14 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw "Sidebar self test failed" }
           & powershell.exe -NoProfile -NonInteractive -STA -ExecutionPolicy Bypass -File $path -BrowserPid 2147483646 -VisualSelfTest
           if ($LASTEXITCODE -ne 0) { throw "Original phone self test failed" }
+      - name: Exercise actual sidebar controls with isolated in-memory catalog
+        shell: powershell
+        run: |
+          & "workers/windows/h2ads-links-ui.test.ps1"
+      - name: Upload rendered sidebar test views
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: h2ads-sidebar-ui-test
+          path: ${{ runner.temp }}/h2ads-sidebar-ui/
+          if-no-files-found: warn

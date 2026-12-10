@@ -63,9 +63,9 @@ public sealed class H2LinksSidebar : Form {
   private ComboBox groupField;
   private Button saveButton;
   protected override bool ShowWithoutActivation {get{return true;}}
-  private H2LinksSidebar(IntPtr h,uint pid,Uri endpoint,string key,string token) {
+  private H2LinksSidebar(IntPtr h,uint pid,Uri endpoint,string key,string token,HttpMessageHandler testTransport=null) {
     owner=h;ownerPid=pid;ownerWindow=new FrameOwner(h);
-    http=new HttpClient(new HttpClientHandler{AllowAutoRedirect=false}){BaseAddress=endpoint,Timeout=TimeSpan.FromSeconds(8)};
+    http=new HttpClient(testTransport??new HttpClientHandler{AllowAutoRedirect=false}){BaseAddress=endpoint,Timeout=TimeSpan.FromSeconds(8)};
     http.DefaultRequestHeaders.Authorization=new AuthenticationHeaderValue("Bearer",token);
     http.DefaultRequestHeaders.Add("X-H2ADS-Worker-Key",key);
     FormBorderStyle=FormBorderStyle.None;ShowInTaskbar=false;TopMost=false;
