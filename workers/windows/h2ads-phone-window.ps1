@@ -3,8 +3,280 @@ param(
   [int]$InstanceId = 0,
   [string]$InstanceName = "H2ADS",
   [string]$RefreshPolicyPath = "",
-  [switch]$VisualSelfTest
+  [switch]$VisualSelfTest,
+  [switch]$LinksSidebar,
+  [switch]$LinksSidebarSelfTest,
+  [long]$LinksFrameHandle = 0,
+  [int]$LinksFramePid = 0
 )
+# Independent, optional Windows companion. No work in the phone UI thread.
+if ($LinksSidebar -or $LinksSidebarSelfTest) {
+  $ErrorActionPreference = "Stop"
+  Add-Type -AssemblyName System.Windows.Forms,System.Drawing,System.Net.Http,System.Web.Extensions
+  Add-Type -TypeDefinition @'
+using System;
+using System.Collections.Generic;
+using System.Drawing;
+using System.Net;
+using System.Net.Http;
+using System.Net.Http.Headers;
+using System.Runtime.InteropServices;
+using System.Text;
+using System.Web.Script.Serialization;
+using System.Windows.Forms;
+
+public sealed class H2LinksSidebar : Form {
+  [DllImport("user32.dll")] private static extern bool IsWindow(IntPtr h);
+  [DllImport("user32.dll")] private static extern bool IsWindowVisible(IntPtr h);
+  [DllImport("user32.dll")] private static extern bool IsIconic(IntPtr h);
+  [DllImport("user32.dll")] private static extern uint GetWindowThreadProcessId(IntPtr h,out uint pid);
+  [DllImport("user32.dll")] private static extern bool GetWindowRect(IntPtr h,out Rect r);
+  [DllImport("user32.dll")] private static extern IntPtr SetThreadDpiAwarenessContext(IntPtr ctx);
+  [StructLayout(LayoutKind.Sequential)] private struct Rect {public int L,T,R,B;}
+  private sealed class FrameOwner : IWin32Window {
+    private readonly IntPtr h; public FrameOwner(IntPtr handle){h=handle;}
+    public IntPtr Handle {get{return h;}}
+  }
+  public sealed class Entry {
+    public string id {get;set;} public string name {get;set;}
+    public string group {get;set;} public string url {get;set;} public bool enabled {get;set;}
+  }
+  private static readonly Color Gold=Color.FromArgb(245,184,0), Dark=Color.FromArgb(13,16,22),
+    Card=Color.FromArgb(30,43,60), TextColor=Color.FromArgb(239,244,250);
+  private readonly IntPtr owner;
+  private readonly uint ownerPid;
+  private readonly FrameOwner ownerWindow;
+  private readonly HttpClient http;
+  private readonly JavaScriptSerializer json=new JavaScriptSerializer{MaxJsonLength=100000};
+  private readonly Timer timer=new Timer{Interval=250};
+  private readonly Button tab,fold,add;
+  private readonly Panel panel;
+  private readonly Label status;
+  private readonly FlowLayoutPanel list;
+  private readonly ToolTip tips=new ToolTip();
+  private readonly HashSet<string> collapsed=new HashSet<string>();
+  private Entry[] entries=new Entry[0];
+  private string lastPayload="",grant="";
+  private bool expanded,editing,fetching,saving,stopped;
+  private DateTime nextPoll=DateTime.MinValue;
+  private TextBox nameField,urlField,grantField;
+  private ComboBox groupField;
+  private Button saveButton;
+  protected override bool ShowWithoutActivation {get{return true;}}
+  private H2LinksSidebar(IntPtr h,uint pid,Uri endpoint,string key,string token,HttpMessageHandler testTransport=null) {
+    owner=h;ownerPid=pid;ownerWindow=new FrameOwner(h);
+    http=new HttpClient(testTransport??new HttpClientHandler{AllowAutoRedirect=false}){BaseAddress=endpoint,Timeout=TimeSpan.FromSeconds(8)};
+    http.DefaultRequestHeaders.Authorization=new AuthenticationHeaderValue("Bearer",token);
+    http.DefaultRequestHeaders.Add("X-H2ADS-Worker-Key",key);
+    FormBorderStyle=FormBorderStyle.None;ShowInTaskbar=false;TopMost=false;
+    ControlBox=false;ShowIcon=false;AutoSize=false;
+    // Explicit minimum tracking size for the narrow collapsed tab.
+    MinimumSize=new Size(34,80);
+    StartPosition=FormStartPosition.Manual;AutoScaleMode=AutoScaleMode.None;
+    BackColor=Dark;ForeColor=TextColor;Font=new Font("Segoe UI",9);
+    Text="H2ADS - Links globais";
+    tab=ButtonFor("<\nL\nI\nN\nK\nS",Gold,Color.Black);
+    tab.Dock=DockStyle.Fill;tab.Click+=delegate{SetExpanded(true);};
+    tips.SetToolTip(tab,"Links globais - expandir");
+    panel=new Panel{Dock=DockStyle.Fill,BackColor=Dark,Visible=false};
+    fold=ButtonFor("LINKS GLOBAIS   >>",Dark,Gold);
+    fold.Dock=DockStyle.Top;fold.Height=36;fold.Click+=delegate{SetExpanded(false);};
+    add=ButtonFor("+ ADICIONAR LINK",Gold,Color.Black);
+    add.Dock=DockStyle.Top;add.Height=36;add.Click+=delegate{if(!saving&&!editing)ShowEditor();};
+    status=new Label{Dock=DockStyle.Top,Height=40,ForeColor=Color.LightGreen,BackColor=Dark,TextAlign=ContentAlignment.MiddleCenter,Text="Global - ADM"};
+    list=new FlowLayoutPanel{Dock=DockStyle.Fill,FlowDirection=FlowDirection.TopDown,WrapContents=false,AutoScroll=true,Padding=new Padding(7),BackColor=Dark};
+    panel.Controls.Add(list);panel.Controls.Add(status);panel.Controls.Add(add);panel.Controls.Add(fold);
+    Controls.Add(panel);Controls.Add(tab);
+    timer.Tick+=delegate{try{Follow();if(expanded&&Visible&&!editing&&!saving&&!fetching&&DateTime.UtcNow>=nextPoll)RefreshCatalog();}catch{}};
+    SizeChanged+=delegate{if(expanded&&!editing)RenderLinks();};
+    FormClosed+=delegate{StopCompanion();};
+    timer.Start();
+  }
+  private static Button ButtonFor(string text,Color back,Color fore) {
+    var b=new Button{Text=text,BackColor=back,ForeColor=fore,FlatStyle=FlatStyle.Flat,Cursor=Cursors.Hand,UseVisualStyleBackColor=false,Font=new Font("Segoe UI",8,FontStyle.Bold)};
+    b.FlatAppearance.BorderSize=0;return b;
+  }
+  // Geometry applies only to the separate sidebar, never to the phone or Chrome.
+  public static Rectangle SidebarBounds(Rectangle frame,Rectangle area,bool open) {
+    int right=Math.Max(0,area.Right-frame.Right-2),left=Math.Max(0,frame.Left-area.Left-2);
+    int wanted=open?300:34,min=open?220:34;
+    bool useRight=right>=wanted||(left<wanted&&right>=left);
+    int available=useRight?right:left;
+    if(available<min)return Rectangle.Empty;
+    int w=Math.Min(wanted,available),h=Math.Min(open?frame.Height:158,area.Height);
+    if(h<80)return Rectangle.Empty;
+    int y=Math.Max(area.Top,Math.Min(frame.Top+12,area.Bottom-h));
+    return new Rectangle(useRight?frame.Right+2:frame.Left-w-2,y,w,h);
+  }
+  private void Follow() {
+    if(stopped)return;
+    uint pid;
+    if(!IsWindow(owner)||GetWindowThreadProcessId(owner,out pid)==0||pid!=ownerPid){StopCompanion();return;}
+    if(!IsWindowVisible(owner)||IsIconic(owner)){if(Visible)Hide();return;}
+    Rect r;if(!GetWindowRect(owner,out r))return;
+    var frame=Rectangle.FromLTRB(r.L,r.T,r.R,r.B);
+    var area=Screen.FromHandle(owner).WorkingArea;
+    var desired=SidebarBounds(frame,area,expanded);
+    if(desired.IsEmpty&&expanded&&!saving&&!editing){
+      expanded=false;panel.Visible=false;tab.Visible=true;
+      tips.SetToolTip(tab,"Mova a instancia para liberar espaco lateral.");
+      desired=SidebarBounds(frame,area,false);
+    }
+    if(desired.IsEmpty){if(Visible)Hide();return;}
+    // Create the handle before assigning bounds and reapply after first Show.
+    // Windows may adjust a new top-level window during its initial creation.
+    if(!IsHandleCreated){var sidebarHandle=Handle;}
+    if(Bounds!=desired)Bounds=desired;
+    if(!Visible){Show(ownerWindow);if(Bounds!=desired)Bounds=desired;}
+    // Never leave a mis-sized sidebar covering the phone while retrying.
+    if(Bounds.IntersectsWith(frame)||!area.Contains(Bounds))Hide();
+  }
+  private void SetExpanded(bool open) {
+    if(saving||stopped)return;
+    expanded=open;editing=false;tab.Visible=!open;panel.Visible=open;
+    if(open){nextPoll=DateTime.MinValue;status.Text="Sincronizando...";RenderLinks();}
+    else{ClearList();tips.SetToolTip(tab,"Links globais - expandir");}
+    Follow();if(expanded&&Visible)RefreshCatalog();
+  }
+  private void ClearList(){
+    while(list.Controls.Count>0){var c=list.Controls[0];list.Controls.Remove(c);c.Dispose();}
+  }
+  private int RowWidth{get{return Math.Max(156,list.ClientSize.Width-25);}}
+  private void RenderLinks(){
+    if(!expanded||editing||stopped)return;
+    list.SuspendLayout();
+    try{
+      ClearList();
+      var groups=new SortedDictionary<string,List<Entry>>(StringComparer.CurrentCultureIgnoreCase);
+      foreach(var e in entries){
+        if(e==null||!e.enabled||String.IsNullOrEmpty(e.group)||String.IsNullOrEmpty(e.name)||!SafeLink(e.url))continue;
+        if(!groups.ContainsKey(e.group))groups.Add(e.group,new List<Entry>());
+        groups[e.group].Add(e);
+      }
+      foreach(var pair in groups){
+        string group=pair.Key;bool closed=collapsed.Contains(group);
+        var header=ButtonFor((closed?"> ":"v ")+group,Card,Gold);
+        header.Width=RowWidth;header.Height=32;header.TextAlign=ContentAlignment.MiddleLeft;
+        header.Click+=delegate{if(!collapsed.Add(group))collapsed.Remove(group);RenderLinks();};
+        list.Controls.Add(header);
+        if(closed)continue;
+        foreach(var entry in pair.Value){
+          Entry link=entry;
+          var row=new Panel{Width=RowWidth,Height=50,BackColor=Card,Margin=new Padding(0,0,0,5)};
+          var copy=ButtonFor("COPIAR",Gold,Color.Black);copy.Dock=DockStyle.Right;copy.Width=73;
+          var title=new Label{Dock=DockStyle.Fill,Text=link.name,ForeColor=TextColor,TextAlign=ContentAlignment.MiddleLeft,AutoEllipsis=true,Padding=new Padding(5)};
+          tips.SetToolTip(title,link.url);tips.SetToolTip(copy,"Copiar endereco completo");
+          copy.Click+=delegate{
+            try{Clipboard.SetText(link.url);SetExpanded(false);tips.SetToolTip(tab,"Link copiado");}
+            catch{status.Text="Area de transferencia ocupada. Tente novamente.";}
+          };
+          row.Controls.Add(title);row.Controls.Add(copy);list.Controls.Add(row);
+        }
+      }
+      if(groups.Count==0)list.Controls.Add(new Label{Width=RowWidth,Height=44,Text="Nenhum link disponivel.",ForeColor=TextColor});
+    }finally{list.ResumeLayout();}
+  }
+  private static bool SafeLink(string value){
+    Uri u;return !String.IsNullOrEmpty(value)&&value.Length<=500&&Uri.TryCreate(value,UriKind.Absolute,out u)&&u.Scheme=="https"&&String.IsNullOrEmpty(u.UserInfo);
+  }
+  private async void RefreshCatalog(){
+    if(fetching||saving||editing||!expanded||stopped)return;
+    fetching=true;nextPoll=DateTime.UtcNow.AddSeconds(15);
+    try{
+      using(var response=await http.GetAsync("api/h2ads/worker/saved-links")){
+        response.EnsureSuccessStatusCode();
+        string payload=await response.Content.ReadAsStringAsync();
+        if(stopped)return;
+        if(payload.Length>100000)throw new InvalidOperationException();
+        if(payload!=lastPayload){entries=json.Deserialize<Entry[]>(payload)??new Entry[0];lastPayload=payload;RenderLinks();}
+        if(!editing)status.Text="Global - sincronizado";
+      }
+    }catch{
+      if(!stopped){entries=new Entry[0];lastPayload="";if(!editing){status.Text="Catalogo indisponivel";RenderLinks();}}
+    }finally{fetching=false;}
+  }
+  private void FieldLabel(string text){list.Controls.Add(new Label{Width=RowWidth,Height=20,ForeColor=TextColor,Text=text});}
+  private TextBox Field(int max,string initial,bool password){
+    var f=new TextBox{Width=RowWidth,MaxLength=max,Text=initial,UseSystemPasswordChar=password,BackColor=Card,ForeColor=TextColor,BorderStyle=BorderStyle.FixedSingle};
+    list.Controls.Add(f);return f;
+  }
+  private void ShowEditor(){
+    if(fetching)return;
+    editing=true;ClearList();status.Text="Novo link global";
+    FieldLabel("Nome");nameField=Field(90,"",false);
+    FieldLabel("Endereco HTTPS");urlField=Field(500,"",false);
+    FieldLabel("Grupo (digite para criar)");
+    groupField=new ComboBox{Width=RowWidth,MaxLength=60,DropDownStyle=ComboBoxStyle.DropDown,BackColor=Card,ForeColor=TextColor};
+    var groups=new HashSet<string>(StringComparer.CurrentCultureIgnoreCase);groups.Add("GERAL");
+    foreach(var e in entries)if(e!=null&&!String.IsNullOrEmpty(e.group))groups.Add(e.group);
+    foreach(var g in groups)groupField.Items.Add(g);
+    groupField.Text="GERAL";list.Controls.Add(groupField);
+    FieldLabel("Codigo ADM (15 min)");grantField=Field(48,grant,true);
+    list.Controls.Add(new Label{Width=RowWidth,Height=56,ForeColor=TextColor,Text="Gere o codigo em Links Globais no painel H2ADS. Nao salve senhas ou tokens nos links."});
+    saveButton=ButtonFor("SALVAR GLOBAL",Gold,Color.Black);saveButton.Width=RowWidth;saveButton.Height=34;
+    saveButton.Click+=delegate{SaveLink();};list.Controls.Add(saveButton);
+    var cancel=ButtonFor("Cancelar",Card,TextColor);cancel.Width=RowWidth;cancel.Height=28;
+    cancel.Click+=delegate{if(!saving){editing=false;RenderLinks();RefreshCatalog();}};list.Controls.Add(cancel);
+    nameField.Focus();
+  }
+  private async void SaveLink(){
+    if(saving||stopped||!editing)return;
+    string name=nameField.Text.Trim(),url=urlField.Text.Trim(),group=groupField.Text.Trim(),code=grantField.Text.Trim();
+    if(name.Length==0||group.Length==0||!SafeLink(url)||code.Length!=48){status.Text="Confira nome, grupo, URL e codigo ADM.";return;}
+    saving=true;saveButton.Enabled=false;status.Text="Salvando...";
+    try{
+      string payload=json.Serialize(new{name=name,url=url,group=group});
+      using(var request=new HttpRequestMessage(HttpMethod.Post,"api/h2ads/worker/saved-links")){
+        request.Headers.Add("X-H2ADS-Links-Grant",code);
+        request.Content=new StringContent(payload,Encoding.UTF8,"application/json");
+        using(var response=await http.SendAsync(request)){
+          if(stopped)return;
+          if(response.StatusCode==HttpStatusCode.Forbidden){grant="";grantField.Clear();status.Text="Codigo expirado ou Worker nao autorizado.";return;}
+          if(response.StatusCode==HttpStatusCode.Conflict){status.Text="Link duplicado, limite ou sistema bloqueado.";return;}
+          if(response.StatusCode==HttpStatusCode.BadRequest){status.Text="Nome, grupo ou URL invalido.";return;}
+          response.EnsureSuccessStatusCode();
+          string data=await response.Content.ReadAsStringAsync();
+          if(stopped)return;
+          if(data.Length>100000)throw new InvalidOperationException();
+          grant=code;entries=json.Deserialize<Entry[]>(data)??new Entry[0];lastPayload=data;
+          editing=false;collapsed.Remove(group.ToUpperInvariant());RenderLinks();
+          status.Text="Salvo para todas as instancias";nextPoll=DateTime.UtcNow.AddSeconds(15);
+        }
+      }
+    }catch{if(!stopped)status.Text="Nao foi possivel confirmar. Confira antes de repetir.";}
+    finally{saving=false;if(!stopped&&saveButton!=null&&!saveButton.IsDisposed)saveButton.Enabled=true;}
+  }
+  private void StopCompanion(){
+    if(stopped)return;stopped=true;grant="";timer.Stop();timer.Dispose();http.Dispose();tips.Dispose();
+    if(!IsDisposed)Hide();Application.ExitThread();
+  }
+  public static void Run(long handle,int pid){
+    if(handle==0||pid<1)return;
+    string baseUrl=Environment.GetEnvironmentVariable("H2ADS_PANEL_URL");
+    string key=Environment.GetEnvironmentVariable("H2ADS_WORKER_KEY"),token=Environment.GetEnvironmentVariable("H2ADS_WORKER_TOKEN");
+    Uri endpoint;
+    if(String.IsNullOrWhiteSpace(baseUrl)||String.IsNullOrEmpty(key)||String.IsNullOrEmpty(token)||
+      !Uri.TryCreate(baseUrl.TrimEnd('/')+"/",UriKind.Absolute,out endpoint)||endpoint.Scheme!="https"||
+      !String.IsNullOrEmpty(endpoint.UserInfo)||!String.IsNullOrEmpty(endpoint.Query)||!String.IsNullOrEmpty(endpoint.Fragment))return;
+    try{SetThreadDpiAwarenessContext(new IntPtr(-4));}catch{}
+    Application.EnableVisualStyles();Application.SetCompatibleTextRenderingDefault(false);
+    using(var sidebar=new H2LinksSidebar(new IntPtr(handle),(uint)pid,endpoint,key,token)){Application.Run();}
+  }
+  public static void SelfTest(){
+    var area=new Rectangle(0,0,1200,900);var phone=new Rectangle(100,40,430,800);
+    var closed=SidebarBounds(phone,area,false);var open=SidebarBounds(phone,area,true);
+    if(closed.Width!=34||open.Width!=300||open.IntersectsWith(phone)||closed.IntersectsWith(phone))throw new Exception("sidebar_overlap");
+    var edge=new Rectangle(760,40,430,800);var left=SidebarBounds(edge,area,true);
+    if(left.Width!=300||left.Right>=edge.Left||left.IntersectsWith(edge))throw new Exception("sidebar_left_fallback");
+    if(!SidebarBounds(new Rectangle(0,0,1200,900),area,true).IsEmpty)throw new Exception("sidebar_no_space");
+  }
+}
+'@ -ReferencedAssemblies "System.dll","System.Core.dll","System.Windows.Forms.dll","System.Drawing.dll","System.Net.Http.dll","System.Web.Extensions.dll"
+  if ($LinksSidebarSelfTest) { [H2LinksSidebar]::SelfTest(); Write-Output "H2ADS: sidebar geometry validated"; exit 0 }
+  [H2LinksSidebar]::Run($LinksFrameHandle,$LinksFramePid)
+  exit 0
+}
+
 # Native WinForms smartphone appearance around the REAL Chrome window.
 # Keep Chromium top-level for native keyboard focus; phone is an owned overlay.
 # Never inject browser code, traffic, network settings, profile or proxy.
@@ -1184,5 +1456,22 @@ $frame.add_FormClosed({
   $timer.Stop();$timer.Dispose()
   try { [H2PhoneWindowNative]::DetachChromeVisual($chrome,$frame.Handle) } catch {}
 })
+# Optional sidecar in a separate process. The original phone loop is unchanged.
+try {
+  if ($env:H2ADS_PANEL_URL -and $env:H2ADS_WORKER_KEY -and $env:H2ADS_WORKER_TOKEN -and $PSCommandPath) {
+    $linksStart = New-Object System.Diagnostics.ProcessStartInfo
+    $linksStart.FileName = (Join-Path $PSHOME "powershell.exe")
+    $linksStart.Arguments = ('-NoProfile -NonInteractive -STA -WindowStyle Hidden -File "{0}" -BrowserPid {1} -LinksSidebar -LinksFrameHandle {2} -LinksFramePid {3}' -f $PSCommandPath,$BrowserPid,$frame.Handle.ToInt64(),$PID)
+    $linksStart.UseShellExecute = $false
+    $linksStart.CreateNoWindow = $true
+    foreach ($key in @($linksStart.EnvironmentVariables.Keys)) {
+      if ($key -like "H2ADS_*" -and $key -notin @("H2ADS_PANEL_URL","H2ADS_WORKER_KEY","H2ADS_WORKER_TOKEN")) {
+        $linksStart.EnvironmentVariables.Remove($key)
+      }
+    }
+    $linksProcess = [System.Diagnostics.Process]::Start($linksStart)
+    if ($linksProcess) { $linksProcess.Dispose() }
+  }
+} catch { }
 $timer.Start()
 [System.Windows.Forms.Application]::Run($frame)
