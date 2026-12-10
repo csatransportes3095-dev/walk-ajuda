@@ -252,14 +252,17 @@ describe("fundação multi-Worker H2 Ads", () => {
     const events: string[] = [];
     const sandbox: Record<string, any> = {
       networkSuspended: true, browserExitHandled: false, browserProbeInProgress: false,
-      verifierRetryCount: 0, nextVerifierRetryAt: 0, sessionIpChanged: false, activeBackendPort: undefined,
+      recoveryRetryCount: 0, nextRecoveryRetryAt: 0, sessionIpChanged: false, activeBackendPort: undefined,
       suspendingProxyTraffic: null,
       backendRelay: undefined, frontRelay: { kind: "front_blocked" }, relayPort: 9876,
       getProxyMode: () => "fixed",
       classifyNetworkError: (error: Error) => error.message,
       createBackendRelay: () => ({ port: 6543, listen: async () => undefined }),
       checkIpThroughPort: async () => { throw new Error("proxy_tcp_timeout"); },
-      suspendProxyTraffic: async () => { events.push("keep_blocked"); },
+      suspendProxyTraffic: async (error: Error) => {
+        expect(error.message).toBe("proxy_tcp_timeout");
+        events.push("keep_blocked");
+      },
     };
     runInNewContext(session.slice(start, end), sandbox);
     await sandbox.resumeProxyTraffic();
