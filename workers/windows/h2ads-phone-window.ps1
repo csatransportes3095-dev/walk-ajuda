@@ -69,6 +69,9 @@ public sealed class H2LinksSidebar : Form {
     http.DefaultRequestHeaders.Authorization=new AuthenticationHeaderValue("Bearer",token);
     http.DefaultRequestHeaders.Add("X-H2ADS-Worker-Key",key);
     FormBorderStyle=FormBorderStyle.None;ShowInTaskbar=false;TopMost=false;
+    ControlBox=false;ShowIcon=false;AutoSize=false;
+    // Explicit minimum tracking size for the narrow collapsed tab.
+    MinimumSize=new Size(34,80);
     StartPosition=FormStartPosition.Manual;AutoScaleMode=AutoScaleMode.None;
     BackColor=Dark;ForeColor=TextColor;Font=new Font("Segoe UI",9);
     Text="H2ADS - Links globais";
@@ -120,8 +123,13 @@ public sealed class H2LinksSidebar : Form {
       desired=SidebarBounds(frame,area,false);
     }
     if(desired.IsEmpty){if(Visible)Hide();return;}
+    // Create the handle before assigning bounds and reapply after first Show.
+    // Windows may adjust a new top-level window during its initial creation.
+    if(!IsHandleCreated){var sidebarHandle=Handle;}
     if(Bounds!=desired)Bounds=desired;
-    if(!Visible)Show(ownerWindow);
+    if(!Visible){Show(ownerWindow);if(Bounds!=desired)Bounds=desired;}
+    // Never leave a mis-sized sidebar covering the phone while retrying.
+    if(Bounds.IntersectsWith(frame)||!area.Contains(Bounds))Hide();
   }
   private void SetExpanded(bool open) {
     if(saving||stopped)return;

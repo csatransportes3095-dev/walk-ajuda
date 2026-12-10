@@ -67,7 +67,7 @@ public static class H2LinksUiHarness {
   private static Form Owner(string title,Rectangle bounds){
     var form=new Form{Text=title,StartPosition=FormStartPosition.Manual,Bounds=bounds,BackColor=Color.FromArgb(20,29,42)};
     form.Controls.Add(new Label{Dock=DockStyle.Fill,Text="INSTANCIA DE TESTE\nSem Chrome, sem proxy",TextAlign=ContentAlignment.MiddleCenter,ForeColor=Color.White});
-    form.Show();return form;
+    form.Show();Application.DoEvents();return form;
   }
   private static void SaveBitmap(Control view,string filename){
     using(var bitmap=new Bitmap(view.Width,view.Height)){
@@ -86,14 +86,27 @@ public static class H2LinksUiHarness {
       a=Owner("H2ADS fixture A",bounds);
       b=Owner("H2ADS fixture B",new Rectangle(bounds.X,bounds.Y+15,bounds.Width,bounds.Height));
       first=Make(a,catalog,"A");second=Make(b,catalog,"B");
-      Invoke(first,"Follow");Invoke(second,"Follow");
-      Check(first.Visible&&second.Visible&&first.Width==34&&second.Width==34,"both start collapsed");
+      try{
+        Wait(()=>{
+          Invoke(first,"Follow");Invoke(second,"Follow");
+          return first.Visible&&second.Visible&&first.Width==34&&second.Width==34;
+        },"both start collapsed");
+      }catch{
+        Console.WriteLine("Desktop "+area+"; A owner "+a.Bounds+" visible="+a.Visible+
+          "; sidebar "+first.Bounds+" visible="+first.Visible+" expanded="+Get<bool>(first,"expanded")+
+          " stopped="+Get<bool>(first,"stopped"));
+        Console.WriteLine("B owner "+b.Bounds+" visible="+b.Visible+
+          "; sidebar "+second.Bounds+" visible="+second.Visible+" expanded="+Get<bool>(second,"expanded")+
+          " stopped="+Get<bool>(second,"stopped"));
+        throw;
+      }
       Check(!first.Bounds.IntersectsWith(a.Bounds),"collapsed outside owner");
       SaveBitmap(first,System.IO.Path.Combine(output,"lateral-recolhida.png"));
       Get<Button>(first,"tab").PerformClick();
       Wait(()=>first.Width>=220&&!Get<bool>(first,"fetching"),"expand and load");
       Check(!first.Bounds.IntersectsWith(a.Bounds),"expanded outside owner");
       Check(a.Bounds==bounds,"owner dimensions preserved");
+      Check(Get<Button>(first,"add").Visible,"expanded add button visible");
       Get<Button>(first,"add").PerformClick();
       Check(Get<bool>(first,"editing"),"add form opens");
       Get<TextBox>(first,"nameField").Text="Link Veiculo";
@@ -121,11 +134,11 @@ public static class H2LinksUiHarness {
       // Only the disposable hosted test desktop clipboard is used.
       Clipboard.Clear();copy.PerformClick();
       Check(Clipboard.GetText()==Url,"clipboard contains exact URL");
-      Check(second.Width==34&&!Get<bool>(second,"expanded"),"auto-collapse after copy");
+      Wait(()=>second.Width==34&&!Get<bool>(second,"expanded"),"auto-collapse after copy");
       a.Left+=18;Invoke(first,"Follow");
       Check(a.Width==bounds.Width&&a.Height==bounds.Height&&first.Left==a.Right+2,"sidebar follows move without resize");
       Get<Button>(first,"fold").PerformClick();
-      Check(first.Width==34,"manual collapse");
+      Wait(()=>first.Width==34&&!Get<bool>(first,"expanded"),"manual collapse");
       Check(catalog.Writes==1&&catalog.Reads>=2,"shared fixture and no duplicate writes");
     } finally {
       try{Clipboard.Clear();}catch{}
