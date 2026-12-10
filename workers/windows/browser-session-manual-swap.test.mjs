@@ -44,7 +44,8 @@ function makeHarness({
     normalizeRotationMinutes: value => Number.isInteger(Number(value)) && Number(value) >= 1 && Number(value) <= 1_440 ? Number(value) : null,
     configureProxyRotationTimer: () => events.push("rotation-timer-configured"),
     createBackendRelay: () => ({ port: 8001, listen: async () => events.push("candidate-listening") }),
-    checkIpThroughPort: async () => {
+    checkIpThroughPort: async port => {
+      events.push({ candidateProxyProbePort: port });
       if (failCandidate) throw new Error("proxy_path_unverified");
       return candidateIp;
     },
@@ -69,6 +70,7 @@ function makeHarness({
       if (failConfirmation && route.endsWith("/confirm")) throw new Error("panel_http_409");
     },
     panelFailure: () => {},
+    reportRuntimeTelemetry: () => {},
     syncPanelOpening: async () => {},
     closeRelay: async () => events.push("closed-candidate"),
     classifyNetworkError: (e) => e.message,
@@ -87,6 +89,7 @@ test("validated operator swap changes IP without closing Chrome", async () => {
   assert.equal(state.networkSuspended, false, JSON.stringify(state.events));
   assert.equal(state.activeBackendPort, 8001);
   assert.equal(state.sessionIpChanged, false);
+  assert.ok(state.events.some(event => event?.candidateProxyProbePort === 8001));
   assert.ok(state.events.some((event) => event.hotSwapState === "online"));
 });
 
