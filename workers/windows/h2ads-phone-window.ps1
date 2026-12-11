@@ -9,7 +9,7 @@ param(
   [long]$LinksFrameHandle = 0,
   [int]$LinksFramePid = 0
 )
-# Independent, optional Windows companion. No work in the phone UI thread.
+
 if ($LinksSidebar -or $LinksSidebarSelfTest) {
   $ErrorActionPreference = "Stop"
   Add-Type -AssemblyName System.Windows.Forms,System.Drawing,System.Net.Http,System.Web.Extensions
@@ -47,6 +47,7 @@ public sealed class H2LinksSidebar : Form {
   private readonly uint ownerPid;
   private readonly FrameOwner ownerWindow;
   private readonly HttpClient http;
+  private H2CustomerCard customer;
   private readonly JavaScriptSerializer json=new JavaScriptSerializer{MaxJsonLength=100000};
   private readonly Timer timer=new Timer{Interval=250};
   private readonly Button tab,fold,add;
@@ -70,7 +71,7 @@ public sealed class H2LinksSidebar : Form {
     http.DefaultRequestHeaders.Add("X-H2ADS-Worker-Key",key);
     FormBorderStyle=FormBorderStyle.None;ShowInTaskbar=false;TopMost=false;
     ControlBox=false;ShowIcon=false;AutoSize=false;
-    // Explicit minimum tracking size for the narrow collapsed tab.
+
     MinimumSize=new Size(34,80);
     StartPosition=FormStartPosition.Manual;AutoScaleMode=AutoScaleMode.None;
     BackColor=Dark;ForeColor=TextColor;Font=new Font("Segoe UI",9);
@@ -87,7 +88,7 @@ public sealed class H2LinksSidebar : Form {
     list=new FlowLayoutPanel{Dock=DockStyle.Fill,FlowDirection=FlowDirection.TopDown,WrapContents=false,AutoScroll=true,Padding=new Padding(7),BackColor=Dark};
     panel.Controls.Add(list);panel.Controls.Add(status);panel.Controls.Add(add);panel.Controls.Add(fold);
     Controls.Add(panel);Controls.Add(tab);
-    timer.Tick+=delegate{try{Follow();if(expanded&&Visible&&!editing&&!saving&&!fetching&&DateTime.UtcNow>=nextPoll)RefreshCatalog();}catch{}};
+    timer.Tick+=delegate{try{Follow();if(expanded&&Visible&&!editing&&!saving&&!fetching&&DateTime.UtcNow>=nextPoll)RefreshCatalog();}catch{} FollowCustomer();};
     SizeChanged+=delegate{if(expanded&&!editing)RenderLinks();};
     FormClosed+=delegate{StopCompanion();};
     timer.Start();
@@ -123,20 +124,28 @@ public sealed class H2LinksSidebar : Form {
       desired=SidebarBounds(frame,area,false);
     }
     if(desired.IsEmpty){if(Visible)Hide();return;}
-    // Create the handle before assigning bounds and reapply after first Show.
-    // Windows may adjust a new top-level window during its initial creation.
+
+
     if(!IsHandleCreated){var sidebarHandle=Handle;}
     if(Bounds!=desired)Bounds=desired;
     if(!Visible){Show(ownerWindow);if(Bounds!=desired)Bounds=desired;}
     // Never leave a mis-sized sidebar covering the phone while retrying.
     if(Bounds.IntersectsWith(frame)||!area.Contains(Bounds))Hide();
   }
+  private void FollowCustomer(){
+    if(customer==null||stopped)return;
+    try{
+      Rect r;
+      if(!IsWindowVisible(owner)||IsIconic(owner)||!GetWindowRect(owner,out r)){if(customer.Visible)customer.HideCard();return;}
+      customer.Follow(Rectangle.FromLTRB(r.L,r.T,r.R,r.B),Screen.FromHandle(owner).WorkingArea,Visible?Bounds:Rectangle.Empty,ownerWindow);
+    }catch{try{customer.HideCard();}catch{}}
+  }
   private void SetExpanded(bool open) {
     if(saving||stopped)return;
     expanded=open;editing=false;tab.Visible=!open;panel.Visible=open;
     if(open){nextPoll=DateTime.MinValue;status.Text="Sincronizando...";RenderLinks();}
     else{ClearList();tips.SetToolTip(tab,"Links globais - expandir");}
-    Follow();if(expanded&&Visible)RefreshCatalog();
+    Follow();FollowCustomer();if(expanded&&Visible)RefreshCatalog();
   }
   private void ClearList(){
     while(list.Controls.Count>0){var c=list.Controls[0];list.Controls.Remove(c);c.Dispose();}
@@ -247,10 +256,12 @@ public sealed class H2LinksSidebar : Form {
     finally{saving=false;if(!stopped&&saveButton!=null&&!saveButton.IsDisposed)saveButton.Enabled=true;}
   }
   private void StopCompanion(){
-    if(stopped)return;stopped=true;grant="";timer.Stop();timer.Dispose();http.Dispose();tips.Dispose();
+    if(stopped)return;stopped=true;grant="";timer.Stop();timer.Dispose();
+    if(customer!=null){try{customer.Dispose();}catch{}customer=null;}
+    http.Dispose();tips.Dispose();
     if(!IsDisposed)Hide();Application.ExitThread();
   }
-  public static void Run(long handle,int pid){
+  public static void Run(long handle,int pid,int instanceId){
     if(handle==0||pid<1)return;
     string baseUrl=Environment.GetEnvironmentVariable("H2ADS_PANEL_URL");
     string key=Environment.GetEnvironmentVariable("H2ADS_WORKER_KEY"),token=Environment.GetEnvironmentVariable("H2ADS_WORKER_TOKEN");
@@ -260,7 +271,10 @@ public sealed class H2LinksSidebar : Form {
       !String.IsNullOrEmpty(endpoint.UserInfo)||!String.IsNullOrEmpty(endpoint.Query)||!String.IsNullOrEmpty(endpoint.Fragment))return;
     try{SetThreadDpiAwarenessContext(new IntPtr(-4));}catch{}
     Application.EnableVisualStyles();Application.SetCompatibleTextRenderingDefault(false);
-    using(var sidebar=new H2LinksSidebar(new IntPtr(handle),(uint)pid,endpoint,key,token)){Application.Run();}
+    using(var sidebar=new H2LinksSidebar(new IntPtr(handle),(uint)pid,endpoint,key,token)){
+      if(instanceId>0){try{sidebar.customer=new H2CustomerCard(sidebar.http,instanceId);}catch{}}
+      Application.Run();
+    }
   }
   public static void SelfTest(){
     var area=new Rectangle(0,0,1200,900);var phone=new Rectangle(100,40,430,800);
@@ -271,15 +285,109 @@ public sealed class H2LinksSidebar : Form {
     if(!SidebarBounds(new Rectangle(0,0,1200,900),area,true).IsEmpty)throw new Exception("sidebar_no_space");
   }
 }
+
+// Read-only native card. Shares the visual companion's HTTP client; no extra process.
+public sealed class H2CustomerCard:Form{
+  public sealed class Data{
+    public bool unchanged{get;set;} public string revision{get;set;}
+    public string name{get;set;} public int? code{get;set;} public string photoBase64{get;set;}
+  }
+  readonly HttpClient http;
+  readonly int instance;
+  string client="",revision="";
+  int? code;
+  Bitmap photo;
+  bool busy;
+  DateTime next=DateTime.MinValue;
+  protected override bool ShowWithoutActivation{get{return true;}}
+  protected override CreateParams CreateParams{get{var p=base.CreateParams;p.ExStyle|=0x08000000;return p;}}
+  public H2CustomerCard(HttpClient h,int id){
+    http=h;instance=id;FormBorderStyle=FormBorderStyle.None;ShowInTaskbar=false;
+    StartPosition=FormStartPosition.Manual;AutoScaleMode=AutoScaleMode.None;
+    BackColor=Color.FromArgb(14,24,39);ForeColor=Color.White;DoubleBuffered=true;Text="H2ADS - Cliente";
+  }
+  public static Rectangle Position(Rectangle frame,Rectangle area,Rectangle links){
+    int w=Math.Min(270,frame.Width),h=98;
+    var top=new Rectangle(frame.Left+(frame.Width-w)/2,frame.Top-h-4,w,h);
+    if(w>=220&&area.Contains(top)&&!top.IntersectsWith(links))return top;
+    foreach(int x in new[]{frame.Right+4,frame.Left-254}){
+      var r=new Rectangle(x,Math.Max(area.Top,frame.Top+12),250,h);
+      if(r.IntersectsWith(links))r.Y=links.Bottom+4;
+      if(area.Contains(r)&&!r.IntersectsWith(frame)&&!r.IntersectsWith(links))return r;
+    }
+    return Rectangle.Empty;
+  }
+  public void HideCard(){if(Visible)Hide();Clear();next=DateTime.MinValue;}
+  public void Follow(Rectangle frame,Rectangle area,Rectangle links,IWin32Window owner){
+    var r=Position(frame,area,links);
+    if(r.IsEmpty){if(Visible)HideCard();return;}
+    if(Bounds!=r)Bounds=r;
+    if(!Visible){Show(owner);if(Bounds!=r)Bounds=r;}
+    if(Bounds.IntersectsWith(frame)||Bounds.IntersectsWith(links)||!area.Contains(Bounds)){HideCard();return;}
+    if(!busy&&DateTime.UtcNow>=next)RefreshCard();
+  }
+  void Clear(){client="";code=null;revision="";if(photo!=null){photo.Dispose();photo=null;}Invalidate();}
+  public async void RefreshCard(){
+    if(busy||IsDisposed)return;
+    busy=true;next=DateTime.UtcNow.AddSeconds(90+instance%30);
+    try{
+      using(var res=await http.GetAsync("api/h2ads/worker/customer-card/"+instance+"?known="+Uri.EscapeDataString(revision))){
+        res.EnsureSuccessStatusCode();
+        var body=await res.Content.ReadAsStringAsync();
+        if(IsDisposed||!Visible)return;
+        if(body.Length>40000)throw new InvalidOperationException();
+        var d=new JavaScriptSerializer{MaxJsonLength=40000}.Deserialize<Data>(body);
+        if(d!=null&&d.unchanged&&revision.Length==64)return;
+        Clear();
+        if(d==null||String.IsNullOrWhiteSpace(d.name)||d.name.Length>128)return;
+        client=d.name;code=d.code;revision=d.revision??"";
+        if(!String.IsNullOrEmpty(d.photoBase64)){
+          using(var stream=new System.IO.MemoryStream(Convert.FromBase64String(d.photoBase64)))
+          using(var img=Image.FromStream(stream,true,true)){
+            if(img.Width!=128||img.Height!=128)throw new InvalidOperationException();
+            photo=new Bitmap(img);
+          }
+        }
+        Invalidate();
+      }
+    }catch{if(!IsDisposed)Clear();}finally{busy=false;}
+  }
+  protected override void OnPaint(PaintEventArgs e){
+    base.OnPaint(e);var g=e.Graphics;
+    g.SmoothingMode=System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
+    var circle=new Rectangle(12,16,64,64);
+    var blue=Color.FromArgb(79,190,255);
+    using(var pen=new Pen(blue,1.5f))
+    using(var brush=new SolidBrush(Color.FromArgb(29,51,76)))
+    using(var label=new Font("Segoe UI",8,FontStyle.Bold))
+    using(var title=new Font("Segoe UI",10,FontStyle.Bold))
+    using(var initials=new Font("Segoe UI",17,FontStyle.Bold))
+    using(var path=new System.Drawing.Drawing2D.GraphicsPath()){
+      g.DrawRectangle(pen,1,1,Width-3,Height-3);g.FillEllipse(brush,circle);
+      if(photo!=null){
+        path.AddEllipse(circle);var old=g.Save();g.SetClip(path);g.DrawImage(photo,circle);g.Restore(old);
+      }else{
+        string letters=client.Length==0?"?":client.Substring(0,1).ToUpperInvariant();
+        var parts=client.Split(new[]{' '},StringSplitOptions.RemoveEmptyEntries);
+        if(parts.Length>1)letters+=parts[parts.Length-1].Substring(0,1).ToUpperInvariant();
+        TextRenderer.DrawText(g,letters,initials,circle,blue,TextFormatFlags.HorizontalCenter|TextFormatFlags.VerticalCenter|TextFormatFlags.NoPrefix);
+      }
+      g.DrawEllipse(pen,circle);
+      TextRenderer.DrawText(g,"CLIENTE VINCULADO",label,new Rectangle(88,9,Width-96,16),blue,TextFormatFlags.NoPrefix);
+      TextRenderer.DrawText(g,client.Length==0?"Sem dados do cliente":client,title,new Rectangle(88,27,Width-98,44),Color.White,TextFormatFlags.WordBreak|TextFormatFlags.EndEllipsis|TextFormatFlags.NoPrefix);
+      TextRenderer.DrawText(g,code.HasValue?"*"+code.Value:"",label,new Rectangle(88,73,Width-98,17),blue,TextFormatFlags.NoPrefix);
+    }
+  }
+  protected override void Dispose(bool disposing){if(disposing&&photo!=null){photo.Dispose();photo=null;}base.Dispose(disposing);}
+}
 '@ -ReferencedAssemblies "System.dll","System.Core.dll","System.Windows.Forms.dll","System.Drawing.dll","System.Net.Http.dll","System.Web.Extensions.dll"
   if ($LinksSidebarSelfTest) { [H2LinksSidebar]::SelfTest(); Write-Output "H2ADS: sidebar geometry validated"; exit 0 }
-  [H2LinksSidebar]::Run($LinksFrameHandle,$LinksFramePid)
+  [H2LinksSidebar]::Run($LinksFrameHandle,$LinksFramePid,$InstanceId)
   exit 0
 }
 
 # Native WinForms smartphone appearance around the REAL Chrome window.
-# Keep Chromium top-level for native keyboard focus; phone is an owned overlay.
-# Never inject browser code, traffic, network settings, profile or proxy.
+
 $ErrorActionPreference = "Stop"
 Add-Type -AssemblyName System.Windows.Forms
 Add-Type -AssemblyName System.Drawing
@@ -307,11 +415,11 @@ public static class H2PhoneWindowNative {
   [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr hwnd,int command);
   [DllImport("user32.dll", SetLastError=true)] public static extern IntPtr SendMessageTimeout(
     IntPtr hwnd, uint message, IntPtr wParam, IntPtr lParam, uint flags, uint timeoutMs, out IntPtr result);
-  // Winuser.h: APPCOMMAND_BROWSER_REFRESH = 3; 15 is LAUNCH_MAIL and
-  // incorrectly opens Outlook. Keep the symbolic name to prevent regression.
+
+
   private const int APPCOMMAND_BROWSER_REFRESH = 3;
-  // Capture the selected tab's UIA RuntimeId, not its URL or page title.
-  // This distinguishes two open tabs showing the same website.
+
+
   public static string SelectedChromeTabIdentity(IntPtr chrome) {
     if(chrome==IntPtr.Zero || !IsWindowVisible(chrome) || IsIconic(chrome))return null;
     try {
@@ -347,7 +455,7 @@ public static class H2PhoneWindowNative {
   [DllImport("user32.dll")] public static extern int SetWindowRgn(IntPtr hwnd,IntPtr region,bool redraw);
   [DllImport("dwmapi.dll")] public static extern int DwmSetWindowAttribute(IntPtr hwnd,int attribute,ref int value,int size);
   // Keep Chrome as the REAL top-level HWND so Chromium receives WM_ACTIVATE
-  // and routes keyboard input to its omnibox and editable webpage controls.
+
   // The phone is an OWNED overlay (above Chrome), with a transparent screen hole.
   // No SetParent, thread input injection, browser engine or profile changes.
   private static readonly Dictionary<IntPtr,long> ChromeOriginalStyles = new Dictionary<IntPtr,long>();
@@ -357,7 +465,7 @@ public static class H2PhoneWindowNative {
     if((style & WS_CHILD)!=0)return false;
     long borderless=(style & ~(WS_CHILD|WS_CAPTION|WS_THICKFRAME|WS_SYSMENU|WS_MINIMIZEBOX|WS_MAXIMIZEBOX)) | WS_POPUP;
     SetWindowLongPtr(chrome,GWL_STYLE,new IntPtr(borderless));
-    // GWLP_HWNDPARENT on a top-level popup sets its OWNER, not its parent.
+
     // The PHONE is owned by Chrome: if the optional phone exits, Chrome
     // survives. An owned phone stays above Chrome without taking its focus.
     SetWindowLongPtr(frame,GWLP_HWNDPARENT,chrome);
@@ -370,8 +478,8 @@ public static class H2PhoneWindowNative {
   }
   public static bool FitHostedChrome(IntPtr chrome,IntPtr frame,int insetX,int insetTop,int insetBottom) {
     if(chrome==IntPtr.Zero || frame==IntPtr.Zero || GetWindowLongPtr(frame,GWLP_HWNDPARENT)!=chrome)return false;
-    // Both windows stay in the same physical desktop coordinates. Do not
-    // reparent cross-process Chromium or mutate its internal keyboard focus.
+
+
     Rectangle frameRect,chromeRect;
     if(!GetWindowRect(frame,out frameRect) || !GetWindowRect(chrome,out chromeRect))return false;
     int screenX=frameRect.Left+insetX,screenY=frameRect.Top+insetTop;
@@ -406,7 +514,7 @@ public static class H2PhoneWindowNative {
     if(hwnd==IntPtr.Zero || w<120 || h<160 || IsZoomed(hwnd)) return false;
     // IMPORTANT: The Chrome process and PowerShell can use DIFFERENT DPI units.
     // A Win32 region sized from this companion truncated Chrome at 175% scaling.
-    // Remove any old hard clip; DWM draws corners without hiding browser pixels.
+
     SetWindowRgn(hwnd,IntPtr.Zero,true);
     try {
       int preference=2; // DWMWCP_ROUND: ask Windows 11 for native corners.
@@ -455,9 +563,9 @@ public static class H2PhoneWindowNative {
   public const long WS_MINIMIZEBOX=0x00020000L;
   public const long WS_MAXIMIZEBOX=0x00010000L;
 }
-// The native status is animated only when its visible values change.
-// Default WinForms Panel paints directly to screen and visibly flickers when
-// the PowerShell timer invalidates it repeatedly. Draw into a back buffer.
+
+
+
 public sealed class H2PhoneStatusPanel : System.Windows.Forms.Panel {
   public H2PhoneStatusPanel() {
     SetStyle(System.Windows.Forms.ControlStyles.AllPaintingInWmPaint |
@@ -476,7 +584,7 @@ public sealed class H2PhoneDisplayForm : System.Windows.Forms.Form {
       System.Windows.Forms.ControlStyles.OptimizedDoubleBuffer |
       System.Windows.Forms.ControlStyles.ResizeRedraw,true);
   }
-  // This is only a cosmetic overlay. Showing it must not take keyboard focus
+
   // from the real top-level Chrome browser.
   protected override bool ShowWithoutActivation { get { return true; } }
   protected override System.Windows.Forms.CreateParams CreateParams {
@@ -516,7 +624,7 @@ public sealed class H2PhoneDisplayForm : System.Windows.Forms.Form {
     var g=e.Graphics;
     g.SmoothingMode=System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
     float w=ClientSize.Width,h=ClientSize.Height;
-    // One continuous phone chassis: coherent corner radii on every layer.
+
     // The browser's pixels are never painted over or masked by this form.
     using(var body=Rounded(0.7f,0.7f,w-1.4f,h-1.4f,45f))
     using(var metal=new System.Drawing.Drawing2D.LinearGradientBrush(
@@ -529,7 +637,7 @@ public sealed class H2PhoneDisplayForm : System.Windows.Forms.Form {
     using(var edge=new System.Drawing.Pen(System.Drawing.Color.FromArgb(112,119,132),2.8f)) {
       g.DrawPath(edge,rim);
     }
-    // Delicate secondary graphite ring makes the casing visually thicker.
+
     using(var lip=Rounded(6f,6f,w-12f,h-12f,40f))
     using(var lipInk=new System.Drawing.Pen(System.Drawing.Color.FromArgb(17,20,25),3.4f)) {
       g.DrawPath(lipInk,lip);
@@ -553,7 +661,7 @@ public sealed class H2PhoneDisplayForm : System.Windows.Forms.Form {
       g.FillPath(back,screen);
       g.DrawPath(outline,screen);
     }
-    // Refined satin side edges and simulated volume/power hardware keys.
+
     using(var side=new System.Drawing.Pen(System.Drawing.Color.FromArgb(31,34,40),1f)) {
       g.DrawLine(side,9f,135f,9f,h-141f);
       g.DrawLine(side,w-9f,141f,w-9f,h-151f);
@@ -569,8 +677,8 @@ public sealed class H2PhoneDisplayForm : System.Windows.Forms.Form {
 }
 '@ -ReferencedAssemblies "System.Drawing","System.Windows.Forms","UIAutomationClient","UIAutomationTypes"
 
-# Phone appearance: no cross-process parent change; Chrome owns the cosmetic frame.
-# Chrome process, cookies, proxy, profiles and browser commands stay intact.
+
+
 function RGB([int]$r,[int]$g,[int]$b) { [System.Drawing.Color]::FromArgb($r,$g,$b) }
 function Set-RoundedPanelRegion($control,[int]$radius) {
   $diameter=$radius*2
@@ -585,9 +693,8 @@ function Set-RoundedPanelRegion($control,[int]$radius) {
   if($old -ne $null){$old.Dispose()}
   $path.Dispose()
 }
-# Chrome is per-monitor DPI-aware. Match its DPI context before creating the
-# WinForms host, so parent and hosted child report compatible client geometry.
-# If Windows disallows the change, FitHostedChrome still uses host client bounds.
+
+
 try { [H2PhoneWindowNative]::SetThreadDpiAwarenessContext([IntPtr](-4)) | Out-Null } catch {}
 # Visual self-test used only by the Windows CI, never by normal instances.
 if($VisualSelfTest) {
@@ -638,11 +745,8 @@ $frame.Width=$width+2*$bezel
 $frame.Height=$height+$topPad+$bottomPad
 $frame.Text="H2ADS - Phone visual"
 $frame.Location=New-Object System.Drawing.Point(($targetX-$bezel),($targetY-$topPad))
-# One single radius comes from H2PhoneDisplayForm.OnResize.
-# Do not reapply a competing PowerShell region (previously radius 30 vs 46).
 
-# Manual stopwatch is independent of browser lifetime: store a UTC anchor,
-# not a running process. Every instance has its OWN durable local state.
+
 if($InstanceId -lt 1){throw "H2ADS: InstanceId ausente no cronometro."}
 $script:watchFile=Join-Path (Join-Path $env:LOCALAPPDATA "H2AdsWorker\stopwatches") ("instance-{0}.json" -f $InstanceId)
 $script:watchRunning=$false
@@ -664,9 +768,7 @@ if(Test-Path -LiteralPath $script:watchFile) {
   }
 }
 function Get-H2AdsWatchNowMs { return [long]([DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()) }
-# AUTO is configured and activated DIRECTLY in this open phone instance.
-# Existing ADM policy is only a fallback for older local preferences. Local
-# settings are saved by InstanceId and never touch the Chrome/proxy profile.
+
 $script:refreshEnabled=$false
 $script:refreshSeconds=0
 $script:refreshNextAtMs=[long]0
@@ -680,8 +782,6 @@ if(Test-Path -LiteralPath $script:refreshToggleFile) {
   try {
     $saved=Get-Content -LiteralPath $script:refreshToggleFile -Raw | ConvertFrom-Json
     $script:refreshEnabled=($saved.enabled -eq $true)
-    # The legacy file contained only "enabled". In that case the existing
-    # remote policy can still seed the old configured interval once.
     if($null -ne $saved.intervalSeconds) {
       $rawSeconds=([string]$saved.intervalSeconds).Trim()
       if($rawSeconds -notmatch '^\d+$'){throw "invalid_auto_refresh_interval"}
@@ -699,7 +799,7 @@ if(Test-Path -LiteralPath $script:refreshToggleFile) {
       }
     }
   } catch {
-    # Invalid local settings never start background refreshes by accident.
+
     $script:refreshEnabled=$false
     $script:refreshSeconds=0
     $script:refreshConfiguredLocally=$false
@@ -711,8 +811,6 @@ function Save-H2AdsRefreshToggle {
   if(-not (Test-Path -LiteralPath $directory)){
     New-Item -ItemType Directory -Path $directory -Force | Out-Null
   }
-  # Local override has priority over the read-only ADM fallback. Keep this
-  # separate from the existing stopwatch JSON to protect that timer.
   $payload=([ordered]@{
     enabled=[bool]$script:refreshEnabled
     intervalSeconds=[int]$script:refreshSeconds
@@ -739,8 +837,7 @@ function Save-H2AdsRefreshToggle {
   }
 }
 function Read-H2AdsRefreshPolicy {
-  # A time edited inside the open phone must NOT be overwritten by the
-  # background worker's 10-second ADM synchronization.
+
   if($script:refreshConfiguredLocally){return}
   if([string]::IsNullOrWhiteSpace($RefreshPolicyPath)){return}
   try {
@@ -755,7 +852,6 @@ function Read-H2AdsRefreshPolicy {
     }
     if($seconds -eq 0 -and $script:refreshEnabled){
       $script:refreshEnabled=$false
-      # Do not persist a remote policy as a local override.
     }
   } catch {
     # Invalid/partial worker settings do not interrupt Chrome.
@@ -784,8 +880,6 @@ function Set-H2AdsRefreshSettings([int]$seconds,[bool]$enabled) {
   $oldTab=$script:refreshTabIdentity
   $oldCycles=[long]$script:refreshCycles
   try {
-    # A fresh AUTO session or DESATIVAR starts the cycle counter at zero.
-    # Saving a paused interval preserves the accumulated cycles.
     if($enabled -or $seconds -eq 0){$script:refreshCycles=[long]0}
     $script:refreshTabIdentity=$tabId
     $script:refreshSeconds=$seconds
@@ -812,8 +906,6 @@ function Set-H2AdsRefreshSettings([int]$seconds,[bool]$enabled) {
   }
 }
 function Change-H2AdsRefresh {
-  # The existing AUTO button now opens a native editor on THIS instance.
-  # Do not add a fifth button to the cramped stopwatch row (min 310px).
   $dialog=New-Object System.Windows.Forms.Form
   $dialog.Text=("H2ADS - AUTO - " + $InstanceName)
   $dialog.FormBorderStyle=[System.Windows.Forms.FormBorderStyle]::FixedDialog
@@ -933,15 +1025,12 @@ function Tick-H2AdsRefresh([IntPtr]$chromeWindow) {
   }
   if($now -lt $script:refreshNextAtMs){return}
   # Never accumulate missed refreshes while minimized/closed and never
-  # move focus away from the user's active text input.
   $script:refreshNextAtMs=$now+[long]($script:refreshSeconds*1000)
   if([H2PhoneWindowNative]::IsWindowVisible($chromeWindow) -and
      -not [H2PhoneWindowNative]::IsIconic($chromeWindow)){
     $currentlySelected=[H2PhoneWindowNative]::SelectedChromeTabIdentity($chromeWindow)
     if(-not [string]::IsNullOrWhiteSpace($currentlySelected) -and
        $currentlySelected -ceq $script:refreshTabIdentity){
-      # Count only a browser refresh command accepted by Windows for
-      # the configured, currently selected tab. A skipped tab adds zero.
       if([H2PhoneWindowNative]::RefreshBrowserPage($chromeWindow)) {
         if($script:refreshCycles -lt [long]::MaxValue){$script:refreshCycles++}
         try { Save-H2AdsRefreshToggle } catch {
@@ -952,8 +1041,6 @@ function Tick-H2AdsRefresh([IntPtr]$chromeWindow) {
     # A different active tab is never reloaded.
   }
 }
-# Visual readout only. The existing AUTO scheduler remains authoritative.
-# "OFF" means disabled, "PAUSA" is a saved but inactive interval, and
 # "ABA" requests selecting a target after restarting the local Chrome.
 # Never query UI Automation inside the paint handler or touch the browser.
 function Format-H2AdsRefreshRemaining {
@@ -992,8 +1079,6 @@ function Format-H2AdsWatchElapsed {
   return ('{0:00}:{1:00}:{2:00}' -f $hours,$minutes,$remainder)
 }
 # The 500ms timer keeps the Chrome window aligned, but the top panel only
-# needs repainting when the displayed clock / stopwatch / AUTO / cycles changes.
-# An idle panel may therefore go minutes without a single invalidation.
 function Get-H2AdsStatusSnapshot {
   $minute=[DateTime]::Now.ToString("HH:mm")
   $manualWatch=Format-H2AdsWatchElapsed
@@ -1014,8 +1099,6 @@ function Save-H2AdsWatchState {
   try {
     [System.IO.File]::WriteAllText($temporary,$payload,([System.Text.UTF8Encoding]::new($false)))
     if(Test-Path -LiteralPath $script:watchFile) {
-      # The atomic replace API fails on some Windows filesystem/ACL setups.
-      # Overwrite fallback preserves the running timer's durable state.
       try {
         [System.IO.File]::Replace($temporary,$script:watchFile,$null)
       } catch {
@@ -1063,9 +1146,6 @@ function Change-H2AdsWatch([string]$action) {
   }
 }
 function Get-H2AdsWatchLayout([int]$width) {
-  # First status row: clock, network and battery (unchanged).
-  # Second row: manual stopwatch and its three independent actions.
-  # Third row: AUTO, countdown, cycles -- 3 cards side by side.
   # Accommodates the minimum 310px Chrome width.
   $gap=6
   $actionW=[Math]::Max(49,[Math]::Min(65,[Math]::Floor(($width-115-2*$gap)/3)))
@@ -1126,12 +1206,8 @@ $status.add_Paint({
   try {
     $watchLayout=Get-H2AdsWatchLayout ([int]$w)
     $g.DrawString([DateTime]::Now.ToString("HH:mm"),$font,$fg,20,$watchLayout.clockY)
-    # Two clean black-glass status rows with subtle separation.
     $statusDivider=New-Object System.Drawing.Pen -ArgumentList (RGB 62 67 77),1.2
     try { $g.DrawLine($statusDivider,16,39,($w-16),39) } finally { $statusDivider.Dispose() }
-    # The first row is reserved for time, camera and phone indicators.
-    # Row 2: manual stopwatch with INICIAR, PAUSAR, ZERAR only.
-    # Row 3: independent AUTO, TEMPO and CICLOS cards.
     $divider=New-Object System.Drawing.Pen -ArgumentList (RGB 26 29 35),1
     try { $g.DrawLine($divider,16,39,($w-16),39) } finally { $divider.Dispose() }
     $watchText=Format-H2AdsWatchElapsed
@@ -1207,19 +1283,14 @@ $status.add_Paint({
         } finally {$fill.Dispose();$path.Dispose()}
       }
     } finally {$cardLabelFont.Dispose();$cardValueFont.Dispose();$align.Dispose()}
-    # Discreet punch-hole camera.
     $ring=New-Object System.Drawing.SolidBrush -ArgumentList (RGB 39 43 52)
     $lens=New-Object System.Drawing.SolidBrush -ArgumentList (RGB 0 1 4)
     $g.FillEllipse($ring,($w/2-9),16,18,18)
     $g.FillEllipse($lens,($w/2-5),20,10,10)
     $ring.Dispose();$lens.Dispose()
-    # All first-row indicators share one optical baseline. In particular,
-    # 5G and battery percentage must NOT spill into the stopwatch buttons.
     $indicatorTextY=8
-    # Signal bars.
     for($i=0;$i -lt 4;$i++){ $sh=4+3*$i; $g.FillRectangle($fg,($w-181+5*$i),(29-$sh),3,$sh) }
     $g.DrawString("5G",$small,$fg,($w-157),$indicatorTextY)
-    # WiFi arcs (grey when switched off).
     if(-not $script:wifiOn){$pen.Color=RGB 101 115 140}
     $g.DrawArc($pen,($w-124),14,24,17,205,130)
     $g.DrawArc($pen,($w-119),20,14,10,205,130)
@@ -1227,7 +1298,6 @@ $status.add_Paint({
     $g.FillEllipse($dot,($w-114),29,4,4)
     $dot.Dispose()
     $pen.Color=RGB 242 247 255
-    # Battery icon plus readable percentage.
     $bx=$w-84
     $g.DrawRectangle($pen,$bx,14,26,13)
     $g.FillRectangle($fg,($bx+27),18,3,5)
@@ -1238,9 +1308,7 @@ $status.add_Paint({
     $g.DrawString(("$($script:battery)%"),$small,$fg,($w-49),$indicatorTextY)
   } finally { $small.Dispose();$font.Dispose();$pen.Dispose();$fg.Dispose() }
 })
-# Drag the WHOLE smartphone by its top bar. Keep the far-right
 # Wi-Fi and battery indicators clickable. Native caption drag moves Chrome
-# with its WinForms parent and does not forward input to the browser.
 $status.add_MouseDown({
   param($sender,$e)
   if($e.Button -ne [System.Windows.Forms.MouseButtons]::Left){return}
@@ -1302,10 +1370,8 @@ $footer.add_Paint({
   $pen=New-Object System.Drawing.Pen -ArgumentList (RGB 222 235 252),2.5
   $pill=New-Object System.Drawing.SolidBrush -ArgumentList (RGB 222 235 252)
   try {
-    # Refined top seam of the curved black-glass navigation footer.
     $seam=New-Object System.Drawing.Pen -ArgumentList (RGB 40 44 52),1
     try { $g.DrawLine($seam,18,2,($w-18),2) } finally { $seam.Dispose() }
-    # Back, home gesture bar and recent-apps icons: decorative only.
     $x=[int]($w*0.24);$y=27
     $g.DrawLine($pen,($x+6),($y-9),($x-3),$y)
     $g.DrawLine($pen,($x-3),$y,($x+6),($y+9))
@@ -1316,14 +1382,11 @@ $footer.add_Paint({
 })
 $frame.Controls.Add($footer)
 
-# The phone stays visually attached with a click-through screen. Chromium
-# remains top-level for native typing, while the phone is an owned overlay.
 # Only geometry and window chrome change: never proxy, profile or browser PID.
 $frame.CreateControl()
 if(-not [H2PhoneWindowNative]::HostChrome($chrome,$frame.Handle)){ throw "H2ADS: failed to host Chrome HWND inside phone" }
 $script:phoneChromeCoupled=$true
 [H2PhoneWindowNative]::SetPhoneGroup($chrome,$frame.Handle,$bezel,$topPad,$width,$height,($targetX-$bezel),($targetY-$topPad),($width+2*$bezel),($height+$topPad+$bottomPad))
-# Keep browser and chassis as ONE visible moving/resizing phone, even during
 # native caption dragging; do not steal input focus from Chrome.
 $frame.add_Move({
   if($script:phoneChromeCoupled){
@@ -1336,7 +1399,6 @@ $frame.add_SizeChanged({
   }
 })
 
-# The exposed bezel is the resize handle. The phone follows and resizes
 # the same real Chrome window without changing its profile or focus.
 function Set-PhoneChromeSize([int]$requestedWidth,[int]$requestedHeight) {
   $maxWidth=[Math]::Max(310,$desktop.Width-2*$bezel-12)
@@ -1344,7 +1406,6 @@ function Set-PhoneChromeSize([int]$requestedWidth,[int]$requestedHeight) {
   $newWidth=[Math]::Max(310,[Math]::Min($maxWidth,$requestedWidth))
   $newHeight=[Math]::Max(400,[Math]::Min($maxHeight,$requestedHeight))
   # Once Chrome is hosted, its window rect is in child/DPI coordinates.
-  # The frame itself is the ONLY coordinate source for resizing.
   $newFrameX=$frame.Left
   $newFrameY=$frame.Top
   $newFrameW=$newWidth+(2*$bezel)
@@ -1375,8 +1436,6 @@ $script:resizeStartH=0
 $frame.add_MouseDown({
   param($sender,$e)
   if($e.Button -ne [System.Windows.Forms.MouseButtons]::Left){return}
-  # The exposed upper bezel is also a drag handle; leave the resize
-  # grip at the extreme right untouched.
   if($e.Y -lt $topPad -and $e.X -ge 10 -and $e.X -lt ($frame.ClientSize.Width-28)){
     [H2PhoneWindowNative]::ReleaseCapture()|Out-Null
     [H2PhoneWindowNative]::SendMessage($frame.Handle,
@@ -1415,8 +1474,6 @@ $frame.add_MouseUp({
   $frame.Capture=$false
 })
 
-# Compare the visible status content instead of flashing/repainting the entire
-# cosmetic phone chassis every half second.
 $script:lastStatusSnapshot=$null
 $timer=New-Object System.Windows.Forms.Timer
 $timer.Interval=500
@@ -1448,7 +1505,6 @@ $timer.add_Tick({
       $status.Invalidate()
     }
     # The metal phone frame is STATIC: no frame-wide repaint on timer ticks.
-    # It is repainted by WinForms automatically when resized or uncovered.
   } catch {}
 })
 $frame.add_FormClosed({
@@ -1461,7 +1517,7 @@ try {
   if ($env:H2ADS_PANEL_URL -and $env:H2ADS_WORKER_KEY -and $env:H2ADS_WORKER_TOKEN -and $PSCommandPath) {
     $linksStart = New-Object System.Diagnostics.ProcessStartInfo
     $linksStart.FileName = (Join-Path $PSHOME "powershell.exe")
-    $linksStart.Arguments = ('-NoProfile -NonInteractive -STA -WindowStyle Hidden -File "{0}" -BrowserPid {1} -LinksSidebar -LinksFrameHandle {2} -LinksFramePid {3}' -f $PSCommandPath,$BrowserPid,$frame.Handle.ToInt64(),$PID)
+    $linksStart.Arguments = ('-NoProfile -NonInteractive -STA -WindowStyle Hidden -File "{0}" -BrowserPid {1} -LinksSidebar -LinksFrameHandle {2} -LinksFramePid {3} -InstanceId {4}' -f $PSCommandPath,$BrowserPid,$frame.Handle.ToInt64(),$PID,$InstanceId)
     $linksStart.UseShellExecute = $false
     $linksStart.CreateNoWindow = $true
     foreach ($key in @($linksStart.EnvironmentVariables.Keys)) {

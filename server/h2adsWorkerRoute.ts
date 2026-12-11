@@ -1,4 +1,5 @@
 import { getH2AdsAutoRefreshPolicy } from "./h2adsAutoRefreshPolicy";
+import { getH2AdsCustomerCard } from "./h2adsCustomerCard";
 import { listH2AdsStartupSites } from "./h2adsGlobalStartupSites";
 import { addSavedLink, consumeSavedLinkGrant, listSavedLinks, savedLinkInput } from "./h2adsSavedLinks";
 import type { Express, Request, Response } from "express";
@@ -123,6 +124,25 @@ async function requeueStaleWorkerCommands(workerId: number): Promise<void> {
 }
 
 export function registerH2AdsWorkerRoute(app: Express): void {
+  // Read-only decoration. Existing Worker authentication and ownership are mandatory.
+  app.get("/api/h2ads/worker/customer-card/:instanceId", safeH2AdsWorkerRoute(async (req: Request, res: Response) => {
+    noStore(res);
+    const worker = await authenticateRequest(req, res);
+    if (!worker) return;
+    const instanceId = Number(req.params.instanceId);
+    if (!Number.isSafeInteger(instanceId) || instanceId < 1) { res.status(400).end(); return; }
+    if (isSystemRestoreLocked() || await h2AdsRemoteOwnerForOpenInstance(instanceId) !== worker.id) {
+      res.status(403).end(); return;
+    }
+    const known = typeof req.query?.known === "string" && /^[a-f0-9]{64}$/.test(req.query.known) ? req.query.known : null;
+    const data = await getH2AdsCustomerCard(instanceId, known);
+    // Recheck after the optional storage request; no information if reassigned/closed.
+    if (isSystemRestoreLocked() || await h2AdsRemoteOwnerForOpenInstance(instanceId) !== worker.id) {
+      res.status(403).end(); return;
+    }
+    res.status(200).json(data);
+  }));
+
   // Read-only optional timer policy for the ONE worker that owns this browser.
   // Independent of proxy routes, mobile remote leases and browser commands.
   app.get("/api/h2ads/worker/auto-refresh/:instanceId", safeH2AdsWorkerRoute(async (req: Request, res: Response) => {

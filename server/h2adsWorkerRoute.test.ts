@@ -30,6 +30,8 @@ vi.mock("./h2adsProxyActivation", () => ({ confirmH2AdsProxyActivation, getH2Ads
 vi.mock("./h2adsMobileRemoteOwner", () => ({ h2AdsRemoteOwnerForOpenInstance }));
 vi.mock("./db", () => ({ getDb }));
 
+vi.mock("./h2adsCustomerCard", () => ({ getH2AdsCustomerCard: vi.fn() }));
+import { getH2AdsCustomerCard } from "./h2adsCustomerCard";
 import { registerH2AdsWorkerRoute } from "./h2adsWorkerRoute";
 
 type Handler = (req: any, res: any) => Promise<void> | void;
@@ -292,4 +294,34 @@ describe("endpoints do Browser Worker H2 Ads", () => {
     expect(stale.state.statusCode).toBe(409);
   });
 
+});
+
+describe("native customer card permission", () => {
+  it("requires Worker authentication and exact ownership, including after the photo read", async () => {
+    vi.clearAllMocks();
+    const handler = setupRoutes()["GET /api/h2ads/worker/customer-card/:instanceId"];
+    const unauthorized = response();
+    await handler({ params: { instanceId: "9" }, header: () => undefined }, unauthorized.res);
+    expect(unauthorized.state.statusCode).toBe(401);
+    expect(unauthorized.state.headers["Cache-Control"]).toBe("no-store, private");
+    authenticateH2AdsWorker.mockResolvedValue({ id: 7, status: "active" });
+    h2AdsRemoteOwnerForOpenInstance.mockResolvedValue(8);
+    const denied = response();
+    const req = { params: { instanceId: "9" }, query: {}, header: workerHeader };
+    await handler(req, denied.res);
+    expect(denied.state.statusCode).toBe(403);
+    expect(getH2AdsCustomerCard).not.toHaveBeenCalled();
+    h2AdsRemoteOwnerForOpenInstance.mockResolvedValue(7);
+    vi.mocked(getH2AdsCustomerCard).mockResolvedValue({ name: "Cliente Teste", code: 99, photoBase64: null, revision: "a".repeat(64) });
+    const accepted = response();
+    await handler({ ...req, query: { known: "b".repeat(64) } }, accepted.res);
+    expect(accepted.state.statusCode).toBe(200);
+    expect(accepted.state.body).toMatchObject({ name: "Cliente Teste", code: 99 });
+    expect(getH2AdsCustomerCard).toHaveBeenCalledWith(9, "b".repeat(64));
+    h2AdsRemoteOwnerForOpenInstance.mockResolvedValueOnce(7).mockResolvedValueOnce(8);
+    const moved = response();
+    await handler(req, moved.res);
+    expect(moved.state.statusCode).toBe(403);
+    expect(moved.state.body).toBeUndefined();
+  });
 });
