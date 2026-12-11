@@ -33,6 +33,7 @@ public static class H2CustomerCardFixture {
     var desk=new Rectangle(0,0,1200,900);var phone=new Rectangle(100,150,400,700);
     var top=H2CustomerCard.Position(phone,desk,Rectangle.Empty);
     Check(top.Bottom<phone.Top&&!top.IntersectsWith(phone),"card above when room");
+    Check(top.Width==phone.Width-18&&top.Bottom==phone.Top-2&&top.Height==106,"card spans frame and sits flush above it");
     var narrow=new Rectangle(0,0,900,780);phone=new Rectangle(10,20,420,740);
     var links=new Rectangle(432,32,34,158);
     var side=H2CustomerCard.Position(phone,narrow,links);
@@ -40,7 +41,7 @@ public static class H2CustomerCardFixture {
     links=new Rectangle(432,32,300,740);
     Check(H2CustomerCard.Position(phone,narrow,links).IsEmpty,"hide when no room without resizing");
     var area=Screen.PrimaryScreen.WorkingArea;
-    using(var owner=new Form{StartPosition=FormStartPosition.Manual,Bounds=new Rectangle(area.Left+12,area.Top+12,260,Math.Min(520,area.Height-30))})
+    using(var owner=new Form{StartPosition=FormStartPosition.Manual,Bounds=new Rectangle(area.Left+12,area.Top+130,Math.Min(420,area.Width-24),Math.Min(520,area.Height-160))})
     using(var transport=new Transport())
     using(var http=new HttpClient(transport){BaseAddress=new Uri("https://example.com/")})
     using(var card=new H2CustomerCard(http,42)){
@@ -54,6 +55,8 @@ public static class H2CustomerCardFixture {
       card.Follow(bounds,area,Rectangle.Empty,new Owner{Handle=owner.Handle});
       Wait(()=>Field<string>(card,"client")=="CLIENTE TESTE"&&Field<Bitmap>(card,"photo")!=null,"name and registered photo rendered");
       Check(Field<int?>(card,"code")==570&&owner.Bounds==bounds&&!card.Bounds.IntersectsWith(bounds),"code and owner size unchanged");
+      Check(card.Width==Math.Min(480,bounds.Width-18)&&card.Bottom==bounds.Top-2,"wide card positioned tightly above original frame");
+      Check(card.Region!=null&&!card.Region.IsVisible(0,0)&&!card.Region.IsVisible(card.Width-1,0)&&card.Region.IsVisible(card.Width/2,card.Height/2),"native rounded window shape");
       using(var b=new Bitmap(card.Width,card.Height)){card.DrawToBitmap(b,new Rectangle(0,0,b.Width,b.Height));b.Save(System.IO.Path.Combine(output,"cliente-card.png"));}
       transport.Denied=true;card.RefreshCard();
       Wait(()=>!Field<bool>(card,"busy")&&Field<string>(card,"client")==""&&Field<Bitmap>(card,"photo")==null,"permission loss clears private card");
