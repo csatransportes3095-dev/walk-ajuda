@@ -368,12 +368,31 @@ function Invoke-WorkerHeartbeat([object]$Config) {
   Invoke-WebRequest -UseBasicParsing -Method Post -Uri "$($Config.panelUrl)/api/h2ads/worker/heartbeat" -Headers (Get-WorkerHeaders $Config) -ContentType "application/json" -Body $body | Out-Null
 }
 
-function Ensure-BrowserPreparationComponent([object]$Config) {
+function Ensure-BrowserPreparationComponent([object]$Config, [hashtable]$VerifiedLaunchHeaders = $null) {
   if (!(Get-Command node.exe -ErrorAction SilentlyContinue)) { throw "Node.js não está disponível neste Worker." }
   if (!(Get-Command npm.cmd -ErrorAction SilentlyContinue)) { throw "npm não está disponível neste Worker." }
-  Invoke-WebRequest -UseBasicParsing -Uri "$($Config.panelUrl)/api/h2ads/worker/windows-browser-runner.mjs" -OutFile $RunnerPath
-  Invoke-WebRequest -UseBasicParsing -Uri "$($Config.panelUrl)/api/h2ads/worker/windows-browser-session.mjs" -OutFile $SessionRunnerPath
-  Invoke-WebRequest -UseBasicParsing -Uri "$($Config.panelUrl)/api/h2ads/worker/windows-session-json-io.mjs" -OutFile $SessionJsonIoPath
+  if ($null -ne $VerifiedLaunchHeaders) {
+    # The authenticated launch claim already validates all four component hashes.
+    # Recheck the local bytes before using them; fail closed on a mismatch.
+    $current = Get-WorkerComponentHashes
+    $componentHeaders = @{
+      agentScriptHash = "X-H2ADS-Agent-Script-SHA256"
+      runnerScriptHash = "X-H2ADS-Runner-Script-SHA256"
+      sessionScriptHash = "X-H2ADS-Session-Script-SHA256"
+      sessionIoScriptHash = "X-H2ADS-Session-IO-Script-SHA256"
+    }
+    foreach ($component in $componentHeaders.Keys) {
+      $expected = [string]$VerifiedLaunchHeaders[$componentHeaders[$component]]
+      $actual = [string]$current[$component]
+      if ($expected -notmatch '^[a-f0-9]{64}$' -or $actual -cne $expected) {
+        throw "worker_components_changed_after_claim"
+      }
+    }
+  } else {
+    Invoke-WebRequest -UseBasicParsing -Uri "$($Config.panelUrl)/api/h2ads/worker/windows-browser-runner.mjs" -OutFile $RunnerPath
+    Invoke-WebRequest -UseBasicParsing -Uri "$($Config.panelUrl)/api/h2ads/worker/windows-browser-session.mjs" -OutFile $SessionRunnerPath
+    Invoke-WebRequest -UseBasicParsing -Uri "$($Config.panelUrl)/api/h2ads/worker/windows-session-json-io.mjs" -OutFile $SessionJsonIoPath
+  }
   Invoke-WebRequest -UseBasicParsing -Uri "$($Config.panelUrl)/api/h2ads/worker/windows-extension-sync.mjs" -OutFile (Join-Path $WorkerDirectory "h2ads-extension-sync.mjs")
   Invoke-WebRequest -UseBasicParsing -Uri "$($Config.panelUrl)/api/h2ads/worker/windows-mobile-remote.mjs" -OutFile $MobileRemotePath
   # Cosmetic companion only: failure to download never blocks preparation or Chrome.
@@ -1025,7 +1044,7 @@ function Invoke-PendingBrowserCommand([object]$Config) {
       return
     }
     if ($payload.command.command -eq "launch_browser") {
-      Ensure-BrowserPreparationComponent $Config
+      Ensure-BrowserPreparationComponent $Config $headers
       Invoke-BrowserSession $Config $payload
       return
     }

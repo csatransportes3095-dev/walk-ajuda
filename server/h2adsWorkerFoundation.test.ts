@@ -102,6 +102,20 @@ describe("fundação multi-Worker H2 Ads", () => {
     }
   });
 
+  it("reuses verified core components on launch without bypassing the integrity gate", () => {
+    const script = read("workers/windows/H2AdsWorker.ps1");
+    const start = script.indexOf("function Ensure-BrowserPreparationComponent");
+    const end = script.indexOf("function Test-H2AdsProfileHasBrowserData", start);
+    const method = script.slice(start, end);
+    expect(method).toContain("$VerifiedLaunchHeaders");
+    expect(method).toContain("$current = Get-WorkerComponentHashes");
+    expect(method).toContain("worker_components_changed_after_claim");
+    expect(method).toContain("sessionIoScriptHash");
+    expect(script).toContain("Ensure-BrowserPreparationComponent $Config $headers");
+    const route = read("server/h2adsWorkerRoute.ts");
+    expect(route).toContain("const revisionCurrent = await isCurrentWorkerRevision(req)");
+  });
+
   it("permite usar Chrome for Testing ja instalado e protegido sem elevar o Worker", () => {
     const script = read("workers/windows/H2AdsWorker.ps1");
     const start = script.indexOf("function Install-H2AdsTestingBrowser {");
