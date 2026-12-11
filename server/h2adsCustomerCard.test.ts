@@ -59,7 +59,12 @@ describe("H2ADS customer card", () => {
     }
     const visual=readFileSync("workers/windows/h2ads-phone-window.ps1","utf8");
     expect(visual.length).toBeLessThanOrEqual(75000);
-    const card=visual.slice(visual.indexOf("public sealed class H2CustomerCard"),visual.indexOf("'@ -ReferencedAssemblies"));
+    const start=visual.indexOf("public sealed class H2CustomerCard:Panel");
+    expect(start).toBeGreaterThan(0);
+    const card=visual.slice(start,visual.indexOf("'@ -ReferencedAssemblies",start));
+    expect(visual).toContain("$frame.Controls.Add($customerCard)");
+    expect(visual).toContain("cardY=(77+$CustomerBand)");
+    expect(visual).toContain("144f+CustomerBand");
     expect(card).toContain("customer-card/");
     expect(card).not.toMatch(/MoveWindow|FitHostedChrome|SetParent|SendMessage|Process\.Start|File\.Write|--proxy-server/);
   });
