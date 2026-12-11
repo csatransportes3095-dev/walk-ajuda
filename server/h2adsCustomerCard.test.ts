@@ -35,6 +35,21 @@ describe("H2ADS customer card", () => {
     expect(card).toMatchObject({name:"Pessoa Teste",code:45,photoBase64:expect.any(String)});
     expect(head).toHaveBeenCalledWith(key);
   });
+  it("accepts only the exact internal customer ID for legacy registration uploads", async () => {
+    const legacyKey = "profile-photos/customer-31-1796947200000.jpg";
+    const legacyUrl = "https://midia.h2colombiano.com/" + legacyKey;
+    expect(customerCardPhotoKey(legacyUrl, phone, 31)).toBe(legacyKey);
+    expect(customerCardPhotoKey(legacyUrl, phone, 45)).toBeNull();
+    expect(customerCardPhotoKey(legacyUrl, phone)).toBeNull();
+    expect(customerCardPhotoKey(legacyUrl.replace("customer-31", "customer-32"), phone, 31)).toBeNull();
+    expect(customerCardPhotoKey(legacyUrl.replace("midia.h2colombiano.com", "external.example"), phone, 31)).toBeNull();
+    const fixture = await sharp({create:{width:128,height:128,channels:3,background:"#4278bd"}}).jpeg().toBuffer();
+    setup({...customer,profilePhotoUrl:legacyUrl});
+    head.mockResolvedValue({contentLength:fixture.length});
+    get.mockResolvedValue(fixture);
+    expect(await getH2AdsCustomerCard(9)).toMatchObject({name:"Pessoa Teste",code:45,photoBase64:expect.any(String)});
+    expect(head).toHaveBeenCalledWith(legacyKey);
+  });
   it("returns no customer for an unlinked, deleted or ambiguous record", async () => {
     execute.mockResolvedValueOnce([[], []]);
     expect(await getH2AdsCustomerCard(9)).toBeNull();

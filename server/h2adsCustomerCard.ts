@@ -38,12 +38,12 @@ async function linkedCustomer(instanceId: number) {
   if (!name || !Number.isSafeInteger(Number(row.id)) || Number(row.id) < 1) return null;
   const rawCode = Number(row.customerNumber);
   return { id: Number(row.id), name, code: Number.isSafeInteger(rawCode) && rawCode > 0 ? rawCode : null,
-    key: customerCardPhotoKey(row.profilePhotoUrl, phone),
+    key: customerCardPhotoKey(row.profilePhotoUrl, phone, Number(row.id)),
     hasSavedPhoto: typeof row.profilePhotoUrl === "string" && row.profilePhotoUrl.trim().length > 0 };
 }
 
 /** Never fetch arbitrary URLs or allow one customer's storage key to identify another. */
-export function customerCardPhotoKey(raw: unknown, phone: string): string | null {
+export function customerCardPhotoKey(raw: unknown, phone: string, customerId?: number): string | null {
   if (typeof raw !== "string" || raw.length > 1024) return null;
   try {
     const url = new URL(raw.trim());
@@ -61,6 +61,12 @@ export function customerCardPhotoKey(raw: unknown, phone: string): string | null
       if (url.origin !== base.origin || !url.pathname.startsWith(prefix)) continue;
       const key = decodeURIComponent(url.pathname.slice(prefix.length));
       if (profilePhotoKeyTimestamp(key, phone) !== null) return key;
+      // Some registration uploads use the immutable main customers.id,
+      // not the public customerNumber and not the current phone number.
+      // Only accept the exact ID of the already uniquely linked record.
+      const byId = /^profile-photos\/customer-([1-9]\d*)-\d{13}\.(?:jpe?g|png|webp)$/i.exec(key);
+      if (byId && typeof customerId === "number" && Number.isSafeInteger(customerId) &&
+          customerId > 0 && byId[1] === String(customerId)) return key;
     }
     return null;
   } catch { return null; }
