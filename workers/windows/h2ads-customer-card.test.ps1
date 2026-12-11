@@ -25,7 +25,7 @@ public static class H2CustomerCardFixture {
       if(r.RequestUri.AbsolutePath!="/api/h2ads/worker/customer-card/42")throw new Exception("unexpected route");
       Reads++;
       string body=Unlinked?"null":new JavaScriptSerializer().Serialize(new {name="CLIENTE TESTE",code=570,revision=new string('a',64),photoBase64=Photo});
-      return System.Threading.Tasks.Task.FromResult(new HttpResponseMessage(Denied?HttpStatusCode.Forbidden:HttpStatusCode.OK){Content=new StringContent(body,Encoding.UTF8,"application/json")});
+      return System.Threading.Tasks.Task.FromResult(new HttpResponseMessage(Denied?System.Net.HttpStatusCode.Forbidden:System.Net.HttpStatusCode.OK){Content=new StringContent(body,Encoding.UTF8,"application/json")});
     }
   }
   static T Field<T>(H2CustomerCard card,string name){
