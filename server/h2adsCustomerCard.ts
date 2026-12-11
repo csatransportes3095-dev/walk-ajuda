@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { sql } from "drizzle-orm";
 import sharp from "sharp";
 import { getDb } from "./db";
-import { r2GetObjectBuffer, r2HeadObject } from "./r2Storage";
+import { buildR2PublicUrl, r2GetObjectBuffer, r2HeadObject } from "./r2Storage";
 import { normalizeProfilePhotoPhone, profilePhotoKeyTimestamp } from "../shared/profilePhotoIdentity";
 
 type Row = Record<string, unknown>;
@@ -46,11 +46,23 @@ async function linkedCustomer(instanceId: number) {
 export function customerCardPhotoKey(raw: unknown, phone: string): string | null {
   if (typeof raw !== "string" || raw.length > 1024) return null;
   try {
-    const url = new URL(raw);
-    if (url.protocol !== "https:" || url.hostname !== "midia.h2colombiano.com" ||
-        url.port || url.username || url.password || url.search || url.hash) return null;
-    const key = decodeURIComponent(url.pathname.slice(1));
-    return profilePhotoKeyTimestamp(key, phone) === null ? null : key;
+    const url = new URL(raw.trim());
+    if (url.protocol !== "https:" || url.port || url.username || url.password || url.search || url.hash) return null;
+    // Use the same configured public base as profile uploads. Retain the
+    // previously authorized legacy base; always read by key from our R2 bucket.
+    const bases = [new URL("https://midia.h2colombiano.com/")];
+    try {
+      const configured = new URL(buildR2PublicUrl(""));
+      if (configured.protocol === "https:" && !configured.port && !configured.username &&
+          !configured.password && !configured.search && !configured.hash) bases.unshift(configured);
+    } catch { /* Invalid configuration cannot authorize any additional base. */ }
+    for (const base of bases) {
+      const prefix = base.pathname.replace(/\/+$/, "") + "/";
+      if (url.origin !== base.origin || !url.pathname.startsWith(prefix)) continue;
+      const key = decodeURIComponent(url.pathname.slice(prefix.length));
+      if (profilePhotoKeyTimestamp(key, phone) !== null) return key;
+    }
+    return null;
   } catch { return null; }
 }
 
