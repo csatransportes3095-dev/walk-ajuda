@@ -4,7 +4,7 @@ import { readFileSync } from "node:fs";
 
 const { execute, head, get } = vi.hoisted(() => ({ execute: vi.fn(), head: vi.fn(), get: vi.fn() }));
 vi.mock("./db", () => ({ getDb: async () => ({ execute }) }));
-vi.mock("./r2Storage", () => ({ r2HeadObject: head, r2GetObjectBuffer: get }));
+vi.mock("./r2Storage", () => ({ r2HeadObject: head, r2GetObjectBuffer: get, buildR2PublicUrl: (key: string) => `https://configured.example/media/${key}` }));
 import { customerCardPhotoKey, getH2AdsCustomerCard } from "./h2adsCustomerCard";
 const phone = "11999990001";
 const key = "profile-photos/" + phone + "-1796947200000.jpg";
@@ -20,6 +20,20 @@ describe("H2ADS customer card", () => {
     for (const invalid of [url+"?token=x", url.replace("https:", "http:"), url.replace("midia.h2colombiano.com", "external.example"), url.replace(phone, "11999990002"), "https://midia.h2colombiano.com/private/document.jpg", url+"#test"]) {
       expect(customerCardPhotoKey(invalid, phone)).toBeNull();
     }
+  });
+  it("loads the saved registration photo from the configured R2 public base", async () => {
+    const configured = "https://configured.example/media/" + key;
+    expect(customerCardPhotoKey(configured, phone)).toBe(key);
+    expect(customerCardPhotoKey(configured.replace("/media/", "/other/"), phone)).toBeNull();
+    expect(customerCardPhotoKey(configured.replace(phone, "11999990002"), phone)).toBeNull();
+    expect(customerCardPhotoKey(configured + "?token=x", phone)).toBeNull();
+    const fixture = await sharp({create:{width:128,height:128,channels:3,background:"#4278bd"}}).jpeg().toBuffer();
+    setup({...customer, profilePhotoUrl: configured});
+    head.mockResolvedValue({contentLength:fixture.length});
+    get.mockResolvedValue(fixture);
+    const card = await getH2AdsCustomerCard(9);
+    expect(card).toMatchObject({name:"Pessoa Teste",code:45,photoBase64:expect.any(String)});
+    expect(head).toHaveBeenCalledWith(key);
   });
   it("returns no customer for an unlinked, deleted or ambiguous record", async () => {
     execute.mockResolvedValueOnce([[], []]);
@@ -52,6 +66,79 @@ describe("H2ADS customer card", () => {
     expect(get).not.toHaveBeenCalled();
     setup();head.mockRejectedValue(new Error("storage failure"));
     expect(await getH2AdsCustomerCard(9)).toMatchObject({name:"Pessoa Teste",photoBase64:null,revision:null});
+  });
+  it("queues a third simultaneous request and still returns every photo", async () => {
+    const fixture = await sharp({create:{width:128,height:128,channels:3,background:"#4278bd"}}).jpeg().toBuffer();
+    // All queries use a synthetic customer fixture; no real customer data.
+    execute.mockResolvedValue([[{...customer,phone}],[]]);
+    let unblock!: () => void;
+    const gate = new Promise<void>(resolve => { unblock=resolve; });
+    head.mockImplementation(async () => { await gate; return {contentLength:fixture.length}; });
+    get.mockResolvedValue(fixture);
+    const requests = [9,10,11].map(id => getH2AdsCustomerCard(id));
+    try {
+      await vi.waitFor(() => expect(head).toHaveBeenCalledTimes(2));
+      expect(get).not.toHaveBeenCalled();
+    } finally {
+      unblock();
+      await Promise.allSettled(requests);
+    }
+    const cards = await Promise.all(requests);
+    expect(cards.every(c => c && "photoBase64" in c && !!c.photoBase64)).toBe(true);
+    expect(head).toHaveBeenCalledTimes(3);
+  });
+  it("bounds the queue and times out instead of starting excess storage work", async () => {
+    execute.mockResolvedValue([[{...customer,phone}],[]]);
+    let unblock!: () => void;
+    const gate = new Promise<void>(resolve => { unblock=resolve; });
+    head.mockImplementation(async () => { await gate; throw new Error("synthetic storage failure"); });
+    const active = [getH2AdsCustomerCard(9),getH2AdsCustomerCard(10)];
+    const waiting: ReturnType<typeof getH2AdsCustomerCard>[] = [];
+    try {
+      await vi.waitFor(() => expect(head).toHaveBeenCalledTimes(2));
+      for(let i=0;i<6;i++) waiting.push(getH2AdsCustomerCard(20+i));
+      await vi.waitFor(() => expect(execute).toHaveBeenCalledTimes(16));
+      const excess = await getH2AdsCustomerCard(99);
+      expect(excess).toMatchObject({photoBase64:null,revision:null});
+      expect(head).toHaveBeenCalledTimes(2);
+      const results=await Promise.all(waiting);
+      expect(results.every(c => c && "photoBase64" in c && c.photoBase64===null && c.revision===null)).toBe(true);
+      expect(head).toHaveBeenCalledTimes(2);
+    } finally {
+      unblock();
+      await Promise.allSettled([...active,...waiting]);
+    }
+    // A subsequent normal request must not inherit an occupied slot.
+    head.mockResolvedValue({contentLength:0});
+    expect(await getH2AdsCustomerCard(100)).toMatchObject({photoBase64:null,revision:null});
+    expect(head).toHaveBeenCalledTimes(3);
+  }, 10000);
+  it("does not disclose a previous linked customer's photo after waiting", async () => {
+    const fixture = await sharp({create:{width:128,height:128,channels:3,background:"#4278bd"}}).jpeg().toBuffer();
+    execute.mockResolvedValue([[{...customer,phone}],[]]);
+    let unblock!: () => void;
+    const gate = new Promise<void>(resolve => { unblock=resolve; });
+    head.mockImplementation(async () => { await gate; return {contentLength:fixture.length}; });
+    get.mockResolvedValue(fixture);
+    const requests=[9,10,11].map(id => getH2AdsCustomerCard(id));
+    try {
+      await vi.waitFor(() => {
+        expect(head).toHaveBeenCalledTimes(2);
+        expect(execute).toHaveBeenCalledTimes(6);
+      });
+      // The registration link is removed before the queued request completes.
+      execute.mockResolvedValue([[],[]]);
+    } finally {
+      unblock();
+      await Promise.allSettled(requests);
+    }
+    expect(await requests[2]).toBeNull();
+    expect(head).toHaveBeenCalledTimes(3);
+  });
+  it("does not attempt a storage lookup when the registration has no saved photo", async () => {
+    setup({...customer,profilePhotoUrl:null});
+    expect(await getH2AdsCustomerCard(9)).toMatchObject({name:"Pessoa Teste",code:45,photoBase64:null});
+    expect(head).not.toHaveBeenCalled();
   });
   it("does not put customer card requests in the browser or Worker runner", () => {
     for(const path of ["workers/windows/browser-session.mjs","workers/windows/browser-runner.mjs","workers/windows/H2AdsWorker.ps1"]){
