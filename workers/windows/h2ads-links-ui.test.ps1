@@ -76,6 +76,8 @@ public static class H2LinksUiHarness {
     }
   }
   public static void Run(string output){
+    // Fail the CI test on event-handler exceptions instead of opening modal dialogs.
+    Application.SetUnhandledExceptionMode(UnhandledExceptionMode.ThrowException);
     Application.EnableVisualStyles();Application.SetCompatibleTextRenderingDefault(false);
     var catalog=new Catalog();
     var area=Screen.PrimaryScreen.WorkingArea;
@@ -84,7 +86,7 @@ public static class H2LinksUiHarness {
     Form a=null,b=null;H2LinksSidebar first=null,second=null;
     try{
       a=Owner("H2ADS fixture A",bounds);
-      b=Owner("H2ADS fixture B",new Rectangle(bounds.X,bounds.Y+15,bounds.Width,bounds.Height));
+      b=Owner("H2ADS fixture B",new Rectangle(area.Right-bounds.Width-40,bounds.Y,bounds.Width,bounds.Height));
       first=Make(a,catalog,"A");second=Make(b,catalog,"B");
       try{
         Wait(()=>{
@@ -120,7 +122,17 @@ public static class H2LinksUiHarness {
       Get<Button>(first,"saveButton").PerformClick();
       Wait(()=>catalog.Writes==1&&!Get<bool>(first,"saving")&&!Get<bool>(first,"editing"),"authorized global add");
       Check(catalog.Items.Count==1&&catalog.Items[0].group=="VEICULOS","group created");
+      // A single expanded sidebar at a time: both owners remain open and
+      // the shared catalog is unchanged. Avoid overlapping test windows.
+      Console.WriteLine("Closing first sidebar before switching focus to second fixture");
+      Get<Button>(first,"fold").PerformClick();
+      Wait(()=>first.Width==34&&!Get<bool>(first,"expanded"),"first fixture collapses before switch");
+      Application.DoEvents();
+      Invoke(second,"Follow");
+      Check(Get<Button>(second,"tab").Visible&&second.Visible,"second fixture ready");
+      Console.WriteLine("Opening second fixture sidebar");
       Get<Button>(second,"tab").PerformClick();
+      Console.WriteLine("Second fixture click returned");
       Wait(()=>Get<H2LinksSidebar.Entry[]>(second,"entries").Length==1&&!Get<bool>(second,"fetching"),"second instance sees global link");
       var list=Get<FlowLayoutPanel>(second,"list");
       var group=FindButton(list,"v VEICULOS");
@@ -135,6 +147,8 @@ public static class H2LinksUiHarness {
       Clipboard.Clear();copy.PerformClick();
       Check(Clipboard.GetText()==Url,"clipboard contains exact URL");
       Wait(()=>second.Width==34&&!Get<bool>(second,"expanded"),"auto-collapse after copy");
+      Get<Button>(first,"tab").PerformClick();
+      Wait(()=>first.Width>=220&&!Get<bool>(first,"fetching"),"first fixture reopens");
       a.Left+=18;Invoke(first,"Follow");
       Check(a.Width==bounds.Width&&a.Height==bounds.Height&&first.Left==a.Right+2,"sidebar follows move without resize");
       Get<Button>(first,"fold").PerformClick();

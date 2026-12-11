@@ -35,7 +35,8 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-      - name: Compile and test original phone and links
+      - name: Compile and test original phone and links geometry
+        timeout-minutes: 2
         shell: powershell
         run: |
           $ErrorActionPreference = "Stop"
@@ -47,12 +48,20 @@ jobs:
           if($LASTEXITCODE -ne 0){throw "Links geometry failed"}
           & powershell.exe -NoProfile -NonInteractive -STA -File $p -BrowserPid 2147483646 -VisualSelfTest
           if($LASTEXITCODE -ne 0){throw "Phone visual test failed"}
-          & "workers/windows/h2ads-links-ui.test.ps1"
       - name: Test native client card, photo and ownership failure
+        timeout-minutes: 2
         shell: powershell
         run: |
-          & "workers/windows/h2ads-customer-card.test.ps1"
+          & powershell.exe -NoProfile -NonInteractive -STA -File "workers/windows/h2ads-customer-card.test.ps1"
+          if($LASTEXITCODE -ne 0){throw "Customer card fixture failed"}
+      - name: Test existing global links controls in a separate STA process
+        timeout-minutes: 2
+        shell: powershell
+        run: |
+          & powershell.exe -NoProfile -NonInteractive -STA -File "workers/windows/h2ads-links-ui.test.ps1"
+          if($LASTEXITCODE -ne 0){throw "Global links fixture failed"}
       - name: Upload fictitious card preview
+        if: always()
         uses: actions/upload-artifact@v4
         with:
           name: h2ads-customer-card-preview

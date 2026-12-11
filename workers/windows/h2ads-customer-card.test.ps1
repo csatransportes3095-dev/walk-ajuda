@@ -28,6 +28,7 @@ public static class H2CustomerCardFixture {
     Check(value(),label);
   }
   public static void Run(string output){
+    Application.SetUnhandledExceptionMode(UnhandledExceptionMode.ThrowException);
     Application.EnableVisualStyles();Application.SetCompatibleTextRenderingDefault(false);
     var desk=new Rectangle(0,0,1200,900);var phone=new Rectangle(100,150,400,700);
     var top=H2CustomerCard.Position(phone,desk,Rectangle.Empty);
