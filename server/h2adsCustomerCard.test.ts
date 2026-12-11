@@ -53,6 +53,79 @@ describe("H2ADS customer card", () => {
     setup();head.mockRejectedValue(new Error("storage failure"));
     expect(await getH2AdsCustomerCard(9)).toMatchObject({name:"Pessoa Teste",photoBase64:null,revision:null});
   });
+  it("queues a third simultaneous request and still returns every photo", async () => {
+    const fixture = await sharp({create:{width:128,height:128,channels:3,background:"#4278bd"}}).jpeg().toBuffer();
+    // All queries use a synthetic customer fixture; no real customer data.
+    execute.mockResolvedValue([[{...customer,phone}],[]]);
+    let unblock!: () => void;
+    const gate = new Promise<void>(resolve => { unblock=resolve; });
+    head.mockImplementation(async () => { await gate; return {contentLength:fixture.length}; });
+    get.mockResolvedValue(fixture);
+    const requests = [9,10,11].map(id => getH2AdsCustomerCard(id));
+    try {
+      await vi.waitFor(() => expect(head).toHaveBeenCalledTimes(2));
+      expect(get).not.toHaveBeenCalled();
+    } finally {
+      unblock();
+      await Promise.allSettled(requests);
+    }
+    const cards = await Promise.all(requests);
+    expect(cards.every(c => c && "photoBase64" in c && !!c.photoBase64)).toBe(true);
+    expect(head).toHaveBeenCalledTimes(3);
+  });
+  it("bounds the queue and times out instead of starting excess storage work", async () => {
+    execute.mockResolvedValue([[{...customer,phone}],[]]);
+    let unblock!: () => void;
+    const gate = new Promise<void>(resolve => { unblock=resolve; });
+    head.mockImplementation(async () => { await gate; throw new Error("synthetic storage failure"); });
+    const active = [getH2AdsCustomerCard(9),getH2AdsCustomerCard(10)];
+    const waiting: ReturnType<typeof getH2AdsCustomerCard>[] = [];
+    try {
+      await vi.waitFor(() => expect(head).toHaveBeenCalledTimes(2));
+      for(let i=0;i<6;i++) waiting.push(getH2AdsCustomerCard(20+i));
+      await vi.waitFor(() => expect(execute).toHaveBeenCalledTimes(16));
+      const excess = await getH2AdsCustomerCard(99);
+      expect(excess).toMatchObject({photoBase64:null,revision:null});
+      expect(head).toHaveBeenCalledTimes(2);
+      const results=await Promise.all(waiting);
+      expect(results.every(c => c && "photoBase64" in c && c.photoBase64===null && c.revision===null)).toBe(true);
+      expect(head).toHaveBeenCalledTimes(2);
+    } finally {
+      unblock();
+      await Promise.allSettled([...active,...waiting]);
+    }
+    // A subsequent normal request must not inherit an occupied slot.
+    head.mockResolvedValue({contentLength:0});
+    expect(await getH2AdsCustomerCard(100)).toMatchObject({photoBase64:null,revision:null});
+    expect(head).toHaveBeenCalledTimes(3);
+  }, 10000);
+  it("does not disclose a previous linked customer's photo after waiting", async () => {
+    const fixture = await sharp({create:{width:128,height:128,channels:3,background:"#4278bd"}}).jpeg().toBuffer();
+    execute.mockResolvedValue([[{...customer,phone}],[]]);
+    let unblock!: () => void;
+    const gate = new Promise<void>(resolve => { unblock=resolve; });
+    head.mockImplementation(async () => { await gate; return {contentLength:fixture.length}; });
+    get.mockResolvedValue(fixture);
+    const requests=[9,10,11].map(id => getH2AdsCustomerCard(id));
+    try {
+      await vi.waitFor(() => {
+        expect(head).toHaveBeenCalledTimes(2);
+        expect(execute).toHaveBeenCalledTimes(6);
+      });
+      // The registration link is removed before the queued request completes.
+      execute.mockResolvedValue([[],[]]);
+    } finally {
+      unblock();
+      await Promise.allSettled(requests);
+    }
+    expect(await requests[2]).toBeNull();
+    expect(head).toHaveBeenCalledTimes(3);
+  });
+  it("does not attempt a storage lookup when the registration has no saved photo", async () => {
+    setup({...customer,profilePhotoUrl:null});
+    expect(await getH2AdsCustomerCard(9)).toMatchObject({name:"Pessoa Teste",code:45,photoBase64:null});
+    expect(head).not.toHaveBeenCalled();
+  });
   it("does not put customer card requests in the browser or Worker runner", () => {
     for(const path of ["workers/windows/browser-session.mjs","workers/windows/browser-runner.mjs","workers/windows/H2AdsWorker.ps1"]){
       expect(readFileSync(path,"utf8")).not.toContain("/customer-card/");
