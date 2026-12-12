@@ -553,6 +553,7 @@ export function registerH2AutoAccessRoutes(app: Express): void {
             WHERE id=${sessionId} AND code_hash=${codeHash}`);
           return respond(res, 200, { state: "customer_phone", message: confirmation.codeSendFailed });
         }
+        let whatsappQueued = false;
         try {
           await enqueueH2AutoCodeJob({
             deviceId, targetPhone: String(customer.phone),
@@ -560,12 +561,17 @@ export function registerH2AutoAccessRoutes(app: Express): void {
             source: typeof req.body?.source === "string" ? req.body.source : undefined,
             ttlMs: otpLifetime,
           });
-        } catch (queueError) {
-          console.warn("[H2Auto] code delivery queue unavailable", queueError);
+          whatsappQueued = true;
+        } catch {
+          // Never log the OTP, customer phone, or database query parameters.
+          console.warn("[H2Auto] code delivery queue unavailable");
         }
         await clearH2AutoPhoneFailures(deviceId,sessionId);
         return respond(res, 200, { state: referralEntry ? "referrals_code" : "customer_code",
-          message: confirmation.codeSent });
+          delivery: { email: "accepted", whatsapp: whatsappQueued ? "queued" : "unavailable" },
+          message: whatsappQueued
+            ? confirmation.codeSent + "\n\n📲 WhatsApp: envio em processamento, ainda não confirmado."
+            : "📧 Código solicitado por e-mail. O envio pelo WhatsApp está indisponível. Consulte seu e-mail cadastrado e digite o código de 6 números. Válido por 10 minutos." });
       }
 
       if (s.stage === "customer_code" || s.stage === "referrals_code") {
