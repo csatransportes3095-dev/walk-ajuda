@@ -34,6 +34,8 @@ export function mergeH2AutoMediaSettings<T extends {
   for(const key of ["globalSearchEnabled","gifReply","locationReply","contactReply"] as const) {
     if(input[key]===undefined) Object.assign(media,{[key]:previous.media[key]});
   }
+  // A legacy save with no new switch must not change other configuration.
+  if(media.globalSearchEnabled===undefined)return {...previous,media};
   return {...previous,media,personalization:{
     ...previous.personalization,globalSearchEnabled:media.globalSearchEnabled===true,
   }};
