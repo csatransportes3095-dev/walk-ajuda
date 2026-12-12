@@ -81,7 +81,20 @@ self.addEventListener('fetch', (event) => {
     return;
   }
 
-  // Ícones e manifestos podem continuar em cache, pois não apontam para bundles versionados.
+  // The public H2 manifest has a stable URL for installed PWAs, but its icons
+  // can change in ADM. Always consult the network first, keeping offline fallback.
+  if (url.origin === self.location.origin && url.pathname === '/manifest.json') {
+    event.respondWith(fetch(event.request, {cache: 'no-store'}).then(response => {
+      if (response.ok) {
+        const copy = response.clone();
+        event.waitUntil(caches.open(CACHE_NAME).then(cache=>cache.put(event.request,copy)).catch(()=>{}));
+      }
+      return response;
+    }).catch(()=>caches.match(event.request).then(cached=>cached||new Response('Offline',{status:503}))));
+    return;
+  }
+
+    // Ícones e manifestos podem continuar em cache, pois não apontam para bundles versionados.
   if (
     url.pathname.endsWith('.webmanifest') ||
     url.pathname === '/manifest.json' ||

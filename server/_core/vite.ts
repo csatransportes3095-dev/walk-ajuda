@@ -11,6 +11,9 @@ import { getSharePreviewProfile, isSharePreviewProfileId, sharePreviewProfileFor
 import { ENV } from "./env";
 import { publicSiteUrl } from "../../shared/publicLinks";
 import { resolveH2AutoInstaller } from "../h2-auto-apk-release";
+import { registerH2BrowserIdentityRoutes } from "../h2BrowserIdentityRoutes";
+import { readH2BrowserIdentityOrDefault } from "../h2BrowserIdentity";
+import { injectH2BrowserIdentity, isH2BrowserIdentityPath } from "../../shared/h2BrowserIdentity";
 
 async function getOgMeta(requestPath: string): Promise<{ title: string; description: string; imageUrl: string | null; imageVersion: string; imageType?: string; imageWidth?: number; imageHeight?: number }> {
   const profileId = sharePreviewProfileForPath(requestPath);
@@ -249,6 +252,7 @@ function registerOgImageProxy(app: Express) {
 
 export async function setupVite(app: Express, server: Server) {
   registerOgImageProxy(app);
+  registerH2BrowserIdentityRoutes(app, path.resolve(import.meta.dirname,"../..","client","public"));
   const serverOptions = {
     middlewareMode: true,
     hmr: { server },
@@ -283,6 +287,7 @@ export async function setupVite(app: Express, server: Server) {
       // Inject dynamic OG meta tags
       const og = await getOgMeta(req.originalUrl || req.path);
       template = injectOgMeta(template, og, req.originalUrl || req.path);
+      if(isH2BrowserIdentityPath(url))template=injectH2BrowserIdentity(template,url,await readH2BrowserIdentityOrDefault());
       const page = await vite.transformIndexHtml(url, template);
       res.status(200).set({ "Content-Type": "text/html; charset=utf-8" }).end(page);
     } catch (e) {
@@ -356,6 +361,7 @@ export async function serveStatic(app: Express) {
   });
 
   registerChassiCoreDocument(app, distPath);
+  registerH2BrowserIdentityRoutes(app, distPath);
 
   app.use(express.static(distPath, {
     // A raiz precisa chegar ao fallback abaixo para receber og:title/og:image dinâmicos.
@@ -397,6 +403,7 @@ export async function serveStatic(app: Express) {
       let html = await fs.promises.readFile(path.resolve(distPath, "index.html"), "utf-8");
       const og = await getOgMeta(req.originalUrl || req.path);
       html = injectOgMeta(html, og, req.originalUrl || req.path);
+      if(isH2BrowserIdentityPath(req.originalUrl || req.path))html=injectH2BrowserIdentity(html,req.originalUrl || req.path,await readH2BrowserIdentityOrDefault());
       res.set({
         'Content-Type': 'text/html; charset=utf-8',
         'Cache-Control': 'no-store, max-age=0, must-revalidate',

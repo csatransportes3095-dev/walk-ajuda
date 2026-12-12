@@ -10,6 +10,7 @@ import AdminActionPasswordDialog from "@/components/AdminActionPasswordDialog";
 import { ImageCropModal } from "@/components/ImageCropModal";
 import { HomeButtonsManager } from "@/components/HomeButtonsManager";
 import { SharePreviewSettings } from "@/components/SharePreviewSettings";
+import { H2BrowserIdentitySettings } from "@/components/H2BrowserIdentitySettings";
 import { MaintenanceManifestSettings, type MaintenanceManifestSettingsHandle } from "@/components/MaintenanceManifestSettings";
 import { AdminCustomerSessionSettings } from "@/components/AdminCustomerSessionSettings";
 import { ColombiaBotDiagnosticsPanel } from "@/components/ColombiaBotDiagnosticsPanel";
@@ -1636,7 +1637,10 @@ export default function AdminSettings() {
 
         {/* OG SETTINGS TAB */}
         {activeTab === "og" && (
-          <SharePreviewSettings />
+          <div className="space-y-5">
+            <SharePreviewSettings />
+            <H2BrowserIdentitySettings />
+          </div>
         )}
 
         {/* MAINTENANCE MANIFEST TAB */}

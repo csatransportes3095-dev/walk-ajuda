@@ -1,3 +1,5 @@
+import { getH2BrowserIdentity, publishH2BrowserIcon, restoreH2BrowserIcon } from "./h2BrowserIdentity";
+import { H2_BROWSER_ICON_KINDS } from "../shared/h2BrowserIdentity";
 import { reserveValidraRecovery,loadOwnedValidraRecovery,completeValidraRecovery,type ValidraRecoverySnapshot,type ValidraPricing } from "./validraPaymentRecovery";
 import { getStatusVisibilityRule, listStatusVisibilityRules, saveStatusVisibilityRule, getOrderStatusVisibilityForClient } from "./orderStatusVisibility";
 import { siteSecurityRouter } from "./siteSecurityRouter";
@@ -8604,6 +8606,17 @@ export const appRouter = router({
       .query(async ({ input }) => {
         return checkBlocklist(input.name, input.phone);
       }),
+  }),
+
+  // === IDENTIDADE DO NAVEGADOR E PWA DO H2 COLOMBIANO ===
+  browserIdentity: router({
+    get: publicProcedure.query(() => getH2BrowserIdentity()),
+    upload: adminProcedure.input(z.object({
+      kind: z.enum(H2_BROWSER_ICON_KINDS),
+      imageBase64: z.string().min(1).max(Math.ceil(5*1024*1024/3)*4),
+    })).mutation(({input})=>publishH2BrowserIcon(input.kind,input.imageBase64)),
+    restore: adminProcedure.input(z.object({kind:z.enum(H2_BROWSER_ICON_KINDS)}))
+      .mutation(({input})=>restoreH2BrowserIcon(input.kind)),
   }),
 
   // === MINIATURAS DE COMPARTILHAMENTO POR TIPO DE LINK ===
