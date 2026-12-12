@@ -41,26 +41,45 @@ function displayPrizeDescription(description: string, rank: number): string {
 }
 
 export default function Raffle() {
+  return <RaffleExperience />;
+}
+
+/** The storefront uses the exact same raffle experience, not a second reservation flow. */
+export function EmbeddedRaffle({ cpToken }: { cpToken: string }) {
+  return <RaffleExperience embedded storefrontToken={cpToken} />;
+}
+
+function RaffleExperience({ embedded = false, storefrontToken = "" }: { embedded?: boolean; storefrontToken?: string }) {
   const authMode = trpc.customerPassword.authMode.useQuery(undefined, { retry: 1 });
-  const [token, setToken] = useState(() => localStorage.getItem("cp_token") || "");
+  const [standaloneToken, setToken] = useState(() => localStorage.getItem("cp_token") || "");
+  const token = embedded ? storefrontToken : standaloneToken;
   const session = trpc.customerPassword.checkSession.useQuery({ token }, {
     enabled: authMode.data?.passwordless === true && !!token, retry: 1,
   });
   if (authMode.isPending || (authMode.data?.passwordless && token && session.isPending))
-    return <div className="min-h-screen bg-slate-950 flex items-center justify-center text-white">Verificando acesso...</div>;
+    return <div className={`${embedded ? "min-h-32 rounded-2xl" : "min-h-screen"} bg-slate-950 flex items-center justify-center text-white`}>Verificando acesso...</div>;
   if (authMode.isError || (authMode.data?.passwordless && session.isError))
-    return <div className="min-h-screen bg-slate-950 flex items-center justify-center text-white">Acesso temporariamente indisponível.</div>;
-  if (authMode.data?.passwordless && (!token || session.data?.valid !== true))
+    return <div className={`${embedded ? "min-h-32 rounded-2xl" : "min-h-screen"} bg-slate-950 flex items-center justify-center text-white`}>Acesso temporariamente indisponível.</div>;
+  if (authMode.data?.passwordless && (!token || session.data?.valid !== true)) {
+    // The storefront already owns customer login. Do not mount a second
+    // full-page login or change the order flow from an embedded widget.
+    if (embedded) return (
+      <div className="rounded-2xl border border-amber-400/25 bg-slate-950 p-5 text-center text-sm text-amber-100">
+        Entre novamente na sua conta para reservar números e acompanhar pagamentos.
+        <a href="/login" className="ml-2 font-black underline underline-offset-2">Entrar</a>
+      </div>
+    );
     return <CustomerOtpLogin title="SORTEIO · H2 COLOMBIANO"
       onAuthenticated={async (result: CustomerOtpResult) => {
         localStorage.setItem("cp_token", result.token);
         localStorage.setItem("walk_client_phone", result.phone);
         setToken(result.token);
       }} />;
-  return <RaffleContent passwordless={authMode.data?.passwordless === true} cpToken={token} />;
+  }
+  return <RaffleContent key={embedded ? token : undefined} passwordless={authMode.data?.passwordless === true} cpToken={token} embedded={embedded} />;
 }
 
-function RaffleContent({ passwordless, cpToken }: { passwordless: boolean; cpToken: string }) {
+function RaffleContent({ passwordless, cpToken, embedded }: { passwordless: boolean; cpToken: string; embedded: boolean }) {
   const [accessGranted, setAccessGranted] = useState(false);
   const [password, setPassword] = useState("");
   const [passwordError, setPasswordError] = useState("");
@@ -148,10 +167,12 @@ function RaffleContent({ passwordless, cpToken }: { passwordless: boolean; cpTok
   const isPhoneRegistered = phoneDigits.length === 11 ? (phoneCheckData?.exists ?? null) : null;
 
   useEffect(() => {
-    if (phoneDigits.length === 11 && !phoneCheckLoading && isPhoneRegistered === false) {
+    // A prefilled phone in the embedded raffle must not interrupt orders.
+    // The registration warning and its explicit action remain in the raffle.
+    if (!embedded && phoneDigits.length === 11 && !phoneCheckLoading && isPhoneRegistered === false) {
       setShowUnregisteredManifest(true);
     }
-  }, [phoneDigits, phoneCheckLoading, isPhoneRegistered]);
+  }, [embedded, phoneDigits, phoneCheckLoading, isPhoneRegistered]);
 
   // Verificar acesso na sessão
   useEffect(() => {
@@ -620,7 +641,7 @@ function RaffleContent({ passwordless, cpToken }: { passwordless: boolean; cpTok
   // Loading
   if (checking || configLoading) {
     return (
-      <div className="min-h-screen bg-[#0a0a1a] flex items-center justify-center">
+      <div className={`${embedded ? "min-h-32 rounded-2xl" : "min-h-screen"} bg-[#0a0a1a] flex items-center justify-center`}>
         <div className="w-10 h-10 border-4 border-yellow-500/30 border-t-yellow-500 rounded-full animate-spin" />
       </div>
     );
@@ -629,7 +650,7 @@ function RaffleContent({ passwordless, cpToken }: { passwordless: boolean; cpTok
   // Tela de senha
   if (!accessGranted) {
     return (
-      <div className="min-h-screen bg-[#0a0a1a] flex flex-col items-center justify-center px-6 relative overflow-hidden">
+      <div className={`${embedded ? "min-h-[22rem] rounded-2xl py-6" : "min-h-screen"} bg-[#0a0a1a] flex flex-col items-center justify-center px-6 relative overflow-hidden`}>
         <div className="absolute inset-0 bg-gradient-to-br from-yellow-900/10 via-transparent to-orange-900/10" />
         <div className="absolute top-1/4 left-1/4 w-96 h-96 bg-yellow-700/10 rounded-full blur-3xl animate-pulse" />
         <div className="absolute bottom-1/4 right-1/4 w-96 h-96 bg-orange-700/10 rounded-full blur-3xl animate-pulse" style={{ animationDelay: "1s" }} />
@@ -651,7 +672,7 @@ function RaffleContent({ passwordless, cpToken }: { passwordless: boolean; cpTok
               onKeyDown={(e) => e.key === "Enter" && handleVerify()}
               placeholder="Senha de acesso"
               className="w-full bg-black/40 border border-white/10 rounded-xl px-4 py-3 text-white placeholder-white/30 focus:outline-none focus:border-yellow-500/50 text-center text-lg tracking-widest"
-              autoFocus
+              autoFocus={!embedded}
             />
             {passwordError && <p className="text-red-400 text-sm text-center">{passwordError}</p>}
             <button
@@ -667,6 +688,9 @@ function RaffleContent({ passwordless, cpToken }: { passwordless: boolean; cpTok
       </div>
     );
   }
+
+  // The storefront retains its existing read-only results section.
+  if (embedded && !activeRaffle) return null;
 
   // Sem sorteio ativo
   if (!activeRaffle && !raffleResult) {
@@ -751,10 +775,12 @@ function RaffleContent({ passwordless, cpToken }: { passwordless: boolean; cpTok
   // Sorteio ativo
   const prizes = activeRaffle?.prizes?.length ? activeRaffle.prizes : [""];
   const showContinueBar = canChooseMore && !submitted && selectedNumbers.length > 0;
+  const ContentContainer = embedded ? "div" : "main";
   return (
-    <div className={`min-h-screen bg-[#070912] text-white ${showContinueBar ? "pb-28 lg:pb-8" : "pb-8"}`}>
-      <div className="fixed inset-0 pointer-events-none bg-[radial-gradient(circle_at_top_left,rgba(124,58,237,0.16),transparent_34%),radial-gradient(circle_at_top_right,rgba(245,158,11,0.10),transparent_32%)]" />
+    <div className={`${embedded ? "relative rounded-2xl" : "min-h-screen"} bg-[#070912] text-white ${showContinueBar && !embedded ? "pb-28 lg:pb-8" : "pb-8"}`}>
+      {!embedded && <div className="fixed inset-0 pointer-events-none bg-[radial-gradient(circle_at_top_left,rgba(124,58,237,0.16),transparent_34%),radial-gradient(circle_at_top_right,rgba(245,158,11,0.10),transparent_32%)]" />}
 
+      {!embedded && (
       <header className="sticky top-0 z-30 border-b border-white/10 bg-[#070912]/92 backdrop-blur-xl">
         <div className="mx-auto flex max-w-7xl items-center justify-between px-3 py-2 md:px-6">
           <div className="flex items-center gap-2 min-w-0">
@@ -782,6 +808,7 @@ function RaffleContent({ passwordless, cpToken }: { passwordless: boolean; cpTok
           </div>
         </div>
       </header>
+      )}
 
       {showUnregisteredManifest && (
         <div className="fixed inset-0 z-[100] flex items-center justify-center bg-black/80 px-4 backdrop-blur-sm">
@@ -837,7 +864,7 @@ function RaffleContent({ passwordless, cpToken }: { passwordless: boolean; cpTok
         </div>
       )}
 
-      <main className="relative z-10 mx-auto max-w-7xl px-2.5 pt-3 sm:px-4 md:px-6 md:pt-5">
+      <ContentContainer className="relative z-10 mx-auto max-w-7xl px-2.5 pt-3 sm:px-4 md:px-6 md:pt-5">
         <section className="rounded-2xl border border-yellow-400/20 bg-gradient-to-br from-[#17151d] via-[#10121c] to-[#10111b] p-3 sm:p-5">
           <div className="flex items-center gap-1.5 text-[10px] font-black tracking-wide text-emerald-300">
             <span className="h-1.5 w-1.5 rounded-full bg-emerald-400" /> SORTEIO ATIVO
@@ -976,6 +1003,11 @@ function RaffleContent({ passwordless, cpToken }: { passwordless: boolean; cpTok
                 );
               })}
             </div>
+            {embedded && showContinueBar && (
+              <a href="#raffle-confirmation" className="mt-3 flex min-h-10 items-center justify-center rounded-lg bg-gradient-to-r from-yellow-400 to-amber-300 px-5 text-xs font-black text-black lg:hidden">
+                CONTINUAR
+              </a>
+            )}
             <details className="group mt-3 rounded-lg border border-white/10 bg-white/[0.03]">
               <summary className="flex cursor-pointer list-none items-center gap-2 px-3 py-2.5 text-xs font-bold text-white/75 [&::-webkit-details-marker]:hidden">
                 <Info className="h-4 w-4 shrink-0 text-yellow-300" />
@@ -1018,6 +1050,11 @@ function RaffleContent({ passwordless, cpToken }: { passwordless: boolean; cpTok
                 </div>
                 {isPhoneRegistered === false && <p className="mt-2 text-xs text-red-300">Telefone não cadastrado no sistema.</p>}
                 {isPhoneRegistered === true && <p className="mt-2 text-xs text-emerald-300">Cliente confirmado.</p>}
+                {embedded && isPhoneRegistered === false && (
+                  <button type="button" onClick={() => setShowUnregisteredManifest(true)} className="mt-2 text-xs font-bold text-yellow-300 underline underline-offset-2">
+                    Ver opções de cadastro
+                  </button>
+                )}
                 <button
                   onClick={handleChooseNumber}
                   disabled={!selectedNumber || selectedNumbers.length > remainingChoices || selectedNumbers.some(number => takenNumbers.includes(number)) || !name.trim() || !phone.trim() || submitting || isPhoneRegistered === false || (phoneDigits.length === 11 && isPhoneRegistered === null) || (hasPaymentConfigured && !hasValidCustomerSession)}
@@ -1065,8 +1102,8 @@ function RaffleContent({ passwordless, cpToken }: { passwordless: boolean; cpTok
             <p className="mt-1 text-sm text-white/45">{hasPaymentConfigured ? "Conclua o pagamento acima para confirmar sua participação." : "Boa sorte! O resultado será publicado no sistema."}</p>
           </section>
         )}
-      </main>
-      {showContinueBar && (
+      </ContentContainer>
+      {showContinueBar && !embedded && (
         <div className="fixed inset-x-0 bottom-0 z-40 border-t border-yellow-400/20 bg-[#0b0d17]/95 px-3 pt-2 pb-[max(0.5rem,env(safe-area-inset-bottom))] backdrop-blur lg:hidden">
           <div className="mx-auto flex max-w-xl items-center gap-3">
             <div className="min-w-0 flex-1">
