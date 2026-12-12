@@ -526,7 +526,7 @@ function RaffleContent({ passwordless, cpToken, embedded }: { passwordless: bool
           <div className="flex min-w-0 flex-1 items-center gap-2.5">
             <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-yellow-400/15 text-yellow-300"><Ticket className="h-5 w-5" aria-hidden="true" /></div>
             <div className="min-w-0">
-              <p className="text-[10px] font-bold uppercase tracking-wide text-yellow-200/75">Sua reserva</p>
+              <p className="text-[10px] font-bold uppercase tracking-wide text-yellow-200/75">Reserva registrada</p>
               <p className="break-words text-base font-black leading-tight text-white">{grouped ? `Números ${group.map(item => "#" + item.number).join(", ")}` : `Número #${entry.number}`}</p>
             </div>
           </div>
@@ -557,7 +557,7 @@ function RaffleContent({ passwordless, cpToken, embedded }: { passwordless: bool
               <div role="status" className="rounded-2xl border border-emerald-400/40 bg-gradient-to-br from-emerald-500/20 to-emerald-950/30 p-4 text-center text-emerald-100">
                 <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-full bg-emerald-400/20"><CheckCircle2 className="h-7 w-7 text-emerald-300" aria-hidden="true" /></div>
                 <p className="mt-3 text-base font-black leading-snug">Comprovante enviado com sucesso!</p>
-                {entry.manualPaymentGroupId && <p className="mt-1 text-xs text-emerald-100/85">Recebido para os {group.length} números deste conjunto.</p>}
+                <p className="mt-2 break-words text-sm font-bold text-emerald-100">Referente somente {group.length > 1 ? "aos números" : "ao número"} {group.map(item => "#" + item.number).join(", ")}.</p>
                 <p className="mt-2 text-sm font-medium text-yellow-200">Aguardando confirmação do administrador.</p>
                 <p className="mt-2 text-lg font-black text-emerald-300">Boa sorte!</p>
               </div>
@@ -588,7 +588,7 @@ function RaffleContent({ passwordless, cpToken, embedded }: { passwordless: bool
                     onChange={(event) => void handleSubmitManualPaymentProof(entry.id, event.currentTarget, entry.manualPaymentGroupId || undefined)}
                   />
                 </label>
-                <p className="text-center text-xs leading-relaxed text-white/55">O envio do comprovante não confirma automaticamente o pagamento.</p>
+                <p className="text-center text-xs leading-relaxed text-white/70">Este comprovante será vinculado somente {group.length > 1 ? "aos números" : "ao número"} {group.map(item => "#" + item.number).join(", ")}. O envio não confirma automaticamente o pagamento.</p>
               </>
             ) : (
               <p className="text-amber-200">A chave PIX ainda não está configurada. Entre em contato com o administrador.</p>
@@ -1004,14 +1004,14 @@ function RaffleContent({ passwordless, cpToken, embedded }: { passwordless: bool
               <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 text-[10px] font-semibold text-white/65">
                 <span className="flex items-center gap-1.5"><span className="h-2.5 w-2.5 rounded bg-white/10 border border-white/15" /> Disponível</span>
                 <span className="flex items-center gap-1.5"><span className="h-2.5 w-2.5 rounded bg-red-500/70" /> Ocupado</span>
-                <span className="flex items-center gap-1.5"><span className="h-2.5 w-2.5 rounded bg-yellow-400" /> Selecionado</span>
-                {myChosenNumbers.length > 0 && <span className="flex items-center gap-1.5"><span className="h-2.5 w-2.5 rounded bg-emerald-500/70" /> Seus números</span>}
+                <span className="flex items-center gap-1.5"><span className="h-2.5 w-2.5 rounded bg-yellow-400" /> Selecionado (não reservado)</span>
+                {myChosenNumbers.length > 0 && <span className="flex items-center gap-1.5"><span className="h-2.5 w-2.5 rounded bg-emerald-500/70" /> Seus números reservados</span>}
               </div>
             </div>
 
             {myEntry?.hasEntry && myChosenNumbers.length > 0 && (
               <div className="mb-2 rounded-lg border border-emerald-400/20 bg-emerald-500/[0.08] px-2.5 py-2">
-                <p className="text-xs font-bold text-emerald-200 break-words">Seus números ({myChosenCount}/{maxAllowed}): {myChosenNumbers.map(n => `#${n}`).join(" · ")}</p>
+                <p className="text-xs font-bold text-emerald-200 break-words">Seus números reservados ({myChosenCount}/{maxAllowed}): {myChosenNumbers.map(n => `#${n}`).join(" · ")}</p>
                 {hasPaymentConfigured && <p className="mt-0.5 text-[11px] text-white/65">{paidCount} pagamento(s) confirmado(s) · {Math.max(0, myChosenCount - paidCount)} pendente(s)</p>}
               </div>
             )}
@@ -1078,24 +1078,20 @@ function RaffleContent({ passwordless, cpToken, embedded }: { passwordless: bool
           </section>
 
           <aside className="min-w-0 space-y-3">
-            {hasPaymentConfigured && !!myEntry?.paymentEntries?.length && (
-              <div className="rounded-3xl border border-yellow-400/25 bg-[#0c1120]/95 p-3.5 sm:p-5">
-              <div className="flex items-center gap-2"><Ticket className="h-5 w-5 text-yellow-300" aria-hidden="true" /><p className="text-sm font-black uppercase tracking-wider text-yellow-200">Pagamento dos seus números</p></div>
-              <div className="mt-3 space-y-3">
-                {paymentGroups.map(group => renderPaymentEntry(group[0], group))}
-              </div>
-              </div>
-            )}
-
             {canChooseMore && !submitted && (
               <div id="raffle-confirmation" className="scroll-mt-24 rounded-2xl border border-yellow-400/20 bg-gradient-to-br from-yellow-400/[0.08] to-transparent p-3 sm:p-5">
-                <p className="font-black">Confirmar participação</p>
-                <p className="mt-1 text-xs text-white/45">{multiSelect ? `Selecione até ${remainingChoices} números e confirme seus dados.` : "Selecione um número e confirme seus dados."}</p>
+                <p className="font-black">{hasPaymentConfigured ? "Nova reserva" : "Confirmar participação"}</p>
+                <p className="mt-1 text-xs text-white/65">{multiSelect ? `Selecione até ${remainingChoices} números e confirme seus dados.` : "Selecione um número e confirme seus dados."}</p>
+                {hasPaymentConfigured && <p className="mt-2 text-xs font-bold text-yellow-200">1. Escolha os números · 2. Reserve · 3. Pague</p>}
                 {!!selectedNumbers.length && <div className="mt-4 rounded-xl border border-yellow-400/30 bg-yellow-400/10 p-3 text-center">
-                  <span className="text-xs text-yellow-100/60">Números selecionados ({selectedNumbers.length}/{remainingChoices})</span>
+                  <span className="text-xs font-bold text-yellow-100">Números selecionados ({selectedNumbers.length}/{remainingChoices})</span>
+                  <p className="mt-1 text-xs font-bold text-amber-200">Ainda não reservados</p>
                   <div className="mt-2 flex flex-wrap justify-center gap-2">{[...selectedNumbers].sort((a, b) => a - b).map(number =>
                     <span key={number} className="rounded-md bg-yellow-400 px-2 py-1 font-black text-black">#{number}</span>)}</div>
-                  {hasPaymentConfigured && <div className="mt-3 text-xl font-black text-emerald-300">Total: R$ {((Number(activeRaffle?.pricePerNumberCents || 0) * selectedNumbers.length) / 100).toLocaleString("pt-BR", { minimumFractionDigits: 2 })}</div>}
+                  {hasPaymentConfigured && <>
+                    <div className="mt-3 text-xl font-black text-yellow-300">Total da nova seleção: R$ {((Number(activeRaffle?.pricePerNumberCents || 0) * selectedNumbers.length) / 100).toLocaleString("pt-BR", { minimumFractionDigits: 2 })}</div>
+                    <p className="mt-2 text-xs leading-relaxed text-yellow-100/85">Confirme a reserva abaixo para abrir o pagamento destes números. Nenhum comprovante anterior se aplica a esta seleção.</p>
+                  </>}
                 </div>}
                 <div className="mt-4 space-y-3">
                   <div className="relative"><User className="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-white/25" /><input type="text" value={name} onChange={(e) => setName(e.target.value)} placeholder="Seu nome completo" className="w-full rounded-xl border border-white/10 bg-black/30 py-3 pl-10 pr-3 text-sm outline-none focus:border-yellow-400/40" /></div>
@@ -1125,6 +1121,24 @@ function RaffleContent({ passwordless, cpToken, embedded }: { passwordless: bool
                 <p className="mt-2 font-black">{hasPaymentConfigured && !allReservedPaid ? "Reserva realizada" : "Participação completa"}</p>
                 <p className="mt-1 text-xs text-white/45">{hasPaymentConfigured && !allReservedPaid ? "Ainda há pagamento pendente." : `Você atingiu o limite de ${maxAllowed} número(s) deste sorteio.`}</p>
               </div>
+            )}
+
+            {hasPaymentConfigured && !!myEntry?.paymentEntries?.length && (
+              <section className="rounded-3xl border border-cyan-300/25 bg-[#0c1120]/95 p-3.5 sm:p-5" aria-labelledby="raffle-existing-reservations">
+                <div className="flex items-center gap-2">
+                  <Ticket className="h-5 w-5 shrink-0 text-cyan-200" aria-hidden="true" />
+                  <h2 id="raffle-existing-reservations" className="text-sm font-black uppercase tracking-wider text-cyan-100">Minhas reservas e pagamentos</h2>
+                </div>
+                <p className="mt-2 text-xs leading-relaxed text-white/65">Aqui ficam apenas os números que já foram reservados. Confira o número e o valor em cada card antes de pagar ou enviar um comprovante.</p>
+                {selectedNumbers.length > 0 && (
+                  <p role="status" className="mt-3 rounded-xl border border-yellow-400/30 bg-yellow-400/10 p-3 text-xs font-bold leading-relaxed text-yellow-100">
+                    Sua nova seleção ainda não foi reservada. Os pagamentos abaixo não se referem aos números que você acabou de selecionar.
+                  </p>
+                )}
+                <div className="mt-3 space-y-3">
+                  {paymentGroups.map(group => renderPaymentEntry(group[0], group))}
+                </div>
+              </section>
             )}
 
           </aside>
