@@ -64,6 +64,10 @@ self.addEventListener('fetch', (event) => {
 
   const url = new URL(event.request.url);
 
+  // O diagnóstico de compartilhamento deve consultar a rede, nunca o cache
+  // offline de uma página ou miniatura antiga. Não muda a navegação normal.
+  if (url.origin === self.location.origin && event.request.cache === 'no-store' && event.request.headers.get('X-H2-Preview-Check') === '1') return;
+
   // Navegação/HTML: sempre rede e nunca cache. Esse é o ponto principal da correção.
   if (event.request.mode === 'navigate' || event.request.destination === 'document') {
     event.respondWith(

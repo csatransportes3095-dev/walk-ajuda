@@ -7,7 +7,7 @@ import { createServer as createViteServer } from "vite";
 import viteConfig from "../../vite.config";
 import { getSettings } from "../db";
 import { registerChassiCoreDocument } from "../chassiCoreDocument";
-import { getSharePreviewProfile, isSharePreviewProfileId, sharePreviewProfileForPath, sharePreviewProxyPath } from "../sharePreviewProfiles";
+import { getSharePreviewProfile, isSharePreviewProfileId, sharePreviewProfileForPath, sharePreviewProxyPath, SHARE_PREVIEW_H2_SHIELD } from "../sharePreviewProfiles";
 import { ENV } from "./env";
 import { publicSiteUrl } from "../../shared/publicLinks";
 import { resolveH2AutoInstaller } from "../h2-auto-apk-release";
@@ -26,8 +26,8 @@ async function getOgMeta(requestPath: string): Promise<{ title: string; descript
     imageUrl,
     imageVersion: profile.imageVersion,
     imageType: profile.imageType || undefined,
-    imageWidth: profile.imageUrl?.endsWith('.png') ? 512 : 1200,
-    imageHeight: profile.imageUrl?.endsWith('.png') ? 512 : 630,
+    imageWidth: profile.imageUrl === SHARE_PREVIEW_H2_SHIELD ? 512 : undefined,
+    imageHeight: profile.imageUrl === SHARE_PREVIEW_H2_SHIELD ? 512 : undefined,
   };
 }
 
@@ -63,6 +63,10 @@ function inferImageType(imageUrl: string): string {
   return 'image/jpeg';
 }
 
+function escapeOgAttribute(value: string) {
+  return value.replace(/[&<>"']/g, char => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[char] || char));
+}
+
 export function injectOgMeta(
   html: string,
   og: { title: string; description: string; imageUrl: string | null; imageVersion?: string },
@@ -70,7 +74,7 @@ export function injectOgMeta(
 ): string {
   const meta = resolveOpenGraphMeta(og, requestPath);
   // Add ?v= to make WhatsApp fetch a new preview after a deliberate image change.
-  const ver = meta.imageVersion || '1';
+  const ver = encodeURIComponent(meta.imageVersion || '1');
   let imgSrc: string | null = null;
   if (meta.imageUrl) {
     if (meta.imageUrl.startsWith('http')) {
@@ -82,28 +86,29 @@ export function injectOgMeta(
       imgSrc = `${publicSiteUrl(meta.imageUrl)}?v=${ver}`;
     }
   }
+  const dimensions = meta.imageWidth && meta.imageHeight
+    ? `<meta property="og:image:width" content="${meta.imageWidth}" />\n    <meta property="og:image:height" content="${meta.imageHeight}" />` : '';
   const imageTag = imgSrc
-    ? `<meta property="og:image" content="${imgSrc}" />
-    <meta property="og:image:type" content="${meta.imageType || inferImageType(imgSrc)}" />
-    <meta property="og:image:width" content="${meta.imageWidth || 1200}" />
-    <meta property="og:image:height" content="${meta.imageHeight || 630}" />
-    <meta name="twitter:image" content="${imgSrc}" />`
+    ? `<meta property="og:image" content="${escapeOgAttribute(imgSrc)}" />
+    <meta property="og:image:type" content="${escapeOgAttribute(meta.imageType || inferImageType(imgSrc))}" />
+    ${dimensions}
+    <meta name="twitter:image" content="${escapeOgAttribute(imgSrc)}" />`
     : '';
   const metaTags = `
     <meta property="og:type" content="website" />
-    <meta property="og:url" content="${meta.canonicalUrl}" />
-    <meta property="og:title" content="${meta.title}" />
-    <meta property="og:description" content="${meta.description}" />
-    <meta property="og:site_name" content="${meta.title}" />
+    <meta property="og:url" content="${escapeOgAttribute(meta.canonicalUrl)}" />
+    <meta property="og:title" content="${escapeOgAttribute(meta.title)}" />
+    <meta property="og:description" content="${escapeOgAttribute(meta.description)}" />
+    <meta property="og:site_name" content="${escapeOgAttribute(meta.title)}" />
     ${imageTag}
     <meta name="twitter:card" content="summary_large_image" />
-    <meta name="twitter:title" content="${meta.title}" />
-    <meta name="twitter:description" content="${meta.description}" />`;
+    <meta name="twitter:title" content="${escapeOgAttribute(meta.title)}" />
+    <meta name="twitter:description" content="${escapeOgAttribute(meta.description)}" />`;
   // Remove old static OG tags and inject fresh ones.
   const cleaned = html
     .replace(/<meta property="og:[^"]+"[^>]*\/>/g, '')
     .replace(/<meta name="twitter:[^"]+"[^>]*\/>/g, '');
-  return cleaned.replace('</head>', `${metaTags}\n  </head>`);
+  return cleaned.replace('</head>', () => `${metaTags}\n  </head>`);
 }
 
 // Proxy route: serve OG image directly (no redirect) so WhatsApp can fetch it
