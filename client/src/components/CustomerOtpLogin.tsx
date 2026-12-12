@@ -74,7 +74,7 @@ function clearOtpDraft() {
 }
 import { trpc } from "@/lib/trpc";
 import { toast } from "sonner";
-import { Mail, MessageCircle, Phone, ShieldCheck } from "lucide-react";
+import { MessageCircle, Phone, ShieldCheck } from "lucide-react";
 
 export type CustomerOtpResult = {
   token: string;
@@ -413,12 +413,10 @@ export function CustomerOtpLogin({ title = "Acesso H2 Colombiano", initialPhone 
         ) : (
           <form onSubmit={confirm}>
             {!showEmailNotice && deliveryChannel !== "email" && <div className="h2g-instructions">
-              {deliveryChannel !== "email" ? <MessageCircle className="h-5 w-5 text-[#ff6060]" /> : <Mail className="h-5 w-5" />}
+              <MessageCircle className="h-5 w-5 text-[#ff6060]" />
               <span>{deliveryChannel === "both"
                 ? "Digite os 6 números do código aqui. Se o WhatsApp não responder, o mesmo código foi enviado ao e-mail cadastrado. Confira também o spam."
-                : deliveryChannel === "whatsapp"
-                ? "Envie a mensagem pronta no WhatsApp e volte aqui para digitar os 6 números."
-                : "Digite o código recebido no e-mail cadastrado. Confira também a pasta de spam."}</span>
+                : "Envie a mensagem pronta no WhatsApp e volte aqui para digitar os 6 números."}</span>
             </div>}
             {showEmailNotice && <H2AutoLoginEmailNotice message={emailNoticeText} />}
             {deliveryChannel === "email" && <H2AutoLoginEmailNotice message={emailNoticeText} emailOnly />}

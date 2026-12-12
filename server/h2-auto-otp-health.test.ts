@@ -31,7 +31,7 @@ describe("H2 AUTO: OTP health independent of configuration ACK conflicts", () =>
     expect(ack).toContain("WHERE id=${id} AND revision=${p.data.revision} AND token_hash=${hash(token)}");
     const storage = readFileSync("server/h2-auto-otp-health.ts","utf8");
     expect(storage).toContain("id !== process.env.H2_AUTO_OTP_DEVICE_ID");
-    expect(storage).toContain("FROM h2_auto_devices WHERE id=${id} AND token_hash=${tokenHash}");
+    expect(storage).toContain("FROM h2_auto_devices d WHERE d.id=${id} AND d.token_hash=${tokenHash}");
     expect(storage).not.toContain("UPDATE h2_auto_devices");
     expect(storage).not.toContain("history_json");
   });

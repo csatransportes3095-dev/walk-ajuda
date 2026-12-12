@@ -18,12 +18,12 @@ export async function recordH2AutoOtpHealth(db: any, id: string, tokenHash: stri
   await ensure(db);
   await db.execute(sql`INSERT INTO h2_auto_otp_health
     (device_id,token_hash,listener_connected,apk_version_code,received_at)
-    SELECT id,token_hash,${diagnostics.listenerConnected ? 1 : 0},${diagnostics.apkVersionCode},${receivedAt}
-    FROM h2_auto_devices WHERE id=${id} AND token_hash=${tokenHash}
+    SELECT d.id,d.token_hash,${diagnostics.listenerConnected ? 1 : 0},${diagnostics.apkVersionCode},${receivedAt}
+    FROM h2_auto_devices d WHERE d.id=${id} AND d.token_hash=${tokenHash}
     ON DUPLICATE KEY UPDATE
-      listener_connected=IF(VALUES(received_at)>=received_at OR token_hash<>VALUES(token_hash),VALUES(listener_connected),listener_connected),
-      apk_version_code=IF(VALUES(received_at)>=received_at OR token_hash<>VALUES(token_hash),VALUES(apk_version_code),apk_version_code),
-      received_at=IF(token_hash<>VALUES(token_hash),VALUES(received_at),GREATEST(received_at,VALUES(received_at))),
+      listener_connected=IF(VALUES(received_at)>=h2_auto_otp_health.received_at OR h2_auto_otp_health.token_hash<>VALUES(token_hash),VALUES(listener_connected),h2_auto_otp_health.listener_connected),
+      apk_version_code=IF(VALUES(received_at)>=h2_auto_otp_health.received_at OR h2_auto_otp_health.token_hash<>VALUES(token_hash),VALUES(apk_version_code),h2_auto_otp_health.apk_version_code),
+      received_at=IF(h2_auto_otp_health.token_hash<>VALUES(token_hash),VALUES(received_at),GREATEST(h2_auto_otp_health.received_at,VALUES(received_at))),
       token_hash=VALUES(token_hash)`);
 }
 export async function readH2AutoOtpHealth(db: any, deviceId: string) {
