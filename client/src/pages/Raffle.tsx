@@ -2,6 +2,7 @@ import { useState, useEffect, useMemo, useRef } from "react";
 import { trpc } from "@/lib/trpc";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { isValidCPF, normalizeCpf } from "@shared/cpf";
+import { resolveRafflePaymentScope, type RafflePaymentScope } from "@shared/rafflePaymentScope";
 import { toast } from "sonner";
 import { QRCodeSVG } from "qrcode.react";
 import { CustomerOtpLogin, type CustomerOtpResult } from "@/components/CustomerOtpLogin";
@@ -136,7 +137,7 @@ function RaffleContent({ passwordless, cpToken, embedded }: { passwordless: bool
   const [nowMs, setNowMs] = useState(() => Date.now());
   const [proofUploadingEntryId, setProofUploadingEntryId] = useState<number | null>(null);
   const [automaticPayments, setAutomaticPayments] = useState<Record<number, RaffleAutomaticPaymentView>>({});
-  const [paymentDialog, setPaymentDialog] = useState<{ raffleId: number; number: number } | null>(null);
+  const [paymentDialog, setPaymentDialog] = useState<RafflePaymentScope | null>(null);
 
   const { data: config, isLoading: configLoading } = trpc.raffleAccess.config.useQuery();
   const { data: activeRaffle } = trpc.raffles.active.useQuery(undefined, { enabled: accessGranted, refetchInterval: 8000, refetchOnWindowFocus: true });
@@ -169,7 +170,7 @@ function RaffleContent({ passwordless, cpToken, embedded }: { passwordless: bool
     ? (normalizedTypedPhone.length === 11 ? normalizedTypedPhone : "")
     : normalizedSavedPhone;
   const paymentParticipantPhone = authenticatedPhone || currentParticipantPhone;
-  const { data: myEntry, refetch: refetchMyEntry } = trpc.raffles.myEntry.useQuery(
+  const { data: myEntry, refetch: refetchMyEntry, isError: myEntryError } = trpc.raffles.myEntry.useQuery(
     { raffleId, phone: hasPaymentConfigured ? paymentParticipantPhone : currentParticipantPhone, cpToken: hasPaymentConfigured ? cpToken : undefined },
     {
       enabled: accessGranted && !!activeRaffle &&
@@ -278,7 +279,7 @@ function RaffleContent({ passwordless, cpToken, embedded }: { passwordless: bool
   const paymentEntries = myEntry?.paymentEntries ?? [];
   const paidCount = paymentEntries.filter(entry => entry.paymentStatus === "paid").length;
   const allReservedPaid = myChosenCount > 0 && paidCount === myChosenCount;
-  const currentPaymentDialog = hasPaymentConfigured && hasValidCustomerSession && paymentDialog?.raffleId === raffleId ? paymentDialog : null;
+  const currentPaymentDialog = hasPaymentConfigured && hasValidCustomerSession && selectedNumbers.length === 0 && paymentDialog?.raffleId === raffleId ? paymentDialog : null;
   const multiSelect = hasPaymentConfigured;
   const automaticSelection = activeRaffle?.paymentMethod === "automatic" && hasPaymentConfigured;
   const paymentGroups = useMemo(() => {
@@ -294,10 +295,10 @@ function RaffleContent({ passwordless, cpToken, embedded }: { passwordless: bool
     }
     return groups.map(group => [...group].sort((a, b) => a.id - b.id));
   }, [paymentEntries, automaticSelection]);
-  const dialogGroup = currentPaymentDialog ? paymentGroups.find(group => group.some(entry => entry.number === currentPaymentDialog.number)) : undefined;
+  const dialogGroup = currentPaymentDialog && !myEntryError ? resolveRafflePaymentScope(paymentEntries, currentPaymentDialog, automaticSelection) : undefined;
   const dialogEntry = dialogGroup?.[0];
   const batchPaymentBusy = startBatchPaymentMutation.isPending || confirmBatchPaymentMutation.isPending;
-  useEffect(() => { setSelectedNumbers([]); }, [raffleId, activeRaffle?.paymentMethod]);
+  useEffect(() => { setSelectedNumbers([]); setPaymentDialog(null); }, [raffleId, activeRaffle?.paymentMethod, cpToken]);
   useEffect(() => {
     if (submitted && myEntry && canChooseMore) setSubmitted(false);
   }, [submitted, myEntry, canChooseMore]);
@@ -351,7 +352,18 @@ function RaffleContent({ passwordless, cpToken, embedded }: { passwordless: bool
         localStorage.setItem("walk_client_phone", phoneDigits);
         setLastChosenNumber(selectedNumber);
         setSelectedNumbers([]);
-        if (hasPaymentConfigured) setPaymentDialog({ raffleId: activeRaffle.id, number: selectedNumber });
+        if (hasPaymentConfigured) {
+          // Only the committed reservation response may open the new payment.
+          const entryIds = Array.isArray(result.entryIds) ? result.entryIds : [];
+          const expectedTotalCents = Number(result.paymentAmountCents);
+          if (entryIds.length === numbers.length && new Set(entryIds).size === numbers.length &&
+              entryIds.every(id => Number.isSafeInteger(id) && id > 0) &&
+              Number.isSafeInteger(expectedTotalCents) && expectedTotalCents > 0) {
+            setPaymentDialog({ raffleId: activeRaffle.id, entryIds, numbers, expectedTotalCents });
+          } else {
+            toast.warning("Reserva registrada. Consulte Minhas reservas para conferir os números e o valor antes de pagar.");
+          }
+        }
         await refetchEntries();
         await refetchMyEntry();
         const newCount = myChosenCount + numbers.length;
@@ -493,7 +505,7 @@ function RaffleContent({ passwordless, cpToken, embedded }: { passwordless: bool
       const result = await releaseMyEntryMutation.mutateAsync({ entryId: entry.id, cpToken });
       setSelectedNumbers([]);
       setSubmitted(false);
-      setPaymentDialog(current => current?.raffleId === raffleId && current.number === entry.number ? null : current);
+      setPaymentDialog(current => current?.raffleId === raffleId && current.entryIds.includes(entry.id) ? null : current);
       await Promise.all([refetchEntries(), refetchMyEntry()]);
       toast.success(`Número #${result.number} liberado. Você já pode escolher outro número.`);
     } catch (error) {
@@ -504,12 +516,14 @@ function RaffleContent({ passwordless, cpToken, embedded }: { passwordless: bool
   // Reuse the existing payment UI; opening the dialog never creates a charge.
   const renderPaymentEntry = (entry: (typeof paymentEntries)[number], group = [entry]) => {
     const grouped = group.length > 1 || Boolean(entry.paymentGroupId);
-    const automaticPayment = automaticPayments[entry.id];
+    const cachedPayment = automaticPayments[entry.id];
+    const amountCents = group.reduce((sum, item) => sum + Number(item.paymentAmountCents || 0), 0);
+    // Never show a cached PIX belonging to a different total.
+    const automaticPayment = cachedPayment?.amountCents === amountCents ? cachedPayment : undefined;
     const providerExpiry = automaticPayment?.expiresAt ? Date.parse(automaticPayment.expiresAt) : NaN;
     const pixSeconds = Number.isFinite(providerExpiry) ? Math.max(0, Math.ceil((providerExpiry - nowMs) / 1000)) : null;
     const terminalPix = automaticPayment?.status === "cancelled" || automaticPayment?.status === "expired";
     const showActivePix = automaticPayment?.status === "active" && pixSeconds !== 0;
-    const amountCents = group.reduce((sum, item) => sum + Number(item.paymentAmountCents || 0), 0);
     const dates = group.map(item => raffleEntries?.find(reservation => reservation.id === item.id)?.createdAt)
       .map(date => date ? new Date(date).getTime() : NaN);
     const expiresAtMs = Math.min(...dates) + 300_000;
@@ -526,12 +540,12 @@ function RaffleContent({ passwordless, cpToken, embedded }: { passwordless: bool
           <div className="flex min-w-0 flex-1 items-center gap-2.5">
             <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-yellow-400/15 text-yellow-300"><Ticket className="h-5 w-5" aria-hidden="true" /></div>
             <div className="min-w-0">
-              <p className="text-[10px] font-bold uppercase tracking-wide text-yellow-200/75">Sua reserva</p>
+              <p className="text-[10px] font-bold uppercase tracking-wide text-yellow-200/75">Reserva registrada</p>
               <p className="break-words text-base font-black leading-tight text-white">{grouped ? `Números ${group.map(item => "#" + item.number).join(", ")}` : `Número #${entry.number}`}</p>
             </div>
           </div>
           <div className="shrink-0 text-right">
-            <p className="text-[10px] font-bold uppercase tracking-wide text-white/55">Valor total</p>
+            <p className="text-[10px] font-bold uppercase tracking-wide text-white/55">{entry.paymentStatus === "paid" ? "Valor pago" : "Valor total a pagar"}</p>
             <p className="text-xl font-black tabular-nums text-yellow-300">R$ {(amountCents / 100).toLocaleString("pt-BR", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</p>
           </div>
         </div>
@@ -557,12 +571,13 @@ function RaffleContent({ passwordless, cpToken, embedded }: { passwordless: bool
               <div role="status" className="rounded-2xl border border-emerald-400/40 bg-gradient-to-br from-emerald-500/20 to-emerald-950/30 p-4 text-center text-emerald-100">
                 <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-full bg-emerald-400/20"><CheckCircle2 className="h-7 w-7 text-emerald-300" aria-hidden="true" /></div>
                 <p className="mt-3 text-base font-black leading-snug">Comprovante enviado com sucesso!</p>
-                {entry.manualPaymentGroupId && <p className="mt-1 text-xs text-emerald-100/85">Recebido para os {group.length} números deste conjunto.</p>}
+                <p className="mt-2 break-words text-sm font-bold text-emerald-100">Referente somente {group.length > 1 ? "aos números" : "ao número"} {group.map(item => "#" + item.number).join(", ")}.</p>
                 <p className="mt-2 text-sm font-medium text-yellow-200">Aguardando confirmação do administrador.</p>
                 <p className="mt-2 text-lg font-black text-emerald-300">Boa sorte!</p>
               </div>
             ) : activePix?.pixKey ? (
               <>
+                {entry.proofReplacementRequested && <p role="status" className="rounded-xl border border-amber-400/40 bg-amber-500/10 p-3 text-sm font-bold text-amber-100">Comprovante não aprovado. Confira os dados e envie um novo comprovante válido. Se já pagou, não pague novamente: entre em contato com o administrador.</p>}
                 {entry.manualPaymentGroupId && <p className="rounded-xl border border-yellow-400/25 bg-yellow-400/10 p-3 text-xs font-bold text-yellow-100">Pagamento único de {group.length} números. Faça um PIX pelo valor total acima e envie apenas um comprovante.</p>}
                 <div className="rounded-xl border border-cyan-300/25 bg-[#07111e] p-3.5">
                   <p className="text-[11px] font-black uppercase tracking-wider text-cyan-200">Chave PIX</p>
@@ -588,7 +603,7 @@ function RaffleContent({ passwordless, cpToken, embedded }: { passwordless: bool
                     onChange={(event) => void handleSubmitManualPaymentProof(entry.id, event.currentTarget, entry.manualPaymentGroupId || undefined)}
                   />
                 </label>
-                <p className="text-center text-xs leading-relaxed text-white/55">O envio do comprovante não confirma automaticamente o pagamento.</p>
+                <p className="text-center text-xs leading-relaxed text-white/70">Este comprovante será vinculado somente {group.length > 1 ? "aos números" : "ao número"} {group.map(item => "#" + item.number).join(", ")}. O envio não confirma automaticamente o pagamento.</p>
               </>
             ) : (
               <p className="text-amber-200">A chave PIX ainda não está configurada. Entre em contato com o administrador.</p>
@@ -1004,14 +1019,14 @@ function RaffleContent({ passwordless, cpToken, embedded }: { passwordless: bool
               <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 text-[10px] font-semibold text-white/65">
                 <span className="flex items-center gap-1.5"><span className="h-2.5 w-2.5 rounded bg-white/10 border border-white/15" /> Disponível</span>
                 <span className="flex items-center gap-1.5"><span className="h-2.5 w-2.5 rounded bg-red-500/70" /> Ocupado</span>
-                <span className="flex items-center gap-1.5"><span className="h-2.5 w-2.5 rounded bg-yellow-400" /> Selecionado</span>
-                {myChosenNumbers.length > 0 && <span className="flex items-center gap-1.5"><span className="h-2.5 w-2.5 rounded bg-emerald-500/70" /> Seus números</span>}
+                <span className="flex items-center gap-1.5"><span className="h-2.5 w-2.5 rounded bg-yellow-400" /> Selecionado (não reservado)</span>
+                {myChosenNumbers.length > 0 && <span className="flex items-center gap-1.5"><span className="h-2.5 w-2.5 rounded bg-emerald-500/70" /> Seus números reservados</span>}
               </div>
             </div>
 
             {myEntry?.hasEntry && myChosenNumbers.length > 0 && (
               <div className="mb-2 rounded-lg border border-emerald-400/20 bg-emerald-500/[0.08] px-2.5 py-2">
-                <p className="text-xs font-bold text-emerald-200 break-words">Seus números ({myChosenCount}/{maxAllowed}): {myChosenNumbers.map(n => `#${n}`).join(" · ")}</p>
+                <p className="text-xs font-bold text-emerald-200 break-words">Seus números reservados ({myChosenCount}/{maxAllowed}): {myChosenNumbers.map(n => `#${n}`).join(" · ")}</p>
                 {hasPaymentConfigured && <p className="mt-0.5 text-[11px] text-white/65">{paidCount} pagamento(s) confirmado(s) · {Math.max(0, myChosenCount - paidCount)} pendente(s)</p>}
               </div>
             )}
@@ -1078,24 +1093,20 @@ function RaffleContent({ passwordless, cpToken, embedded }: { passwordless: bool
           </section>
 
           <aside className="min-w-0 space-y-3">
-            {hasPaymentConfigured && !!myEntry?.paymentEntries?.length && (
-              <div className="rounded-3xl border border-yellow-400/25 bg-[#0c1120]/95 p-3.5 sm:p-5">
-              <div className="flex items-center gap-2"><Ticket className="h-5 w-5 text-yellow-300" aria-hidden="true" /><p className="text-sm font-black uppercase tracking-wider text-yellow-200">Pagamento dos seus números</p></div>
-              <div className="mt-3 space-y-3">
-                {paymentGroups.map(group => renderPaymentEntry(group[0], group))}
-              </div>
-              </div>
-            )}
-
             {canChooseMore && !submitted && (
               <div id="raffle-confirmation" className="scroll-mt-24 rounded-2xl border border-yellow-400/20 bg-gradient-to-br from-yellow-400/[0.08] to-transparent p-3 sm:p-5">
-                <p className="font-black">Confirmar participação</p>
-                <p className="mt-1 text-xs text-white/45">{multiSelect ? `Selecione até ${remainingChoices} números e confirme seus dados.` : "Selecione um número e confirme seus dados."}</p>
+                <p className="font-black">{hasPaymentConfigured ? "Nova reserva" : "Confirmar participação"}</p>
+                <p className="mt-1 text-xs text-white/65">{multiSelect ? `Selecione até ${remainingChoices} números e confirme seus dados.` : "Selecione um número e confirme seus dados."}</p>
+                {hasPaymentConfigured && <p className="mt-2 text-xs font-bold text-yellow-200">1. Escolha os números · 2. Reserve · 3. Pague</p>}
                 {!!selectedNumbers.length && <div className="mt-4 rounded-xl border border-yellow-400/30 bg-yellow-400/10 p-3 text-center">
-                  <span className="text-xs text-yellow-100/60">Números selecionados ({selectedNumbers.length}/{remainingChoices})</span>
+                  <span className="text-xs font-bold text-yellow-100">Números selecionados ({selectedNumbers.length}/{remainingChoices})</span>
+                  <p className="mt-1 text-xs font-bold text-amber-200">Ainda não reservados</p>
                   <div className="mt-2 flex flex-wrap justify-center gap-2">{[...selectedNumbers].sort((a, b) => a - b).map(number =>
                     <span key={number} className="rounded-md bg-yellow-400 px-2 py-1 font-black text-black">#{number}</span>)}</div>
-                  {hasPaymentConfigured && <div className="mt-3 text-xl font-black text-emerald-300">Total: R$ {((Number(activeRaffle?.pricePerNumberCents || 0) * selectedNumbers.length) / 100).toLocaleString("pt-BR", { minimumFractionDigits: 2 })}</div>}
+                  {hasPaymentConfigured && <>
+                    <div className="mt-3 text-xl font-black text-yellow-300">Prévia da seleção: R$ {((Number(activeRaffle?.pricePerNumberCents || 0) * selectedNumbers.length) / 100).toLocaleString("pt-BR", { minimumFractionDigits: 2 })}</div>
+                    <p className="mt-2 text-xs leading-relaxed text-yellow-100/85">Confirme a reserva abaixo. O pagamento e o valor final serão exibidos somente após a confirmação do servidor.</p>
+                  </>}
                 </div>}
                 <div className="mt-4 space-y-3">
                   <div className="relative"><User className="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-white/25" /><input type="text" value={name} onChange={(e) => setName(e.target.value)} placeholder="Seu nome completo" className="w-full rounded-xl border border-white/10 bg-black/30 py-3 pl-10 pr-3 text-sm outline-none focus:border-yellow-400/40" /></div>
@@ -1127,6 +1138,38 @@ function RaffleContent({ passwordless, cpToken, embedded }: { passwordless: bool
               </div>
             )}
 
+            {hasPaymentConfigured && hasValidCustomerSession && !myEntryError && selectedNumbers.length === 0 && !!paymentEntries.length && (
+              <details className="group rounded-2xl border border-cyan-300/25 bg-[#0c1120]/95">
+                <summary className="flex min-h-12 cursor-pointer list-none items-center gap-2 p-4 text-sm font-black text-cyan-100 [&::-webkit-details-marker]:hidden">
+                  <Ticket className="h-5 w-5 shrink-0" aria-hidden="true" />
+                  Minhas reservas ({paymentEntries.length})
+                  <ChevronDown className="ml-auto h-4 w-4 shrink-0 transition-transform group-open:rotate-180" aria-hidden="true" />
+                </summary>
+                <div className="space-y-2 border-t border-white/10 p-3">
+                  <p className="text-xs text-white/60">Consulte uma reserva já registrada. Nenhuma cobrança será gerada ao abrir.</p>
+                  {paymentGroups.map(group => {
+                    const expectedTotalCents = group.reduce((sum, entry) => sum + Number(entry.paymentAmountCents), 0);
+                    const scope: RafflePaymentScope = { raffleId, entryIds: group.map(entry => entry.id), numbers: group.map(entry => entry.number), expectedTotalCents };
+                    const verified = resolveRafflePaymentScope(paymentEntries, scope, automaticSelection);
+                    const paid = group.every(entry => entry.paymentStatus === "paid");
+                    const proofReceived = group.every(entry => Boolean(entry.paymentProofUrl));
+                    return (
+                      <button key={group[0].id} type="button" disabled={!verified || submitting}
+                        onClick={() => setPaymentDialog(scope)}
+                        className="w-full rounded-xl border border-white/10 bg-white/[0.04] p-3 text-left text-sm transition hover:bg-white/[0.08] disabled:opacity-50">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <span className="font-bold text-white break-words">{group.map(entry => "#" + entry.number).join(" · ")}</span>
+                          <span className="font-black text-yellow-300">R$ {(expectedTotalCents / 100).toLocaleString("pt-BR", { minimumFractionDigits: 2 })}</span>
+                        </div>
+                        <p className="mt-1 text-xs text-white/70">{paid ? "Pagamento confirmado" : proofReceived ? "Comprovante recebido · aguardando conferência" : group.some(entry => entry.proofReplacementRequested) ? "Comprovante recusado · enviar novo" : "Reserva registrada · pagamento pendente"}</p>
+                        <p className="mt-2 text-xs font-bold text-cyan-200">{verified ? "Consultar reserva" : "Aguarde a atualização dos dados"}</p>
+                      </button>
+                    );
+                  })}
+                </div>
+              </details>
+            )}
+
           </aside>
         </div>
 
@@ -1136,14 +1179,14 @@ function RaffleContent({ passwordless, cpToken, embedded }: { passwordless: bool
               <div className={`mx-auto flex h-12 w-12 items-center justify-center rounded-2xl border ${dialogEntry?.paymentStatus === "paid" || dialogEntry?.paymentProofUrl ? "border-emerald-400/35 bg-emerald-500/15 text-emerald-300" : "border-yellow-400/35 bg-yellow-400/10 text-yellow-300"}`}>
                 {dialogEntry?.paymentStatus === "paid" || dialogEntry?.paymentProofUrl ? <CheckCircle2 className="h-7 w-7" aria-hidden="true" /> : <Ticket className="h-7 w-7" aria-hidden="true" />}
               </div>
-              <DialogTitle className="text-xl font-black leading-tight sm:text-2xl">{dialogEntry?.paymentStatus === "paid" ? "Pagamento confirmado" : dialogEntry?.paymentProofUrl ? "Comprovante recebido" : "Número reservado"}</DialogTitle>
+              <DialogTitle className="text-xl font-black leading-tight sm:text-2xl">{dialogEntry?.paymentStatus === "paid" ? "Pagamento confirmado" : dialogEntry?.paymentProofUrl ? "Comprovante recebido" : "Pagamento da reserva"}</DialogTitle>
               <DialogDescription className="text-sm leading-relaxed text-white/65">
                 {dialogEntry?.paymentStatus === "paid" ? "Seu pagamento foi confirmado." : dialogEntry?.paymentProofUrl ? "Aguarde a conferência do pagamento pelo administrador." : "Confira a reserva, faça o PIX e siga as instruções de pagamento. A confirmação depende do pagamento efetivamente recebido."}
               </DialogDescription>
             </DialogHeader>
             {dialogEntry ? renderPaymentEntry(dialogEntry, dialogGroup) : (
               <div className="rounded-xl border border-white/10 p-4 text-sm text-white/70">
-                <p role="status">Consultando a reserva #{currentPaymentDialog?.number}. Se o prazo terminou sem pagamento, confira os números disponíveis.</p>
+                <p role="status">Conferindo os números {currentPaymentDialog?.numbers.map(number => "#" + number).join(", ")} e o valor total da reserva. O pagamento só aparece quando a reserva completa estiver confirmada. Se ela mudou ou expirou, volte e consulte Minhas reservas.</p>
                 <button type="button" onClick={() => void refetchMyEntry()} className="mt-3 rounded-lg border border-white/20 px-3 py-2">Atualizar reserva</button>
               </div>
             )}
@@ -1155,7 +1198,7 @@ function RaffleContent({ passwordless, cpToken, embedded }: { passwordless: bool
           <section className="mt-5 rounded-3xl border border-emerald-500/25 bg-emerald-500/[0.08] p-6 text-center">
             <CheckCircle2 className="mx-auto h-14 w-14 text-emerald-400" />
             <h3 className="mt-3 text-xl font-black">{hasPaymentConfigured ? "Reserva criada!" : "Participação confirmada!"}</h3>
-            <p className="mt-1 text-sm text-white/45">{hasPaymentConfigured ? "Conclua o pagamento acima para confirmar sua participação." : "Boa sorte! O resultado será publicado no sistema."}</p>
+            <p className="mt-1 text-sm text-white/45">{hasPaymentConfigured ? "Consulte Minhas reservas para concluir o pagamento e confirmar sua participação." : "Boa sorte! O resultado será publicado no sistema."}</p>
           </section>
         )}
       </ContentContainer>

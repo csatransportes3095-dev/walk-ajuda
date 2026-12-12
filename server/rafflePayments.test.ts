@@ -273,11 +273,13 @@ describe("raffle payments", () => {
     };
     const tx = {
       execute: vi.fn()
-        .mockResolvedValueOnce([[{ paymentMethod: "manual" }]])
+        .mockResolvedValueOnce([[{ paymentMethod: "manual", status: "open", autoDrawState: "idle" }]])
         .mockResolvedValueOnce([[
-          { paymentStatus: "pending", customerPhone: row.customerPhone },
+          { paymentStatus: "pending", customerPhone: row.customerPhone, paymentExternalId: null, paymentChargeId: null,
+            paymentProofUrl: null, paymentProofMimeType: null, manualPaymentGroupId: null },
         ]])
-        .mockResolvedValueOnce([[]]),
+        .mockResolvedValueOnce([[]]) // no previously rejected receipt
+        .mockResolvedValueOnce([{ affectedRows: 1 }]),
     };
     const db = {
       execute: vi.fn().mockResolvedValue([[row]]),
@@ -603,16 +605,28 @@ describe("manual grouped raffle payment", () => {
     return tx;
   }
   it("accepts exactly one proof for ten numbers in one transaction", async () => {
-    const tx = fixture([[[{paymentMethod: "manual"}]], [[ownerRow]], [group], [{affectedRows: 10}]], ownerRow);
+    const tx = fixture([[[{paymentMethod: "manual", status: "open", autoDrawState: "idle"}]], [[ownerRow]], [[]], [group], [{affectedRows: 10}]], ownerRow);
     await expect(submitRafflePaymentProof(proof)).resolves.toEqual({success: true});
-    expect(tx.execute).toHaveBeenCalledTimes(4);
+    expect(tx.execute).toHaveBeenCalledTimes(5);
     expect(createChargeMock).not.toHaveBeenCalled();
   });
   it("rejects proof for a group containing another customer or a bank charge", async () => {
     for (const changed of [{customerPhone: "5500000000000"}, {paymentExternalId: "raffle_7"}]) {
-      const tx = fixture([[[{paymentMethod: "manual"}]], [[ownerRow]], [[...group.slice(0,9), {...group[9], ...changed}]]], ownerRow);
+      const tx = fixture([[[{paymentMethod: "manual", status: "open", autoDrawState: "idle"}]], [[ownerRow]], [[]], [[...group.slice(0,9), {...group[9], ...changed}]]], ownerRow);
       await expect(submitRafflePaymentProof(proof)).rejects.toMatchObject({code: "CONFLICT"});
-      expect(tx.execute).toHaveBeenCalledTimes(3);
+      expect(tx.execute).toHaveBeenCalledTimes(4);
+    }
+  });
+  it("rejects previously refused proof before any group mutation", async () => {
+    const tx = fixture([[[{paymentMethod: "manual", status: "open", autoDrawState: "idle"}]], [[ownerRow]], [[{id: 99}]]], ownerRow);
+    await expect(submitRafflePaymentProof(proof)).rejects.toMatchObject({code: "CONFLICT"});
+    expect(tx.execute).toHaveBeenCalledTimes(3);
+  });
+  it("does not submit proof after a raffle is closed or drawing", async () => {
+    for (const state of [{status: "closed", autoDrawState: "idle"}, {status: "open", autoDrawState: "processing"}]) {
+      const tx = fixture([[[{paymentMethod: "manual", ...state}]]], ownerRow);
+      await expect(submitRafflePaymentProof(proof)).rejects.toMatchObject({code: "CONFLICT"});
+      expect(tx.execute).toHaveBeenCalledTimes(1);
     }
   });
   it("does not allow partial confirmation from an old admin tab", async () => {
@@ -631,7 +645,7 @@ describe("manual grouped raffle payment", () => {
     expect(tx.execute).toHaveBeenCalledTimes(3);
   });
   it("rejects a partial group update so the real transaction rolls back", async () => {
-    fixture([[[{paymentMethod: "manual"}]], [[ownerRow]], [group], [{affectedRows: 9}]], ownerRow);
+    fixture([[[{paymentMethod: "manual", status: "open", autoDrawState: "idle"}]], [[ownerRow]], [[]], [group], [{affectedRows: 9}]], ownerRow);
     await expect(submitRafflePaymentProof(proof)).rejects.toThrow("manual_group_partial_proof");
   });
   it("protects grouped entries from old single release calls", async () => {

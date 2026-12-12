@@ -3814,9 +3814,9 @@ export const appRouter = router({
         if (!raffleRaw) return null;
         const raffle = await withResolvedRaffleWinnerPhoto(raffleRaw);
         const entries = await getRaffleEntries(input.id);
-        const { listRaffleUnpaidChargeHistory } = await import("./rafflePayments");
-        const unpaidChargeHistory = await listRaffleUnpaidChargeHistory(input.id);
-        return { ...raffle, entries, unpaidChargeHistory, prizes: readPrizeDescriptions(raffle), prizeWinners: readPrizeWinners(raffle), prizesLocked: Number(raffle.prizeConfigLocked) === 1 || entries.length > 0 };
+        const { listRaffleUnpaidChargeHistory, listManualRaffleProofReviews } = await import("./rafflePayments");
+        const [unpaidChargeHistory, manualProofReviews] = await Promise.all([listRaffleUnpaidChargeHistory(input.id), listManualRaffleProofReviews(input.id)]);
+        return { ...raffle, entries, unpaidChargeHistory, manualProofReviews, prizes: readPrizeDescriptions(raffle), prizeWinners: readPrizeWinners(raffle), prizesLocked: Number(raffle.prizeConfigLocked) === 1 || entries.length > 0 };
       }),
 
     // Admin: criar sorteio
@@ -3908,6 +3908,32 @@ export const appRouter = router({
         const { updateManualRaffleEntryPayment } = await import("./rafflePayments");
         await updateManualRaffleEntryPayment(input.entryId, input.paymentStatus, input.manualGroupId);
         return { success: true };
+      }),
+
+    reviewManualProof: adminProcedure
+      .input(z.object({
+        raffleId: z.number().int().positive(), entryId: z.number().int().positive(),
+        entryIds: z.array(z.number().int().positive()).min(1).max(10),
+        manualGroupId: z.string().uuid().optional(),
+        expectedProofUrl: z.string().min(1).max(4096),
+        expectedProofMimeType: z.string().max(128).nullable().optional(),
+        action: z.enum(["request_new", "release"]),
+        reason: z.string().trim().min(1).max(500), bankChecked: z.literal(true),
+      }))
+      .mutation(async ({ input, ctx }) => {
+        const token = parseCookieHeader(ctx.req.headers.cookie || "").admin_token;
+        const secret = getAdminJwtSecret();
+        if (!token || !secret) throw new TRPCError({ code: "FORBIDDEN" });
+        let reviewedBy: string;
+        try {
+          const payload = jwt.verify(token, secret) as { sub?: string; role?: string };
+          if (payload.role !== "admin" || typeof payload.sub !== "string" || !payload.sub) throw new Error("admin required");
+          reviewedBy = payload.sub;
+        } catch {
+          throw new TRPCError({ code: "FORBIDDEN", message: "Sessão administrativa inválida." });
+        }
+        const { reviewManualRaffleProof } = await import("./rafflePayments");
+        return reviewManualRaffleProof(input, reviewedBy);
       }),
 
     // Admin: liberar número não pago (remover entrada)
@@ -4092,6 +4118,8 @@ export const appRouter = router({
         const normalizeRafflePhone = (value: unknown) => String(value || "").replace(/\D/g, "").slice(-11);
         const inputPhone = normalizeRafflePhone(lookupPhone);
         const myEntries = entries.filter((e: any) => normalizeRafflePhone(e.customerPhone) === inputPhone);
+        const replacementIds = hasPayment && myEntries.length
+          ? await (await import("./rafflePayments")).listRaffleProofReplacementIds(input.raffleId, myEntries.map((entry: any) => Number(entry.id))) : [];
         const paymentEntries = hasPayment ? myEntries.map((entry: any) => ({
           id: Number(entry.id),
           number: Number(entry.number),
@@ -4102,6 +4130,7 @@ export const appRouter = router({
           paymentGroupId: typeof entry.paymentExternalId === "string" && entry.paymentExternalId.startsWith("raffle_batch_") ? entry.paymentExternalId : null,
           paymentProofUrl: entry.paymentProofUrl,
           paymentProofMimeType: entry.paymentProofMimeType,
+          proofReplacementRequested: entry.paymentStatus === "pending" && !entry.paymentProofUrl && replacementIds.includes(Number(entry.id)),
         })) : [];
         if (myEntries.length === 0) return { hasEntry: false, number: null, numbers: [] as number[], count: 0, paymentEntries };
         return { hasEntry: true, number: myEntries[0].number, numbers: myEntries.map((e: any) => e.number), count: myEntries.length, paymentEntries };

@@ -90,6 +90,28 @@ export async function ensureRaffleAutomationInfrastructure(): Promise<void> {
           INDEX idx_raffle_unpaid_review (reviewRequired, lastCheckedAt)
         ) ENGINE=InnoDB
       `);
+      // Preserve rejected manual receipts independently of the live reservation.
+      await db.execute(sql`
+        CREATE TABLE IF NOT EXISTS raffleManualProofReviewHistory (
+          id BIGINT NOT NULL AUTO_INCREMENT PRIMARY KEY,
+          eventId VARCHAR(36) NOT NULL,
+          raffleId INT NOT NULL,
+          entryId INT NOT NULL,
+          number INT NOT NULL,
+          customerName VARCHAR(256) NOT NULL,
+          paymentAmountCents INT NOT NULL,
+          manualGroupId VARCHAR(36) NULL,
+          proofUrl TEXT NOT NULL,
+          proofMimeType VARCHAR(128) NULL,
+          action ENUM('request_new','release') NOT NULL,
+          reason VARCHAR(500) NOT NULL,
+          reviewedBy VARCHAR(256) NOT NULL,
+          reviewedAt TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+          UNIQUE KEY uq_raffle_proof_review_event (eventId, entryId),
+          INDEX idx_raffle_proof_review_raffle (raffleId, reviewedAt),
+          INDEX idx_raffle_proof_review_entry (entryId, id)
+        ) ENGINE=InnoDB
+      `);
       // One immutable bank reference for each group of reserved numbers.
       await db.execute(sql`
         CREATE TABLE IF NOT EXISTS rafflePaymentBatches (
@@ -112,6 +134,7 @@ export async function ensureRaffleAutomationInfrastructure(): Promise<void> {
           EXISTS (SELECT 1 FROM raffleEntries e WHERE e.raffleId = r.id)
           OR EXISTS (SELECT 1 FROM raffleReservationExpiryHistory h WHERE h.raffleId = r.id)
           OR EXISTS (SELECT 1 FROM raffleUnpaidChargeHistory h WHERE h.raffleId = r.id)
+          OR EXISTS (SELECT 1 FROM raffleManualProofReviewHistory h WHERE h.raffleId = r.id)
           OR r.status = 'drawn')
       `);
       await db.execute(sql`
