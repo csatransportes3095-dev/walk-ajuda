@@ -207,7 +207,8 @@ async function getPublicPreviewMeta(profileId: SharePreviewProfileId, canonicalU
 function renderPublicPreviewTags(meta: Awaited<ReturnType<typeof getPublicPreviewMeta>>, titleOverride?: string) {
   const title = escapeHtml(titleOverride || meta.profile.title);
   const description = escapeHtml(meta.profile.summary);
-  const image = meta.imageUrl ? `<meta property="og:image" content="${escapeHtml(meta.imageUrl)}"><meta property="og:image:type" content="${escapeHtml(meta.profile.imageType || 'image/jpeg')}"><meta property="og:image:width" content="1200"><meta property="og:image:height" content="630"><meta name="twitter:image" content="${escapeHtml(meta.imageUrl)}">` : '';
+  const dimensions = meta.profile.imageUrl === "/h2-brand-512.png" ? '<meta property="og:image:width" content="512"><meta property="og:image:height" content="512">' : '';
+  const image = meta.imageUrl ? `<meta property="og:image" content="${escapeHtml(meta.imageUrl)}"><meta property="og:image:type" content="${escapeHtml(meta.profile.imageType || 'image/jpeg')}">${dimensions}<meta name="twitter:image" content="${escapeHtml(meta.imageUrl)}">` : '';
   return `<meta property="og:title" content="${title}"><meta property="og:description" content="${description}"><meta property="og:type" content="website"><meta property="og:url" content="${escapeHtml(meta.canonicalUrl)}"><meta property="og:site_name" content="H2 COLOMBIANO">${image}<meta name="twitter:card" content="summary_large_image"><meta name="twitter:title" content="${title}"><meta name="twitter:description" content="${description}">`;
 }
 
