@@ -21,6 +21,7 @@ import H2AutoValidationBlocks from "@/components/H2AutoValidationBlocks";
 import H2AutoSilencedContacts from "@/components/H2AutoSilencedContacts";
 import H2AutoManualControls from "@/components/H2AutoManualControls";
 import H2AutoWhatsAppPreview from "@/components/H2AutoWhatsAppPreview";
+import { H2AutoLoginEmailNotice } from "@/components/H2AutoLoginEmailNotice";
 import { H2_AUTO_CONFIRMATION_DEFAULTS as confirmationDefaults, H2_AUTO_CONFIRMATION_GROUPS as confirmationGroups, type H2AutoConfirmation } from "@shared/h2AutoConfirmation";
 import { H2_AUTO_SHORT_MEDIA, H2_AUTO_SHORT_ORDER_NOT_FOUND } from "@shared/h2AutoShortReplies";
 import { H2_AUTO_PERSONALIZATION_DEFAULT, H2_AUTO_FAQ_MAX_VARIATION_CHARS, H2_AUTO_FAQ_MAX_VARIATION_LINES, h2AutoFaqVariationLineCount, type H2AutoPersonalization } from "@shared/h2AutoPersonalization";
@@ -215,16 +216,16 @@ function H2AutoLoginEmailNoticeEditor() {
     <section data-testid="h2-auto-login-email-notice-editor" className="rounded-2xl border border-amber-400/40 bg-amber-950/25 p-4 sm:p-5 space-y-3">
       <h3 className="text-base font-black text-amber-200">⚠️ AVISO DO LOGIN — CÓDIGO TAMBÉM NO E-MAIL</h3>
       <p className="text-xs leading-relaxed text-slate-300">Aviso visual na página de código, 20 segundos após uma solicitação pelos dois canais. Não envia mensagens, não altera a IA, o APK, a frase de solicitação ou a autenticação. Esta configuração é geral do site, não depende do aparelho selecionado.</p>
-      <label htmlFor="h2-auto-login-email-notice-text" className="block text-xs font-bold text-white">Mensagem exibida ao cliente</label>
+      <label htmlFor="h2-auto-login-email-notice-text" className="block text-xs font-bold text-white">Texto central do aviso (mantém os efeitos, títulos e alerta de spam do gabarito)</label>
       <textarea id="h2-auto-login-email-notice-text" value={value} rows={3}
         maxLength={H2_AUTO_LOGIN_EMAIL_NOTICE_MAX_LENGTH}
         disabled={query.isLoading || query.isError || save.isPending}
         onChange={event => setDraft(event.target.value)}
         className="w-full rounded-xl border border-amber-400/30 bg-slate-950 p-3 text-sm text-white outline-none focus:border-amber-400" />
       <div className="text-right text-xs text-slate-400">{value.length}/{H2_AUTO_LOGIN_EMAIL_NOTICE_MAX_LENGTH} caracteres</div>
-      <div className="rounded-xl border-2 border-amber-400/70 bg-amber-950/60 p-4 text-sm font-bold leading-relaxed text-amber-100">
-        <p className="mb-2 text-[10px] tracking-widest text-amber-300">PRÉVIA NO LOGIN</p>
-        <p className="whitespace-pre-wrap break-words">{h2AutoLoginEmailNoticeText(value)}</p>
+      <div className="mx-auto w-full max-w-[331px]">
+        <p className="mb-2 text-[10px] font-bold tracking-widest text-cyan-300">PRÉVIA NO LOGIN</p>
+        <H2AutoLoginEmailNotice message={h2AutoLoginEmailNoticeText(value)} />
       </div>
       {query.isError && <button type="button" onClick={() => void query.refetch()} className="text-xs font-bold text-amber-200 underline">Não foi possível consultar. Tentar novamente.</button>}
       <div className="flex flex-wrap gap-2">

@@ -1,7 +1,7 @@
 /** Visual reminder for the existing dual-channel H2 AUTO website login.
  * No new code, notification, OTP verification or WhatsApp send is performed. */
 export const H2_AUTO_LOGIN_EMAIL_NOTICE_KEY = "h2_auto_login_email_notice";
-export const H2_AUTO_LOGIN_EMAIL_NOTICE_DEFAULT = "⚠️ Ainda não recebeu pelo WhatsApp? Seu código também foi enviado ao e-mail cadastrado.";
+export const H2_AUTO_LOGIN_EMAIL_NOTICE_DEFAULT = "SEU CÓDIGO TAMBÉM FOI\nENVIADO PARA O\nE-MAIL CADASTRADO.";
 export const H2_AUTO_LOGIN_EMAIL_NOTICE_MAX_LENGTH = 500;
 export const H2_AUTO_LOGIN_EMAIL_NOTICE_DELAY_MS = 20_000;
 export const H2_AUTO_LOGIN_DRAFT_TTL_MS = 10 * 60_000;

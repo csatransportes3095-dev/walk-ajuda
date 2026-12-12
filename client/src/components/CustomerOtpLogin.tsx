@@ -1,6 +1,7 @@
 import { buildWhatsappMessageUrl } from "@shared/whatsappUrl";
 import { useEffect, useState } from "react";
 import { flushSync } from "react-dom";
+import { H2AutoLoginEmailNotice } from "./H2AutoLoginEmailNotice";
 import { H2_AUTO_LOGIN_DRAFT_TTL_MS, H2_AUTO_LOGIN_EMAIL_NOTICE_KEY, h2AutoLoginEmailNoticeAt, h2AutoLoginEmailNoticeText, shouldShowH2AutoLoginEmailNotice } from "@shared/h2AutoLoginEmailNotice";
 
 const OTP_DRAFT_KEY = "h2_customer_otp_login_draft";
@@ -71,7 +72,7 @@ function clearOtpDraft() {
 }
 import { trpc } from "@/lib/trpc";
 import { toast } from "sonner";
-import { CheckCircle2, Mail, MessageCircle, Phone, ShieldCheck } from "lucide-react";
+import { Mail, MessageCircle, Phone, ShieldCheck } from "lucide-react";
 
 export type CustomerOtpResult = {
   token: string;
@@ -348,14 +349,19 @@ export function CustomerOtpLogin({ title = "Acesso H2 Colombiano", initialPhone 
   }
 
   return (
-    <main className="min-h-0 bg-[#050b1b] text-white flex flex-col items-center justify-start px-4 pt-3 pb-0 sm:pt-5">
-      <div className="w-full max-w-md rounded-3xl border border-cyan-400/30 bg-slate-950 p-6 sm:p-8 shadow-[0_0_35px_rgba(6,182,212,0.12)]">
-        {loginSettings?.login_show_image !== "0" && <div className="mx-auto mb-4 flex h-16 w-16 items-center justify-center overflow-hidden rounded-2xl border border-cyan-400/50 bg-cyan-400/10">
-          {loginSettings?.login_image_url ? <img src={loginSettings.login_image_url} alt="Logo do H2 Colombiano" className="h-full w-full object-contain" /> : <ShieldCheck className="h-9 w-9 text-cyan-300" aria-hidden />}
+    <main className={step === "code" ? "h2g-stage" : "min-h-0 bg-[#050b1b] text-white flex flex-col items-center justify-start px-4 pt-3 pb-0 sm:pt-5"}>
+      <div className={step === "code" ? "h2g-login" : "w-full max-w-md rounded-3xl border border-cyan-400/30 bg-slate-950 p-6 sm:p-8 shadow-[0_0_35px_rgba(6,182,212,0.12)]"}>
+        {loginSettings?.login_show_image !== "0" && <div className={step === "code" ? "h2g-shield" : "mx-auto mb-4 flex h-16 w-16 items-center justify-center overflow-hidden rounded-2xl border border-cyan-400/50 bg-cyan-400/10"}>
+          {loginSettings?.login_image_url ? <img src={loginSettings.login_image_url} alt="Logo do H2 Colombiano" className="h-full w-full object-contain" /> : step === "code" ? (
+            <svg width="40" height="40" viewBox="0 0 48 48" fill="none" aria-hidden="true">
+              <path d="M24 4L41 11V23C41 33 33 40 24 44C15 40 7 33 7 23V11L24 4Z" stroke="#22d3ee" strokeWidth="2.5" />
+              <path d="M15 24L21 30L33 17" stroke="#22d3ee" strokeWidth="3" strokeLinecap="round" strokeLinejoin="round" />
+            </svg>
+          ) : <ShieldCheck className="h-9 w-9 text-cyan-300" aria-hidden />}
         </div>}
-        {loginSettings?.login_show_title !== "0" && <h1 className="text-center text-2xl font-black">{loginSettings?.login_title?.trim() || title}</h1>}
-        {loginSettings?.login_show_subtitle !== "0" && <p className="mt-2 whitespace-pre-line text-center text-sm text-slate-300">
-          {loginSettings?.login_subtitle?.trim() || "Acesso seguro com telefone e código. Nenhuma senha é necessária."}
+        {loginSettings?.login_show_title !== "0" && <h1 className={step === "code" ? "h2g-brand" : "text-center text-2xl font-black"}>{loginSettings?.login_title?.trim() || (step === "code" && title === "Acesso H2 Colombiano" ? "COLOMBIANO" : title)}</h1>}
+        {loginSettings?.login_show_subtitle !== "0" && <p className={step === "code" ? "h2g-subtitle" : "mt-2 whitespace-pre-line text-center text-sm text-slate-300"}>
+          {loginSettings?.login_subtitle?.trim() || (step === "code" ? "Acesso seguro com telefone e código." : "Acesso seguro com telefone e código. Nenhuma senha é necessária.")}
         </p>}
 
         {step === "phone" ? (
@@ -397,69 +403,66 @@ export function CustomerOtpLogin({ title = "Acesso H2 Colombiano", initialPhone 
             )}
           </form>
         ) : (
-          <form onSubmit={confirm} className="mt-7 space-y-4">
-            <div className="flex items-center gap-2 text-sm text-cyan-100">
+          <form onSubmit={confirm}>
+            {!showEmailNotice && <div className="h2g-instructions">
               {deliveryChannel !== "email" ? <MessageCircle className="h-5 w-5 text-[#ff6060]" /> : <Mail className="h-5 w-5" />}
               <span>{deliveryChannel === "both"
                 ? "Digite os 6 números do código aqui. Se o WhatsApp não responder, o mesmo código foi enviado ao e-mail cadastrado. Confira também o spam."
                 : deliveryChannel === "whatsapp"
                 ? "Envie a mensagem pronta no WhatsApp e volte aqui para digitar os 6 números."
                 : "Digite o código recebido no e-mail cadastrado. Confira também a pasta de spam."}</span>
-            </div>
-            {showEmailNotice && (
-              <div role="status" data-testid="h2-auto-login-email-notice"
-                className="rounded-xl border-2 border-amber-400/70 bg-amber-950/60 p-4 text-sm font-bold leading-relaxed text-amber-100 shadow-sm shadow-amber-400/10">
-                <p className="whitespace-pre-wrap break-words">{emailNoticeText}</p>
-              </div>
-            )}
-            <label htmlFor="h2-otp-code" className="block text-sm font-semibold">Código de 6 números</label>
+            </div>}
+            {showEmailNotice && <H2AutoLoginEmailNotice message={emailNoticeText} />}
+            <label htmlFor="h2-otp-code" className="h2g-label">Código de 6 números</label>
             <input id="h2-otp-code" type="text" inputMode="numeric" autoComplete="one-time-code"
               pattern="[0-9]{6}" maxLength={6} value={code} autoFocus
               onChange={e => setCode(e.target.value.replace(/\D/g, "").slice(0, 6))}
               disabled={busy}
-              className="w-full rounded-xl border border-white/20 bg-slate-900 p-4 text-center text-2xl tracking-[.4em] font-black outline-none focus:border-cyan-400"
-              placeholder="000000" required />
+              className="h2g-digits"
+              placeholder="0 0 0 0 0 0" required />
             {showWhatsappLink && (
-              <div className="space-y-2 rounded-xl border border-emerald-400/30 bg-emerald-500/10 p-3" data-testid="h2-otp-whatsapp-direct">
+              <div className="h2g-whatsapp" data-testid="h2-otp-whatsapp-direct">
                 <a href={whatsappUrl}
                   target={nativeWhatsapp ? undefined : "_blank"}
                   rel={nativeWhatsapp ? undefined : "noopener noreferrer"}
                   data-testid="h2-otp-open-whatsapp"
-                  className="flex min-h-10 w-full items-center justify-center gap-2 rounded-xl border border-emerald-400/40 px-3 py-2 text-center text-xs font-bold text-emerald-100 hover:bg-emerald-500/20">
-                  <MessageCircle className="h-4 w-4" /> ABRIR WHATSAPP PARA RECEBER CÓDIGO
+                  className="h2g-wa-button">
+                  <svg width="21" height="21" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+                    <path d="M3 21L4.5 16A9 9 0 1 1 8 20L3 21Z" stroke="currentColor" strokeWidth="1.6" strokeLinejoin="round" />
+                    <path d="M8 7C5 11 13 19 17 15L14 12L12 14L9 11L10 9Z" fill="currentColor" />
+                  </svg>
+                  <span>ABRIR WHATSAPP PARA<br />RECEBER CÓDIGO</span>
                 </a>
-                <p className="text-center text-xs text-slate-100">
+                <p className="h2g-wa-info">
                   Envie a mensagem pronta ao atendimento e volte aqui para digitar o código recebido.
                 </p>
               </div>
             )}
-            <button type="submit" disabled={busy || code.length !== 6}
-              className="flex w-full items-center justify-center gap-2 rounded-xl bg-emerald-500 p-4 font-black text-slate-950 disabled:opacity-50">
-              <CheckCircle2 className="h-5 w-5" /> {busy ? "Validando..." : "CONFIRMAR E ACESSAR"}
+            <button type="submit" disabled={busy || code.length !== 6} className="h2g-confirm">
+              <span aria-hidden="true">✓ </span>{busy ? "Validando..." : "CONFIRMAR E ACESSAR"}
             </button>
-            <button type="button" className="w-full py-2 text-sm text-cyan-300" disabled={busy}
+            <button type="button" className="h2g-help" disabled={busy}
               aria-expanded={showHelp} aria-controls="h2-otp-help"
               onClick={() => setShowHelp(previous => !previous)}>
               Não recebi o código
             </button>
             {showHelp && (
-              <div id="h2-otp-help" role="region" aria-label="Ajuda para receber o código" className="space-y-3">
-                <div className="space-y-2 rounded-xl border border-white/10 p-3" aria-label="Solicitar outro código">
-                  <p className="text-center text-xs text-slate-300">Não chegou? Confira o e-mail ou solicite novamente.</p>
+              <div id="h2-otp-help" role="region" aria-label="Ajuda para receber o código" className="h2g-recovery">
+                <div aria-label="Solicitar outro código">
+                  <p>Confira seu e-mail ou solicite novamente.</p>
                   <button type="button" disabled={busy || remainingEmail > 0 || remainingWhatsapp > 0}
                     onClick={() => void send("both")}
-                    className="flex min-h-12 w-full items-center justify-center gap-2 rounded-xl bg-cyan-500 p-3 font-bold text-slate-950 disabled:opacity-50">
-                    <Mail className="h-4 w-4" />
+                    className="h2g-resend">
                     {Math.max(remainingEmail, remainingWhatsapp) > 0
                       ? "AGUARDE " + formatOtpCooldown(Math.max(remainingEmail, remainingWhatsapp))
                       : "SOLICITAR NOVO CÓDIGO"}
                   </button>
                 </div>
-                <button type="button" className="w-full py-2 text-sm text-cyan-300" disabled={busy}
+                <button type="button" className="h2g-change" disabled={busy}
                   onClick={() => { setStep("phone"); setCode(""); setShowHelp(false); setEmailNoticeAt(0); saveOtpDraft(cleanPhone, "phone", deliveryChannel); }}>
                   Alterar telefone
                 </button>
-                <a href="https://h2colombiano.com/" className="block py-2 text-center text-sm text-cyan-300">
+                <a href="https://h2colombiano.com/" className="h2g-change">
                   ← VOLTAR AO SITE
                 </a>
               </div>
@@ -472,17 +475,22 @@ export function CustomerOtpLogin({ title = "Acesso H2 Colombiano", initialPhone 
         >
           ← VOLTAR AO SITE
         </a>}
-        {loginSettings?.login_show_footer !== "0" && <p className="mt-4 whitespace-pre-line text-center text-xs text-slate-400">
-          {loginSettings?.login_footer?.trim() || "O código expira em 10 minutos. Nunca compartilhe o código recebido."}
+        {loginSettings?.login_show_footer !== "0" && <p className={step === "code" ? "h2g-security" : "mt-4 whitespace-pre-line text-center text-xs text-slate-400"}>
+          {loginSettings?.login_footer?.trim() || (step === "code" ? "O código expira em 10 minutos.\nNunca compartilhe o código recebido." : "O código expira em 10 minutos. Nunca compartilhe o código recebido.")}
         </p>}
       </div>
-      <footer className="mt-5 w-full flex-1 flex flex-col justify-end overflow-hidden bg-[#050b1b]" aria-label="Rodapé H2 Colombiano">
-        <div className="relative mx-auto w-full max-w-[1920px] overflow-hidden border-t border-cyan-400/30 bg-gradient-to-r from-[#07152d] via-[#11102c] to-[#07152d]">
+      <footer className={step === "code" ? "h2g-footer" + (supportSettings?.login_footer_banner_url?.trim() ? " h2g-footer--banner" : "") : "mt-5 w-full flex-1 flex flex-col justify-end overflow-hidden bg-[#050b1b]"} aria-label="Rodapé H2 Colombiano">
+        <div className={step === "code" ? "" : "relative mx-auto w-full max-w-[1920px] overflow-hidden border-t border-cyan-400/30 bg-gradient-to-r from-[#07152d] via-[#11102c] to-[#07152d]"}>
           {supportSettings?.login_footer_banner_url?.trim() ? (
             <picture>
               {supportSettings.login_footer_banner_desktop_url?.trim() && <source media="(min-width: 768px)" srcSet={supportSettings.login_footer_banner_desktop_url} />}
               <img src={supportSettings.login_footer_banner_url} alt="Banner do rodapé H2 Colombiano" className="block w-full aspect-[3/1] md:aspect-[6/1] object-cover" />
             </picture>
+          ) : step === "code" ? (
+            <>
+              <div className="h2g-footerbrand">H2 COLOMBIANO 🇨🇴</div>
+              <div>Segurança, tecnologia e confiança</div>
+            </>
           ) : (
             <div className="flex min-h-36 items-center justify-center px-4 py-6 text-center sm:min-h-40">
               <div className="space-y-1">

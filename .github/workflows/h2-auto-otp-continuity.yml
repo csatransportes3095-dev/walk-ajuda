@@ -10,6 +10,8 @@ on:
       - 'shared/h2AutoLoginEmailNotice.ts'
       - 'server/h2-auto-remote.ts'
       - 'client/src/components/CustomerOtpLogin.tsx'
+      - 'client/src/components/H2AutoLoginEmailNotice.tsx'
+      - 'client/src/components/h2AutoLoginGamer.css'
       - '.github/workflows/h2-auto-otp-continuity.yml'
 jobs:
   regression:
