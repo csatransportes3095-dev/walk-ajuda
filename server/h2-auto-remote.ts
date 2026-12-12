@@ -1,3 +1,4 @@
+import { h2AutoMediaSchema, mergeH2AutoMediaSettings } from "../shared/h2AutoMediaSettings";
 import type { Express, Request, Response } from "express";
 import { randomBytes, createHash, timingSafeEqual } from "node:crypto";
 import { z } from "zod";
@@ -16,7 +17,7 @@ import { h2AutoPersonalizationSchema, h2AutoFaqVariationsSchema, H2_AUTO_PERSONA
 import { H2_AUTO_UNKNOWN_REPLY_DEFAULT } from "../shared/h2AutoUnknownReply";
 import { mergeH2AutoExpandedFaq } from "../shared/h2AutoFaqPresets";
 import { listH2AutoUnknownQuestions, deleteH2AutoUnknownQuestion, ensureH2AutoLearningTable, recordH2AutoUnknownQuestion } from "./h2-auto-learning";
-import { H2_AUTO_SHORT_MEDIA, H2_AUTO_SHORT_ORDER_NOT_FOUND, applyH2AutoShortCopy } from "../shared/h2AutoShortReplies";
+import { H2_AUTO_SHORT_ORDER_NOT_FOUND, applyH2AutoShortCopy } from "../shared/h2AutoShortReplies";
 import { h2AutoConfirmationSchema as confirmationSchema } from "../shared/h2AutoConfirmation";
 import {
   decodeH2AutoDiagnostics,
@@ -37,44 +38,7 @@ const matchesHash = (stored: unknown, supplied: string) => {
   const expected = Buffer.from(hash(supplied), "hex");
   return actual.length === expected.length && timingSafeEqual(actual, expected);
 };
-const mediaSchema = z.object({
-  enabled: z.boolean().default(false),
-  transcribeAudio: z.boolean().default(true),
-  audioFallback: z
-    .string()
-    .max(3000)
-    .default(
-      H2_AUTO_SHORT_MEDIA.audioFallback
-    ),
-  photoReply: z
-    .string()
-    .max(3000)
-    .default(
-      H2_AUTO_SHORT_MEDIA.photoReply
-    ),
-  videoReply: z
-    .string()
-    .max(3000)
-    .default(
-      H2_AUTO_SHORT_MEDIA.videoReply
-    ),
-  documentReply: z
-    .string()
-    .max(3000)
-    .default(
-      H2_AUTO_SHORT_MEDIA.documentReply
-    ),
-  stickerReply: z
-    .string()
-    .max(3000)
-    .default(H2_AUTO_SHORT_MEDIA.stickerReply),
-  unknownReply: z
-    .string()
-    .max(3000)
-    .default(H2_AUTO_SHORT_MEDIA.unknownReply),
-  cooldownSeconds: z.number().int().min(15).max(3600).default(120),
-  maxAudioSeconds: z.number().int().min(5).max(120).default(30),
-});
+const mediaSchema = h2AutoMediaSchema;
 const H2_AUTO_TREE_RETIRED = { ...H2_AUTO_TREE_DEFAULT, enabled: false };
 const configSchema = z.object({
   tree: h2AutoTreeSchema.optional(),
@@ -1026,10 +990,7 @@ export const h2AutoAdminRouter = router({
           message:
             "A configuração mudou. Atualize antes de salvar a mídia para não sobrescrever alterações.",
         });
-      const updated: RemoteConfig = {
-        ...decodeConfig(row.config_json),
-        media: input.media,
-      };
+      const updated: RemoteConfig = mergeH2AutoMediaSettings(decodeConfig(row.config_json),input.media);
       const result: any = await db.execute(
         sql`UPDATE h2_auto_devices SET config_json=${JSON.stringify(updated)},revision=revision+1 WHERE id=${input.id} AND revision=${input.expectedRevision}`
       );
@@ -1042,7 +1003,7 @@ export const h2AutoAdminRouter = router({
       return {
         success: true,
         revision: input.expectedRevision + 1,
-        media: input.media,
+        media: updated.media,
       };
     }),
   mergeLocal: adminProcedure
@@ -1364,7 +1325,7 @@ export function registerH2AutoDeviceRoutes(app: Express) {
       if (Number(device.revision) !== payload.data.expectedRevision)
         return respond(res, 409, { error: "outdated_revision" });
       const previous = decodeConfig(device.config_json);
-      const updated: RemoteConfig = { ...previous, media: payload.data.media };
+      const updated: RemoteConfig = mergeH2AutoMediaSettings(previous,payload.data.media);
       const db = await getDb();
       if (!db) throw Error("db");
       const result: any = await db.execute(sql`
