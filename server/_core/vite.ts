@@ -7,7 +7,7 @@ import { createServer as createViteServer } from "vite";
 import viteConfig from "../../vite.config";
 import { getSettings } from "../db";
 import { registerChassiCoreDocument } from "../chassiCoreDocument";
-import { getSharePreviewProfile, isSharePreviewProfileId, sharePreviewProfileForPath, sharePreviewProxyPath, SHARE_PREVIEW_H2_SHIELD } from "../sharePreviewProfiles";
+import { getSharePreviewProfile, isSharePreviewProfileId, sharePreviewProfileForPath, sharePreviewProxyPath } from "../sharePreviewProfiles";
 import { ENV } from "./env";
 import { publicSiteUrl } from "../../shared/publicLinks";
 import { resolveH2AutoInstaller } from "../h2-auto-apk-release";
@@ -29,8 +29,8 @@ async function getOgMeta(requestPath: string): Promise<{ title: string; descript
     imageUrl,
     imageVersion: profile.imageVersion,
     imageType: profile.imageType || undefined,
-    imageWidth: profile.imageUrl === SHARE_PREVIEW_H2_SHIELD ? 512 : undefined,
-    imageHeight: profile.imageUrl === SHARE_PREVIEW_H2_SHIELD ? 512 : undefined,
+    imageWidth: profile.imageWidth,
+    imageHeight: profile.imageHeight,
   };
 }
 
