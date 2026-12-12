@@ -484,7 +484,7 @@ function ClientInfoCard({
 // ─── Empréstimos ─────────────────────────────────────────────────────────────
 function LoansTab() {
   const [search, setSearch] = useState("");
-  const [loanTab, setLoanTab] = useState<"ativos" | "finalizados" | "aguardando_pagamento" | "atrasado" | "em_analise" | "pago_hoje" | "todos" | "pendente" | "aprovado" | "solicitacoes_novas">("ativos");
+  const [loanTab, setLoanTab] = useState<"ativos" | "finalizados" | "aguardando_pagamento" | "atrasado" | "em_analise" | "pago_hoje" | "todos" | "pendente" | "aprovado" | "solicitacoes_novas" | "arquivados">("ativos");
   const [statusFilter, setStatusFilter] = useState("todos");
   const [showCreate, setShowCreate] = useState(false);
   const [expandedLoan, setExpandedLoan] = useState<number | null>(null);
@@ -709,8 +709,12 @@ function LoansTab() {
     onSuccess: () => { toast.success("Cobrança de juros desfeita! Parcela voltou para Pendente."); utils.loans.listLoans.invalidate(); utils.loans.getDashboard.invalidate(); utils.loans.getLoan.invalidate({ id: expandedLoan! }); },
     onError: (e) => toast.error(e.message),
   });
+  const restoreArchivedLoan = trpc.loans.restoreArchivedLoan.useMutation({
+    onSuccess: () => { toast.success("Empréstimo restaurado."); utils.loans.listLoans.invalidate(); },
+    onError: (e) => toast.error(e.message),
+  });
   const deleteLoan = trpc.loans.deleteLoan.useMutation({
-    onSuccess: () => { toast.success("Empréstimo excluído."); utils.loans.listLoans.invalidate(); utils.loans.getDashboard.invalidate(); },
+    onSuccess: () => { toast.success("Empréstimo arquivado. Histórico preservado."); setExpandedLoan(null); utils.loans.listLoans.invalidate(); utils.loans.listClients.invalidate(); utils.loans.getDashboard.invalidate(); },
     onError: (e) => toast.error(e.message),
   });
 
@@ -920,6 +924,7 @@ function LoansTab() {
             { id: "em_analise",         emoji: "🔍", label: "Em Análise",        color: "border-purple-500/50 bg-purple-500/10 text-purple-300", active: "border-purple-500 bg-purple-600 text-white shadow-lg" },
             { id: "finalizados",        emoji: "✅", label: "Finalizados",        color: "border-emerald-500/50 bg-emerald-500/10 text-emerald-300", active: "border-emerald-500 bg-emerald-600 text-white shadow-lg" },
             { id: "pago_hoje",         emoji: "💰", label: "Pago Hoje",        color: "border-green-600/50 bg-green-600/10 text-green-400",    active: "border-green-600 bg-green-700 text-white shadow-lg" },
+            { id: "arquivados", emoji: "📦", label: "Arquivados", color: "border-border/50 bg-muted/20 text-muted-foreground", active: "border-border bg-muted text-foreground shadow-lg" },
             { id: "todos",              emoji: "📄", label: "Todos",             color: "border-border/50 bg-muted/20 text-muted-foreground",    active: "border-border bg-muted text-foreground shadow-lg" },
           ] as const).map(({ id, emoji, label, color, active }) => (
             <button
@@ -949,6 +954,16 @@ function LoansTab() {
 
       <div className="space-y-3">
         {(loans as any[]).map((loan) => {
+          if (loanTab === "arquivados") return (
+            <Card key={loan.id} className="p-3 space-y-2">
+              <div className="font-semibold">{loan.clientName} — #{loan.id}</div>
+              <div className="text-xs text-muted-foreground">Arquivado · {LOAN_STATUS_LABELS[loan.status] || loan.status} · {fmt(loan.totalAmount)}</div>
+              <div className="flex flex-wrap gap-2">
+                <Button size="sm" variant="outline" onClick={() => handleOpenStatement(loan)}>Extrato</Button>
+                <Button size="sm" variant="outline" disabled={restoreArchivedLoan.isPending} onClick={() => restoreArchivedLoan.mutate({ id: loan.id })}>Restaurar</Button>
+              </div>
+            </Card>
+          );
           const effectiveStatus = Number(loan.pendingProofs) > 0 && loan.status !== 'pago' && loan.status !== 'cancelado' && loan.status !== 'reprovado'
             ? 'em_analise'
             : loan.hasInstallmentDueToday && loan.status === 'aprovado'
@@ -1513,12 +1528,12 @@ function LoansTab() {
 
                       {/* Excluir - sempre visível */}
                       <button
-                        onClick={() => { if (confirm(`Excluir permanentemente o empréstimo de ${loan.clientName}? Esta ação não pode ser desfeita.`)) deleteLoan.mutate({ id: loan.id }); }}
+                        onClick={() => { if (confirm(`Arquivar todo o empréstimo de ${loan.clientName}? O contrato sairá da lista operacional, mas o histórico financeiro será preservado.`)) deleteLoan.mutate({ id: loan.id }); }}
                         disabled={deleteLoan.isPending}
                         className="flex flex-col items-center gap-1 rounded-xl border border-red-700/40 bg-red-700/10 text-red-400 hover:bg-red-700/20 py-3 px-2 text-center transition-all active:scale-95 disabled:opacity-50"
                       >
                         <span className="text-xl">🗑️</span>
-                        <span className="text-xs font-semibold">Excluir</span>
+                        <span className="text-xs font-semibold">Arquivar / excluir da lista</span>
                       </button>
                     </div>
                 </div>
@@ -3351,12 +3366,12 @@ function EditLoanModal({ loan, editPassword, onClose, onSuccess }: { loan: any; 
 // ─── Clientes ────────────────────────────────────────────────────────────────
 function ClientsTab() {
   const [search, setSearch] = useState("");
-  const [filterMode, setFilterMode] = useState<"all" | "sem_limite" | "desabilitado">("all");
+  const [filterMode, setFilterMode] = useState<"all" | "sem_limite" | "desabilitado" | "arquivados">("all");
   const [editClient, setEditClient] = useState<any | null>(null);
   const [showCreate, setShowCreate] = useState(false);
   const [scoreClient, setScoreClient] = useState<any | null>(null);
   const utils = trpc.useUtils();
-  const { data: clientsRaw = [], isLoading } = trpc.loans.listClients.useQuery({ search });
+  const { data: clientsRaw = [], isLoading } = trpc.loans.listClients.useQuery({ search, archived: filterMode === "arquivados" });
   const clients = (clientsRaw as any[]).filter((c) => {
     if (filterMode === "sem_limite") return parseFloat(c.creditLimit || 0) === 0;
     if (filterMode === "desabilitado") return !c.loanEnabled;
@@ -3368,8 +3383,12 @@ function ClientsTab() {
     onSuccess: () => utils.loans.listClients.invalidate(),
     onError: (e) => toast.error(e.message),
   });
-    const deleteClient = trpc.loans.deleteClient.useMutation({
-    onSuccess: () => { toast.success("Cliente removido."); utils.loans.listClients.invalidate(); },
+  const restoreArchivedClient = trpc.loans.restoreArchivedClient.useMutation({
+    onSuccess: () => { toast.success("Cliente restaurado."); utils.loans.listClients.invalidate(); },
+    onError: (e) => toast.error(e.message),
+  });
+  const deleteClient = trpc.loans.deleteClient.useMutation({
+    onSuccess: () => { toast.success("Cliente arquivado. Histórico preservado."); utils.loans.listClients.invalidate(); },
     onError: (e) => toast.error(e.message),
   });
   const syncFromGastos = trpc.loans.syncFromGastos.useMutation({
@@ -3388,8 +3407,9 @@ function ClientsTab() {
         </div>
         <div className="flex gap-1">
           <Button size="sm" variant={filterMode === "all" ? "default" : "outline"} className={`h-9 text-xs ${filterMode !== "all" ? "bg-transparent border-border text-muted-foreground hover:text-foreground" : ""}`} onClick={() => setFilterMode("all")}>
-            Todos ({(clientsRaw as any[]).length})
+            Todos
           </Button>
+          <Button size="sm" variant={filterMode === "arquivados" ? "default" : "outline"} className="h-9 text-xs" onClick={() => setFilterMode("arquivados")}>Arquivados</Button>
           <Button size="sm" variant={filterMode === "sem_limite" ? "default" : "outline"} className={`h-9 text-xs gap-1 ${filterMode === "sem_limite" ? "bg-amber-600 hover:bg-amber-700 border-amber-600" : "bg-transparent border-amber-500/40 text-amber-400 hover:bg-amber-500/10"}`} onClick={() => setFilterMode(filterMode === "sem_limite" ? "all" : "sem_limite")}>
             💰 Limite R$0 ({(clientsRaw as any[]).filter((c) => parseFloat(c.creditLimit || 0) === 0).length})
           </Button>
@@ -3416,7 +3436,12 @@ function ClientsTab() {
       {isLoading && <div className="text-center py-8"><RefreshCw className="w-5 h-5 animate-spin mx-auto text-muted-foreground" /></div>}
 
       <div className="space-y-2">
-        {(clients as any[]).map((c) => (
+        {(clients as any[]).map((c) => filterMode === "arquivados" ? (
+          <Card key={c.id} className="p-3 flex items-center justify-between gap-2">
+            <span className="font-semibold">{c.name} · Arquivado</span>
+            <Button size="sm" variant="outline" disabled={restoreArchivedClient.isPending} onClick={() => restoreArchivedClient.mutate({ id: c.id })}>Restaurar</Button>
+          </Card>
+        ) : (
           <Card key={c.id} className="p-3 bg-card/60 border-border">
             <div className="flex items-start justify-between gap-3">
               <div className="flex-1 min-w-0">
@@ -3453,7 +3478,7 @@ function ClientsTab() {
                   <Settings className="w-3.5 h-3.5" />
                 </Button>
                 <Button size="icon" variant="ghost" className="h-8 w-8 text-red-400 hover:text-red-300"
-                  onClick={() => { if (confirm(`Remover ${c.name}?`)) deleteClient.mutate({ id: c.id }); }}>
+                  onClick={() => { if (confirm(`Arquivar ${c.name}? O histórico financeiro será preservado.`)) deleteClient.mutate({ id: c.id }); }}>
                   <XCircle className="w-3.5 h-3.5" />
                 </Button>
               </div>
