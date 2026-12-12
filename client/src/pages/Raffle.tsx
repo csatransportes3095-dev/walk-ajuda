@@ -1,4 +1,4 @@
-import { useState, useEffect, useMemo } from "react";
+import { useState, useEffect, useMemo, useRef } from "react";
 import { trpc } from "@/lib/trpc";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { isValidCPF, normalizeCpf } from "@shared/cpf";
@@ -9,6 +9,44 @@ import { Gift, Lock, Trophy, Ticket, CheckCircle2, Phone, User, RefreshCw, LogOu
 import { uploadOrderFileReliably } from "@/lib/reliableOrderUpload";
 
 const RAFFLE_SESSION_KEY = "walk_raffle_access";
+
+/** Shared clipboard action for the manual key and automatic PIX payload. */
+function RafflePixCopyButton({ value, label, successMessage, errorMessage }: {
+  value: string;
+  label: string;
+  successMessage: string;
+  errorMessage: string;
+}) {
+  const [copied, setCopied] = useState(false);
+  const timer = useRef<number | null>(null);
+  useEffect(() => () => {
+    if (timer.current !== null) window.clearTimeout(timer.current);
+  }, []);
+  const copy = async () => {
+    try {
+      await navigator.clipboard.writeText(value);
+      if (timer.current !== null) window.clearTimeout(timer.current);
+      setCopied(true);
+      toast.success(successMessage);
+      timer.current = window.setTimeout(() => {
+        setCopied(false);
+        timer.current = null;
+      }, 3500);
+    } catch {
+      if (timer.current !== null) window.clearTimeout(timer.current);
+      timer.current = null;
+      setCopied(false);
+      toast.error(errorMessage);
+    }
+  };
+  return (
+    <button type="button" onClick={() => void copy()}
+      className={`mt-3 flex min-h-12 w-full items-center justify-center gap-2 rounded-xl border px-4 py-3 text-sm font-black transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-cyan-300 ${copied ? "border-emerald-300/70 bg-emerald-500 text-slate-950" : "border-cyan-300/35 bg-cyan-500/15 text-cyan-100 hover:bg-cyan-500/25"}`}>
+      {copied ? <CheckCircle2 className="h-5 w-5 shrink-0" aria-hidden="true" /> : <Copy className="h-5 w-5 shrink-0" aria-hidden="true" />}
+      <span aria-live="polite">{copied ? "Copiado!" : label}</span>
+    </button>
+  );
+}
 
 type RaffleAutomaticPaymentView = {
   entryId: number;
@@ -413,15 +451,20 @@ function RaffleContent({ passwordless, cpToken, embedded }: { passwordless: bool
         toast.error("Formato de comprovante não permitido. Envie uma imagem ou PDF.");
         return;
       }
-      await submitManualPaymentProofMutation.mutateAsync({
+      const receiptResult = await submitManualPaymentProofMutation.mutateAsync({
         entryId, manualGroupId,
         cpToken,
         phone: customerSessionQuery.data?.phone || paymentParticipantPhone,
         fileKey: uploaded.fileKey,
         mimeType: uploaded.mimeType,
       });
+      if (!receiptResult.success) throw new Error("Não foi possível confirmar o envio do comprovante.");
+      toast.success("Comprovante enviado com sucesso! Boa sorte!", {
+        description: manualGroupId
+          ? "Comprovante recebido para o conjunto. Aguarde a confirmação do administrador."
+          : "Aguarde a confirmação do pagamento pelo administrador.",
+      });
       await refetchMyEntry();
-      toast.success(manualGroupId ? "Comprovante único enviado para todos os números deste conjunto." : "Comprovante enviado. Aguarde a confirmação do administrador.");
     } catch (error) {
       toast.error(error instanceof Error ? error.message : "Não foi possível enviar o comprovante.");
     } finally {
@@ -478,10 +521,19 @@ function RaffleContent({ passwordless, cpToken, embedded }: { passwordless: bool
     const hasUnstartedAutomaticPayment = entryUsesAutomaticPayment &&
       entry.paymentStatus === "pending" && !entry.paymentStarted && !automaticPayment && !entry.paymentProofUrl && !entry.paymentProofMimeType;
     return (
-      <article key={entry.id} className="rounded-2xl border border-white/10 bg-black/25 p-3">
-        <div className="flex items-center justify-between gap-2">
-          <span className="font-black text-white">{grouped ? `Números ${group.map(item => "#" + item.number).join(", ")}` : `Número #${entry.number}`}</span>
-          <span className="shrink-0 font-bold text-cyan-200">R$ {(amountCents / 100).toLocaleString("pt-BR", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</span>
+      <article key={entry.id} className="min-w-0 rounded-2xl border border-yellow-400/25 bg-gradient-to-br from-[#151c29] via-[#101623] to-[#0c121e] p-3.5 shadow-lg shadow-black/20 sm:p-4">
+        <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-yellow-400/20 bg-yellow-400/[0.06] p-3">
+          <div className="flex min-w-0 flex-1 items-center gap-2.5">
+            <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-yellow-400/15 text-yellow-300"><Ticket className="h-5 w-5" aria-hidden="true" /></div>
+            <div className="min-w-0">
+              <p className="text-[10px] font-bold uppercase tracking-wide text-yellow-200/75">Sua reserva</p>
+              <p className="break-words text-base font-black leading-tight text-white">{grouped ? `Números ${group.map(item => "#" + item.number).join(", ")}` : `Número #${entry.number}`}</p>
+            </div>
+          </div>
+          <div className="shrink-0 text-right">
+            <p className="text-[10px] font-bold uppercase tracking-wide text-white/55">Valor total</p>
+            <p className="text-xl font-black tabular-nums text-yellow-300">R$ {(amountCents / 100).toLocaleString("pt-BR", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</p>
+          </div>
         </div>
         {hasUnstartedAutomaticPayment && remainingSeconds !== null && (
           <div className="mt-3 rounded-xl border border-amber-400/30 bg-amber-400/10 p-3 text-center">
@@ -494,42 +546,49 @@ function RaffleContent({ passwordless, cpToken, embedded }: { passwordless: bool
           <p className="mt-2 text-xs text-amber-200">{terminalPix ? "PIX encerrado. A reserva só será liberada após confirmação bancária de que não houve pagamento." : "PIX iniciado. A confirmação depende do pagamento recebido pelo banco."}</p>
         )}
         {entry.paymentStatus === "paid" ? (
-          <p className="mt-2 text-sm font-bold text-emerald-300">Pagamento confirmado.</p>
+          <div role="status" className="mt-3 rounded-xl border border-emerald-400/35 bg-emerald-500/15 p-4 text-center text-emerald-100">
+            <CheckCircle2 className="mx-auto h-8 w-8 text-emerald-300" aria-hidden="true" />
+            <p className="mt-2 text-base font-black">Pagamento confirmado!</p>
+            <p className="mt-1 text-sm text-emerald-200">Boa sorte!</p>
+          </div>
         ) : !entryUsesAutomaticPayment ? (
-          <div className="mt-3 space-y-2 text-xs">
-            {entry.manualPaymentGroupId && <p className="rounded-lg border border-emerald-400/30 bg-emerald-500/10 p-3 text-sm font-bold text-emerald-200">Pagamento único de {group.length} números. Faça um PIX pelo valor total acima e envie apenas um comprovante.</p>}
-            {activePix?.pixKey ? (
+          <div className="mt-3 space-y-3 text-sm">
+            {entry.paymentProofUrl ? (
+              <div role="status" className="rounded-2xl border border-emerald-400/40 bg-gradient-to-br from-emerald-500/20 to-emerald-950/30 p-4 text-center text-emerald-100">
+                <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-full bg-emerald-400/20"><CheckCircle2 className="h-7 w-7 text-emerald-300" aria-hidden="true" /></div>
+                <p className="mt-3 text-base font-black leading-snug">Comprovante enviado com sucesso!</p>
+                {entry.manualPaymentGroupId && <p className="mt-1 text-xs text-emerald-100/85">Recebido para os {group.length} números deste conjunto.</p>}
+                <p className="mt-2 text-sm font-medium text-yellow-200">Aguardando confirmação do administrador.</p>
+                <p className="mt-2 text-lg font-black text-emerald-300">Boa sorte!</p>
+              </div>
+            ) : activePix?.pixKey ? (
               <>
-                <div className="rounded-xl border border-white/10 bg-white/[0.04] p-3">
-                  <p className="text-white/45">Chave PIX</p>
-                  <p className="mt-1 break-all font-mono font-bold text-white">{activePix.pixKey}</p>
-                  <p className="mt-1 text-white/55">{activePix.pixName}{activePix.pixBank ? ` · ${activePix.pixBank}` : ""}</p>
-                  <button type="button" onClick={async () => {
-                    try {
-                      await navigator.clipboard.writeText(activePix.pixKey);
-                      toast.success("Chave PIX copiada!");
-                    } catch {
-                      toast.error("Não foi possível copiar a chave PIX.");
-                    }
-                  }} className="mt-2 inline-flex items-center gap-1 rounded-lg border border-cyan-400/30 bg-cyan-500/10 px-2.5 py-1.5 font-bold text-cyan-100">
-                    <Copy className="h-3.5 w-3.5" /> Copiar chave
-                  </button>
+                {entry.manualPaymentGroupId && <p className="rounded-xl border border-yellow-400/25 bg-yellow-400/10 p-3 text-xs font-bold text-yellow-100">Pagamento único de {group.length} números. Faça um PIX pelo valor total acima e envie apenas um comprovante.</p>}
+                <div className="rounded-xl border border-cyan-300/25 bg-[#07111e] p-3.5">
+                  <p className="text-[11px] font-black uppercase tracking-wider text-cyan-200">Chave PIX</p>
+                  <p className="mt-2 break-all font-mono text-base font-black text-white">{activePix.pixKey}</p>
+                  <p className="mt-1 break-words text-xs leading-relaxed text-white/65">{activePix.pixName}{activePix.pixBank ? ` · ${activePix.pixBank}` : ""}</p>
+                  <RafflePixCopyButton key={activePix.pixKey} value={activePix.pixKey} label="Copiar chave" successMessage="Chave PIX copiada com sucesso!" errorMessage="Não foi possível copiar a chave PIX." />
                 </div>
-                {entry.paymentProofUrl ? (
-                  <p className="font-bold text-amber-200">Comprovante enviado. Aguardando confirmação do administrador.</p>
-                ) : (
-                  <label className="inline-flex cursor-pointer items-center gap-2 rounded-xl border border-cyan-300/30 bg-cyan-500/10 px-3 py-2 font-bold text-cyan-100">
-                    <Upload className="h-4 w-4" />
-                    {proofUploadingEntryId === entry.id ? "Enviando comprovante..." : entry.manualPaymentGroupId ? "Enviar comprovante único" : "Enviar comprovante"}
-                    <input
-                      type="file"
-                      accept="image/*,application/pdf"
-                      className="sr-only"
-                      disabled={proofUploadingEntryId !== null}
-                      onChange={(event) => void handleSubmitManualPaymentProof(entry.id, event.currentTarget, entry.manualPaymentGroupId || undefined)}
-                    />
-                  </label>
-                )}
+                <label aria-busy={proofUploadingEntryId === entry.id}
+                  className={`flex min-h-20 w-full items-center justify-center gap-3 rounded-2xl border border-emerald-300/50 bg-gradient-to-r from-emerald-500 to-green-400 p-4 text-left text-slate-950 shadow-lg shadow-emerald-950/40 transition focus-within:outline-2 focus-within:outline-offset-2 focus-within:outline-emerald-300 ${proofUploadingEntryId !== null ? "cursor-wait opacity-75" : "cursor-pointer hover:brightness-110 active:scale-[0.99]"}`}>
+                  <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-black/10">
+                    {proofUploadingEntryId === entry.id ? <RefreshCw className="h-6 w-6 animate-spin" aria-hidden="true" /> : <Upload className="h-6 w-6" aria-hidden="true" />}
+                  </div>
+                  <div className="min-w-0 flex-1">
+                    <p className="text-base font-black leading-tight" aria-live="polite">{proofUploadingEntryId === entry.id ? "Enviando comprovante..." : entry.manualPaymentGroupId ? "Enviar comprovante único" : "Enviar comprovante"}</p>
+                    <p className="mt-1 text-xs font-semibold text-slate-900/80">{proofUploadingEntryId === entry.id ? "Aguarde a confirmação do envio." : "Toque para anexar uma foto ou PDF"}</p>
+                  </div>
+                  <input
+                    type="file"
+                    aria-label="Enviar comprovante de pagamento"
+                    accept="image/*,application/pdf"
+                    className="sr-only"
+                    disabled={proofUploadingEntryId !== null}
+                    onChange={(event) => void handleSubmitManualPaymentProof(entry.id, event.currentTarget, entry.manualPaymentGroupId || undefined)}
+                  />
+                </label>
+                <p className="text-center text-xs leading-relaxed text-white/55">O envio do comprovante não confirma automaticamente o pagamento.</p>
               </>
             ) : (
               <p className="text-amber-200">A chave PIX ainda não está configurada. Entre em contato com o administrador.</p>
@@ -550,17 +609,11 @@ function RaffleContent({ passwordless, cpToken, embedded }: { passwordless: bool
             )}
             {showActivePix && automaticPayment?.pixCopyPaste && (
               <>
-                <p className="break-all rounded-lg bg-black/30 p-2 font-mono text-[10px] text-white/75">{automaticPayment.pixCopyPaste}</p>
-                <button type="button" onClick={async () => {
-                  try {
-                    await navigator.clipboard.writeText(automaticPayment.pixCopyPaste || "");
-                    toast.success("Código PIX copiado!");
-                  } catch {
-                    toast.error("Não foi possível copiar o código PIX.");
-                  }
-                }} className="inline-flex items-center gap-1 rounded-lg border border-cyan-400/30 bg-cyan-500/10 px-2.5 py-1.5 text-xs font-bold text-cyan-100">
-                  <Copy className="h-3.5 w-3.5" /> Copiar código PIX
-                </button>
+                <div className="rounded-xl border border-cyan-300/25 bg-[#07111e] p-3">
+                  <p className="text-[11px] font-black uppercase tracking-wider text-cyan-200">PIX copia e cola</p>
+                  <p className="mt-2 break-all font-mono text-xs text-white/80">{automaticPayment.pixCopyPaste}</p>
+                  <RafflePixCopyButton key={automaticPayment.pixCopyPaste} value={automaticPayment.pixCopyPaste} label="Copiar código PIX" successMessage="Código PIX copiado com sucesso!" errorMessage="Não foi possível copiar o código PIX." />
+                </div>
               </>
             )}
             {automaticPayment && <p className="text-xs text-white/65">Status do PIX: {terminalPix ? (automaticPayment.status === "cancelled" ? "Cancelado" : "Expirado") : automaticPayment.status === "active" ? (pixSeconds === 0 ? "Prazo encerrado — verificar" : "Aguardando pagamento") : "Em verificação"}</p>}
@@ -577,14 +630,14 @@ function RaffleContent({ passwordless, cpToken, embedded }: { passwordless: bool
                   !entry.paymentStarted &&
                   (reservationExpired || activeRaffle?.automaticPaymentAuthorized !== true || automaticPaymentReadiness?.ready !== true)
                 )}
-                className="rounded-lg bg-cyan-500 px-3 py-2 text-xs font-black text-slate-950 disabled:opacity-50">
+                className="min-h-12 flex-1 rounded-xl bg-gradient-to-r from-yellow-400 to-amber-300 px-4 py-3 text-sm font-black text-slate-950 disabled:opacity-50">
                 {terminalPix || pixSeconds === 0 ? "Verificar cobrança" : automaticPayment ? "Atualizar PIX" : entry.paymentStarted ? "Recuperar PIX" : "GERAR PIX"}
               </button>
               {automaticPayment && (
                 <button type="button"
                   onClick={() => void handleConfirmAutomaticPayment(entry.id, grouped)}
                   disabled={confirmAutomaticPaymentMutation.isPending || batchPaymentBusy}
-                  className="rounded-lg border border-emerald-400/30 bg-emerald-500/10 px-3 py-2 text-xs font-bold text-emerald-100 disabled:opacity-50">
+                  className="min-h-12 flex-1 rounded-xl border border-emerald-400/40 bg-emerald-500/15 px-4 py-3 text-sm font-bold text-emerald-100 disabled:opacity-50">
                   Já paguei · verificar
                 </button>
               )}
@@ -1026,8 +1079,8 @@ function RaffleContent({ passwordless, cpToken, embedded }: { passwordless: bool
 
           <aside className="min-w-0 space-y-3">
             {hasPaymentConfigured && !!myEntry?.paymentEntries?.length && (
-              <div className="rounded-3xl border border-cyan-400/20 bg-[#0c1120]/90 p-5">
-              <p className="text-xs font-black uppercase tracking-wider text-cyan-200">Pagamento dos seus números</p>
+              <div className="rounded-3xl border border-yellow-400/25 bg-[#0c1120]/95 p-3.5 sm:p-5">
+              <div className="flex items-center gap-2"><Ticket className="h-5 w-5 text-yellow-300" aria-hidden="true" /><p className="text-sm font-black uppercase tracking-wider text-yellow-200">Pagamento dos seus números</p></div>
               <div className="mt-3 space-y-3">
                 {paymentGroups.map(group => renderPaymentEntry(group[0], group))}
               </div>
@@ -1078,11 +1131,14 @@ function RaffleContent({ passwordless, cpToken, embedded }: { passwordless: bool
         </div>
 
         <Dialog open={currentPaymentDialog !== null} onOpenChange={(open) => { if (!open) setPaymentDialog(null); }}>
-          <DialogContent className="max-h-[90dvh] overflow-y-auto border-cyan-400/25 bg-[#0c1120] text-white">
-            <DialogHeader>
-              <DialogTitle className="pr-7 text-xl">{dialogEntry?.paymentStatus === "paid" ? "Pagamento confirmado" : "Número reservado"}</DialogTitle>
-              <DialogDescription className="text-white/65">
-                {dialogEntry?.paymentStatus === "paid" ? "Seu pagamento foi confirmado." : "Confira a reserva e os dados de pagamento. A confirmação depende do pagamento efetivamente recebido."}
+          <DialogContent className="max-h-[90dvh] max-w-[calc(100%-1rem)] gap-3 overflow-y-auto overscroll-contain rounded-3xl border-yellow-400/35 bg-[#0b1220] p-4 text-white shadow-2xl shadow-black/60 sm:max-w-lg sm:p-6">
+            <DialogHeader className="items-center gap-2 text-center sm:text-center">
+              <div className={`mx-auto flex h-12 w-12 items-center justify-center rounded-2xl border ${dialogEntry?.paymentStatus === "paid" || dialogEntry?.paymentProofUrl ? "border-emerald-400/35 bg-emerald-500/15 text-emerald-300" : "border-yellow-400/35 bg-yellow-400/10 text-yellow-300"}`}>
+                {dialogEntry?.paymentStatus === "paid" || dialogEntry?.paymentProofUrl ? <CheckCircle2 className="h-7 w-7" aria-hidden="true" /> : <Ticket className="h-7 w-7" aria-hidden="true" />}
+              </div>
+              <DialogTitle className="text-xl font-black leading-tight sm:text-2xl">{dialogEntry?.paymentStatus === "paid" ? "Pagamento confirmado" : dialogEntry?.paymentProofUrl ? "Comprovante recebido" : "Número reservado"}</DialogTitle>
+              <DialogDescription className="text-sm leading-relaxed text-white/65">
+                {dialogEntry?.paymentStatus === "paid" ? "Seu pagamento foi confirmado." : dialogEntry?.paymentProofUrl ? "Aguarde a conferência do pagamento pelo administrador." : "Confira a reserva, faça o PIX e siga as instruções de pagamento. A confirmação depende do pagamento efetivamente recebido."}
               </DialogDescription>
             </DialogHeader>
             {dialogEntry ? renderPaymentEntry(dialogEntry, dialogGroup) : (
@@ -1091,7 +1147,7 @@ function RaffleContent({ passwordless, cpToken, embedded }: { passwordless: bool
                 <button type="button" onClick={() => void refetchMyEntry()} className="mt-3 rounded-lg border border-white/20 px-3 py-2">Atualizar reserva</button>
               </div>
             )}
-            <button type="button" onClick={() => setPaymentDialog(null)} className="rounded-xl border border-white/20 px-4 py-3 text-sm font-bold text-white/75">Voltar ao sorteio</button>
+            <button type="button" onClick={() => setPaymentDialog(null)} className="min-h-11 rounded-xl border border-white/15 bg-white/[0.03] px-4 py-3 text-sm font-bold text-white/70 transition hover:bg-white/[0.07]">Voltar ao sorteio</button>
           </DialogContent>
         </Dialog>
 
