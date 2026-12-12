@@ -15,7 +15,8 @@ export async function validateShareImageUpload(base64:string,mimeType:string){
     const meta=await decoder.metadata();
     if(!isShareImageSize(meta.width,meta.height)||(meta.pages??1)>1)
       return bad("Use 1080 × 1080 px para logo ou 1200 × 630 px para banner. O editor gera essas medidas.");
-    const expected={"image/jpeg":"jpeg","image/png":"png","image/webp":"webp"}[mimeType];
+    const formats:Record<string,string>={"image/jpeg":"jpeg","image/png":"png","image/webp":"webp"};
+    const expected=formats[mimeType];
     if(!expected||meta.format!==expected)return bad("Formato de imagem inválido.");
     // Force decoding, not just reading the header.
     await decoder.raw().toBuffer();
