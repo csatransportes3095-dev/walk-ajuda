@@ -7,7 +7,7 @@ vi.mock("./db", () => ({ getDb: getDbMock, getSetting: vi.fn(async () => null) }
 import { ensureRaffleAutomationInfrastructure, performRaffleDraw, updateRafflePrizeStatus } from "./raffleAutomation";
 import { readPrizeWinners } from "../shared/rafflePrizes";
 vi.mock("./customerSession", () => ({ requireCustomerSession: vi.fn(async () => ({phone: "5511000000000"})) }));
-import { submitRafflePaymentProof, updateManualRaffleEntryPayment, releaseRaffleEntrySafely } from "./rafflePayments";
+import { submitRafflePaymentProof, updateManualRaffleEntryPayment, releaseRaffleEntrySafely, reviewManualRaffleProof, listManualRaffleProofReviews, listRaffleProofReplacementIds } from "./rafflePayments";
 
 const url = process.env.RAFFLE_TEST_DATABASE_URL;
 describe.skipIf(!url)("sorteios com vários prêmios em MariaDB isolado", () => {
@@ -41,6 +41,7 @@ describe.skipIf(!url)("sorteios com vários prêmios em MariaDB isolado", () => 
   }, 30000);
 
   beforeEach(async () => {
+    await pool.query("DELETE FROM raffleManualProofReviewHistory");
     await pool.query("DELETE FROM raffleEntries");
     await pool.query("DELETE FROM raffles");
     await pool.query("DELETE FROM customers");
@@ -88,6 +89,68 @@ describe.skipIf(!url)("sorteios com vários prêmios em MariaDB isolado", () => 
     expect(saved.every(row=>row.paymentStatus==="paid" && row.paymentProofUrl)).toBe(true);
     expect(new Set(saved.map(row=>row.paymentProofUrl)).size).toBe(1);
     expect(saved.reduce((sum,row)=>sum+Number(row.paymentAmountCents),0)).toBe(12000);
+  });
+
+  it("recusa o comprovante individual, mantém a reserva, permite reenvio e preserva o histórico", async () => {
+    const id = await createFixture(["A"], 0, 0);
+    await pool.execute("UPDATE raffles SET pricePerNumberCents=1200 WHERE id=?", [id]);
+    await pool.execute("INSERT INTO raffleEntries (raffleId, number, customerName, customerPhone, paymentAmountCents) VALUES (?,71,'Cliente ficticio','5511000000000',1200)", [id]);
+    const [rows] = await pool.execute<RowDataPacket[]>("SELECT id FROM raffleEntries WHERE raffleId=?", [id]);
+    const entryId = Number(rows[0].id);
+    const proof = {entryId, cpToken:"c".repeat(32), phone:"11000000000", fileKey:"order-docs/5511000000000-raffle-proof-abcd1234.jpg", mimeType:"image/jpeg"};
+    await submitRafflePaymentProof(proof);
+    const [original] = await pool.execute<RowDataPacket[]>("SELECT paymentProofUrl FROM raffleEntries WHERE id=?", [entryId]);
+    const oldUrl = String(original[0].paymentProofUrl);
+    const review = {raffleId:id, entryId, entryIds:[entryId], expectedProofUrl:oldUrl, expectedProofMimeType:"image/jpeg",
+      action:"request_new" as const, reason:"Não localizado no extrato", bankChecked:true};
+    await expect(reviewManualRaffleProof({...review, bankChecked:false}, "admin-ci")).rejects.toMatchObject({code:"CONFLICT"});
+    await expect(reviewManualRaffleProof({...review, expectedProofUrl:"stale"}, "admin-ci")).rejects.toMatchObject({code:"CONFLICT"});
+    expect(await listManualRaffleProofReviews(id)).toHaveLength(0);
+    await expect(reviewManualRaffleProof(review, "admin-ci")).resolves.toMatchObject({success:true, numbers:[71], action:"request_new"});
+    const [kept] = await pool.execute<RowDataPacket[]>("SELECT paymentStatus,paymentProofUrl,paymentProofMimeType FROM raffleEntries WHERE id=?", [entryId]);
+    expect(kept).toHaveLength(1);
+    expect(kept[0]).toMatchObject({paymentStatus:"pending",paymentProofUrl:null,paymentProofMimeType:null});
+    expect(await listRaffleProofReplacementIds(id,[entryId])).toEqual([entryId]);
+    expect(await listManualRaffleProofReviews(id)).toMatchObject([{entryId,number:71,proofUrl:oldUrl,reviewedBy:"admin-ci",action:"request_new"}]);
+    await expect(submitRafflePaymentProof(proof)).rejects.toMatchObject({code:"CONFLICT"});
+    await expect(submitRafflePaymentProof({...proof,fileKey:"order-docs/5511000000000-raffle-proof-efgh5678.jpg"})).resolves.toEqual({success:true});
+    await expect(reviewManualRaffleProof(review,"admin-ci")).rejects.toMatchObject({code:"CONFLICT"});
+    await updateManualRaffleEntryPayment(entryId,"paid");
+    const [paid] = await pool.execute<RowDataPacket[]>("SELECT paymentStatus,paymentProofUrl FROM raffleEntries WHERE id=?", [entryId]);
+    expect(paid[0].paymentStatus).toBe("paid");
+    await expect(reviewManualRaffleProof({...review,expectedProofUrl:paid[0].paymentProofUrl,action:"release"},"admin-ci")).rejects.toMatchObject({code:"CONFLICT"});
+    expect(await listManualRaffleProofReviews(id)).toHaveLength(1);
+  });
+
+  it("libera somente o conjunto recusado e registra todos os números atomicamente", async () => {
+    const id = await createFixture(["A"],0,0);
+    await pool.execute("UPDATE raffles SET pricePerNumberCents=1200,paymentMethod='manual',maxNumbersPerPerson=10 WHERE id=?", [id]);
+    const gid="01234567-89ab-4cde-8fab-0123456789ab";
+    for(const n of [75,95]) await pool.execute("INSERT INTO raffleEntries (raffleId,number,customerName,customerPhone,paymentAmountCents,manualPaymentGroupId) VALUES (?,?,'Cliente ficticio','5511000000000',1200,?)",[id,n,gid]);
+    await pool.execute("INSERT INTO raffleEntries (raffleId,number,customerName,customerPhone,paymentAmountCents,paymentStatus) VALUES (?,71,'Cliente ficticio','5511000000000',1200,'paid')",[id]);
+    const [rows] = await pool.execute<RowDataPacket[]>("SELECT id FROM raffleEntries WHERE raffleId=? AND manualPaymentGroupId=? ORDER BY number",[id,gid]);
+    const entryIds=rows.map(r=>Number(r.id)), entryId=entryIds[0];
+    await submitRafflePaymentProof({entryId,cpToken:"c".repeat(32),phone:"11000000000",fileKey:"order-docs/5511000000000-raffle-proof-abcd1234.jpg",mimeType:"image/jpeg",manualGroupId:gid});
+    const [proofs]=await pool.execute<RowDataPacket[]>("SELECT paymentProofUrl FROM raffleEntries WHERE id=?",[entryId]);
+    const review={raffleId:id,entryId,entryIds,manualGroupId:gid,expectedProofUrl:String(proofs[0].paymentProofUrl),expectedProofMimeType:"image/jpeg",action:"release" as const,reason:"Pagamento ausente",bankChecked:true};
+    await expect(reviewManualRaffleProof({...review,entryIds:[entryId]},"admin-ci")).rejects.toMatchObject({code:"CONFLICT"});
+    await pool.execute("UPDATE raffleEntries SET paymentChargeId='test-bank-charge' WHERE id=?",[entryIds[1]]);
+    await expect(reviewManualRaffleProof(review,"admin-ci")).rejects.toMatchObject({code:"CONFLICT"});
+    expect(await listManualRaffleProofReviews(id)).toHaveLength(0);
+    await pool.execute("UPDATE raffleEntries SET paymentChargeId=NULL WHERE id=?",[entryIds[1]]);
+    const results=await Promise.allSettled([reviewManualRaffleProof(review,"admin-ci"),reviewManualRaffleProof(review,"admin-ci")]);
+    expect(results.filter(r=>r.status==="fulfilled")).toHaveLength(1);
+    const [remaining]=await pool.execute<RowDataPacket[]>("SELECT number,paymentStatus FROM raffleEntries WHERE raffleId=?",[id]);
+    expect(remaining).toMatchObject([{number:71,paymentStatus:"paid"}]);
+    const history=await listManualRaffleProofReviews(id);
+    expect(history).toHaveLength(2);
+    expect(history.map(r=>r.number).sort((a,b)=>a-b)).toEqual([75,95]);
+    expect(history.every(r=>r.action==="release" && r.proofUrl===review.expectedProofUrl)).toBe(true);
+    expect(new Set(history.map(r=>r.eventId)).size).toBe(1);
+    await pool.execute("INSERT INTO raffleEntries (raffleId,number,customerName,customerPhone,paymentAmountCents) VALUES (?,75,'Novo cliente ficticio','5511000000001',1200)",[id]);
+    await expect(reviewManualRaffleProof(review,"admin-ci")).rejects.toMatchObject({code:"CONFLICT"});
+    const [fresh]=await pool.execute<RowDataPacket[]>("SELECT paymentStatus,paymentProofUrl FROM raffleEntries WHERE raffleId=? AND number=75",[id]);
+    expect(fresh).toMatchObject([{paymentStatus:"pending",paymentProofUrl:null}]);
   });
 
   it("grava três resultados únicos e não sorteia novamente em chamadas concorrentes", async () => {
