@@ -4,7 +4,8 @@ import { z } from "zod";
 import { sql } from "drizzle-orm";
 import { TRPCError } from "@trpc/server";
 import { adminProcedure, router } from "./_core/trpc";
-import { getDb } from "./db";
+import { getDb, getSetting, upsertSetting } from "./db";
+import { H2_AUTO_LOGIN_EMAIL_NOTICE_KEY, H2_AUTO_LOGIN_EMAIL_NOTICE_MAX_LENGTH, h2AutoLoginEmailNoticeText } from "../shared/h2AutoLoginEmailNotice";
 import { listActiveValidationBlocks, releaseValidationBlock, releaseAllValidationBlocks } from "./h2-auto-validation-blocks";
 import { changeSilencedPhone, manualSilencedPhones, legacySilencedEntries, releaseLegacySilencedEntry, normalizeSilencedPhone } from "./h2-auto-silenced-contacts";
 import { h2AutoTreeSchema, H2_AUTO_TREE_DEFAULT } from "../shared/h2AutoTree";
@@ -502,6 +503,19 @@ async function writeUnifiedPause(deviceId:string,phone:string,mode:H2PauseMode,m
 }
 
 export const h2AutoAdminRouter = router({
+  // Website-only copy, independent of all APK/device revisions and OTP rules.
+  loginEmailNotice: adminProcedure.query(async () => ({
+    message: h2AutoLoginEmailNoticeText(await getSetting(H2_AUTO_LOGIN_EMAIL_NOTICE_KEY)),
+  })),
+  saveLoginEmailNotice: adminProcedure
+    .input(z.object({ message: z.string().trim().min(1).max(H2_AUTO_LOGIN_EMAIL_NOTICE_MAX_LENGTH) }).strict())
+    .mutation(async ({ input }) => {
+      if (!await getDb()) throw new TRPCError({ code: "SERVICE_UNAVAILABLE", message: "Configuração temporariamente indisponível." });
+      await upsertSetting(H2_AUTO_LOGIN_EMAIL_NOTICE_KEY, input.message);
+      if (await getSetting(H2_AUTO_LOGIN_EMAIL_NOTICE_KEY) !== input.message)
+        throw new TRPCError({ code: "CONFLICT", message: "Não foi possível confirmar o salvamento. Atualize e tente novamente." });
+      return { message: input.message };
+    }),
   // Each pause-release request is explicit, revision-bound and scoped to one device.
   // A target must be in the most recently authenticated APK diagnostic snapshot.
   releaseLocalPause: adminProcedure

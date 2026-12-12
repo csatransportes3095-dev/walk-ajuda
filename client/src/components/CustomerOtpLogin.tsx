@@ -1,13 +1,14 @@
 import { buildWhatsappMessageUrl } from "@shared/whatsappUrl";
 import { useEffect, useState } from "react";
 import { flushSync } from "react-dom";
+import { H2_AUTO_LOGIN_DRAFT_TTL_MS, H2_AUTO_LOGIN_EMAIL_NOTICE_KEY, h2AutoLoginEmailNoticeAt, h2AutoLoginEmailNoticeText, shouldShowH2AutoLoginEmailNotice } from "@shared/h2AutoLoginEmailNotice";
 
 const OTP_DRAFT_KEY = "h2_customer_otp_login_draft";
-const OTP_DRAFT_TTL_MS = 10 * 60 * 1000;
+const OTP_DRAFT_TTL_MS = H2_AUTO_LOGIN_DRAFT_TTL_MS;
 const OTP_RESEND_COOLDOWN_MS = 60 * 1000;
 const OTP_MAX_STORED_COOLDOWN_MS = 24 * 60 * 60 * 1000;
 type OtpChannel = "email" | "whatsapp" | "both";
-type OtpDraft = { phone: string; step: "phone" | "code"; channel: OtpChannel; whatsappPrepared: boolean };
+type OtpDraft = { phone: string; step: "phone" | "code"; channel: OtpChannel; whatsappPrepared: boolean; emailNoticeAt: number };
 function cooldownKey(phone: string, channel: OtpChannel): string { return "h2_otp_cooldown_" + phone + "_" + channel; }
 function savedCooldown(phone: string, channel: OtpChannel): number {
   if (!/^\d{11}$/.test(phone)) return 0;
@@ -46,6 +47,8 @@ function readOtpDraft(): OtpDraft | null {
           step: draft.step === "code" ? "code" : "phone",
           channel: draft.channel === "both" ? "both" : draft.channel === "whatsapp" ? "whatsapp" : "email",
           whatsappPrepared: draft.whatsappPrepared === true,
+          emailNoticeAt: draft.step === "code"
+            ? h2AutoLoginEmailNoticeAt(draft.channel, draft.whatsappPrepared === true, draft.expiresAt - OTP_DRAFT_TTL_MS) : 0,
         };
       }
       storage.removeItem(OTP_DRAFT_KEY);
@@ -54,10 +57,12 @@ function readOtpDraft(): OtpDraft | null {
   return null;
 }
 function saveOtpDraft(phone: string, step: "phone" | "code", channel: OtpChannel = "both", whatsappPrepared = false) {
-  const draft = JSON.stringify({phone, step, channel, whatsappPrepared, expiresAt: Date.now() + OTP_DRAFT_TTL_MS});
+  const issuedAt = Date.now();
+  const draft = JSON.stringify({phone, step, channel, whatsappPrepared, expiresAt: issuedAt + OTP_DRAFT_TTL_MS});
   for (const kind of ["session", "local"] as const) {
     try { (kind === "session" ? window.sessionStorage : window.localStorage).setItem(OTP_DRAFT_KEY, draft); } catch {}
   }
+  return step === "code" ? h2AutoLoginEmailNoticeAt(channel, whatsappPrepared, issuedAt) : 0;
 }
 function clearOtpDraft() {
   for (const kind of ["session", "local"] as const) {
@@ -121,7 +126,7 @@ export function CustomerOtpLogin({ title = "Acesso H2 Colombiano", initialPhone 
     const selectedPhone = normalizeOtpPhone(initialPhone) || draft?.phone || "";
     const matchingDraft = draft?.phone === selectedPhone ? draft : null;
     if (draft && !matchingDraft) clearOtpDraft();
-    return { phone: selectedPhone, step: matchingDraft?.step || "phone", channel: matchingDraft?.channel || "both", whatsappPrepared: matchingDraft?.whatsappPrepared === true };
+    return { phone: selectedPhone, step: matchingDraft?.step || "phone", channel: matchingDraft?.channel || "both", whatsappPrepared: matchingDraft?.whatsappPrepared === true, emailNoticeAt: matchingDraft?.emailNoticeAt ?? 0 };
   });
   const [phone, setPhone] = useState(initialState.phone);
   const [step, setStep] = useState<"phone" | "code">(initialState.step);
@@ -129,13 +134,22 @@ export function CustomerOtpLogin({ title = "Acesso H2 Colombiano", initialPhone 
   const [code, setCode] = useState("");
   const [showHelp, setShowHelp] = useState(false);
   const [showWhatsappLink, setShowWhatsappLink] = useState(initialState.step === "code" && initialState.whatsappPrepared);
+  const [emailNoticeAt, setEmailNoticeAt] = useState(initialState.emailNoticeAt);
   const [busy, setBusy] = useState(false);
   const [clockNow, setClockNow] = useState(() => Date.now());
   const [cooldowns, setCooldowns] = useState<{email:number;whatsapp:number}>(() => {
     const selectedPhone = initialState.phone;
     return {email:savedCooldown(selectedPhone,"email"),whatsapp:savedCooldown(selectedPhone,"whatsapp")};
   });
-  useEffect(() => { const id = window.setInterval(() => setClockNow(Date.now()), 250); return () => window.clearInterval(id); }, []);
+  useEffect(() => {
+    const updateClock = () => setClockNow(Date.now());
+    const id = window.setInterval(updateClock, 250);
+    document.addEventListener("visibilitychange", updateClock);
+    return () => {
+      window.clearInterval(id);
+      document.removeEventListener("visibilitychange", updateClock);
+    };
+  }, []);
   const checkCustomer = trpc.customers.checkByPhoneMutation.useMutation();
   const requestCode = trpc.customerPassword.requestCustomerCode.useMutation();
   const {data: h2AutoDelivery} = trpc.customerPassword.h2AutoOtpAvailable.useQuery(undefined, {refetchOnWindowFocus: true, refetchInterval: 60_000});
@@ -145,6 +159,8 @@ export function CustomerOtpLogin({ title = "Acesso H2 Colombiano", initialPhone 
   const remainingWhatsapp = remainingSeconds(Math.max(cooldowns.whatsapp,savedCooldown(cleanPhone,"whatsapp")),clockNow);
   const { data: supportSettings } = trpc.settings.getAll.useQuery();
   const loginSettings = supportSettings;
+  const emailNoticeText = h2AutoLoginEmailNoticeText(supportSettings?.[H2_AUTO_LOGIN_EMAIL_NOTICE_KEY]);
+  const showEmailNotice = shouldShowH2AutoLoginEmailNotice(step, emailNoticeAt, clockNow);
   const supportNumber = normalizeOtpWhatsappDestination(String(supportSettings?.whatsapp_number || "5511978307371"));
   const nativeWhatsapp = supportsNativeOtpWhatsappHandoff();
   const whatsappUrl = nativeWhatsapp
@@ -234,8 +250,9 @@ export function CustomerOtpLogin({ title = "Acesso H2 Colombiano", initialPhone 
       const actualChannel: OtpChannel = channel === "both" && !whatsappPrepared ? "email" : channel;
       // Commit and persist the OTP input BEFORE handing off to WhatsApp.
       // This must be the page Safari shows when the customer returns.
-      saveOtpDraft(cleanPhone, "code", actualChannel, whatsappPrepared);
+      const noticeAt = saveOtpDraft(cleanPhone, "code", actualChannel, whatsappPrepared);
       flushSync(() => {
+        setEmailNoticeAt(noticeAt);
         setCode("");
         setDeliveryChannel(actualChannel);
         setStep("code");
@@ -321,6 +338,7 @@ export function CustomerOtpLogin({ title = "Acesso H2 Colombiano", initialPhone 
       // canonical phone. It is NOT an authorization credential.
       localStorage.setItem("walk_client_phone", cleanPhone);
       clearOtpDraft();
+      setEmailNoticeAt(0);
       toast.success("Identidade confirmada!");
     } catch (err: any) {
       toast.error(err?.message || "Falha ao verificar o código.");
@@ -388,6 +406,12 @@ export function CustomerOtpLogin({ title = "Acesso H2 Colombiano", initialPhone 
                 ? "Envie a mensagem pronta no WhatsApp e volte aqui para digitar os 6 números."
                 : "Digite o código recebido no e-mail cadastrado. Confira também a pasta de spam."}</span>
             </div>
+            {showEmailNotice && (
+              <div role="status" data-testid="h2-auto-login-email-notice"
+                className="rounded-xl border-2 border-amber-400/70 bg-amber-950/60 p-4 text-sm font-bold leading-relaxed text-amber-100 shadow-sm shadow-amber-400/10">
+                <p className="whitespace-pre-wrap break-words">{emailNoticeText}</p>
+              </div>
+            )}
             <label htmlFor="h2-otp-code" className="block text-sm font-semibold">Código de 6 números</label>
             <input id="h2-otp-code" type="text" inputMode="numeric" autoComplete="one-time-code"
               pattern="[0-9]{6}" maxLength={6} value={code} autoFocus
@@ -432,7 +456,7 @@ export function CustomerOtpLogin({ title = "Acesso H2 Colombiano", initialPhone 
                   </button>
                 </div>
                 <button type="button" className="w-full py-2 text-sm text-cyan-300" disabled={busy}
-                  onClick={() => { setStep("phone"); setCode(""); setShowHelp(false); saveOtpDraft(cleanPhone, "phone", deliveryChannel); }}>
+                  onClick={() => { setStep("phone"); setCode(""); setShowHelp(false); setEmailNoticeAt(0); saveOtpDraft(cleanPhone, "phone", deliveryChannel); }}>
                   Alterar telefone
                 </button>
                 <a href="https://h2colombiano.com/" className="block py-2 text-center text-sm text-cyan-300">
