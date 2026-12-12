@@ -515,13 +515,14 @@ async function reportRuntimeTelemetry(errorCategory = lastTelemetryErrorCategory
 async function syncPanelOpening(observedIp = initialObservedIp) {
   if (panelSyncInProgress || browserExitHandled || !browser || browser.exitCode !== null) return;
   panelSyncInProgress = true;
+  const approvedIp = lastReportedIp || observedIp;
   try {
     if (!openingCommandConfirmed) {
-      await post("/api/h2ads/worker/commands/" + commandId + "/result", { command: "launch_browser", state: "browser_open", observedIp: lastReportedIp || observedIp });
+      await post("/api/h2ads/worker/commands/" + commandId + "/result", { command: "launch_browser", state: "browser_open", observedIp: approvedIp });
       openingCommandConfirmed = true;
     }
-    if (!panelRuntimeConfirmed && observedIp) {
-      await post("/api/h2ads/worker/runs/" + instanceId + "/state", { state: "browser_open", observedIp });
+    if (!panelRuntimeConfirmed && approvedIp) {
+      await post("/api/h2ads/worker/runs/" + instanceId + "/state", { state: "browser_open", observedIp: approvedIp });
       panelRuntimeConfirmed = true;
     }
     writeSession({ panelConnection: "online", panelLastErrorCategory: null, panelLastSyncedAt: new Date().toISOString() });

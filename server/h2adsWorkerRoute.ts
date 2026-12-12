@@ -621,7 +621,7 @@ export function registerH2AdsWorkerRoute(app: Express): void {
     }
     const completed = command === "prepare_browser"
       ? (state === "proxy_verified" || state === "blocked") && await completeH2AdsWorkerPreparation({ workerId: worker.id, commandId, state, observedIp, errorCategory })
-      : (state === "browser_open" || state === "closed" || state === "blocked") && await completeH2AdsWorkerBrowserCommand({ workerId: worker.id, commandId, command, state, errorCategory });
+      : (state === "browser_open" || state === "closed" || state === "blocked") && await completeH2AdsWorkerBrowserCommand({ workerId: worker.id, commandId, command, state, errorCategory, observedIp });
     if (!completed) {
       res.status(409).json({ error: "Comando não disponível para este Worker." });
       return;

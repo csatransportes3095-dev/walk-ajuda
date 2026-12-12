@@ -7,6 +7,7 @@ on:
       - 'workers/windows/browser-session-recovery.test.mjs'
       - 'workers/windows/browser-session-manual-swap.test.mjs'
       - 'workers/windows/browser-session-exclusivity.test.mjs'
+      - 'workers/windows/browser-session-rotating.test.mjs'
       - 'server/h2adsIpHistory.ts'
       - 'server/h2adsIpExclusivityPolicy.ts'
       - 'server/h2adsIpExclusivity.test.ts'
@@ -30,7 +31,7 @@ jobs:
         with:
           node-version: '22'
       - run: node --check workers/windows/browser-session.mjs
-      - run: node --test workers/windows/browser-session-recovery.test.mjs workers/windows/browser-session-manual-swap.test.mjs workers/windows/browser-session-exclusivity.test.mjs
+      - run: node --test workers/windows/browser-session-recovery.test.mjs workers/windows/browser-session-manual-swap.test.mjs workers/windows/browser-session-exclusivity.test.mjs workers/windows/browser-session-rotating.test.mjs
       - uses: pnpm/action-setup@v4
       - run: pnpm install --frozen-lockfile
       - run: pnpm exec vitest run server/h2adsIpExclusivity.test.ts server/h2adsWorkerFoundation.test.ts server/h2adsProxyRotationGuard.test.ts server/h2adsRuntimeDiagnostics.test.ts

@@ -702,7 +702,7 @@ export async function getH2AdsCloseCommandStatus(instanceId: number, commandId: 
   return { status: command.status, state: run?.state ?? null, errorCategory: command.errorCategory };
 }
 
-export async function completeH2AdsWorkerBrowserCommand(input: { workerId: number; commandId: number; command: "launch_browser" | "close_browser"; state: "browser_open" | "closed" | "blocked"; errorCategory?: string | null }): Promise<boolean> {
+export async function completeH2AdsWorkerBrowserCommand(input: { workerId: number; commandId: number; command: "launch_browser" | "close_browser"; state: "browser_open" | "closed" | "blocked"; errorCategory?: string | null; observedIp?: string | null }): Promise<boolean> {
   const db = await requireH2AdsDb();
   if (input.command === "close_browser") {
     if (input.state !== "closed" && input.state !== "blocked") return false;
@@ -733,7 +733,8 @@ export async function completeH2AdsWorkerBrowserCommand(input: { workerId: numbe
   await db.update(h2AdsWorkerBrowserCommands).set({ status: input.state === "blocked" ? "failed" : "succeeded", errorCategory: input.errorCategory ?? null, completedAt: new Date() }).where(eq(h2AdsWorkerBrowserCommands.id, command.id));
   const currentRun = await db.select({ state: h2AdsInstanceBrowserRuns.state }).from(h2AdsInstanceBrowserRuns).where(and(eq(h2AdsInstanceBrowserRuns.instanceId, command.instanceId), eq(h2AdsInstanceBrowserRuns.workerId, input.workerId))).limit(1);
   if (shouldWriteH2AdsBrowserCommandState(input.command, input.state, currentRun[0]?.state ?? null)) {
-    await upsertH2AdsBrowserRun(command.instanceId, input.workerId, { state: input.state, lastErrorCategory: input.errorCategory ?? null });
+    await upsertH2AdsBrowserRun(command.instanceId, input.workerId, { state: input.state, lastErrorCategory: input.errorCategory ?? null,
+      ...(input.state==="browser_open" && input.observedIp ? {observedIp:input.observedIp} : {}) });
   }
   return true;
 }

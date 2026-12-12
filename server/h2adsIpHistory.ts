@@ -200,7 +200,7 @@ export async function recordH2AdsRuntimeIp(input: { workerId: number; instanceId
   const latestIp = latestRows[0]?.observedIp ?? null;
 
   if (run.observedIp === observedIp) {
-    if (!latestIp) await insertHistory(input.instanceId, input.workerId, observedIp);
+    if (latestIp !== observedIp) await insertHistory(input.instanceId, input.workerId, observedIp);
     return true;
   }
 
