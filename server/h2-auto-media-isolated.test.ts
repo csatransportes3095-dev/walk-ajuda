@@ -51,11 +51,11 @@ describe("H2 AUTO: busca complementar de respostas aprovadas",()=>{
     ["Vocês têm algum jeito de eu dividir o valor?","split"],
   ])("reconhece %s sem inventar resposta",(input,id)=>expect(findH2AutoGlobalFaq(input,rules)?.id).toBe(id));
   it("não escolhe resposta ambígua, assunto sem regra ou regra desligada",()=>{
-    expect(findH2AutoGlobalFaq("Quanto custa?",[faq("one","Preço","A"),faq("two","Valor","B")])).toBeNull();
+    expect(findH2AutoGlobalFaq("Quanto custa?",[faq("one","Preço","Resposta um"),faq("two","Valor","Resposta dois")])).toBeNull();
     expect(findH2AutoGlobalFaq("Qual a cor do céu?",rules)).toBeNull();
     expect(findH2AutoGlobalFaq("Quero valores e pagamento",rules)).toBeNull();
     expect(findH2AutoGlobalFaq("cupom",rules)).toBeNull();
-    expect(findH2AutoGlobalFaq("Quero pagar?",[faq("x","preço","X","Pagar")])?.id).toBe("x");
+    expect(findH2AutoGlobalFaq("Quero pagar?",[faq("x","preço","Resposta X","Pagar")])?.id).toBe("x");
   });
   it.each(["123456","opção dois","código","codgo","meu token","senha","telefone","meu pedido","/H2","sim","dois tres quatro","meu e-mail","meu acesso","99"])("exclui %s da busca inteligente",input=>{
     expect(isH2AutoGlobalSearchEligible(input)).toBe(false);
