@@ -1609,6 +1609,19 @@ export default function AdminH2Auto() {
                   SALVAR SOMENTE ÁUDIOS E MÍDIAS
                 </button>
                 <p className="text-xs text-slate-400">As novas categorias herdam a resposta de mídia desconhecida até serem configuradas; um campo vazio desativa a resposta daquela categoria. O reconhecimento depende dos dados da notificação do WhatsApp e da versão do APK.</p>
+                <div className="rounded-xl border border-sky-500/25 bg-slate-950/40 p-3 space-y-2">
+                  <h5 className="font-bold text-sky-200 text-sm">Diagnóstico por tipo de mídia</h5>
+                  <p className="text-xs text-slate-400">Contadores do APK. Envio aceito pelo Android não confirma entrega ou leitura no WhatsApp.</p>
+                  {diagnostic?.mediaRecognition?.length ? <div className="space-y-2">{diagnostic.mediaRecognition.map(row => {
+                    const names:Record<string,string>={audio:"Áudio",photo:"Foto",video:"Vídeo",document:"Documento",sticker:"Figurinha",gif:"GIF",location:"Localização",contact:"Contato",unknown:"Desconhecida"};
+                    const results:Record<string,string>={DETECTED:"Identificada",SEND_ACCEPTED:"Envio aceito",FALLBACK_ACCEPTED:"Alternativa aceita",RULE_ACCEPTED:"Resposta reconhecida aceita",SKIPPED:"Ignorada",FAILED:"Falha"};
+                    return <div key={row.kind} className="rounded-lg border border-white/10 p-3">
+                      <div className="flex flex-wrap items-center justify-between gap-2"><span className="font-bold text-sm text-sky-100">{names[row.kind]}</span><span className="text-xs text-slate-300">{results[row.lastResult]}</span></div>
+                      <div className="mt-2 grid grid-cols-2 gap-2 text-xs sm:grid-cols-4"><span>Identificadas: {row.detected}</span><span>Envios aceitos: {row.accepted}</span><span>Ignoradas: {row.skipped}</span><span>Falhas: {row.failed}</span></div>
+                      <p className="mt-1 text-[11px] text-slate-400">Último evento: {row.lastAt ? new Date(row.lastAt).toLocaleString("pt-BR") : "—"}</p>
+                    </div>;
+                  })}</div> : <p className="text-xs text-slate-400">Sem relatório por tipo deste aparelho. Necessário APK compatível e recebimento de mídias.</p>}
+                </div>
               </section>
               </div>
               <div className={section==="operations"?"space-y-4":"hidden"}>
