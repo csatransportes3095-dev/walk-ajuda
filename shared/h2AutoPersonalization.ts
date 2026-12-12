@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { h2AutoReplyImageSchema } from "./h2AutoReplyImage";
+import { findH2AutoGlobalFaq } from "./h2AutoGlobalSearch";
 
 /**
  * H2 AUTO: camada opcional de respostas contextuais, sem IA paga e sem acesso
@@ -42,6 +43,7 @@ export const h2AutoPersonalizationSchema = z.object({
   verifiedName: z.boolean().default(true),
   faq: z.array(h2AutoFaqRuleSchema).max(1000).default([]),
   faqPresetsLoaded: z.boolean().default(false),
+  globalSearchEnabled: z.boolean().optional(),
 }).strict();
 
 export type H2AutoPersonalization = z.infer<typeof h2AutoPersonalizationSchema>;
@@ -173,7 +175,12 @@ export function getH2AutoPersonalizedReply(
   if (typeof input !== "string" || input.length > 280 || !input.trim() ||
       /\d{5,}/.test(input) || /^(?:menu|in[ií]cio|0|[1-9]|10|\/h2|\/h3)$/i.test(input.trim()) ||
       /@|https?:\/\/|www\./i.test(input)) return null;
-  const rule = findCustomFaq(input,(config.faq ?? []));
+  const exactRule = findCustomFaq(input,(config.faq ?? []));
+  // Existing exact/variation matching always wins. The new lookup is used
+  // exclusively in an already authorized ordinary conversation; it cannot
+  // answer during choice, phone, referral verification or code stages.
+  const rule = exactRule ?? (context.stage === "authorized" && config.globalSearchEnabled === true
+    ? findH2AutoGlobalFaq(input,config.faq ?? []) : null);
   if (!rule || rule.answer.trim().length < 3) return null; // Sem texto, não responde nem tenta enviar imagem.
   const name = config.verifiedName && context.verified
     ? safeVerifiedFirstName(context.verifiedFirstName) : "";

@@ -40,6 +40,7 @@ const Box = ({ children }: { children: React.ReactNode }) => (
 const mediaDefaults = {
   enabled: false,
   transcribeAudio: true,
+  globalSearchEnabled: false,
   audioFallback:
     H2_AUTO_SHORT_MEDIA.audioFallback,
   photoReply:
@@ -1520,9 +1521,7 @@ export default function AdminH2Auto() {
                   <Mic className="h-5 w-5" /> CENTRAL DE ÁUDIOS E MÍDIAS
                 </h4>
                 <p className="text-xs text-slate-300">
-                  Esta área tem salvamento próprio e não altera menu, pedidos ou
-                  regras. O fallback vazio continua independente de corrigir ou
-                  não a transcrição do APK.
+                  Salvamento independente. A transcrição do áudio tem prioridade; a mensagem alternativa só é usada quando não houver resposta aplicável. Códigos, OTP, autenticação, menus e pedidos permanecem no fluxo original.
                 </p>
                 <label className="flex gap-2 items-center text-sm">
                   <input
@@ -1540,7 +1539,11 @@ export default function AdminH2Auto() {
                       updateMedia("transcribeAudio", e.target.checked)
                     }
                   />
-                  Tentar transcrever áudio localmente quando acessível
+                  Transcrever áudio localmente com prioridade, quando acessível
+                </label>
+                <label className="flex gap-2 items-start rounded-lg border border-sky-500/30 bg-black/20 p-3 text-sm">
+                  <input type="checkbox" checked={media.globalSearchEnabled === true} onChange={e => updateMedia("globalSearchEnabled",e.target.checked)} />
+                  <span><strong>Busca global inteligente (texto e áudio transcrito)</strong><span className="block mt-1 text-xs text-slate-300">Opcional. Somente quando não houver resposta normal e no atendimento autorizado. Consulta FAQs/regras aprovadas, com sinônimos e rejeição de correspondências ambíguas. Nunca interpreta códigos, credenciais ou consultas protegidas.</span></span>
                 </label>
                 <div className="grid grid-cols-2 gap-3">
                   <label className="text-xs">
@@ -1572,11 +1575,14 @@ export default function AdminH2Auto() {
                 </div>
                 {(
                   [
-                    ["audioFallback", "ÁUDIO NÃO TRANSCRITO"],
+                    ["audioFallback", "ÁUDIO — ALTERNATIVA APÓS TENTATIVA DE TRANSCRIÇÃO"],
                     ["photoReply", "FOTO"],
                     ["videoReply", "VÍDEO"],
                     ["documentReply", "DOCUMENTO"],
                     ["stickerReply", "FIGURINHA"],
+                    ["gifReply", "GIF"],
+                    ["locationReply", "LOCALIZAÇÃO"],
+                    ["contactReply", "CONTATO COMPARTILHADO"],
                     ["unknownReply", "MÍDIA DESCONHECIDA"],
                   ] as const
                 ).map(([key, label]) => (
@@ -1589,7 +1595,7 @@ export default function AdminH2Auto() {
                       className={field}
                       rows={2}
                       maxLength={3000}
-                      value={media[key]}
+                      value={media[key] ?? media.unknownReply}
                       onChange={e => updateMedia(key, e.target.value)}
                     />
                   </label>
@@ -1602,6 +1608,20 @@ export default function AdminH2Auto() {
                   <Save className="inline h-4 w-4 mr-1" />
                   SALVAR SOMENTE ÁUDIOS E MÍDIAS
                 </button>
+                <p className="text-xs text-slate-400">As novas categorias herdam a resposta de mídia desconhecida até serem configuradas; um campo vazio desativa a resposta daquela categoria. O reconhecimento depende dos dados da notificação do WhatsApp e da versão do APK.</p>
+                <div className="rounded-xl border border-sky-500/25 bg-slate-950/40 p-3 space-y-2">
+                  <h5 className="font-bold text-sky-200 text-sm">Diagnóstico por tipo de mídia</h5>
+                  <p className="text-xs text-slate-400">Contadores do APK. Envio aceito pelo Android não confirma entrega ou leitura no WhatsApp.</p>
+                  {diagnostic?.mediaRecognition?.length ? <div className="space-y-2">{diagnostic.mediaRecognition.map(row => {
+                    const names:Record<string,string>={audio:"Áudio",photo:"Foto",video:"Vídeo",document:"Documento",sticker:"Figurinha",gif:"GIF",location:"Localização",contact:"Contato",unknown:"Desconhecida"};
+                    const results:Record<string,string>={DETECTED:"Identificada",SEND_ACCEPTED:"Envio aceito",FALLBACK_ACCEPTED:"Alternativa aceita",RULE_ACCEPTED:"Resposta reconhecida aceita",SKIPPED:"Ignorada",FAILED:"Falha"};
+                    return <div key={row.kind} className="rounded-lg border border-white/10 p-3">
+                      <div className="flex flex-wrap items-center justify-between gap-2"><span className="font-bold text-sm text-sky-100">{names[row.kind]}</span><span className="text-xs text-slate-300">{results[row.lastResult]}</span></div>
+                      <div className="mt-2 grid grid-cols-2 gap-2 text-xs sm:grid-cols-4"><span>Identificadas: {row.detected}</span><span>Envios aceitos: {row.accepted}</span><span>Ignoradas: {row.skipped}</span><span>Falhas: {row.failed}</span></div>
+                      <p className="mt-1 text-[11px] text-slate-400">Último evento: {row.lastAt ? new Date(row.lastAt).toLocaleString("pt-BR") : "—"}</p>
+                    </div>;
+                  })}</div> : <p className="text-xs text-slate-400">Sem relatório por tipo deste aparelho. Necessário APK compatível e recebimento de mídias.</p>}
+                </div>
               </section>
               </div>
               <div className={section==="operations"?"space-y-4":"hidden"}>

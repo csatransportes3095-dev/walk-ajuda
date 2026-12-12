@@ -1,0 +1,24 @@
+name: H2 AUTO - media-only ADM validation
+on:
+  push:
+    branches: [feat/h2-auto-media-adm-isolated-20261212]
+permissions:
+  contents: read
+jobs:
+  media-only:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - name: Only media configuration, global lookup and diagnostics
+        run: pnpm exec vitest run server/h2-auto-media-isolated.test.ts
+      - name: Compile only modified media UI and modules
+        run: pnpm exec esbuild client/src/pages/AdminH2Auto.tsx server/h2-auto-remote.ts server/h2-auto-diagnostics.ts shared/h2AutoMediaSettings.ts shared/h2AutoGlobalSearch.ts shared/h2AutoPersonalization.ts --outdir=/tmp/h2-media-compile --platform=node --format=esm

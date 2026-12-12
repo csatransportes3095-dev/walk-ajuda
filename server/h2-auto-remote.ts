@@ -1,3 +1,5 @@
+import { canSendMediaReceipt } from "../shared/h2AutoMediaReceiptPolicy";
+import { h2AutoMediaSchema, mergeH2AutoMediaSettings } from "../shared/h2AutoMediaSettings";
 import type { Express, Request, Response } from "express";
 import { randomBytes, createHash, timingSafeEqual } from "node:crypto";
 import { z } from "zod";
@@ -16,7 +18,7 @@ import { h2AutoPersonalizationSchema, h2AutoFaqVariationsSchema, H2_AUTO_PERSONA
 import { H2_AUTO_UNKNOWN_REPLY_DEFAULT } from "../shared/h2AutoUnknownReply";
 import { mergeH2AutoExpandedFaq } from "../shared/h2AutoFaqPresets";
 import { listH2AutoUnknownQuestions, deleteH2AutoUnknownQuestion, ensureH2AutoLearningTable, recordH2AutoUnknownQuestion } from "./h2-auto-learning";
-import { H2_AUTO_SHORT_MEDIA, H2_AUTO_SHORT_ORDER_NOT_FOUND, applyH2AutoShortCopy } from "../shared/h2AutoShortReplies";
+import { H2_AUTO_SHORT_ORDER_NOT_FOUND, applyH2AutoShortCopy } from "../shared/h2AutoShortReplies";
 import { h2AutoConfirmationSchema as confirmationSchema } from "../shared/h2AutoConfirmation";
 import {
   decodeH2AutoDiagnostics,
@@ -37,44 +39,7 @@ const matchesHash = (stored: unknown, supplied: string) => {
   const expected = Buffer.from(hash(supplied), "hex");
   return actual.length === expected.length && timingSafeEqual(actual, expected);
 };
-const mediaSchema = z.object({
-  enabled: z.boolean().default(false),
-  transcribeAudio: z.boolean().default(true),
-  audioFallback: z
-    .string()
-    .max(3000)
-    .default(
-      H2_AUTO_SHORT_MEDIA.audioFallback
-    ),
-  photoReply: z
-    .string()
-    .max(3000)
-    .default(
-      H2_AUTO_SHORT_MEDIA.photoReply
-    ),
-  videoReply: z
-    .string()
-    .max(3000)
-    .default(
-      H2_AUTO_SHORT_MEDIA.videoReply
-    ),
-  documentReply: z
-    .string()
-    .max(3000)
-    .default(
-      H2_AUTO_SHORT_MEDIA.documentReply
-    ),
-  stickerReply: z
-    .string()
-    .max(3000)
-    .default(H2_AUTO_SHORT_MEDIA.stickerReply),
-  unknownReply: z
-    .string()
-    .max(3000)
-    .default(H2_AUTO_SHORT_MEDIA.unknownReply),
-  cooldownSeconds: z.number().int().min(15).max(3600).default(120),
-  maxAudioSeconds: z.number().int().min(5).max(120).default(30),
-});
+const mediaSchema = h2AutoMediaSchema;
 const H2_AUTO_TREE_RETIRED = { ...H2_AUTO_TREE_DEFAULT, enabled: false };
 const configSchema = z.object({
   tree: h2AutoTreeSchema.optional(),
@@ -1026,10 +991,7 @@ export const h2AutoAdminRouter = router({
           message:
             "A configuração mudou. Atualize antes de salvar a mídia para não sobrescrever alterações.",
         });
-      const updated: RemoteConfig = {
-        ...decodeConfig(row.config_json),
-        media: input.media,
-      };
+      const updated: RemoteConfig = mergeH2AutoMediaSettings(decodeConfig(row.config_json),input.media);
       const result: any = await db.execute(
         sql`UPDATE h2_auto_devices SET config_json=${JSON.stringify(updated)},revision=revision+1 WHERE id=${input.id} AND revision=${input.expectedRevision}`
       );
@@ -1042,7 +1004,7 @@ export const h2AutoAdminRouter = router({
       return {
         success: true,
         revision: input.expectedRevision + 1,
-        media: input.media,
+        media: updated.media,
       };
     }),
   mergeLocal: adminProcedure
@@ -1338,6 +1300,59 @@ export function registerH2AutoDeviceRoutes(app: Express) {
     }
   });
 
+  // Read-only media acknowledgement veto. This endpoint never submits a
+  // caption as an authentication answer and never creates/updates a session,
+  // code, attempt, contact or authorization. Only a boolean is returned.
+  app.post("/api/h2-auto/media/receipt-eligibility", async (req: Request,res: Response) => {
+    const deny = () => respond(res,200,{allowed:false});
+    try {
+      const id=String(req.header("x-h2-device-id")||"");
+      const token=String(req.header("x-h2-device-token")||"");
+      if(!/^[a-f0-9]{24}$/.test(id)||!/^[a-f0-9]{64}$/.test(token))
+        return respond(res,401,{error:"unauthorized"});
+      const input=z.object({
+        conversationId:z.string().regex(/^[a-f0-9]{64}$/),
+        contactLabel:z.string().max(120).optional(),
+      }).strict().safeParse(req.body);
+      if(!input.success)return respond(res,400,{error:"invalid_media_request"});
+      // Do not call ensure(), migrations or the access step handler.
+      const devices=await rows(sql`SELECT token_hash,
+        JSON_UNQUOTE(JSON_EXTRACT(config_json,'$.enabled')) AS bot_on,
+        JSON_UNQUOTE(JSON_EXTRACT(config_json,'$.media.enabled')) AS media_on,
+        JSON_UNQUOTE(JSON_EXTRACT(config_json,'$.identificationSessionHours')) AS session_hours,
+        JSON_UNQUOTE(JSON_EXTRACT(config_json,'$.blocked')) AS blocked_phones
+        FROM h2_auto_devices WHERE id=${id} LIMIT 1`);
+      const device=devices[0];
+      if(!device||!matchesHash(device.token_hash,token))return respond(res,401,{error:"unauthorized"});
+      if(device.bot_on!=="true"||device.media_on!=="true")return deny();
+      const phones=manualSilencedPhones(String(device.blocked_phones||""));
+      const phone=normalizeSilencedPhone(input.data.contactLabel||"");
+      if(phone&&phones.includes(phone))return deny();
+      const sessionId=hash(id+"|"+input.data.conversationId);
+      // Read only stage/expiry and current binding status; no code/hash of a
+      // code, e-mail, phone or other customer data is returned to the APK.
+      const sessions=await rows(sql`SELECT s.stage,s.updated_at,s.expires_at,s.customer_phone_hash,
+        CASE WHEN s.stage='customer' THEN (c.id IS NOT NULL)
+             WHEN s.stage='new' THEN (r.id IS NOT NULL) ELSE 0 END AS binding_active
+        FROM h2_auto_access_sessions s
+        LEFT JOIN customers c ON c.id=s.customer_id AND c.deletedAt IS NULL AND COALESCE(c.blocked,0)=0
+        LEFT JOIN customers r ON r.id=s.referrer_id AND r.deletedAt IS NULL AND COALESCE(r.blocked,0)=0
+        WHERE s.id=${sessionId} AND s.device_id=${id} LIMIT 1`);
+      const session=sessions[0];
+      if(session?.customer_phone_hash&&phones.some(number=>hash(number)===session.customer_phone_hash))return deny();
+      const allowed=canSendMediaReceipt({
+        botEnabled:true,mediaEnabled:true,blocked:false,
+        sessionHours:Number(device.session_hours??24),
+        session:session?{stage:String(session.stage),updatedAt:Number(session.updated_at),
+          expiresAt:Number(session.expires_at),bindingActive:Number(session.binding_active)===1}:null,
+      },Date.now());
+      return respond(res,200,{allowed});
+    }catch{
+      // A missing table, unavailable database or ambiguous session fails closed.
+      return deny();
+    }
+  });
+
   // Persist only the media configuration from the paired APK. The same revision
   // mechanism protects simultaneous edits in ADM, and all other fields stay intact.
   app.post("/api/h2-auto/media", async (req: Request, res: Response) => {
@@ -1364,7 +1379,7 @@ export function registerH2AutoDeviceRoutes(app: Express) {
       if (Number(device.revision) !== payload.data.expectedRevision)
         return respond(res, 409, { error: "outdated_revision" });
       const previous = decodeConfig(device.config_json);
-      const updated: RemoteConfig = { ...previous, media: payload.data.media };
+      const updated: RemoteConfig = mergeH2AutoMediaSettings(previous,payload.data.media);
       const db = await getDb();
       if (!db) throw Error("db");
       const result: any = await db.execute(sql`

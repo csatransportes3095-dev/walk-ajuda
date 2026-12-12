@@ -163,6 +163,16 @@ export const h2AutoDiagnosticsSchema = z
     desktopReadOnly: z.boolean().default(false),
     desktopLastCode: z.enum(["NOT_CHECKED","NOTIFICATION_REMOVED","FRESH_ACTION_FOUND","NO_ACTIVE_NOTIFICATION","NO_REPLY_ACTION","ACTION_EXPIRED_AFTER_READ","ORIGINAL_ACTION_ATTEMPT","SEND_FAILED_OR_EXPIRED"]).default("NOT_CHECKED"),
     desktopLastAt: z.number().int().min(0).max(H2_AUTO_MAX_TIMESTAMP).default(0),
+    // Optional aggregate media-only diagnostics; older APKs omit this field.
+    mediaRecognition: z.array(z.object({
+      kind:z.enum(["audio","photo","video","document","sticker","gif","location","contact","unknown"]),
+      detected:z.number().int().min(0).max(1000000),
+      accepted:z.number().int().min(0).max(1000000),
+      skipped:z.number().int().min(0).max(1000000),
+      failed:z.number().int().min(0).max(1000000),
+      lastResult:z.enum(["DETECTED","SEND_ACCEPTED","FALLBACK_ACCEPTED","RULE_ACCEPTED","SKIPPED","FAILED"]),
+      lastAt:z.number().int().min(0).max(H2_AUTO_MAX_TIMESTAMP),
+    }).strict()).max(9).refine(rows=>new Set(rows.map(row=>row.kind)).size===rows.length,"Tipos duplicados").optional(),
     statusCode: z.enum(H2_AUTO_STATUS_CODES),
     statusAt: z.number().int().min(0).max(H2_AUTO_MAX_TIMESTAMP),
     androidErrorCode: z.number().int().min(-1).max(100),
