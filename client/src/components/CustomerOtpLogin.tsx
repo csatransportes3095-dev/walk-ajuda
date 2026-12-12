@@ -2,6 +2,7 @@ import { buildWhatsappMessageUrl } from "@shared/whatsappUrl";
 import { useEffect, useState } from "react";
 import { flushSync } from "react-dom";
 import { H2AutoLoginEmailNotice } from "./H2AutoLoginEmailNotice";
+import { H2_AUTO_OTP_COMMAND_DEFAULT, h2AutoOtpCommandOrDefault } from "@shared/h2AutoOtpCommand";
 import { H2_AUTO_LOGIN_DRAFT_TTL_MS, H2_AUTO_LOGIN_EMAIL_NOTICE_KEY, h2AutoLoginEmailNoticeAt, h2AutoLoginEmailNoticeText, shouldShowH2AutoLoginEmailNotice } from "@shared/h2AutoLoginEmailNotice";
 
 const OTP_DRAFT_KEY = "h2_customer_otp_login_draft";
@@ -9,7 +10,7 @@ const OTP_DRAFT_TTL_MS = H2_AUTO_LOGIN_DRAFT_TTL_MS;
 const OTP_RESEND_COOLDOWN_MS = 60 * 1000;
 const OTP_MAX_STORED_COOLDOWN_MS = 24 * 60 * 60 * 1000;
 type OtpChannel = "email" | "whatsapp" | "both";
-type OtpDraft = { phone: string; step: "phone" | "code"; channel: OtpChannel; whatsappPrepared: boolean; emailNoticeAt: number };
+type OtpDraft = { phone: string; step: "phone" | "code"; channel: OtpChannel; whatsappPrepared: boolean; emailNoticeAt: number; whatsappCommand: string };
 function cooldownKey(phone: string, channel: OtpChannel): string { return "h2_otp_cooldown_" + phone + "_" + channel; }
 function savedCooldown(phone: string, channel: OtpChannel): number {
   if (!/^\d{11}$/.test(phone)) return 0;
@@ -48,6 +49,7 @@ function readOtpDraft(): OtpDraft | null {
           step: draft.step === "code" ? "code" : "phone",
           channel: draft.channel === "both" ? "both" : draft.channel === "whatsapp" ? "whatsapp" : "email",
           whatsappPrepared: draft.whatsappPrepared === true,
+          whatsappCommand: h2AutoOtpCommandOrDefault(draft.whatsappCommand),
           emailNoticeAt: draft.step === "code"
             ? h2AutoLoginEmailNoticeAt(draft.channel, draft.whatsappPrepared === true, draft.expiresAt - OTP_DRAFT_TTL_MS) : 0,
         };
@@ -57,9 +59,9 @@ function readOtpDraft(): OtpDraft | null {
   }
   return null;
 }
-function saveOtpDraft(phone: string, step: "phone" | "code", channel: OtpChannel = "both", whatsappPrepared = false) {
+function saveOtpDraft(phone: string, step: "phone" | "code", channel: OtpChannel = "both", whatsappPrepared = false, whatsappCommand = H2_AUTO_OTP_COMMAND_DEFAULT) {
   const issuedAt = Date.now();
-  const draft = JSON.stringify({phone, step, channel, whatsappPrepared, expiresAt: issuedAt + OTP_DRAFT_TTL_MS});
+  const draft = JSON.stringify({phone, step, channel, whatsappPrepared, whatsappCommand, expiresAt: issuedAt + OTP_DRAFT_TTL_MS});
   for (const kind of ["session", "local"] as const) {
     try { (kind === "session" ? window.sessionStorage : window.localStorage).setItem(OTP_DRAFT_KEY, draft); } catch {}
   }
@@ -127,7 +129,7 @@ export function CustomerOtpLogin({ title = "Acesso H2 Colombiano", initialPhone 
     const selectedPhone = normalizeOtpPhone(initialPhone) || draft?.phone || "";
     const matchingDraft = draft?.phone === selectedPhone ? draft : null;
     if (draft && !matchingDraft) clearOtpDraft();
-    return { phone: selectedPhone, step: matchingDraft?.step || "phone", channel: matchingDraft?.channel || "both", whatsappPrepared: matchingDraft?.whatsappPrepared === true, emailNoticeAt: matchingDraft?.emailNoticeAt ?? 0 };
+    return { phone: selectedPhone, step: matchingDraft?.step || "phone", channel: matchingDraft?.channel || "both", whatsappPrepared: matchingDraft?.whatsappPrepared === true, emailNoticeAt: matchingDraft?.emailNoticeAt ?? 0, whatsappCommand: matchingDraft?.whatsappCommand ?? H2_AUTO_OTP_COMMAND_DEFAULT };
   });
   const [phone, setPhone] = useState(initialState.phone);
   const [step, setStep] = useState<"phone" | "code">(initialState.step);
@@ -136,6 +138,7 @@ export function CustomerOtpLogin({ title = "Acesso H2 Colombiano", initialPhone 
   const [showHelp, setShowHelp] = useState(false);
   const [showWhatsappLink, setShowWhatsappLink] = useState(initialState.step === "code" && initialState.whatsappPrepared);
   const [emailNoticeAt, setEmailNoticeAt] = useState(initialState.emailNoticeAt);
+  const [whatsappCommand, setWhatsappCommand] = useState(initialState.whatsappCommand);
   const [busy, setBusy] = useState(false);
   const [clockNow, setClockNow] = useState(() => Date.now());
   const [cooldowns, setCooldowns] = useState<{email:number;whatsapp:number}>(() => {
@@ -164,9 +167,10 @@ export function CustomerOtpLogin({ title = "Acesso H2 Colombiano", initialPhone 
   const showEmailNotice = shouldShowH2AutoLoginEmailNotice(step, emailNoticeAt, clockNow);
   const supportNumber = normalizeOtpWhatsappDestination(String(supportSettings?.whatsapp_number || "5511978307371"));
   const nativeWhatsapp = supportsNativeOtpWhatsappHandoff();
-  const whatsappUrl = nativeWhatsapp
-    ? buildNativeOtpWhatsappUrl(supportNumber, "Preciso receber meu código")
-    : buildWhatsappMessageUrl(supportNumber, "Preciso receber meu código");
+  const urlForCommand = (command: string) => nativeWhatsapp
+    ? buildNativeOtpWhatsappUrl(supportNumber, command)
+    : buildWhatsappMessageUrl(supportNumber, command);
+  const whatsappUrl = urlForCommand(whatsappCommand);
 
   function rememberCooldown(channel: "email" | "whatsapp", seconds: number, scope: "all" | "channel" = "channel") {
     if (!Number.isFinite(seconds) || seconds <= 0) return;
@@ -251,9 +255,13 @@ export function CustomerOtpLogin({ title = "Acesso H2 Colombiano", initialPhone 
       const actualChannel: OtpChannel = channel === "both" && !whatsappPrepared ? "email" : channel;
       // Commit and persist the OTP input BEFORE handing off to WhatsApp.
       // This must be the page Safari shows when the customer returns.
-      const noticeAt = saveOtpDraft(cleanPhone, "code", actualChannel, whatsappPrepared);
+      // Freeze the server-confirmed phrase for this challenge, including a return from WhatsApp.
+      const selectedCommand = h2AutoOtpCommandOrDefault(result.whatsappCommand);
+      const whatsappUrl = urlForCommand(selectedCommand);
+      const noticeAt = saveOtpDraft(cleanPhone, "code", actualChannel, whatsappPrepared, selectedCommand);
       flushSync(() => {
         setEmailNoticeAt(noticeAt);
+        setWhatsappCommand(selectedCommand);
         setCode("");
         setDeliveryChannel(actualChannel);
         setStep("code");

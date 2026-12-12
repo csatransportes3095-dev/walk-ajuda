@@ -9,6 +9,7 @@ import { emailBelongsToAnotherCustomer } from "./customerEmailOwnership";
 import { deliverOwnSiteCode } from "./siteAccessCodeDelivery";
 import { enqueueIncomingWhatsappOtp, ensureIncomingWhatsappOtpQueue } from "./h2-auto-incoming-otp";
 import { isH2AutoApkOtpReady } from "./h2-auto-otp-apk";
+import { getActiveH2AutoOtpCommand } from "./h2-auto-otp-command";
 import { generateOwnSiteCode } from "./siteAccessOwnCodes";
 import { getMissingCustomerProfileFields } from "./customerProfileRequirements";
 import { assertLoginEmailProof } from "./customerLoginEmailProof";
@@ -158,7 +159,7 @@ async function issueSession(tx: any, customer: any, now: number) {
 }
 
 export async function requestCustomerCode(phoneInput: string, request: Request, channel: "email" | "whatsapp" | "both" = "email"): Promise<{
-  success: true; message: string; resendBlocked?: boolean; retryAfterSeconds?: number; cooldownScope?: "all" | "channel"; whatsappPrepared?: boolean;
+  success: true; message: string; resendBlocked?: boolean; retryAfterSeconds?: number; cooldownScope?: "all" | "channel"; whatsappPrepared?: boolean; whatsappCommand?: string;
 }> {
   requireOtpMigrationEnabled();
   const phone = normalizeCustomerPhone(phoneInput);
@@ -283,7 +284,8 @@ export async function requestCustomerCode(phoneInput: string, request: Request, 
   log(channel === "email" ? "delivery_accepted" : channel === "whatsapp" ? "whatsapp_queued" :
     whatsappPrepared ? "dual_delivery_accepted" : "email_accepted_whatsapp_unavailable");
   return {success:true,message:GENERIC,resendBlocked:false,retryAfterSeconds:60,
-    cooldownScope:channel === "both" ? "all" : "channel",whatsappPrepared};
+    cooldownScope:channel === "both" ? "all" : "channel",whatsappPrepared,
+    whatsappCommand: whatsappPrepared ? await getActiveH2AutoOtpCommand() : undefined};
 }
 
 export async function verifyCustomerCode(phoneInput: string, code: string) {

@@ -32,14 +32,15 @@ describe("H2 AUTO login: visual email reminder", () => {
   });
   it("uses existing draft deadline and actual channel, and preserves the exact WhatsApp phrase", () => {
     const ui = readFileSync("client/src/components/CustomerOtpLogin.tsx", "utf8");
-    expect(ui).toContain('saveOtpDraft(cleanPhone, "code", actualChannel, whatsappPrepared)');
+    expect(ui).toContain('saveOtpDraft(cleanPhone, "code", actualChannel, whatsappPrepared, selectedCommand)');
     expect(ui).toContain("draft.expiresAt - OTP_DRAFT_TTL_MS");
     expect(ui).toContain('document.addEventListener("visibilitychange", updateClock)');
     expect(ui).toContain('setEmailNoticeAt(0)');
     expect(ui).toContain('showEmailNotice && <H2AutoLoginEmailNotice message={emailNoticeText} />');
     expect(ui).toContain("supportSettings?.[H2_AUTO_LOGIN_EMAIL_NOTICE_KEY]");
-    expect(ui).toContain('buildNativeOtpWhatsappUrl(supportNumber, "Preciso receber meu código")');
-    expect(ui).toContain('buildWhatsappMessageUrl(supportNumber, "Preciso receber meu código")');
+    expect(ui).toContain('buildNativeOtpWhatsappUrl(supportNumber, command)');
+    expect(ui).toContain('buildWhatsappMessageUrl(supportNumber, command)');
+    expect(ui).toContain('h2AutoOtpCommandOrDefault(result.whatsappCommand)');
   });
   it("renders the approved notice, exact line breaks and colors, and safely escapes editable text", () => {
     const html = renderToStaticMarkup(createElement(H2AutoLoginEmailNotice, { message: H2_AUTO_LOGIN_EMAIL_NOTICE_DEFAULT }));
