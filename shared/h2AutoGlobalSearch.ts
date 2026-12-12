@@ -32,7 +32,8 @@ export function isH2AutoGlobalSearchEligible(input:string):boolean{
     /[\p{N}@]|https?:\/\/|www\./iu.test(input)||/^[!\/]/.test(input.trim()))return false;
   const text=normalize(input);
   if(!text||/^(?:sim|nao|ok|certo|(?:um|dois|tres|quatro|cinco|seis|sete|oito|nove|zero|dez)(?:\s+(?:um|dois|tres|quatro|cinco|seis|sete|oito|nove|zero|dez))*)$/.test(text))return false;
-  return text.split(" ").every(word=>!PROTECTED.has(word)&&!Array.from(PROTECTED).some(p=>near(word,p)));
+  const credentials=["codigo","codigos","senha","senhas","token","email","telefone","autenticacao","validacao","verificacao","confirmacao","identificacao","password","contrasena"];
+  return text.split(" ").every(word=>!PROTECTED.has(word)&&!credentials.some(p=>near(word,p)));
 }
 function terms(input:string):Set<string>{
   return new Set(normalize(input).split(" ").filter(word=>word.length>=3&&!STOP.has(word)).map(word=>canonical.get(word)??word));
