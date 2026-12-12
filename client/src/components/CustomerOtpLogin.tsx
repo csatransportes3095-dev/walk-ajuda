@@ -412,7 +412,7 @@ export function CustomerOtpLogin({ title = "Acesso H2 Colombiano", initialPhone 
           </form>
         ) : (
           <form onSubmit={confirm}>
-            {!showEmailNotice && <div className="h2g-instructions">
+            {!showEmailNotice && deliveryChannel !== "email" && <div className="h2g-instructions">
               {deliveryChannel !== "email" ? <MessageCircle className="h-5 w-5 text-[#ff6060]" /> : <Mail className="h-5 w-5" />}
               <span>{deliveryChannel === "both"
                 ? "Digite os 6 números do código aqui. Se o WhatsApp não responder, o mesmo código foi enviado ao e-mail cadastrado. Confira também o spam."
@@ -421,6 +421,7 @@ export function CustomerOtpLogin({ title = "Acesso H2 Colombiano", initialPhone 
                 : "Digite o código recebido no e-mail cadastrado. Confira também a pasta de spam."}</span>
             </div>}
             {showEmailNotice && <H2AutoLoginEmailNotice message={emailNoticeText} />}
+            {deliveryChannel === "email" && <H2AutoLoginEmailNotice message={emailNoticeText} emailOnly />}
             <label htmlFor="h2-otp-code" className="h2g-label">Código de 6 números</label>
             <input id="h2-otp-code" type="text" inputMode="numeric" autoComplete="one-time-code"
               pattern="[0-9]{6}" maxLength={6} value={code} autoFocus

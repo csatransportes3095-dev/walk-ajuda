@@ -6,7 +6,8 @@ import { TRPCError } from "@trpc/server";
 import { z } from "zod";
 import { getDb } from "./db";
 import { authorizedOtpDevice, isH2AutoApkOtpConfigured } from "./h2-auto-otp-apk";
-import { decodeH2AutoDiagnostics } from "./h2-auto-diagnostics";
+import { readH2AutoOtpHealth } from "./h2-auto-otp-health";
+import type { H2AutoOtpHealth } from "../shared/h2AutoOtpHealth";
 import { H2_AUTO_OTP_COMMAND_DEFAULT, H2_AUTO_OTP_COMMAND_INITIAL_REVISION, H2_AUTO_OTP_COMMAND_MAX_LENGTH, h2AutoOtpCommandOrDefault, isH2AutoOtpCommand, h2AutoOtpCommandIsApplied, retireH2AutoOtpCommand, validH2AutoOtpCommandAliases } from "../shared/h2AutoOtpCommand";
 
 export const h2AutoOtpCommandSaveSchema = z.object({
@@ -35,29 +36,32 @@ function parseAliases(raw: unknown): unknown {
 }
 async function readRow(db: any): Promise<any> {
   const deviceId = process.env.H2_AUTO_OTP_DEVICE_ID || "";
-  const result = await db.execute(sql`SELECT c.*, d.token_hash, x.diagnostics_json, x.received_at
+  const result = await db.execute(sql`SELECT c.*, d.token_hash
     FROM h2_auto_otp_command c LEFT JOIN h2_auto_devices d ON d.id=${deviceId}
-    LEFT JOIN h2_auto_diagnostics x ON x.device_id=d.id WHERE c.id=1 LIMIT 1`);
+    WHERE c.id=1 LIMIT 1`);
   const row = result[0]?.[0];
   if (!row) throw Error("OTP_COMMAND_UNAVAILABLE");
   return row;
 }
-function view(row: any, now = Date.now()) {
+function view(row: any, health: H2AutoOtpHealth | null, now = Date.now()) {
   const message = h2AutoOtpCommandOrDefault(row.message);
-  const diagnostics = decodeH2AutoDiagnostics(row.diagnostics_json);
+  const diagnostics = health?.tokenHash === row.token_hash ? health : null;
   const configured = isH2AutoApkOtpConfigured();
   const applied = configured && h2AutoOtpCommandIsApplied({
     revision: String(row.revision), appliedRevision: row.applied_revision,
     deviceId: process.env.H2_AUTO_OTP_DEVICE_ID || "", appliedDeviceId: row.applied_device_id,
     tokenHash: row.token_hash, appliedTokenHash: row.applied_token_hash,
     versionCode: diagnostics?.apkVersionCode, listenerConnected: diagnostics?.listenerConnected,
-    receivedAt: row.received_at,
+    receivedAt: diagnostics?.receivedAt,
   }, now);
   return { message, revision: String(row.revision), activeMessage: applied ? message : H2_AUTO_OTP_COMMAND_DEFAULT,
     synchronized: applied, configured, apkVersionCode: diagnostics?.apkVersionCode ?? null };
 }
 export async function getH2AutoOtpCommandAdmin() {
-  return view(await readRow(await commandDb()));
+  const db = await commandDb();
+  const row = await readRow(db);
+  const health = await readH2AutoOtpHealth(db, process.env.H2_AUTO_OTP_DEVICE_ID || "");
+  return view(row, health);
 }
 export async function saveH2AutoOtpCommand(input: z.infer<typeof h2AutoOtpCommandSaveSchema>) {
   const db = await commandDb();

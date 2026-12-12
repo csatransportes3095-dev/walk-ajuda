@@ -56,6 +56,19 @@ describe("H2 AUTO login: visual email reminder", () => {
     const css = readFileSync("client/src/components/h2AutoLoginGamer.css", "utf8");
     for (const token of ['#0645cc','#00f6ff','#6133ff','#ff00c8','#7aff00','#00ffab','font-size:34px','font-size:16px','max-width:365px','animation:h2g-rgbflow 4s linear infinite','animation:h2g-glow 2.4s ease-in-out infinite','animation:h2g-scan 5s linear infinite','prefers-reduced-motion:reduce','white-space:pre-wrap']) expect(css).toContain(token);
   });
+  it("renders the same gamer card immediately for email-only without claiming WhatsApp delivery", () => {
+    const html = renderToStaticMarkup(createElement(H2AutoLoginEmailNotice, { message: H2_AUTO_LOGIN_EMAIL_NOTICE_DEFAULT, emailOnly: true }));
+    expect(html).toContain('class="h2g-rgb"');
+    expect(html).toContain("CANAL DE E-MAIL ATIVO");
+    expect(html).toContain("RECEBA SEU CÓDIGO<br/>POR E-MAIL");
+    expect(html).toContain("CONFIRA<br/>SEU E-MAIL!");
+    expect(html).toContain("⚠ VERIFIQUE TAMBÉM<br/>A PASTA DE SPAM");
+    expect(html).not.toContain("WHATSAPP");
+    expect(html).not.toContain("TAMBÉM FOI");
+    const ui = readFileSync("client/src/components/CustomerOtpLogin.tsx", "utf8");
+    expect(ui).toContain('deliveryChannel === "email" && <H2AutoLoginEmailNotice message={emailNoticeText} emailOnly />');
+    expect(ui).toContain('!showEmailNotice && deliveryChannel !== "email"');
+  });
   it("styles only the confirmation step and retains the actual login controls", () => {
     const ui = readFileSync("client/src/components/CustomerOtpLogin.tsx", "utf8");
     expect(ui).toContain('step === "code" ? "h2g-stage"');

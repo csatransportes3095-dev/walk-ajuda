@@ -5,6 +5,7 @@ import { sql } from "drizzle-orm";
 import { TRPCError } from "@trpc/server";
 import { adminProcedure, router } from "./_core/trpc";
 import { getDb, getSetting, upsertSetting } from "./db";
+import { recordH2AutoOtpHealth } from "./h2-auto-otp-health";
 import { getH2AutoOtpCommandAdmin, saveH2AutoOtpCommand, h2AutoOtpCommandSaveSchema, getH2AutoOtpCommandForDevice, acknowledgeH2AutoOtpCommand } from "./h2-auto-otp-command";
 import { H2_AUTO_LOGIN_EMAIL_NOTICE_KEY, H2_AUTO_LOGIN_EMAIL_NOTICE_MAX_LENGTH, h2AutoLoginEmailNoticeText } from "../shared/h2AutoLoginEmailNotice";
 import { listActiveValidationBlocks, releaseValidationBlock, releaseAllValidationBlocks } from "./h2-auto-validation-blocks";
@@ -1142,6 +1143,18 @@ const respond = (res: Response, status: number, body: unknown) =>
   res.status(status).set("Cache-Control", "no-store").json(body);
 export function registerH2AutoDeviceRoutes(app: Express) {
   app.post("/api/h2-auto/otp/command/ack", acknowledgeH2AutoOtpCommand);
+  // Read only the website command. Other paired devices receive null.
+  // Independent from normal configuration/history revisions.
+  app.get("/api/h2-auto/otp/command", async (req, res) => {
+    try {
+      const id = String(req.header("x-h2-device-id") || ""), token = String(req.header("x-h2-device-token") || "");
+      if (!/^[a-f0-9]{24}$/.test(id) || !/^[a-f0-9]{64}$/.test(token)) return respond(res, 401, { error: "unauthorized" });
+      await ensure();
+      const data = await rows(sql`SELECT token_hash FROM h2_auto_devices WHERE id=${id} LIMIT 1`);
+      if (!data[0]?.token_hash || !matchesHash(data[0].token_hash, token)) return respond(res, 401, { error: "unauthorized" });
+      return respond(res, 200, { otpCommand: await getH2AutoOtpCommandForDevice(id, String(data[0].token_hash)) });
+    } catch { return respond(res, 503, { error: "temporary_error" }); }
+  });
   // Request bodies contain only the pairing code or opaque device token; no WhatsApp content.
   app.post("/api/h2-auto/pair", async (req: Request, res: Response) => {
     try {
@@ -1429,11 +1442,20 @@ export function registerH2AutoDeviceRoutes(app: Express) {
       const d = data[0];
       if (!d?.token_hash || !matchesHash(d.token_hash, token))
         return respond(res, 401, { error: "unauthorized" });
-      if (Number(d.revision) !== p.data.revision)
-        return respond(res, 409, { error: "outdated_revision" });
+      // OTP health is not proof of applied settings or history. Record only
+      // validated listener/version data for the authenticated designated device
+      // before revision and history checks. Keep all normal ACK guards intact.
       const db = await getDb();
       if (!db || typeof (db as any).transaction !== "function")
         throw Error("transaction_required");
+      if (p.data.diagnostics) {
+        try { await recordH2AutoOtpHealth(db, id, hash(token), p.data.diagnostics, Date.now()); }
+        catch { console.warn("[H2Auto] otp_health_write_unavailable"); }
+      }
+      if (Number(d.revision) !== p.data.revision) {
+        console.info("[H2Auto] ack_conflict category=outdated_revision");
+        return respond(res, 409, { error: "outdated_revision" });
+      }
       const persist = async (tx: any) => {
         const updated: any = await tx.execute(
           sql`UPDATE h2_auto_devices SET applied_revision=${p.data.revision},last_seen=${Date.now()} WHERE id=${id} AND revision=${p.data.revision} AND token_hash=${hash(token)}`
@@ -1463,13 +1485,16 @@ export function registerH2AutoDeviceRoutes(app: Express) {
         return true;
       };
       const persisted = await (db as any).transaction(persist);
-      if (!persisted) return respond(res, 409, { error: "outdated_revision" });
+      if (!persisted) {
+        console.info("[H2Auto] ack_conflict category=outdated_revision");
+        return respond(res, 409, { error: "outdated_revision" });
+      }
       return respond(res, 200, { success: true });
     } catch (error) {
-      if (error instanceof Error && error.message === "HISTORY_CONFLICT")
+      if (error instanceof Error && (error.message === "HISTORY_CONFLICT" || error.name === "H2AutoHistoryConflictError")) {
+        console.info("[H2Auto] ack_conflict category=history_conflict");
         return respond(res, 409, { error: "history_conflict" });
-      if (error instanceof Error && error.name === "H2AutoHistoryConflictError")
-        return respond(res, 409, { error: "history_conflict" });
+      }
       return respond(res, 500, { error: "temporary_error" });
     }
   });
