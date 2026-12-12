@@ -4,8 +4,8 @@ import vm from "node:vm";
 import { readFileSync } from "node:fs";
 
 const source = readFileSync(new URL("./browser-session.mjs", import.meta.url), "utf8");
-const recovery = source.slice(source.indexOf("async function resumeProxyTraffic()"), source.indexOf("async function reportObservedIp()"));
-function harness({ ip = "8.8.8.8", frontIp = ip, browserIp = ip, latched = false, probeError = false, routeError = false, rotationMinutes = null, proxyMode = "fixed" } = {}) {
+const recovery = source.slice(source.indexOf("async function verifyCandidateExit("),source.indexOf("function isPublicExitIp(")) + "\n" + source.slice(source.indexOf("async function resumeProxyTraffic()"), source.indexOf("async function reportObservedIp()"));
+function harness({ ip = "8.8.8.8", frontIp = ip, browserIp = ip, latched = false, probeError = false, routeError = false, rotationMinutes = null, proxyMode = "fixed", denied = false } = {}) {
   const records = [];
   const routeState = { unavailable: routeError };
   const state = {
@@ -27,8 +27,16 @@ function harness({ ip = "8.8.8.8", frontIp = ip, browserIp = ip, latched = false
     checkIpThroughPort: async () => {
       state.routeChecks++;
       if (routeState.unavailable) throw new Error("proxy_path_unverified");
-      return ip;
+      return state.routeChecks % 2 === 0 ? frontIp : ip;
     },
+    authorizeVerifiedExit: async (a,b) => {
+      assert.equal(state.networkSuspended,true);
+      assert.equal(state.activeBackendPort,undefined);
+      if (a!==b) throw new Error("exit_ip_mismatch");
+      if (denied) throw new Error("ip_exclusivity_conflict");
+      return a;
+    },
+    verifyLocalRelay: async () => {},
     normalizeIp: (value) => value.trim().toLowerCase(),
     classifyNetworkError: (error) => error?.message || "proxy_path_unverified",
     chromeExecutable: () => "chrome.exe",
@@ -140,7 +148,7 @@ test("fixed and rotating sessions recover after a temporary proxy outage without
     assert.equal(browser.exitCode, null);
     assert.equal(state.recoveryRetryCount, 0);
     assert.equal(state.nextRecoveryRetryAt, 0);
-    assert.equal(state.routeChecks, 2);
+    assert.equal(state.routeChecks, 3);
   }
 });
 test("Chrome verification failure keeps traffic suspended", async () => {
@@ -172,21 +180,26 @@ test("configured rotating route recovers through the same proxy without closing 
   assert.ok(state.records.some(row => row.networkState === "online" &&
     row.previousSessionLockedIp === "8.8.8.8" && row.killSwitchReason === null));
 });
-test("fixed-mode recovery accepts different public IPs across independent proxy checks", async () => {
-  const state = harness({ ip: "1.1.1.1", browserIp: "9.9.9.9", frontIp: "8.8.8.8" });
-  await state.resume();
-  assert.equal(state.networkSuspended, false);
-  assert.equal(state.activeBackendPort, 9001);
-  assert.equal(state.sessionLockedIp, "8.8.8.8");
-  assert.equal(state.browser.exitCode, null);
+test("different public IPs across independent verification keep traffic suspended", async () => {
+  for (const options of [
+    {ip:"1.1.1.1",browserIp:"9.9.9.9",frontIp:"1.1.1.1"},
+    {ip:"1.1.1.1",browserIp:"1.1.1.1",frontIp:"8.8.8.8"},
+    {ip:"1.1.1.1",browserIp:"9.9.9.9",frontIp:"8.8.8.8"},
+  ]) {
+    const state=harness(options);
+    await state.resume();
+    assert.equal(state.networkSuspended,true);
+    assert.equal(state.activeBackendPort,undefined);
+    assert.equal(state.browser.exitCode,null);
+  }
 });
-test("fixed-mode recovery records the frontend IP after validating its proxy route", async () => {
-  const state = harness({ ip: "1.1.1.1", browserIp: "9.9.9.9", frontIp: "8.8.8.8" });
+test("history conflict keeps a recovered browser suspended without closing it",async()=>{
+  const state=harness({denied:true});
   await state.resume();
-  assert.equal(state.networkSuspended, false);
-  assert.equal(state.activeBackendPort, 9001);
-  assert.equal(state.sessionLockedIp, "8.8.8.8");
-  assert.ok(state.records.some(row => row.networkState === "online"));
+  assert.equal(state.networkSuspended,true);
+  assert.equal(state.activeBackendPort,undefined);
+  assert.equal(state.browser.exitCode,null);
+  assert.ok(state.records.some(r=>r.reason?.message==="ip_exclusivity_conflict"));
 });
 test("fixed and rotating policies both accept IP changes regardless of reconnect schedule", async () => {
   for (const [proxyMode, rotationMinutes] of [["fixed", null], ["fixed", 120], ["rotating", null], ["rotating", 120]]) {
@@ -404,6 +417,7 @@ function watchdogHarness() {
     classifyNetworkError: error => error?.category || error?.message || "proxy_path_unverified",
     verifyLocalRelay: async () => {},
     checkIp: async () => "198.51.100.1",
+    authorizeVerifiedExit: async ip=>ip,
     writeSession: row => records.push(row),
     suspendProxyTraffic: async reason => {
       state.networkSuspended = true;
@@ -453,15 +467,31 @@ test("safety watchdog also waits for an active telemetry probe", async () => {
   assert.equal(state.ipCheckInProgress, false);
   assert.deepEqual(events, []);
 });
-test("IP telemetry records a changed provider IP without suspending fixed mode", async () => {
-  const { state, events, records } = watchdogHarness();
-  state.checkIp = async () => "1.1.1.1";
+test("unexpected IP change suspends before granting a different route", async () => {
+  const {state,events}=watchdogHarness();
+  state.checkIp=async()=>"1.1.1.1";
+  let checked=false;
+  state.authorizeVerifiedExit=async ip=>{
+    assert.equal(state.networkSuspended,true);
+    assert.equal(state.activeBackendPort,undefined);
+    checked=true; return ip;
+  };
   await state.report();
-  assert.equal(state.networkSuspended, false);
-  assert.equal(state.sessionLockedIp, "1.1.1.1");
-  assert.equal(state.sessionIpChanged, false);
-  assert.deepEqual(events, []);
-  assert.ok(records.some(row => row.proxyIpChangedAt));
+  assert.equal(state.networkSuspended,true);
+  assert.equal(state.sessionLockedIp,"198.51.100.1");
+  assert.equal(events[0],"proxy_ip_changed_revalidating");
+  assert.equal(checked,true);
+});
+test("stable IP with revoked ownership or unavailable registry is suspended",async()=>{
+  for (const category of ["ip_exclusivity_conflict","ip_exclusivity_unavailable"]) {
+    const {state,events}=watchdogHarness();
+    state.authorizeVerifiedExit=async()=>{throw Object.assign(new Error(category),{category});};
+    await state.report();
+    assert.equal(state.networkSuspended,true);
+    assert.equal(state.activeBackendPort,undefined);
+    assert.equal(events[0].category,category);
+    assert.equal(state.browser.exitCode,null);
+  }
 });
 test("safety watchdog checks only local relays and leaves IP verification to telemetry", async () => {
   const { state, events, records } = watchdogHarness();

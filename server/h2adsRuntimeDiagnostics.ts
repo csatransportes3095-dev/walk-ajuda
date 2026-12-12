@@ -5,6 +5,7 @@ const MAX_BATCH = 40;
 const MAX_CACHE = 2000;
 const allowedFailures = new Set([
   "session_ip_changed", "proxy_ip_changed_revalidating", "proxy_path_unverified",
+  "ip_exclusivity_conflict", "ip_exclusivity_unavailable", "ip_origin_conflict",
   "proxy_auth_407", "proxy_dns_failed", "proxy_dns_timeout", "proxy_dns_temporary_failure",
   "proxy_connection_refused", "proxy_tcp_timeout", "proxy_unreachable", "proxy_tcp_failed",
   "proxy_connect_denied", "proxy_tls_failed", "proxy_request_timeout", "proxy_https_failed",

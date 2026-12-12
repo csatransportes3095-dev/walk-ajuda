@@ -191,6 +191,8 @@ describe("fundação multi-Worker H2 Ads", () => {
       getProxyMode: () => "fixed",
       lastReportedIp: "198.51.100.10",
       checkIp: async () => "198.51.100.11",
+      authorizeVerifiedExit: async (ip:string)=>ip,
+      reportRuntimeTelemetry:()=>undefined,
       writeSession: () => undefined,
       post: async () => { throw new Error("panel_http_503"); },
       panelFailure: () => { events.push("panel_offline"); },
@@ -272,7 +274,8 @@ describe("fundação multi-Worker H2 Ads", () => {
       getProxyMode: () => "fixed",
       classifyNetworkError: (error: Error) => error.message,
       createBackendRelay: () => ({ port: 6543, listen: async () => undefined }),
-      checkIpThroughPort: async () => { throw new Error("proxy_tcp_timeout"); },
+      verifyCandidateExit: async () => { throw new Error("proxy_tcp_timeout"); },
+      chromeExecutable:()=>"chrome.exe",
       suspendProxyTraffic: async (error: Error) => {
         expect(error.message).toBe("proxy_tcp_timeout");
         events.push("keep_blocked");

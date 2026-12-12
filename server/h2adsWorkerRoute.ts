@@ -10,7 +10,7 @@ import { and, eq, lt } from "drizzle-orm";
 import { h2AdsWorkerBrowserCommands, h2AdsWorkerCommands } from "../drizzle/schema";
 import { getDb } from "./db";
 import { authenticateH2AdsWorker, claimH2AdsWorker, claimNextH2AdsWorkerCloseCommand, claimNextH2AdsWorkerCommand, completeH2AdsWorkerBrowserCommand, completeH2AdsWorkerPreparation, expireH2AdsStalledPreparationsForWorker, getH2AdsInstance, getH2AdsPreparedObservedIp, getH2AdsProxyCredential, recordH2AdsBrowserRuntimeState, recordH2AdsBrowserRuntimeTelemetry, recordH2AdsWorkerHeartbeat } from "./h2ads";
-import { recordH2AdsRuntimeIp } from "./h2adsIpHistory";
+import { authorizeH2AdsExitIp, recordH2AdsRuntimeIp } from "./h2adsIpHistory";
 import { confirmH2AdsLocalRemoval, getNextH2AdsInstanceDeletion } from "./h2adsDeletionState";
 import { finalizeH2AdsInstancePermanentDeletion } from "./h2ads";
 
@@ -24,6 +24,8 @@ import { areH2AdsWorkerComponentHashesCurrent, getH2AdsServedComponentHashes, H2
 
 const MAX_NAME_LENGTH = 128;
 const STALE_BROWSER_COMMAND_MS = 30_000;
+// Pre-opening proxy + Chrome + registry checks take place before launch ACK.
+const STALE_LAUNCH_COMMAND_MS = 180_000;
 // Windows closes Chrome (15s), then waits for its runner (25s), plus I/O.
 // Keep claimed close valid long enough; never requeue it into a new session.
 const STALE_CLAIMED_CLOSE_MS = 90_000;
@@ -96,7 +98,7 @@ async function requeueStaleWorkerCommands(workerId: number): Promise<void> {
       eq(h2AdsWorkerBrowserCommands.workerId, workerId),
       eq(h2AdsWorkerBrowserCommands.command, "launch_browser"),
       eq(h2AdsWorkerBrowserCommands.status, "claimed"),
-      lt(h2AdsWorkerBrowserCommands.claimedAt, staleBrowserCutoff),
+      lt(h2AdsWorkerBrowserCommands.claimedAt, new Date(now - STALE_LAUNCH_COMMAND_MS)),
     ));
 
   // Keep queued close short-lived, but give a claimed close time to finish.
@@ -603,13 +605,49 @@ export function registerH2AdsWorkerRoute(app: Express): void {
       res.status(400).json({ error: "Resultado de preparação inválido." });
       return;
     }
+    if (command==="launch_browser" && state==="browser_open") {
+      if (!observedIp || !await isCurrentWorkerRevision(req)) {
+        res.status(409).json({error:"ip_exclusivity_unavailable"}); return;
+      }
+      const db = await getDb();
+      if (!db) {res.status(503).json({error:"ip_exclusivity_unavailable"});return;}
+      const [launch] = await db.select({instanceId:h2AdsWorkerBrowserCommands.instanceId})
+        .from(h2AdsWorkerBrowserCommands).where(and(eq(h2AdsWorkerBrowserCommands.id,commandId),
+          eq(h2AdsWorkerBrowserCommands.workerId,worker.id),eq(h2AdsWorkerBrowserCommands.command,"launch_browser"))).limit(1);
+      if (!launch) {res.status(409).json({error:"route_unavailable"});return;}
+      const origins=[req.socket.remoteAddress,...(req.header("x-forwarded-for")||"").split(",")];
+      const authorized=await authorizeH2AdsExitIp({workerId:worker.id,instanceId:launch.instanceId,commandId,observedIp,workerOrigins:origins});
+      if (!authorized.allowed) {res.status(409).json({error:authorized.reason});return;}
+    }
     const completed = command === "prepare_browser"
       ? (state === "proxy_verified" || state === "blocked") && await completeH2AdsWorkerPreparation({ workerId: worker.id, commandId, state, observedIp, errorCategory })
-      : (state === "browser_open" || state === "closed" || state === "blocked") && await completeH2AdsWorkerBrowserCommand({ workerId: worker.id, commandId, command, state, errorCategory });
+      : (state === "browser_open" || state === "closed" || state === "blocked") && await completeH2AdsWorkerBrowserCommand({ workerId: worker.id, commandId, command, state, errorCategory, observedIp });
     if (!completed) {
       res.status(409).json({ error: "Comando não disponível para este Worker." });
       return;
     }
+    res.status(204).end();
+  }));
+
+  // Mandatory before the session relay is made available for navigation.
+  app.post("/api/h2ads/worker/runs/:instanceId/ip-authorization", safeH2AdsWorkerRoute(async (req: Request, res: Response) => {
+    noStore(res);
+    const worker = await authenticateRequest(req,res);
+    if (!worker) return;
+    if (!await isCurrentWorkerRevision(req)) {
+      res.status(426).json({error:"ip_exclusivity_unavailable"}); return;
+    }
+    const instanceId = Number(req.params.instanceId);
+    const commandId = Number(req.body?.commandId);
+    const observedIp = workerString(req.body?.observedIp,64);
+    if (!Number.isSafeInteger(instanceId) || instanceId<1 || !Number.isSafeInteger(commandId) || commandId<1 || !observedIp) {
+      res.status(400).json({error:"invalid_exit_ip"}); return;
+    }
+    // Supplementary comparison against origin addresses already available
+    // to the server. No direct external probe or trust in this header as a grant.
+    const origins = [req.socket.remoteAddress, ...(req.header("x-forwarded-for") || "").split(",")];
+    const result = await authorizeH2AdsExitIp({workerId:worker.id,instanceId,commandId,observedIp,workerOrigins:origins});
+    if (!result.allowed) { res.status(409).json({error:result.reason}); return; }
     res.status(204).end();
   }));
 
