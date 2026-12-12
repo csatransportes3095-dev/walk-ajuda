@@ -10,7 +10,7 @@ import { and, eq, lt } from "drizzle-orm";
 import { h2AdsWorkerBrowserCommands, h2AdsWorkerCommands } from "../drizzle/schema";
 import { getDb } from "./db";
 import { authenticateH2AdsWorker, claimH2AdsWorker, claimNextH2AdsWorkerCloseCommand, claimNextH2AdsWorkerCommand, completeH2AdsWorkerBrowserCommand, completeH2AdsWorkerPreparation, expireH2AdsStalledPreparationsForWorker, getH2AdsInstance, getH2AdsPreparedObservedIp, getH2AdsProxyCredential, recordH2AdsBrowserRuntimeState, recordH2AdsBrowserRuntimeTelemetry, recordH2AdsWorkerHeartbeat } from "./h2ads";
-import { recordH2AdsRuntimeIp } from "./h2adsIpHistory";
+import { authorizeH2AdsExitIp, recordH2AdsRuntimeIp } from "./h2adsIpHistory";
 import { confirmH2AdsLocalRemoval, getNextH2AdsInstanceDeletion } from "./h2adsDeletionState";
 import { finalizeH2AdsInstancePermanentDeletion } from "./h2ads";
 
@@ -610,6 +610,28 @@ export function registerH2AdsWorkerRoute(app: Express): void {
       res.status(409).json({ error: "Comando não disponível para este Worker." });
       return;
     }
+    res.status(204).end();
+  }));
+
+  // Mandatory before the session relay is made available for navigation.
+  app.post("/api/h2ads/worker/runs/:instanceId/ip-authorization", safeH2AdsWorkerRoute(async (req: Request, res: Response) => {
+    noStore(res);
+    const worker = await authenticateRequest(req,res);
+    if (!worker) return;
+    if (!await isCurrentWorkerRevision(req)) {
+      res.status(426).json({error:"ip_exclusivity_unavailable"}); return;
+    }
+    const instanceId = Number(req.params.instanceId);
+    const commandId = Number(req.body?.commandId);
+    const observedIp = workerString(req.body?.observedIp,64);
+    if (!Number.isSafeInteger(instanceId) || instanceId<1 || !Number.isSafeInteger(commandId) || commandId<1 || !observedIp) {
+      res.status(400).json({error:"invalid_exit_ip"}); return;
+    }
+    // Supplementary comparison against origin addresses already available
+    // to the server. No direct external probe or trust in this header as a grant.
+    const origins = [req.socket.remoteAddress, ...(req.header("x-forwarded-for") || "").split(",")];
+    const result = await authorizeH2AdsExitIp({workerId:worker.id,instanceId,commandId,observedIp,workerOrigins:origins});
+    if (!result.allowed) { res.status(409).json({error:result.reason}); return; }
     res.status(204).end();
   }));
 
