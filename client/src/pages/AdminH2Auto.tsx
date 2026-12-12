@@ -21,10 +21,12 @@ import H2AutoValidationBlocks from "@/components/H2AutoValidationBlocks";
 import H2AutoSilencedContacts from "@/components/H2AutoSilencedContacts";
 import H2AutoManualControls from "@/components/H2AutoManualControls";
 import H2AutoWhatsAppPreview from "@/components/H2AutoWhatsAppPreview";
+import { H2AutoLoginEmailNotice } from "@/components/H2AutoLoginEmailNotice";
 import { H2_AUTO_CONFIRMATION_DEFAULTS as confirmationDefaults, H2_AUTO_CONFIRMATION_GROUPS as confirmationGroups, type H2AutoConfirmation } from "@shared/h2AutoConfirmation";
 import { H2_AUTO_SHORT_MEDIA, H2_AUTO_SHORT_ORDER_NOT_FOUND } from "@shared/h2AutoShortReplies";
 import { H2_AUTO_PERSONALIZATION_DEFAULT, H2_AUTO_FAQ_MAX_VARIATION_CHARS, H2_AUTO_FAQ_MAX_VARIATION_LINES, h2AutoFaqVariationLineCount, type H2AutoPersonalization } from "@shared/h2AutoPersonalization";
 import { H2_AUTO_UNKNOWN_REPLY_DEFAULT } from "@shared/h2AutoUnknownReply";
+import { H2_AUTO_LOGIN_EMAIL_NOTICE_DEFAULT, H2_AUTO_LOGIN_EMAIL_NOTICE_MAX_LENGTH, h2AutoLoginEmailNoticeText } from "@shared/h2AutoLoginEmailNotice";
 import { prepareH2AutoCommonFaq, H2_AUTO_FAQ_SUGGESTIONS, H2_AUTO_BOT_LINK_FAQ, H2_AUTO_BOT_DIRECT_LINK } from "@shared/h2AutoFaqPresets";
 import { displayH2AutoFaqWithDraftFirst } from "@/lib/h2AutoFaqEditorOrder";
 
@@ -194,6 +196,48 @@ function H2AutoLearningPanel({deviceId, enabled, revision, appliedRevision, apkV
         </div>)}
       </div>}
   </section>;
+}
+
+function H2AutoLoginEmailNoticeEditor() {
+  const utils = trpc.useUtils();
+  const query = trpc.h2AutoAdmin.loginEmailNotice.useQuery();
+  const [draft, setDraft] = useState<string | null>(null);
+  const value = draft ?? query.data?.message ?? H2_AUTO_LOGIN_EMAIL_NOTICE_DEFAULT;
+  const save = trpc.h2AutoAdmin.saveLoginEmailNotice.useMutation({
+    onSuccess: result => {
+      utils.h2AutoAdmin.loginEmailNotice.setData(undefined, result);
+      setDraft(null);
+      void utils.settings.getAll.invalidate();
+      toast.success("Aviso do login salvo.");
+    },
+    onError: error => toast.error(error.message || "Falha ao salvar o aviso."),
+  });
+  return (
+    <section data-testid="h2-auto-login-email-notice-editor" className="rounded-2xl border border-amber-400/40 bg-amber-950/25 p-4 sm:p-5 space-y-3">
+      <h3 className="text-base font-black text-amber-200">⚠️ AVISO DO LOGIN — CÓDIGO TAMBÉM NO E-MAIL</h3>
+      <p className="text-xs leading-relaxed text-slate-300">Aviso visual na página de código, 20 segundos após uma solicitação pelos dois canais. Não envia mensagens, não altera a IA, o APK, a frase de solicitação ou a autenticação. Esta configuração é geral do site, não depende do aparelho selecionado.</p>
+      <label htmlFor="h2-auto-login-email-notice-text" className="block text-xs font-bold text-white">Texto central do aviso (mantém os efeitos, títulos e alerta de spam do gabarito)</label>
+      <textarea id="h2-auto-login-email-notice-text" value={value} rows={3}
+        maxLength={H2_AUTO_LOGIN_EMAIL_NOTICE_MAX_LENGTH}
+        disabled={query.isLoading || query.isError || save.isPending}
+        onChange={event => setDraft(event.target.value)}
+        className="w-full rounded-xl border border-amber-400/30 bg-slate-950 p-3 text-sm text-white outline-none focus:border-amber-400" />
+      <div className="text-right text-xs text-slate-400">{value.length}/{H2_AUTO_LOGIN_EMAIL_NOTICE_MAX_LENGTH} caracteres</div>
+      <div className="mx-auto w-full max-w-[331px]">
+        <p className="mb-2 text-[10px] font-bold tracking-widest text-cyan-300">PRÉVIA NO LOGIN</p>
+        <H2AutoLoginEmailNotice message={h2AutoLoginEmailNoticeText(value)} />
+      </div>
+      {query.isError && <button type="button" onClick={() => void query.refetch()} className="text-xs font-bold text-amber-200 underline">Não foi possível consultar. Tentar novamente.</button>}
+      <div className="flex flex-wrap gap-2">
+        <button type="button" disabled={query.isLoading || query.isError || save.isPending}
+          onClick={() => setDraft(H2_AUTO_LOGIN_EMAIL_NOTICE_DEFAULT)}
+          className="rounded-lg border border-slate-500/40 px-3 py-2 text-xs font-bold text-slate-200 disabled:opacity-50">Restaurar padrão</button>
+        <button type="button" disabled={!query.data || query.isError || save.isPending || !value.trim() || value.trim().length > H2_AUTO_LOGIN_EMAIL_NOTICE_MAX_LENGTH || value.trim() === query.data.message}
+          onClick={() => save.mutate({ message: value.trim() })}
+          className="rounded-lg bg-amber-300 px-4 py-2 text-xs font-black text-slate-950 disabled:opacity-50">{save.isPending ? "SALVANDO..." : "SALVAR AVISO DO LOGIN"}</button>
+      </div>
+    </section>
+  );
 }
 
 export default function AdminH2Auto() {
@@ -465,6 +509,7 @@ export default function AdminH2Auto() {
             {name}
           </button>)}
         </nav>
+        {section === "fixed" && <H2AutoLoginEmailNoticeEditor />}
         {data.length>0 && (
           <button type="button" onClick={() => setSection("operations")}
             className="flex w-full flex-wrap items-center justify-between gap-3 rounded-2xl border border-cyan-400/40 bg-cyan-950/30 p-4 text-left transition hover:bg-cyan-900/35">

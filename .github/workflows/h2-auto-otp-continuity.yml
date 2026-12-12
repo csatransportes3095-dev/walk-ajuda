@@ -6,8 +6,12 @@ on:
       - 'client/src/pages/AdminH2Auto.tsx'
       - 'server/h2-auto-otp-continuity.test.ts'
       - 'server/h2-auto-login-ack-compat.test.ts'
+      - 'server/h2-auto-login-email-notice.test.ts'
+      - 'shared/h2AutoLoginEmailNotice.ts'
       - 'server/h2-auto-remote.ts'
       - 'client/src/components/CustomerOtpLogin.tsx'
+      - 'client/src/components/H2AutoLoginEmailNotice.tsx'
+      - 'client/src/components/h2AutoLoginGamer.css'
       - '.github/workflows/h2-auto-otp-continuity.yml'
 jobs:
   regression:
@@ -20,4 +24,4 @@ jobs:
           node-version: '22'
           cache: pnpm
       - run: pnpm install --frozen-lockfile
-      - run: pnpm exec vitest run server/h2-auto-otp-continuity.test.ts server/h2-auto-login-ack-compat.test.ts
+      - run: pnpm exec vitest run server/h2-auto-otp-continuity.test.ts server/h2-auto-login-ack-compat.test.ts server/h2-auto-login-email-notice.test.ts
