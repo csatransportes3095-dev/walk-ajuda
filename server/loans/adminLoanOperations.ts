@@ -1,0 +1,131 @@
+import { TRPCError } from "@trpc/server";
+import { sql } from "drizzle-orm";
+import type { ValidraPayClient, ValidraCharge } from "../validraPay";
+import { ensureLoanPixAttemptStorage, readLoanPixAttempt, sameLoanPixQuote, verifiedUnpaidLoanPixTerminal, type LoanPixAttempt } from "./validraPayments";
+
+type BankReader = Pick<ValidraPayClient, "getCharge" | "getChargeByExternalId">;
+type Evidence = { attempt: LoanPixAttempt; charge: ValidraCharge };
+type ArchiveKind = "loan" | "client";
+async function rows(db: any, query: ReturnType<typeof sql>): Promise<any[]> {
+  return (await db.execute(query))[0];
+}
+
+const noBankEvidence = sql`p.paid_end_to_end_id IS NULL AND p.provider_paid_at IS NULL`;
+const reconcilable = sql`(p.state IN ('posting','pending') OR
+  (p.state='review' AND p.review_reason='provider_status_requires_review'))`;
+const unresolved = sql`(p.active_installment_id IS NOT NULL OR
+  p.state IN ('reserved','posting','pending','awaiting_settlement','review') OR
+  p.review_reason IN ('bank_activity_after_release','bank_activity_after_settlement'))`;
+
+/** Read-only bank preflight. A missing response, active charge, money evidence,
+ * or unknown state is never permission to release a charge. No POST or refund. */
+export async function collectManualLoanPixEvidence(db: any, installmentId: number, provider: BankReader): Promise<Evidence[]> {
+  const candidates = await rows(db, sql`SELECT p.external_id FROM loan_pix_attempts p
+    WHERE p.installment_id=${installmentId} AND p.active_installment_id=p.installment_id
+      AND ${noBankEvidence} AND ${reconcilable}`);
+  const evidence: Evidence[] = [];
+  for (const candidate of candidates) {
+    try {
+      const attempt = await readLoanPixAttempt(db, String(candidate.external_id));
+      if (!["posting","pending","review"].includes(attempt.state)) continue;
+      const binding = { externalId: attempt.externalId, amountCents: attempt.quote.amountCents };
+      const charge = attempt.chargeId
+        ? await provider.getCharge({ ...binding, chargeId: attempt.chargeId })
+        : await provider.getChargeByExternalId(binding);
+      if (verifiedUnpaidLoanPixTerminal(attempt, charge, new Date())) evidence.push({ attempt, charge });
+    } catch {
+      // Leave the existing guard in force if a bank observation cannot be verified.
+    }
+  }
+  return evidence;
+}
+
+/** Call inside the existing contract/installment transaction, immediately before
+ * the unresolved-payment guard. CAS against the current immutable reference and
+ * state; never overwrite a concurrent settlement or a newly obtained POST right. */
+export async function releaseVerifiedLoanPixForManualSettlement(tx: any, installmentId: number, evidence: Evidence[]): Promise<void> {
+  await tx.execute(sql`UPDATE loan_pix_attempts p
+    SET state='released',active_installment_id=NULL,review_reason='manual_settlement_before_post'
+    WHERE p.installment_id=${installmentId} AND p.active_installment_id=p.installment_id
+      AND p.state='reserved' AND p.charge_id IS NULL AND ${noBankEvidence}`);
+  for (const { attempt: before, charge } of evidence) {
+    const [locked] = await rows(tx, sql`SELECT p.external_id FROM loan_pix_attempts p
+      WHERE p.external_id=${before.externalId} AND p.installment_id=${installmentId}
+        AND p.active_installment_id=p.installment_id AND ${noBankEvidence} AND ${reconcilable} FOR UPDATE`);
+    if (!locked) continue;
+    const current = await readLoanPixAttempt(tx, before.externalId);
+    if (current.chargeId !== before.chargeId || current.state !== before.state ||
+        current.reservedAt !== before.reservedAt || current.validUntil !== before.validUntil ||
+        !sameLoanPixQuote(current.quote, before.quote) ||
+        !verifiedUnpaidLoanPixTerminal(current, charge, new Date())) continue;
+    await tx.execute(sql`UPDATE loan_pix_attempts p
+      SET charge_id=${charge.id},state='released',active_installment_id=NULL,review_reason='verified_unpaid_before_manual'
+      WHERE p.external_id=${before.externalId} AND p.installment_id=${installmentId}
+        AND p.state=${before.state} AND p.active_installment_id=p.installment_id
+        AND ${noBankEvidence} AND ${reconcilable}`);
+  }
+}
+
+export async function ensureLoanAdminArchiveStorage(db: any): Promise<void> {
+  await ensureLoanPixAttemptStorage(db);
+  await db.execute(sql`CREATE TABLE IF NOT EXISTS loan_admin_archives (
+    entity_kind VARCHAR(10) NOT NULL, entity_id INT NOT NULL,
+    archived_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+    archived_by VARCHAR(100) NOT NULL, restored_at DATETIME(3) NULL, restored_by VARCHAR(100) NULL,
+    PRIMARY KEY (entity_kind,entity_id)
+  ) ENGINE=InnoDB`);
+}
+
+// Archived contracts must remain terminal. If a later action reopens a contract,
+// its operational visibility is restored, even before an administrator unarchives it.
+const terminal = sql`(l.status IN ('cancelado','reprovado') OR
+  (l.status='pago' AND EXISTS (SELECT 1 FROM loanInstallments li WHERE li.loanId=l.id)
+   AND NOT EXISTS (SELECT 1 FROM loanInstallments li WHERE li.loanId=l.id AND
+    (li.status IS NULL OR li.status NOT IN ('pago','pago_juros')))))`;
+const safeLoan = sql`${terminal} AND NOT EXISTS
+  (SELECT 1 FROM loan_pix_attempts p WHERE p.loan_id=l.id AND ${unresolved})`;
+const safeClient = sql`NOT EXISTS (SELECT 1 FROM loans l WHERE l.clientId=lc.id AND NOT (${safeLoan}))
+  AND NOT EXISTS (SELECT 1 FROM loan_pix_attempts p
+    JOIN loans l ON l.id=p.loan_id WHERE l.clientId=lc.id AND ${unresolved})`;
+
+export async function readLoanAdminArchiveIds(db: any, kind: ArchiveKind): Promise<Set<number>> {
+  await ensureLoanAdminArchiveStorage(db);
+  const found = kind === "loan"
+    ? await rows(db, sql`SELECT a.entity_id FROM loan_admin_archives a JOIN loans l ON l.id=a.entity_id
+        WHERE a.entity_kind='loan' AND a.restored_at IS NULL AND ${safeLoan}`)
+    : await rows(db, sql`SELECT a.entity_id FROM loan_admin_archives a JOIN loanClients lc ON lc.id=a.entity_id
+        WHERE a.entity_kind='client' AND a.restored_at IS NULL AND ${safeClient}`);
+  return new Set(found.map(row => Number(row.entity_id)));
+}
+
+export async function archiveLoanAdminEntity(db: any, kind: ArchiveKind, id: number, actor: string) {
+  if (!Number.isSafeInteger(id) || id <= 0) throw new TRPCError({ code:"BAD_REQUEST" });
+  await ensureLoanAdminArchiveStorage(db);
+  return db.transaction(async (tx: any) => {
+    if (kind === "loan") {
+      if (!(await rows(tx, sql`SELECT id FROM loans WHERE id=${id} FOR UPDATE`)).length)
+        throw new TRPCError({ code:"NOT_FOUND", message:"Empréstimo não encontrado." });
+      if (!(await rows(tx, sql`SELECT l.id FROM loans l WHERE l.id=${id} AND ${safeLoan}`)).length)
+        throw new TRPCError({ code:"CONFLICT", message:"Quite ou encerre o empréstimo e resolva as cobranças bancárias pendentes antes de arquivar." });
+    } else {
+      if (!(await rows(tx, sql`SELECT id FROM loanClients WHERE id=${id} FOR UPDATE`)).length)
+        throw new TRPCError({ code:"NOT_FOUND", message:"Cliente não encontrado." });
+      await rows(tx, sql`SELECT id FROM loans WHERE clientId=${id} ORDER BY id FOR UPDATE`);
+      if (!(await rows(tx, sql`SELECT lc.id FROM loanClients lc WHERE lc.id=${id} AND ${safeClient}`)).length)
+        throw new TRPCError({ code:"CONFLICT", message:"Cliente possui empréstimos ou conciliações pendentes. Resolva antes de arquivar." });
+    }
+    await tx.execute(sql`INSERT INTO loan_admin_archives(entity_kind,entity_id,archived_by)
+      VALUES(${kind},${id},${actor.slice(0,100)})
+      ON DUPLICATE KEY UPDATE archived_at=IF(restored_at IS NULL,archived_at,NOW(3)),
+        archived_by=IF(restored_at IS NULL,archived_by,VALUES(archived_by)),restored_by=NULL,restored_at=NULL`);
+    return { ok:true, archived:true };
+  }, { isolationLevel:"read committed" });
+}
+
+export async function restoreLoanAdminEntity(db: any, kind: ArchiveKind, id: number, actor: string) {
+  if (!Number.isSafeInteger(id) || id <= 0) throw new TRPCError({ code:"BAD_REQUEST" });
+  await ensureLoanAdminArchiveStorage(db);
+  await db.execute(sql`UPDATE loan_admin_archives SET restored_at=NOW(3),restored_by=${actor.slice(0,100)}
+    WHERE entity_kind=${kind} AND entity_id=${id} AND restored_at IS NULL`);
+  return { ok:true };
+}
