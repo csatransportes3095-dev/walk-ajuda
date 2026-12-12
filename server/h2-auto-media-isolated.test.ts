@@ -40,6 +40,8 @@ describe("H2 AUTO: configuração independente de mídia",()=>{
     expect(updated.media).toMatchObject({gifReply:"GIF",locationReply:"",contactReply:"Contato",globalSearchEnabled:true,audioFallback:"Nova alternativa"});
     expect(updated.personalization.faq).toBe(previous.personalization.faq);
     expect(updated.untouched).toBe(previous.untouched);
+    const old={media:h2AutoMediaSchema.parse({}),personalization:H2_AUTO_PERSONALIZATION_DEFAULT};
+    expect(mergeH2AutoMediaSettings(old,legacy).personalization).toBe(old.personalization);
     expect(mergeH2AutoMediaSettings(updated,h2AutoMediaSchema.parse({...updated.media,globalSearchEnabled:false})).personalization.globalSearchEnabled).toBe(false);
   });
 });
