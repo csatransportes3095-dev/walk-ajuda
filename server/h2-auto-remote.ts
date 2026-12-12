@@ -1,3 +1,4 @@
+import { canSendMediaReceipt } from "../shared/h2AutoMediaReceiptPolicy";
 import { h2AutoMediaSchema, mergeH2AutoMediaSettings } from "../shared/h2AutoMediaSettings";
 import type { Express, Request, Response } from "express";
 import { randomBytes, createHash, timingSafeEqual } from "node:crypto";
@@ -1296,6 +1297,59 @@ export function registerH2AutoDeviceRoutes(app: Express) {
         error instanceof Error ? error.message : String(error)
       );
       return respond(res, 500, { error: "temporary_error" });
+    }
+  });
+
+  // Read-only media acknowledgement veto. This endpoint never submits a
+  // caption as an authentication answer and never creates/updates a session,
+  // code, attempt, contact or authorization. Only a boolean is returned.
+  app.post("/api/h2-auto/media/receipt-eligibility", async (req: Request,res: Response) => {
+    const deny = () => respond(res,200,{allowed:false});
+    try {
+      const id=String(req.header("x-h2-device-id")||"");
+      const token=String(req.header("x-h2-device-token")||"");
+      if(!/^[a-f0-9]{24}$/.test(id)||!/^[a-f0-9]{64}$/.test(token))
+        return respond(res,401,{error:"unauthorized"});
+      const input=z.object({
+        conversationId:z.string().regex(/^[a-f0-9]{64}$/),
+        contactLabel:z.string().max(120).optional(),
+      }).strict().safeParse(req.body);
+      if(!input.success)return respond(res,400,{error:"invalid_media_request"});
+      // Do not call ensure(), migrations or the access step handler.
+      const devices=await rows(sql`SELECT token_hash,
+        JSON_UNQUOTE(JSON_EXTRACT(config_json,'$.enabled')) AS bot_on,
+        JSON_UNQUOTE(JSON_EXTRACT(config_json,'$.media.enabled')) AS media_on,
+        JSON_UNQUOTE(JSON_EXTRACT(config_json,'$.identificationSessionHours')) AS session_hours,
+        JSON_UNQUOTE(JSON_EXTRACT(config_json,'$.blocked')) AS blocked_phones
+        FROM h2_auto_devices WHERE id=${id} LIMIT 1`);
+      const device=devices[0];
+      if(!device||!matchesHash(device.token_hash,token))return respond(res,401,{error:"unauthorized"});
+      if(device.bot_on!=="true"||device.media_on!=="true")return deny();
+      const phones=manualSilencedPhones(String(device.blocked_phones||""));
+      const phone=normalizeSilencedPhone(input.data.contactLabel||"");
+      if(phone&&phones.includes(phone))return deny();
+      const sessionId=hash(id+"|"+input.data.conversationId);
+      // Read only stage/expiry and current binding status; no code/hash of a
+      // code, e-mail, phone or other customer data is returned to the APK.
+      const sessions=await rows(sql`SELECT s.stage,s.updated_at,s.expires_at,s.customer_phone_hash,
+        CASE WHEN s.stage='customer' THEN (c.id IS NOT NULL)
+             WHEN s.stage='new' THEN (r.id IS NOT NULL) ELSE 0 END AS binding_active
+        FROM h2_auto_access_sessions s
+        LEFT JOIN customers c ON c.id=s.customer_id AND c.deletedAt IS NULL AND COALESCE(c.blocked,0)=0
+        LEFT JOIN customers r ON r.id=s.referrer_id AND r.deletedAt IS NULL AND COALESCE(r.blocked,0)=0
+        WHERE s.id=${sessionId} AND s.device_id=${id} LIMIT 1`);
+      const session=sessions[0];
+      if(session?.customer_phone_hash&&phones.some(number=>hash(number)===session.customer_phone_hash))return deny();
+      const allowed=canSendMediaReceipt({
+        botEnabled:true,mediaEnabled:true,blocked:false,
+        sessionHours:Number(device.session_hours??24),
+        session:session?{stage:String(session.stage),updatedAt:Number(session.updated_at),
+          expiresAt:Number(session.expires_at),bindingActive:Number(session.binding_active)===1}:null,
+      },Date.now());
+      return respond(res,200,{allowed});
+    }catch{
+      // A missing table, unavailable database or ambiguous session fails closed.
+      return deny();
     }
   });
 
