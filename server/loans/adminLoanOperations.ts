@@ -2,7 +2,7 @@ import { TRPCError } from "@trpc/server";
 import { createHash } from "node:crypto";
 import { assertNoUnresolvedLoanBankPayment } from "./paymentHistoryGuard";
 import { sql } from "drizzle-orm";
-import type { ValidraPayClient, ValidraCharge } from "../validraPay";
+import { validraAmount, type ValidraPayClient, type ValidraCharge } from "../validraPay";
 import { ensureLoanPixAttemptStorage, readLoanPixAttempt, sameLoanPixQuote, verifiedUnpaidLoanPixTerminal, type LoanPixAttempt } from "./validraPayments";
 
 type BankReader = Pick<ValidraPayClient, "getCharge" | "getChargeByExternalId">;
@@ -37,11 +37,15 @@ export async function collectManualLoanPixEvidence(db: any, installmentId: numbe
       const charge = attempt.chargeId
         ? await provider.getCharge({ ...binding, chargeId: attempt.chargeId })
         : await provider.getChargeByExternalId(binding);
+      const mismatch = charge.external_id !== attempt.externalId || charge.amount !== validraAmount(attempt.quote.amountCents) || Boolean(attempt.chargeId && charge.id !== attempt.chargeId);
+      if (mismatch) { observations?.push({ ...local, externalId:attempt.externalId,status:"divergencia",money:null }); continue; }
       const money = charge.payment !== null || charge.amount_refunded !== "0.00" || Boolean(charge.paid_after_expiration || charge.paid_after_cancellation) || ["paid","refunded","partially_refunded","disputed","chargeback"].includes(charge.status);
       observations?.push({ ...local, externalId: attempt.externalId, status: /^[a-zA-Z_]{1,40}$/.test(charge.status) ? charge.status : "unknown", money });
       if (verifiedUnpaidLoanPixTerminal(attempt, charge, new Date())) evidence.push({ attempt, charge });
-    } catch {
-      observations?.push({ ...local, externalId: String(candidate.external_id), status: "indisponivel", money: null });
+    } catch (error) {
+      const message = error instanceof Error ? error.message : "";
+      const status = /validra_charge_mismatch|loan_pix_snapshot_mismatch|invalid_charge_response/.test(message) ? "divergencia" : "indisponivel";
+      observations?.push({ ...local, externalId: String(candidate.external_id), status, money: null });
       // The ordinary guard stays closed if a bank observation cannot be verified.
     }
   }
@@ -74,7 +78,25 @@ export async function releaseVerifiedLoanPixForManualSettlement(tx: any, install
   }
 }
 
+export function loanPaymentReferenceHash(reference:string):string {
+  return createHash("sha256").update(reference.normalize("NFKC").trim().toUpperCase().replace(/\s+/g,"")).digest("hex");
+}
+
+// A unique shared claim serializes the same receipt reference across contracts and
+// across the external/manual and automatic bank settlement paths.
+export async function claimLoanPaymentReference(tx:any, reference:string, kind:"external"|"bank", owner:string):Promise<boolean> {
+  const hash=loanPaymentReferenceHash(reference);
+  await tx.execute(sql`INSERT INTO loan_payment_reference_claims(reference_hash,source_kind,source_id) VALUES(${hash},${kind},${owner}) ON DUPLICATE KEY UPDATE reference_hash=reference_hash`);
+  const [row]=await rows(tx,sql`SELECT source_kind,source_id FROM loan_payment_reference_claims WHERE reference_hash=${hash} FOR UPDATE`);
+  return row?.source_kind===kind && row?.source_id===owner;
+}
+
 export async function ensureExternalLoanReceiptStorage(db: any): Promise<void> {
+  await db.execute(sql`CREATE TABLE IF NOT EXISTS loan_payment_reference_claims (
+    reference_hash CHAR(64) CHARACTER SET ascii COLLATE ascii_bin PRIMARY KEY,
+    source_kind VARCHAR(10) NOT NULL, source_id VARCHAR(64) NOT NULL,
+    claimed_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3)
+  ) ENGINE=InnoDB`);
   await db.execute(sql`CREATE TABLE IF NOT EXISTS loan_admin_external_receipts (
     installment_id INT PRIMARY KEY, loan_id INT NOT NULL, reference_hash CHAR(64) CHARACTER SET ascii COLLATE ascii_bin NOT NULL UNIQUE,
     receipt_reference VARCHAR(128) NOT NULL, amount DECIMAL(14,2) NOT NULL, actor VARCHAR(100) NOT NULL,
@@ -104,7 +126,7 @@ export async function assertOrRecordExternalLoanReceipt(tx: any, installmentId: 
     ["settled","awaiting_settlement"].includes(p.state) ||
     ["bank_activity_after_release","bank_activity_after_settlement"].includes(p.review_reason) ||
     (p.state === "review" && !safeReviewReasons.has(p.review_reason)));
-  if (unsafe || observations.some(o => o.money))
+  if (unsafe || observations.some(o => o.money || o.status === "divergencia"))
     throw new TRPCError({code:"CONFLICT",message:"Existe evidência de movimentação bancária ou divergência financeira. Confira a cobrança na conciliação antes de registrar outro recebimento."});
   const seen = new Map(observations.map(o => [o.externalId,o]));
   if (locked.some(p => {
@@ -115,11 +137,12 @@ export async function assertOrRecordExternalLoanReceipt(tx: any, installmentId: 
     throw new TRPCError({code:"CONFLICT",message:"Uma cobrança mudou durante a conferência. Tente novamente; nenhum pagamento foi registrado."});
   const normalized = reference.toUpperCase().replace(/\s+/g,"");
   if (normalized.length < 6) throw new TRPCError({code:"BAD_REQUEST",message:"Referência de recebimento inválida."});
-  const hash = createHash("sha256").update(normalized).digest("hex");
+  const hash = loanPaymentReferenceHash(reference);
   const [existing] = await rows(tx, sql`SELECT installment_id FROM loan_admin_external_receipts WHERE installment_id=${installmentId} OR reference_hash=${hash} LIMIT 1 FOR UPDATE`);
   if (existing) throw new TRPCError({code:"CONFLICT",message:"Já existe um recebimento externo com esta referência ou nesta parcela. Confira o histórico."});
   const [bankDuplicate] = await rows(tx, sql`SELECT external_id FROM loan_pix_attempts WHERE paid_end_to_end_id=${reference} LIMIT 1`);
   if (bankDuplicate) throw new TRPCError({code:"CONFLICT",message:"Referência já utilizada em pagamento bancário."});
+  if (!await claimLoanPaymentReference(tx, reference, "external", String(installmentId))) throw new TRPCError({code:"CONFLICT",message:"Referência já utilizada em outro recebimento."});
   await tx.execute(sql`INSERT INTO loan_admin_external_receipts(installment_id,loan_id,reference_hash,receipt_reference,amount,actor,bank_observations)
     VALUES(${installmentId},${loanId},${hash},${reference},${amount.toFixed(2)},${actor.slice(0,100)},${JSON.stringify(observations)})
     ON DUPLICATE KEY UPDATE installment_id=installment_id`);
@@ -151,7 +174,8 @@ const terminal = sql`(l.status IN ('cancelado','reprovado') OR
 const safeLoan = sql`${terminal} AND (NOT EXISTS
   (SELECT 1 FROM loan_pix_attempts p WHERE p.loan_id=l.id AND ${unresolved}) OR EXISTS
   (SELECT 1 FROM loan_admin_closures c WHERE c.loan_id=l.id AND c.closed_status=l.status))`;
-const safeClient = sql`NOT EXISTS (SELECT 1 FROM loans l WHERE l.clientId=lc.id AND NOT (${safeLoan}))`;
+const safeClient = sql`NOT EXISTS (SELECT 1 FROM loans l WHERE l.clientId=lc.id AND NOT (${safeLoan}))
+  AND NOT EXISTS (SELECT 1 FROM loan_pix_attempts p JOIN loans l ON l.id=p.loan_id WHERE l.clientId=lc.id AND ${unresolved})`;
 
 /** Stop collection without inventing a payment or deleting a bank reference. */
 export async function closeLoanAdminEntity(db: any, id: number, actor: string, reason: string, archive: boolean) {
