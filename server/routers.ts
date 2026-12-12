@@ -1,3 +1,4 @@
+import { validateShareImageUpload } from "./shareImageUpload";
 import { getH2BrowserIdentity, publishH2BrowserIcon, restoreH2BrowserIcon } from "./h2BrowserIdentity";
 import { H2_BROWSER_ICON_KINDS } from "../shared/h2BrowserIdentity";
 import { reserveValidraRecovery,loadOwnedValidraRecovery,completeValidraRecovery,type ValidraRecoverySnapshot,type ValidraPricing } from "./validraPaymentRecovery";
@@ -8689,23 +8690,21 @@ export const appRouter = router({
     uploadImage: adminProcedure
       .input(z.object({
         profileId: z.enum(SHARE_PREVIEW_PROFILE_IDS),
-        imageBase64: z.string().min(1),
+        imageBase64: z.string().min(1).max(Math.ceil(5 * 1024 * 1024 / 3) * 4),
         mimeType: z.enum(["image/jpeg", "image/png", "image/webp"]),
       }))
       .mutation(async ({ input }) => {
-        const buffer = Buffer.from(input.imageBase64, "base64");
-        const maxBytes = 5 * 1024 * 1024;
-        if (!buffer.length || buffer.length > maxBytes) {
-          throw new TRPCError({ code: "BAD_REQUEST", message: "A miniatura deve ter no máximo 5 MB." });
-        }
+        const {buffer,width,height} = await validateShareImageUpload(input.imageBase64,input.mimeType);
         const ext = input.mimeType === "image/png" ? "png" : input.mimeType === "image/webp" ? "webp" : "jpg";
-        const fileName = `share-preview/${input.profileId}-${Date.now()}.${ext}`;
+        const version = randomUUID().replace(/-/g,"");
+        const fileName = `share-preview/${input.profileId}-${version}.${ext}`;
         const { url } = await storagePut(fileName, buffer, input.mimeType);
-        const [, , imageKey, typeKey, versionKey] = getSharePreviewProfileSettingKeys(input.profileId);
+        const [, , imageKey, typeKey, versionKey, dimensionsKey] = getSharePreviewProfileSettingKeys(input.profileId);
         await upsertSettings({
           [imageKey]: url,
           [typeKey]: input.mimeType,
-          [versionKey]: String(Date.now()),
+          [dimensionsKey]: JSON.stringify({url,version,width,height}),
+          [versionKey]: version,
         });
         return await getSharePreviewProfile(input.profileId);
       }),
