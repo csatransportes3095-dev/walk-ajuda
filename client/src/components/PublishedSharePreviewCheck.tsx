@@ -30,7 +30,7 @@ export function PublishedSharePreviewCheck({ profile, disabled }: { profile: Pub
   const [busy, setBusy] = useState(false);
   const [result, setResult] = useState<Result | null>(null);
   const controller = useRef<AbortController | null>(null);
-  useEffect(() => () => controller.current?.abort(), []);
+  useEffect(() => () => { const request = controller.current; controller.current = null; request?.abort(); }, []);
   const testPath = resolveSharePreviewTestPath(profile.id, path);
 
   const run = async () => {
@@ -41,10 +41,11 @@ export function PublishedSharePreviewCheck({ profile, disabled }: { profile: Pub
     setBusy(true);
     setResult(null);
     const timeout = window.setTimeout(() => request.abort(), 20_000);
-    const options: RequestInit = { credentials: "omit", cache: "no-store", redirect: "error", referrerPolicy: "no-referrer", signal: request.signal };
+    const options: RequestInit = { credentials: "omit", cache: "no-store", redirect: "error", referrerPolicy: "no-referrer", headers: { "X-H2-Preview-Check": "1" }, signal: request.signal };
     try {
       // Request only a known public path on the same server as this ADM.
       // Do not follow redirects or execute/render the returned document.
+      if (window.location.origin !== PUBLIC_SITE_ORIGIN) throw new Error("Abra o ADM em " + PUBLIC_SITE_ORIGIN + " para conferir a miniatura do domínio público.");
       const response = await fetch(testPath, options);
       if (!response.ok) { await response.body?.cancel(); throw new Error("O link respondeu HTTP " + response.status + ". Confira se o endereço está ativo."); }
       if (!/^text\/html\b/i.test(response.headers.get("content-type") || "")) {
