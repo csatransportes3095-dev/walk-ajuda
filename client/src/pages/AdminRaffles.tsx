@@ -109,6 +109,14 @@ export default function AdminRaffles() {
     onSuccess: () => { utils.raffles.getById.invalidate(); toast.success('Status atualizado!'); },
     onError: (error) => toast.error(error.message || 'Erro ao atualizar status'),
   });
+  const reviewProofMutation = trpc.raffles.reviewManualProof.useMutation({
+    onSuccess: async result => {
+      setProofReview(null); setReviewReason(""); setBankChecked(false);
+      await Promise.all([utils.raffles.getById.invalidate(), utils.raffles.list.invalidate(), utils.raffles.active.invalidate(), utils.raffles.entries.invalidate(), utils.raffles.myEntry.invalidate()]);
+      toast.success(result.action === "release" ? "Comprovante recusado. Número(s) liberado(s)." : "Comprovante recusado. O cliente pode enviar outro.");
+    },
+    onError: error => toast.error(error.message || "Não foi possível revisar o comprovante."),
+  });
   const prizeStatusMutation = trpc.raffles.updatePrizeStatus.useMutation({
     onSuccess: () => { utils.raffles.list.invalidate(); utils.raffles.getById.invalidate(); },
     onError: () => toast.error("Erro ao atualizar pagamento do prêmio"),
@@ -145,6 +153,13 @@ export default function AdminRaffles() {
   const [viewingId, setViewingId] = useState<number | null>(null);
   const [confirmRemoveEntry, setConfirmRemoveEntry] = useState<{ entryId: number; raffleId: number; number: number; name: string; manualGroupId?: string; numbers?: number[] } | null>(null);
   const [releasingEntry, setReleasingEntry] = useState(false);
+  const [proofReview, setProofReview] = useState<{
+    raffleId: number; entryId: number; entryIds: number[]; numbers: number[]; name: string;
+    manualGroupId?: string; expectedProofUrl: string; expectedProofMimeType: string | null;
+    action: "request_new" | "release"; amountCents: number;
+  } | null>(null);
+  const [reviewReason, setReviewReason] = useState("");
+  const [bankChecked, setBankChecked] = useState(false);
   const [whatsappListMode, setWhatsappListMode] = useState<"all" | "paid" | "pending">("all");
 
   // Configuração de senha do sorteio
@@ -1171,6 +1186,15 @@ export default function AdminRaffles() {
                                 const hasBank = group.some(item => item.paymentExternalId || item.paymentChargeId);
                                 const hasProof = group.some(item => item.paymentProofUrl || item.paymentProofMimeType);
                                 const sameProof = Boolean(entry.paymentProofUrl) && group.every(item => item.paymentProofUrl === entry.paymentProofUrl && item.paymentProofMimeType === entry.paymentProofMimeType);
+                                const canReviewProof = raffle.status === "open" && raffle.autoDrawState !== "processing" && raffle.paymentMethod === "manual" &&
+                                  groupPending && !hasBank && sameProof && !numbers.some(n => isPrizeWinner(raffle, n));
+                                const openProofReview = (action: "request_new" | "release") => {
+                                  if (!canReviewProof || !entry.paymentProofUrl) return;
+                                  setReviewReason(""); setBankChecked(false);
+                                  setProofReview({ raffleId: raffle.id, entryId: entry.id, entryIds: group.map(item => item.id), numbers,
+                                    name: entry.customerName, manualGroupId: entry.manualPaymentGroupId || undefined,
+                                    expectedProofUrl: entry.paymentProofUrl, expectedProofMimeType: entry.paymentProofMimeType || null, action, amountCents: total });
+                                };
                                 return (
                                 <tr key={entry.id} className={`border-b border-white/5 ${isPrizeWinner(raffle, entry.number) ? 'bg-yellow-500/10' : ''}`}>
                                   <td className={`py-2 px-2 font-bold ${isPrizeWinner(raffle, entry.number) ? 'text-yellow-400' : 'text-white'}`}>
@@ -1186,9 +1210,9 @@ export default function AdminRaffles() {
                                   <td className="py-2 px-2">
                                     <button
                                       onClick={() => {
-                                        if (entry.manualPaymentGroupId && !window.confirm(groupPaid
-                                          ? "Voltar todos os números deste conjunto para aguardando?"
-                                          : `Confirme que conferiu no banco o recebimento de R$ ${(total / 100).toLocaleString("pt-BR", {minimumFractionDigits: 2, maximumFractionDigits: 2})} referente aos ${group.length} números.`)) return;
+                                        if (!window.confirm(groupPaid
+                                          ? "Voltar o pagamento para aguardando? Verifique a conciliação antes de continuar."
+                                          : `Confirme que conferiu no banco o recebimento de R$ ${(total / 100).toLocaleString("pt-BR", {minimumFractionDigits: 2, maximumFractionDigits: 2})} referente aos números ${numbers.map(n => "#" + n).join(", ")}.`)) return;
                                         updateEntryPaymentMutation.mutate({ entryId: entry.id, paymentStatus: groupPaid ? 'pending' : 'paid', manualGroupId: entry.manualPaymentGroupId || undefined });
                                       }}
                                       disabled={updateEntryPaymentMutation.isPending || raffle.paymentMethod === "automatic" || hasBank || (!groupPaid && !groupPending) || Boolean(entry.manualPaymentGroupId && !groupPaid && !sameProof)}
@@ -1209,7 +1233,14 @@ export default function AdminRaffles() {
                                     )}
                                   </td>
                                   <td className="py-2 px-2">
-                                    {raffle.status === 'open' && !numbers.some(n => isPrizeWinner(raffle, n)) && groupPending &&
+                                    {canReviewProof ? (
+                                      <div className="flex min-w-[9rem] flex-col gap-1.5">
+                                        <button type="button" disabled={reviewProofMutation.isPending} onClick={() => openProofReview("request_new")}
+                                          className="rounded-lg border border-amber-400/40 bg-amber-500/15 px-2 py-2 text-xs font-black text-amber-200 hover:bg-amber-500/30 disabled:opacity-50">RECUSAR / PEDIR NOVO</button>
+                                        <button type="button" disabled={reviewProofMutation.isPending} onClick={() => openProofReview("release")}
+                                          className="rounded-lg border border-red-400/40 bg-red-500/15 px-2 py-2 text-xs font-black text-red-200 hover:bg-red-500/30 disabled:opacity-50">RECUSAR E LIBERAR</button>
+                                      </div>
+                                    ) : raffle.status === 'open' && !numbers.some(n => isPrizeWinner(raffle, n)) && groupPending &&
                                       !hasBank && !hasProof ? (
                                       <button
                                         onClick={() => setConfirmRemoveEntry({ entryId: entry.id, raffleId: raffle.id, number: entry.number, name: entry.customerName, manualGroupId: entry.manualPaymentGroupId || undefined, numbers })}
@@ -1236,6 +1267,20 @@ export default function AdminRaffles() {
                         </div>
                       )}
 
+                      {!!viewingRaffle.manualProofReviews?.length && (
+                        <details className="mt-4 rounded-xl border border-amber-400/25 bg-amber-500/5 p-3">
+                          <summary className="cursor-pointer text-sm font-bold text-amber-200">Histórico de comprovantes recusados ({viewingRaffle.manualProofReviews.length})</summary>
+                          {viewingRaffle.manualProofReviews.map(item => (
+                            <div key={String(item.id)} className="mt-3 space-y-1 border-t border-white/10 pt-3 text-xs">
+                              <p className="font-bold text-white">#{item.number} · {item.customerName} · R$ {(Number(item.paymentAmountCents) / 100).toLocaleString("pt-BR", { minimumFractionDigits: 2 })}</p>
+                              <p className="text-amber-200">{item.action === "release" ? "Recusado e liberado sem lançamento financeiro" : "Recusado · solicitado novo comprovante"}</p>
+                              <p className="break-words text-white/70">Motivo: {item.reason}</p>
+                              <p className="text-white/55">{item.reviewedBy} · {new Date(item.reviewedAt).toLocaleString("pt-BR", { timeZone: "America/Sao_Paulo" })}</p>
+                              <a href={item.proofUrl} target="_blank" rel="noopener noreferrer" className="text-cyan-300 underline">Ver comprovante original</a>
+                            </div>
+                          ))}
+                        </details>
+                      )}
                       {!!viewingRaffle.unpaidChargeHistory?.length && (
                         <div className="mt-4 rounded-xl border border-white/10 bg-white/5 p-3">
                           <h5 className="text-sm font-bold text-white">Histórico de reservas encerradas sem pagamento</h5>
@@ -1299,6 +1344,36 @@ export default function AdminRaffles() {
         </div>
       </div>
     </div>
+    {proofReview && (
+      <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-3 backdrop-blur-sm">
+        <div role="dialog" aria-modal="true" aria-labelledby="proof-review-title" className="max-h-[90dvh] w-full max-w-md overflow-y-auto rounded-2xl border border-amber-400/30 bg-gray-900 p-5 shadow-2xl">
+          <h3 id="proof-review-title" className="text-lg font-black text-white">{proofReview.action === "release" ? "Recusar e liberar reserva?" : "Recusar e solicitar novo comprovante?"}</h3>
+          <p className="mt-2 text-sm text-yellow-200">{proofReview.numbers.map(n => "#" + n).join(", ")} · {proofReview.name} · R$ {(proofReview.amountCents / 100).toLocaleString("pt-BR", { minimumFractionDigits: 2 })}</p>
+          <p className="mt-3 text-sm text-white/70">{proofReview.action === "release" ? "Os números voltarão a ficar disponíveis. Nenhum pagamento será lançado." : "A reserva será mantida e o cliente poderá anexar outro comprovante."} O arquivo original e o motivo serão registrados no histórico.</p>
+          <a href={proofReview.expectedProofUrl} target="_blank" rel="noopener noreferrer" className="mt-3 block text-sm font-bold text-cyan-300 underline">Conferir comprovante</a>
+          <label className="mt-4 block text-sm font-bold text-white">Motivo da recusa
+            <textarea value={reviewReason} onChange={e => setReviewReason(e.target.value)} maxLength={500} rows={3} disabled={reviewProofMutation.isPending}
+              placeholder="Ex.: valor não localizado no extrato" className="mt-2 w-full rounded-lg border border-white/20 bg-black/30 p-3 text-sm text-white" />
+          </label>
+          <label className="mt-3 flex items-start gap-2 rounded-lg border border-amber-400/25 bg-amber-400/10 p-3 text-sm text-amber-100">
+            <input type="checkbox" checked={bankChecked} onChange={e => setBankChecked(e.target.checked)} disabled={reviewProofMutation.isPending} className="mt-1" />
+            Conferi o extrato bancário e confirmei que o pagamento desta reserva não foi recebido.
+          </label>
+          <div className="mt-4 flex flex-col gap-2 sm:flex-row">
+            <button type="button" disabled={reviewProofMutation.isPending} onClick={() => setProofReview(null)} className="flex-1 rounded-lg bg-white/10 px-3 py-3 text-sm font-bold text-white">Cancelar</button>
+            <button type="button" disabled={!bankChecked || !reviewReason.trim() || reviewProofMutation.isPending}
+              onClick={() => {
+                if (!bankChecked || !reviewReason.trim() || reviewProofMutation.isPending) return;
+                reviewProofMutation.mutate({ raffleId: proofReview.raffleId, entryId: proofReview.entryId, entryIds: proofReview.entryIds,
+                  manualGroupId: proofReview.manualGroupId, expectedProofUrl: proofReview.expectedProofUrl,
+                  expectedProofMimeType: proofReview.expectedProofMimeType, action: proofReview.action, reason: reviewReason.trim(), bankChecked: true });
+              }} className="flex-1 rounded-lg bg-red-600 px-3 py-3 text-sm font-black text-white disabled:opacity-40">
+              {reviewProofMutation.isPending ? "Registrando..." : proofReview.action === "release" ? "RECUSAR E LIBERAR" : "SOLICITAR NOVO"}
+            </button>
+          </div>
+        </div>
+      </div>
+    )}
     {/* Modal de confirmação: liberar número */}
       {confirmRemoveEntry && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 backdrop-blur-sm p-4" onClick={() => setConfirmRemoveEntry(null)}>
