@@ -7,6 +7,7 @@ import { encodeWhatsappMessage } from "@shared/whatsappMessageText";
 import { useAuth } from "@/_core/hooks/useAuth";
 import { useRoute } from "wouter";
 import { ServicosExtras } from "@/components/ServicosExtras";
+import { EmbeddedRaffle } from "./Raffle";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -994,48 +995,6 @@ export default function Home() {
   // ===== SORTEIO =====
   const { data: activeRaffle } = trpc.raffles.active.useQuery();
   const { data: raffleResult } = trpc.raffles.result.useQuery();
-  const { data: raffleEntries } = trpc.raffles.entries.useQuery(
-    { raffleId: activeRaffle?.id ?? 0 },
-    { enabled: !!activeRaffle, refetchInterval: 10000 }
-  );
-  const clientPhoneForRaffle = typeof window !== 'undefined' ? localStorage.getItem('walk_client_phone') || '' : '';
-  const { data: myRaffleEntry } = trpc.raffles.myEntry.useQuery(
-    { raffleId: activeRaffle?.id ?? 0, phone: clientPhoneForRaffle },
-    { enabled: !!activeRaffle && !!clientPhoneForRaffle }
-  );
-  const chooseNumberMutation = trpc.raffles.chooseNumber.useMutation();
-  const [raffleSelectedNumber, setRaffleSelectedNumber] = useState<number | null>(null);
-  const [raffleName, setRaffleName] = useState("");
-  const [rafflePhone, setRafflePhone] = useState("");
-  const [raffleSubmitting, setRaffleSubmitting] = useState(false);
-  const [raffleSubmitted, setRaffleSubmitted] = useState(false);
-
-
-  const handleRaffleSubmit = async () => {
-    if (!activeRaffle || !raffleSelectedNumber) return;
-    if (!raffleName.trim()) { toast.error("Informe seu nome"); return; }
-    const phoneDigits = rafflePhone.replace(/\D/g, '');
-    if (phoneDigits.length !== 11) { toast.error("Telefone deve ter 11 dígitos"); return; }
-    setRaffleSubmitting(true);
-    try {
-      const res = await chooseNumberMutation.mutateAsync({
-        raffleId: activeRaffle.id,
-        number: raffleSelectedNumber,
-        customerName: raffleName.trim(),
-        customerPhone: phoneDigits,
-      });
-      if (res.success) {
-        setRaffleSubmitted(true);
-        toast.success("Número confirmado com sucesso!");
-      } else {
-        toast.error(res.error || "Erro ao confirmar número");
-      }
-    } catch (e: any) {
-      toast.error("Erro ao confirmar número");
-    } finally {
-      setRaffleSubmitting(false);
-    }
-  };
 
   // Carregar dados do cliente a partir da sessão (já cadastrado no PasswordGate)
   const clientPhoneFromSession = typeof window !== 'undefined' ? localStorage.getItem('walk_client_phone') || '' : '';
@@ -6126,103 +6085,11 @@ export default function Home() {
         </section>
       )}
 
-      {/* Seção de Sorteio */}
+      {/* O mesmo fluxo autenticado e de pagamento usado em /sorteio. */}
       {activeRaffle && (
-        <section id="sorteio" className="py-16 md:py-24 bg-gradient-to-b from-purple-900/20 to-black/20">
-          <div className="container max-w-4xl">
-            <div className="text-center mb-8">
-              <div className="inline-flex items-center gap-2 bg-yellow-500/20 border border-yellow-500/40 rounded-full px-4 py-1 mb-4">
-                <span className="text-yellow-400 text-sm font-bold">SORTEIO ATIVO</span>
-              </div>
-              <h2 className="text-3xl md:text-4xl font-bold mb-3" style={{ color: '#FFD700' }}>{activeRaffle.title}</h2>
-              {activeRaffle.description && <p className="text-lg text-white/70">{activeRaffle.description}</p>}
-              {!!activeRaffle.prizes?.some(Boolean) && <div className="mt-4 grid gap-2 sm:grid-cols-2">{activeRaffle.prizes.map((prize, index) => <div key={index} className="rounded-lg border border-yellow-500/30 bg-yellow-500/10 p-3 break-words"><strong className="text-yellow-300">{index + 1}º prêmio</strong><p className="text-white">{prize || "Conforme as regras"}</p></div>)}</div>}
-              {!(myRaffleEntry?.hasEntry || raffleSubmitted) && <p className="text-white/60 mt-2">Escolha um número de 1 a 100 para participar!</p>}
-            </div>
-
-            {/* Cliente já escolheu número - mostrar sem permitir alterar */}
-            {(myRaffleEntry?.hasEntry || raffleSubmitted) ? (
-              <div className="bg-green-900/30 border border-green-500/40 rounded-2xl p-6 text-center">
-                <div className="text-4xl mb-3">✅</div>
-                <h3 className="text-xl font-bold text-green-400 mb-2">Você já está participando!</h3>
-                <p className="text-white/70">Seu número escolhido: <span className="text-yellow-400 font-bold text-3xl">{myRaffleEntry?.number ?? raffleSelectedNumber}</span></p>
-                <p className="text-white/50 text-sm mt-3">Não é possível alterar o número após a escolha. Boa sorte!</p>
-              </div>
-            ) : (
-              <>
-                {/* Grid de números */}
-                <div className="bg-black/40 backdrop-blur-md border border-yellow-500/30 rounded-2xl p-4 md:p-6 mb-6">
-                  <div className="grid grid-cols-10 gap-1 md:gap-2">
-                    {Array.from({ length: 100 }, (_, i) => i + 1).map(num => {
-                      const isTaken = activeRaffle.takenNumbers.includes(num);
-                      const isSelected = raffleSelectedNumber === num;
-                      const entry = raffleEntries?.find(e => e.number === num);
-                      const photoUrl = entry?.profilePhotoUrl;
-                      return (
-                        <button
-                          key={num}
-                          onClick={() => !isTaken && setRaffleSelectedNumber(isSelected ? null : num)}
-                          disabled={isTaken}
-                          title={isTaken && entry ? entry.customerName : undefined}
-                          className={`relative aspect-square rounded-md text-xs md:text-sm font-bold transition-all duration-200 overflow-hidden ${
-                            isTaken ? 'cursor-not-allowed' :
-                            isSelected ? 'bg-yellow-500 text-black scale-110 shadow-lg shadow-yellow-500/50 ring-2 ring-yellow-300' :
-                            'bg-white/10 text-white hover:bg-yellow-500/30 hover:text-yellow-300 border border-white/10 hover:border-yellow-500/50'
-                          }`}
-                          style={isTaken && photoUrl ? { backgroundImage: `url(${photoUrl})`, backgroundSize: 'cover', backgroundPosition: 'center' } : undefined}
-                        >
-                          {isTaken && photoUrl && (
-                            <span className="absolute inset-0 bg-black/40" />
-                          )}
-                          {isTaken && !photoUrl && (
-                            <span className="absolute inset-0 bg-red-600/60" />
-                          )}
-                          <span className={`relative z-10 ${
-                            isTaken ? 'text-white/80 line-through' : ''
-                          }`}>{num}</span>
-                        </button>
-                      );
-                    })}
-                  </div>
-                  <div className="flex items-center gap-4 mt-4 text-xs text-white/60">
-                    <span className="flex items-center gap-1"><span className="w-3 h-3 rounded bg-white/10 border border-white/10"></span> Disponível</span>
-                    <span className="flex items-center gap-1"><span className="w-3 h-3 rounded bg-red-600/60"></span> Ocupado</span>
-                    <span className="flex items-center gap-1"><span className="w-3 h-3 rounded bg-yellow-500"></span> Selecionado</span>
-                  </div>
-                </div>
-
-                {/* Formulário de confirmação */}
-                {raffleSelectedNumber && (
-                  <div className="bg-black/40 backdrop-blur-md border border-yellow-500/30 rounded-2xl p-6">
-                    <h3 className="text-xl font-bold text-yellow-400 mb-4 text-center">Confirmar Número {raffleSelectedNumber}</h3>
-                    <div className="space-y-3 max-w-sm mx-auto">
-                      <div>
-                        <label className="text-white/80 text-sm mb-1 block">Seu Nome *</label>
-                        <input type="text" value={raffleName} onChange={(e) => setRaffleName(e.target.value)}
-                          className="w-full px-4 py-2 rounded-lg bg-white/10 border border-white/20 text-white placeholder-white/40 focus:border-yellow-500 focus:outline-none"
-                          placeholder="Nome completo" />
-                      </div>
-                      <div>
-                        <label className="text-white/80 text-sm mb-1 block">Seu Telefone *</label>
-                        <input type="tel" value={rafflePhone} onChange={(e) => {
-                          const digits = e.target.value.replace(/\D/g, '').slice(0, 11);
-                          let formatted = digits;
-                          if (digits.length > 2) formatted = `(${digits.slice(0,2)}) ${digits.slice(2)}`;
-                          if (digits.length > 7) formatted = `(${digits.slice(0,2)}) ${digits.slice(2,7)}-${digits.slice(7)}`;
-                          setRafflePhone(formatted);
-                        }}
-                          className="w-full px-4 py-2 rounded-lg bg-white/10 border border-white/20 text-white placeholder-white/40 focus:border-yellow-500 focus:outline-none"
-                          placeholder="(11) 99999-9999" />
-                      </div>
-                      <button onClick={handleRaffleSubmit} disabled={raffleSubmitting}
-                        className="w-full py-3 rounded-lg font-bold text-black bg-gradient-to-r from-yellow-400 to-yellow-600 hover:from-yellow-500 hover:to-yellow-700 transition-all duration-300 disabled:opacity-50">
-                        {raffleSubmitting ? 'Confirmando...' : 'CONFIRMAR NÚMERO'}
-                      </button>
-                    </div>
-                  </div>
-                )}
-              </>
-            )}
+        <section id="sorteio" className="scroll-mt-24 py-8 md:py-12 bg-gradient-to-b from-purple-900/20 to-black/20">
+          <div className="container max-w-7xl px-2 sm:px-4">
+            <EmbeddedRaffle cpToken={customerSessionToken} />
           </div>
         </section>
       )}
