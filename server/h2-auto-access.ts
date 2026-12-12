@@ -8,7 +8,7 @@ import { resolveReferralDeclaration } from "./referral";
 import { sendH2AutoOrderCode } from "./h2-auto-order-email";
 import { recordH2AutoPhoneFailure, clearH2AutoPhoneFailures, type PhoneStage } from "./h2-auto-validation-blocks";
 import { h2AutoPhoneFailureMessage, type H2AutoPhoneKind, type H2AutoPhoneFailure } from "./h2-auto-phone-attempt-message";
-import { invalidH2AutoPhoneStageAnswer, normalizeH2AutoPhone11, h2AutoNavigationCommand, initialH2AutoChoiceStage, repeatedH2AutoChoice, isH2AutoHelpRequest, isH2AutoFreeTextDuringPhoneStage, isH2AutoGreeting, h2AutoNaturalNewCustomerIntent, h2AutoNaturalExistingCustomerIntent, h2AutoNaturalReferralsIntent, h2AutoGreetingWelcome, h2AutoGreetingPrefix } from "./h2-auto-validation-policy";
+import { invalidH2AutoPhoneStageAnswer, normalizeH2AutoPhone11, h2AutoNavigationCommand, repeatedH2AutoChoice, isH2AutoHelpRequest, isH2AutoFreeTextDuringPhoneStage, isH2AutoGreeting, h2AutoNaturalNewCustomerIntent, h2AutoNaturalExistingCustomerIntent, h2AutoGreetingPrefix } from "./h2-auto-validation-policy";
 import { manualSilencedPhones, normalizeSilencedPhone } from "./h2-auto-silenced-contacts";
 import { h2AutoConfirmationSchema } from "../shared/h2AutoConfirmation";
 import { h2AutoPersonalizationSchema, H2_AUTO_PERSONALIZATION_DEFAULT, getH2AutoPersonalizedReply } from "../shared/h2AutoPersonalization";
@@ -115,7 +115,7 @@ async function rows(statement: ReturnType<typeof sql>): Promise<any[]> {
 async function update(sessionId: string, changes: ReturnType<typeof sql>) {
   const db = await getDb();
   if (!db) throw new Error("db_unavailable");
-  await db.execute(sql`UPDATE h2_auto_access_sessions SET ${changes} WHERE id=${sessionId}`);
+  await db.execute(sql`UPDATE h2_auto_access_sessions SET ${changes} WHERE id=${sessionId} AND stage<>'blocked'`);
 }
 async function limited(key: string, max: number, windowMs: number, now: number): Promise<boolean> {
   const db = await getDb();
@@ -326,7 +326,7 @@ export function registerH2AutoAccessRoutes(app: Express): void {
         // 1/2/3 são atalhos de autenticação, não a árvore antiga.
         // A escolha deve funcionar também na primeira mensagem, sem sessão.
         if (isH2AutoGreeting(input))
-          return respond(res, 200, {state: "choice", message: h2AutoGreetingWelcome(input, initialMessage)});
+          return respond(res, 200, {state: "choice", message: initialMessage});
         const groupedLines = input.split(/\r?\n/).map(line => line.trim()).filter(Boolean);
         const groupedReplies = groupedLines
           .filter(line => !isH2AutoGreeting(line))
@@ -455,7 +455,7 @@ export function registerH2AutoAccessRoutes(app: Express): void {
       if (s.stage === "choice") {
         // Numeric choice is separate from the retired question tree.
         if (isH2AutoGreeting(input)) {
-          const greeting = h2AutoGreetingWelcome(input, initialMessage);
+          const greeting = initialMessage;
           return respond(res, 200, {state: "choice", message: greeting});
         }
         const groupedLines = input.split(/\r?\n/).map(line => line.trim()).filter(Boolean);
@@ -552,8 +552,10 @@ export function registerH2AutoAccessRoutes(app: Express): void {
           return respond(res,200,{state:sourceStage,message:confirmation.customerAccessNotConfirmed});
         const selected = await rows(sql`SELECT phone FROM customers WHERE id=${s.customer_id}
           AND deletedAt IS NULL AND COALESCE(blocked,0)=0 LIMIT 1`);
-        const phone = normalizeH2AutoPhone11(String(selected[0]?.phone || ""));
-        if (!phone || blockedPhones.includes(phone))
+        const registeredPhone = normalizeCustomerPhone(selected[0]?.phone);
+        const phone = normalizeH2AutoPhone11(registeredPhone.length === 10
+          ? registeredPhone.slice(0,2) + "9" + registeredPhone.slice(2) : registeredPhone);
+        if (!phone || blockedPhones.includes(phone) || blockedPhones.includes(registeredPhone))
           return respond(res,200,{state:"disabled"});
         const customer = await customerFor(phone);
         if (!customer || customer.id !== Number(s.customer_id)
@@ -577,6 +579,8 @@ export function registerH2AutoAccessRoutes(app: Express): void {
         if (answer === "no") return respond(res,200,{state:"referral_choice",message:noReferral});
         const freeTextReply = getH2AutoPersonalizedReply(input, personalization, {stage:"referral_choice"});
         if (freeTextReply) return respond(res,200,{state:s.stage,message:freeTextReply.message,topic:freeTextReply.topic});
+        const fallback = await unansweredResponse();
+        if (fallback) return respond(res,200,{...fallback,state:s.stage});
         return respond(res,200,{state:s.stage,message:confirmation.indicatorChoice});
       }
 
@@ -593,7 +597,9 @@ export function registerH2AutoAccessRoutes(app: Express): void {
           const freeTextReply = getH2AutoPersonalizedReply(input, personalization, {stage: s.stage});
           if (freeTextReply)
             return respond(res, 200, {state: s.stage, message: freeTextReply.message, topic: freeTextReply.topic});
-          return respond(res, 200, {state: s.stage, message: s.stage === "referrals_phone" ? confirmation.phonePrompt : phoneMessage});
+          const fallback = await unansweredResponse();
+          if (fallback) return respond(res,200,{...fallback,state:s.stage});
+          return respond(res, 200, {state: s.stage, message: promptFor(s.stage)});
         }
         if (!h2AutoFixedPhoneAttempt(input))
           return respond(res,200,{state:s.stage,message:promptFor(s.stage)});
@@ -664,7 +670,7 @@ export function registerH2AutoAccessRoutes(app: Express): void {
         // is not an invalid indicator number and must not count as a failure.
         if (isH2AutoGreeting(input)) {
           await update(sessionId, sql`stage='choice',updated_at=${now}`);
-          return respond(res, 200, {state: "choice", message: h2AutoGreetingWelcome(input, initialMessage)});
+          return respond(res, 200, {state: "choice", message: initialMessage});
         }
         // Legacy sessions may still be waiting for the indicator. An explicit
         // existing-client answer changes to that secure flow; bare 1 is a
@@ -685,6 +691,8 @@ export function registerH2AutoAccessRoutes(app: Express): void {
           const freeTextReply = getH2AutoPersonalizedReply(input, personalization, {stage: s.stage});
           if (freeTextReply)
             return respond(res, 200, {state: s.stage, message: freeTextReply.message, topic: freeTextReply.topic});
+          const fallback = await unansweredResponse();
+          if (fallback) return respond(res,200,{...fallback,state:s.stage});
           return respond(res, 200, {state: "referral_phone", message: referrerMessage});
         }
         if (!h2AutoFixedPhoneAttempt(input))
