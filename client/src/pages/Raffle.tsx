@@ -577,6 +577,7 @@ function RaffleContent({ passwordless, cpToken, embedded }: { passwordless: bool
               </div>
             ) : activePix?.pixKey ? (
               <>
+                {entry.proofReplacementRequested && <p role="status" className="rounded-xl border border-amber-400/40 bg-amber-500/10 p-3 text-sm font-bold text-amber-100">Comprovante não aprovado. Confira os dados e envie um novo comprovante válido. Se já pagou, não pague novamente: entre em contato com o administrador.</p>}
                 {entry.manualPaymentGroupId && <p className="rounded-xl border border-yellow-400/25 bg-yellow-400/10 p-3 text-xs font-bold text-yellow-100">Pagamento único de {group.length} números. Faça um PIX pelo valor total acima e envie apenas um comprovante.</p>}
                 <div className="rounded-xl border border-cyan-300/25 bg-[#07111e] p-3.5">
                   <p className="text-[11px] font-black uppercase tracking-wider text-cyan-200">Chave PIX</p>
@@ -1160,7 +1161,7 @@ function RaffleContent({ passwordless, cpToken, embedded }: { passwordless: bool
                           <span className="font-bold text-white break-words">{group.map(entry => "#" + entry.number).join(" · ")}</span>
                           <span className="font-black text-yellow-300">R$ {(expectedTotalCents / 100).toLocaleString("pt-BR", { minimumFractionDigits: 2 })}</span>
                         </div>
-                        <p className="mt-1 text-xs text-white/70">{paid ? "Pagamento confirmado" : proofReceived ? "Comprovante recebido · aguardando conferência" : "Reserva registrada · pagamento pendente"}</p>
+                        <p className="mt-1 text-xs text-white/70">{paid ? "Pagamento confirmado" : proofReceived ? "Comprovante recebido · aguardando conferência" : group.some(entry => entry.proofReplacementRequested) ? "Comprovante recusado · enviar novo" : "Reserva registrada · pagamento pendente"}</p>
                         <p className="mt-2 text-xs font-bold text-cyan-200">{verified ? "Consultar reserva" : "Aguarde a atualização dos dados"}</p>
                       </button>
                     );
