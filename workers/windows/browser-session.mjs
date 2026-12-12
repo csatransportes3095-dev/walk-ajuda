@@ -14,7 +14,6 @@ const IP_CHECK_INTERVAL_MS = 15_000;
 const KILL_SWITCH_CHECK_INTERVAL_MS = 5_000;
 const LOCAL_RELAY_PROBE_TIMEOUT_MS = 2_000;
 const LOCAL_RELAY_PROBE_RETRY_DELAY_MS = 200;
-const ROTATION_DRAIN_MS = 500;
 const CHROME_PROBE_TIMEOUT_MS = 35_000;
 const H2ADS_ERROR_CATEGORIES = new Set([
   "proxy_auth_407",
@@ -33,6 +32,10 @@ const H2ADS_ERROR_CATEGORIES = new Set([
   "proxy_path_unverified",
   "exit_ip_mismatch",
   "session_ip_changed",
+  "proxy_ip_changed_revalidating",
+  "ip_exclusivity_conflict",
+  "ip_exclusivity_unavailable",
+  "ip_origin_conflict",
   "invalid_exit_ip",
   "browser_probe_invalid_response",
 ]);
@@ -193,7 +196,42 @@ async function uploadProfileSnapshot() {
 }
 
 function normalizeIp(value) {
-  return typeof value === "string" ? value.trim().toLowerCase() : "";
+  if (typeof value !== "string") return "";
+  const ip = value.trim().toLowerCase();
+  return isIP(ip) === 6 && !ip.includes("%") ? new URL("http://[" + ip + "]").hostname.slice(1,-1) : ip;
+}
+
+// All checks concern the existing proxy route only. No interaction with
+// destination websites, authentication, CAPTCHA or profile contents.
+async function authorizeVerifiedExit(proxyIp, browserIp) {
+  if (!isPublicExitIp(proxyIp) || !isPublicExitIp(browserIp))
+    throw Object.assign(new Error("invalid_exit_ip"), {category:"invalid_exit_ip",stage:"ip_exclusivity"});
+  if (normalizeIp(proxyIp) !== normalizeIp(browserIp))
+    throw Object.assign(new Error("exit_ip_mismatch"), {category:"exit_ip_mismatch",stage:"ip_exclusivity"});
+  let response;
+  try {
+    response = await fetch(panelUrl.replace(/\/$/, "") + "/api/h2ads/worker/runs/" + instanceId + "/ip-authorization", {
+      method:"POST", headers:headers(), body:JSON.stringify({commandId,observedIp:normalizeIp(proxyIp)}),
+      signal:AbortSignal.timeout(12_000),
+    });
+    if (response.status === 204) return normalizeIp(proxyIp);
+    const data = await response.json().catch(() => null);
+    const category = ["ip_exclusivity_conflict","ip_origin_conflict","invalid_exit_ip"].includes(data?.error)
+      ? data.error : "ip_exclusivity_unavailable";
+    throw Object.assign(new Error(category),{category,stage:"ip_exclusivity"});
+  } catch (error) {
+    if (error?.stage === "ip_exclusivity") throw error;
+    throw Object.assign(new Error("ip_exclusivity_unavailable"),{category:"ip_exclusivity_unavailable",stage:"ip_exclusivity"});
+  }
+}
+
+async function verifyCandidateExit(executable, port) {
+  const proxyIp = await checkIpThroughPort(port);
+  const browserIp = await verifyChromeProxyPath(executable, port);
+  const finalIp = await checkIpThroughPort(port);
+  if (normalizeIp(proxyIp) !== normalizeIp(finalIp))
+    throw Object.assign(new Error("exit_ip_mismatch"),{category:"exit_ip_mismatch",stage:"ip_exclusivity"});
+  return authorizeVerifiedExit(finalIp,browserIp);
 }
 
 function isPublicExitIp(value) {
@@ -383,37 +421,17 @@ function writeSession(extra = {}) {
   });
 }
 
-async function privacyGuardPreflight() {
-  const observedIp = await checkIp();
-  if (!observedIp) throw new Error("privacy_guard_proxy_unavailable");
+async function privacyGuardPreflight(executable) {
+  // User navigation and the front relay remain disabled until both probes
+  // agree and the permanent, cross-instance registry authorizes the exit.
+  const observedIp = await verifyCandidateExit(executable,backendRelay.port);
   writeSession({
-    privacyGuard: "protected", privacyGuardCheckedAt: new Date().toISOString(), observedIp, browserProxyVerified: false,
-    browserProxyVerification: "pending", quicDisabled: true, dnsPrefetchDisabled: true,
+    privacyGuard: "protected", privacyGuardCheckedAt: new Date().toISOString(), observedIp, browserProxyVerified: true,
+    browserProxyVerification: "verified", browserProxyVerifiedAt: new Date().toISOString(),
+    quicDisabled: true, dnsPrefetchDisabled: true,
     webrtcNonProxiedUdpDisabled: true, killSwitch: "armed", directBrowserEgress: "blocked_by_windows_firewall",
   });
   return { observedIp };
-}
-
-async function verifyChromeProxyAfterLaunch(executable) {
-  try {
-    const browserObservedIp = await verifyChromeProxyPath(executable, relayPort);
-    if (browserExitHandled || !browser || browser.exitCode !== null) return;
-    sessionLockedIp = browserObservedIp;
-    lastReportedIp = browserObservedIp;
-    writeSession({
-      browserObservedIp, sessionLockedIp, browserProxyVerified: true, browserProxyVerification: "verified",
-      browserProxyVerifiedAt: new Date().toISOString(), privacyGuard: "protected", killSwitch: "armed",
-    });
-  } catch (error) {
-    if (browserExitHandled || !browser || browser.exitCode !== null) return;
-    try {
-      writeSession({
-        browserProxyVerified: false, browserProxyVerification: "failed",
-        browserProxyFailureAt: new Date().toISOString(),
-      });
-    } catch { }
-    await suspendProxyTraffic(error);
-  }
 }
 
 // Optional display-only timer policy, synced to this instance's local
@@ -614,10 +632,9 @@ async function resumeProxyTraffic() {
       backendRelay = createBackendRelay();
       await backendRelay.listen();
     }
-    await checkIpThroughPort(backendRelay.port);
     const executable = chromeExecutable();
     if (!executable) throw new Error("browser_not_found");
-    const browserObservedIp = await verifyChromeProxyPath(executable, backendRelay.port);
+    const browserObservedIp = await verifyCandidateExit(executable,backendRelay.port);
     if (browserExitHandled) return;
 
     if (!frontRelay) {
@@ -626,16 +643,16 @@ async function resumeProxyTraffic() {
       frontRelay = replacement;
     }
 
-    // The frontend always points to the verified backend, never to direct
-    // internet. Commit the observed exit IP only after the frontend agrees.
+    // The front listener can be checked without sending user traffic.
+    // Point it to the candidate only after its exit has been reserved.
+    await verifyLocalRelay(relayPort);
     if (browserExitHandled) return;
     const previousLockedIp = sessionLockedIp;
+    const frontIp = browserObservedIp;
     activeBackendPort = backendRelay.port;
     networkSuspended = false;
     recoveryRetryCount = 0;
     nextRecoveryRetryAt = 0;
-
-    const frontIp = await checkIp();
     sessionLockedIp = frontIp;
     sessionIpChanged = false;
     if (browserExitHandled) return;
@@ -707,10 +724,10 @@ async function applyVerifiedManualProxySwap(next) {
     delete candidateProxy.expectedIp;
     candidateBackend = createBackendRelay(0, candidateProxy);
     await candidateBackend.listen();
-    await checkIpThroughPort(candidateBackend.port);
     const executable = chromeExecutable();
     if (!executable) throw new Error("browser_not_found");
-    const browserObservedIp = await verifyChromeProxyPath(executable, candidateBackend.port);
+    const browserObservedIp = await verifyCandidateExit(executable,candidateBackend.port);
+    if (browserExitHandled) { await closeRelay(candidateBackend); return; }
 
     if (hasActivation) {
       await post("/api/h2ads/worker/proxy/" + instanceId + "/confirm", {
@@ -721,6 +738,9 @@ async function applyVerifiedManualProxySwap(next) {
 
     // Disconnect old tunnels, never the Chrome window or its profile.
     await suspendProxyTraffic("authorized_proxy_swap");
+    // Candidate remains disconnected from Chrome while the front is checked.
+    await verifyLocalRelay(relayPort);
+    if (browserExitHandled) { await closeRelay(candidateBackend); return; }
     proxy = { ...proxy, ...candidateProxy };
     rotationMinutes = normalizeRotationMinutes(proxy.rotationMinutes);
     backendRelay = candidateBackend;
@@ -728,7 +748,7 @@ async function applyVerifiedManualProxySwap(next) {
     networkSuspended = false;
     committed = true;
     configureProxyRotationTimer();
-    const frontIp = await checkIp();
+    const frontIp = browserObservedIp;
     recoveryRetryCount = 0;
     nextRecoveryRetryAt = 0;
     const previousIp = sessionLockedIp;
@@ -754,8 +774,8 @@ async function applyVerifiedManualProxySwap(next) {
   } catch (error) {
     // Failed preflight leaves the previously working browser path unchanged;
     // any post-switch failure stays fail-closed, never falling back to direct IP.
-    if (committed) await suspendProxyTraffic(error);
-    else if (candidateBackend) await closeRelay(candidateBackend);
+    if (committed || networkSuspended) await suspendProxyTraffic(error);
+    if (!committed && candidateBackend) await closeRelay(candidateBackend);
     writeSession({
       hotSwapState: "failed", hotSwapFailure: classifyNetworkError(error),
       hotSwapFailureAt: new Date().toISOString(),
@@ -816,6 +836,16 @@ async function reportObservedIp() {
     let observedIp;
     try {
       observedIp = await checkIp();
+      if (sessionLockedIp && normalizeIp(sessionLockedIp) !== normalizeIp(observedIp)) {
+        // Stop the already-open tunnels immediately; a new IP must be
+        // independently verified before Chrome receives traffic again.
+        await suspendProxyTraffic("proxy_ip_changed_revalidating");
+        try { await authorizeVerifiedExit(observedIp,observedIp); }
+        catch (error) { await suspendProxyTraffic(error); }
+        return;
+      }
+      await authorizeVerifiedExit(observedIp,observedIp);
+      if (browserExitHandled || networkSuspended) return;
     } catch (error) {
       await suspendProxyTraffic(error);
       return;
@@ -940,25 +970,30 @@ function createGoogleSorryPrivacyGuard() {
 
 async function rotateRelay() {
   if (!browser || browser.exitCode !== null || !frontRelay || !backendRelay || !relayPort ||
-      !activeBackendPort || rotationInProgress || networkSuspended || browserExitHandled) return;
+      !activeBackendPort || rotationInProgress || ipCheckInProgress || killSwitchCheckInProgress ||
+      browserProbeInProgress || networkSuspended || browserExitHandled) return;
   rotationInProgress = true;
-  const previousBackend = backendRelay;
-  const previousBackendPort = activeBackendPort;
   const previousLockedIp = sessionLockedIp;
   const fixedIp = getProxyMode() === "fixed";
   let candidateBackend;
-  let candidateActivated = false;
+  let committed = false;
   try {
     candidateBackend = createBackendRelay();
     await candidateBackend.listen();
-    await checkIpThroughPort(candidateBackend.port);
     const executable = chromeExecutable();
     if (!executable) throw new Error("browser_not_found");
-    const browserObservedIp = await verifyChromeProxyPath(executable, candidateBackend.port);
+    const browserObservedIp = await verifyCandidateExit(executable,candidateBackend.port);
+    if (browserExitHandled) return;
+    // Close old CONNECT tunnels only after the candidate was authorized.
+    // Never make an unapproved candidate the front relay's backend.
+    await suspendProxyTraffic("authorized_proxy_rotation");
+    await verifyLocalRelay(relayPort);
+    if (browserExitHandled) return;
     backendRelay = candidateBackend;
     activeBackendPort = candidateBackend.port;
-    candidateActivated = true;
-    const observedIp = await checkIp();
+    networkSuspended = false;
+    committed = true;
+    const observedIp = browserObservedIp;
     const previousIp = previousLockedIp;
     sessionLockedIp = observedIp;
     sessionIpChanged = false;
@@ -967,62 +1002,25 @@ async function rotateRelay() {
       lastRotationAt: new Date().toISOString(), observedIp, browserObservedIp,
       rotationChangedExitIp: previousIp ? normalizeIp(observedIp) !== normalizeIp(previousIp) : null,
       previousSessionLockedIp: previousIp || null,
-      sessionLockedIp,
-      sessionIpChanged: false,
+      sessionLockedIp, sessionIpChanged: false,
       proxyMode: getProxyMode(),
       proxyRotationPolicy: fixedIp ? "fixed_ip" : "provider_managed_rotating",
       configuredRotationMinutes: rotationMinutes,
       privacyGuard: "protected", killSwitch: "armed", rotationState: "verified",
+      networkState:"online",networkFailureCategory:null,networkFailureStage:null,
     });
-    await new Promise((resolve) => setTimeout(resolve, ROTATION_DRAIN_MS));
-    await closeRelay(previousBackend);
+    await post("/api/h2ads/worker/runs/" + instanceId + "/state", {state:"browser_open",observedIp}).catch(panelFailure);
+    void reportRuntimeTelemetry(null);
   } catch (error) {
-    if (candidateActivated) {
-      backendRelay = previousBackend;
-      activeBackendPort = previousBackendPort;
-      sessionLockedIp = previousLockedIp;
-      try {
-        await checkIpThroughPort(previousBackendPort);
-        const executable = chromeExecutable();
-        if (!executable) throw new Error("browser_not_found");
-        const fallbackBrowserIp = await verifyChromeProxyPath(executable, previousBackendPort);
-        const frontIp = await checkIp();
-        sessionLockedIp = frontIp;
-        lastReportedIp = frontIp;
-        writeSession({
-          rotationState: "rolled_back",
-          rotationFailureCategory: classifyNetworkError(error),
-          rotationFailureAt: new Date().toISOString(),
-          observedIp: frontIp,
-          browserObservedIp: fallbackBrowserIp,
-          sessionLockedIp,
-          privacyGuard: "protected",
-          killSwitch: "armed",
-        });
-      } catch (fallbackError) {
-        await suspendProxyTraffic(fallbackError);
-      }
-    }
-    if (candidateBackend && candidateBackend !== previousBackend) await closeRelay(candidateBackend);
-    if (!networkSuspended && !candidateActivated) {
+    if (committed || networkSuspended) await suspendProxyTraffic(error);
+    if (!networkSuspended) {
       const failureCategory = classifyNetworkError(error);
-      try {
-        writeSession({
-          rotationState: "retained_current",
-          rotationFailureCategory: failureCategory,
-          rotationFailureAt: new Date().toISOString(),
-          networkState: "online",
-          privacyGuard: "protected",
-          killSwitch: "armed",
-        });
-      } catch {
-        console.error("[H2ADS] falha ao registrar a reconexão recusada:", failureCategory);
-      }
+      try { writeSession({rotationState:"retained_current",rotationFailureCategory:failureCategory,
+        rotationFailureAt:new Date().toISOString(),networkState:"online",privacyGuard:"protected",killSwitch:"armed"}); } catch {}
       void reportRuntimeTelemetry(failureCategory);
-    } else if (!networkSuspended) {
-      void reportRuntimeTelemetry(classifyNetworkError(error));
     }
   } finally {
+    if (candidateBackend && !committed) await closeRelay(candidateBackend);
     rotationInProgress = false;
   }
   if (!networkSuspended) void reportObservedIp();
@@ -1163,11 +1161,12 @@ async function run() {
     if (!executable) throw new Error("browser_not_found");
     backendRelay = createBackendRelay();
     await backendRelay.listen();
-    activeBackendPort = backendRelay.port;
     frontRelay = createFrontRelay();
     await frontRelay.listen();
     relayPort = frontRelay.port;
-    const initial = await privacyGuardPreflight();
+    const initial = await privacyGuardPreflight(executable);
+    await verifyLocalRelay(relayPort);
+    activeBackendPort = backendRelay.port;
     initialObservedIp = initial.observedIp;
     sessionLockedIp = initial.observedIp;
     lastReportedIp = initial.observedIp;
@@ -1201,6 +1200,9 @@ async function run() {
     const privacyGuardExtensionPath = createGoogleSorryPrivacyGuard();
     const chromeExtensionPaths = [...globalExtensionPaths, privacyGuardExtensionPath].filter(Boolean);
     const labelPageUrl = createInstanceLabelPage();
+    // Extension preparation may take time. Recheck the approved exit just
+    // before opening the real profile; do not use a stale preparation IP.
+    await authorizeVerifiedExit(await checkIpThroughPort(backendRelay.port),initial.observedIp);
     browser = spawn(executable, [
       // Um pipe local entre Node e Chrome: nenhuma porta TCP de depuracao e aberta.
       ...(mobileRemoteRequested ? ["--remote-debugging-pipe"] : []),
@@ -1216,9 +1218,8 @@ async function run() {
     // Never wait for the decorative companion before opening the real browser.
     void syncRefreshPolicy();
     void startNativePhoneVisual(browser.pid).catch(() => undefined);
-    // Do not make the user wait for a second headless Chrome before seeing the real window.
-    // Direct egress remains blocked by Windows Firewall; verification runs asynchronously.
-    void verifyChromeProxyAfterLaunch(executable);
+    // The independent Chrome path and historical ownership were verified
+    // before opening; the existing watchdog continues checking the route.
     ipTimer = setInterval(() => { void reportObservedIp(); }, IP_CHECK_INTERVAL_MS);
     ipTimer.unref?.();
     killSwitchTimer = setInterval(() => { void enforceKillSwitch(); }, KILL_SWITCH_CHECK_INTERVAL_MS);
@@ -1246,8 +1247,8 @@ async function run() {
       writeSession({
         startedAt: new Date().toISOString(), lastClosedAt: null, browserExitReason: null,
         instanceLabelState: "static_tab", observedIp: initial.observedIp,
-        browserProxyVerified: false, browserProxyVerification: "pending",
-        browserProxyFailureAt: null,
+        browserProxyVerified: true, browserProxyVerification: "verified",
+        browserProxyVerifiedAt: new Date().toISOString(), browserProxyFailureAt: null,
         privacyGuard: "protected", googleSorryPrivacyGuard: "enabled",
         killSwitch: "armed", killSwitchReason: null,
         networkState: "online",
@@ -1284,6 +1285,7 @@ async function run() {
     }
     try { writeSession({ privacyGuard: "blocked", killSwitch: "triggered", killSwitchReason: classifyNetworkError({ message: reason }), privacyGuardFailureAt: new Date().toISOString() }); } catch { }
     const category = reason === "browser_not_found" ? "browser_not_found"
+      : ["ip_exclusivity_conflict","ip_exclusivity_unavailable","ip_origin_conflict","invalid_exit_ip"].includes(reason) ? reason
       : reason === "exit_ip_mismatch" ? "exit_ip_mismatch"
         : reason === "browser_probe_invalid_response" || reason === "browser_proxy_probe_failed" ? "browser_proxy_unverified"
           : reason.startsWith("privacy_guard_") ? "privacy_guard_blocked"
