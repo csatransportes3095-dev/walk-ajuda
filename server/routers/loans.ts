@@ -2076,7 +2076,10 @@ export const loanRouter = router({
     const paidBy = ctx.user?.name || "admin";
     await ensureLoanH2ScoreTables(db);
     await ensureLoanPixAttemptStorage(db);
-    const manualPixEvidence = await collectManualLoanPixEvidence(db, input.installmentId, new ValidraPayClient());
+    const manualPixEvidence = await collectManualLoanPixEvidence(db, input.installmentId, {
+      getCharge: binding => new ValidraPayClient().getCharge(binding),
+      getChargeByExternalId: binding => new ValidraPayClient().getChargeByExternalId(binding),
+    });
     const settlement = await withLoanPaymentTransaction(db, input.installmentId, async (db) => {
       const paymentRows = await qRows(db, drizzleSql`
         SELECT li.*, l.paymentType AS loanPaymentType, lc.late_fee_disabled AS clientLateFeeDisabled,
@@ -3869,7 +3872,10 @@ export const loanRouter = router({
     }
     await ensureLoanH2ScoreTables(db);
     await ensureLoanPixAttemptStorage(db);
-    const manualPixEvidence = await collectManualLoanPixEvidence(db, input.installmentId, new ValidraPayClient());
+    const manualPixEvidence = await collectManualLoanPixEvidence(db, input.installmentId, {
+      getCharge: binding => new ValidraPayClient().getCharge(binding),
+      getChargeByExternalId: binding => new ValidraPayClient().getChargeByExternalId(binding),
+    });
     const settlement = await withLoanPaymentTransaction(db, input.installmentId, async (db) => {
       const currentRows = await qRows(db, drizzleSql`
         SELECT li.*, l.clientId, lc.name AS clientName, lc.phone AS clientPhone, NULL AS clientEmail FROM loanInstallments li
