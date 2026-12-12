@@ -16,6 +16,7 @@ import { summarizeLoanDashboard } from "../loans/dashboardAccounting";
 import { withLoanPaymentTransaction } from "../loans/paymentSettlement";
 import { ensureManualInterestJournal, recordManualInterestRenewal, reverseLinkedManualInterest } from "../loans/manualInterestReversal";
 import { withLoanProtectedContractMutation, withLoanProtectedInstallmentMutation, runLoanFeeUpdateUnlessPixActive, assertNoUnresolvedLoanBankPayment } from "../loans/paymentHistoryGuard";
+import { collectManualLoanPixEvidence, releaseVerifiedLoanPixForManualSettlement, archiveLoanAdminEntity, restoreLoanAdminEntity, readLoanAdminArchiveIds } from "../loans/adminLoanOperations";
 import { buildLoanPixReservation, ensureLoanPixAttemptStorage, reserveLoanPixAttempt, readActiveLoanPixAttempt, readLoanPixAttempt, fetchOrCreateLoanPixCharge, quoteLoanPix, sameLoanPixQuote } from "../loans/validraPayments";
 import { ValidraPayClient } from "../validraPay";
 import { reconcileLoanPixPayment, LOAN_BANK_PAID_BY, type LoanPixSettlementHooks } from "../loans/validraSettlement";
@@ -1215,6 +1216,7 @@ export const loanRouter = router({
   listClients: adminProcedure.input(z.object({
     search: z.string().optional(),
     status: z.string().optional(),
+    archived: z.boolean().optional(),
   }).optional()).query(async ({ input }) => {
     const db = await getDb() as any;
     const searchVal = input?.search ? `%${input.search}%` : null;
@@ -1274,7 +1276,8 @@ export const loanRouter = router({
         GROUP BY lc.id, lc.userId, lc.name, lc.phone, lc.status, lc.profileSlug, lc.creditLimit, lc.interestRate, lc.maxDays, lc.maxDaysSemanal, lc.maxDaysQuinzenal, lc.maxDaysMensal, lc.notes, lc.loanEnabled, lc.pixKey, lc.pixKeyType, lc.pixName, lc.spreadsheetToken, lc.allowedPaymentTypes, lc.late_fee_disabled, lc.client_pix_key, lc.client_pix_name, lc.client_pix_bank, lc.createdAt, lc.updatedAt ORDER BY lc.name ASC
       `);
     }
-    return rows;
+    const archivedIds = await readLoanAdminArchiveIds(db, "client");
+    return rows.filter(row => archivedIds.has(Number(row.id)) === Boolean(input?.archived));
   }),
 
   getClient: adminProcedure.input(z.object({ id: z.number() })).query(async ({ input }) => {
@@ -1391,14 +1394,12 @@ export const loanRouter = router({
     return { ok: true };
   }),
 
-  deleteClient: adminProcedure.input(z.object({ id: z.number() })).mutation(async ({ input }) => {
+  deleteClient: adminProcedure.input(z.object({ id: z.number() })).mutation(async ({ input, ctx }) => {
     const db = await getDb() as any;
-    const history = await qRows(db, drizzleSql`SELECT COUNT(*) as cnt FROM loans WHERE clientId=${input.id}`);
-    if (Number(history[0]?.cnt || 0) > 0) {
-      throw new TRPCError({ code: 'BAD_REQUEST', message: 'Este cliente possui histórico de empréstimos. Por segurança, o histórico financeiro não pode ser apagado por esta tela.' });
-    }
-    await db.execute(drizzleSql`DELETE FROM loanClients WHERE id=${input.id}`);
-    return { ok: true };
+    return archiveLoanAdminEntity(db, "client", input.id, ctx.user?.name || "admin");
+  }),
+  restoreArchivedClient: adminProcedure.input(z.object({ id: z.number() })).mutation(async ({ input, ctx }) => {
+    return restoreLoanAdminEntity(await getDb(), "client", input.id, ctx.user?.name || "admin");
   }),
 
   // ââ€â‚¬ââ€â‚¬ EMPRÉSTIMOS (admin) ââ€â‚¬ââ€â‚¬ââ€â‚¬ââ€â‚¬ââ€â‚¬ââ€â‚¬ââ€â‚¬ââ€â‚¬ââ€â‚¬ââ€â‚¬ââ€â‚¬ââ€â‚¬ââ€â‚¬ââ€â‚¬ââ€â‚¬ââ€â‚¬ââ€â‚¬ââ€â‚¬ââ€â‚¬ââ€â‚¬ââ€â‚¬ââ€â‚¬ââ€â‚¬ââ€â‚¬ââ€â‚¬ââ€â‚¬ââ€â‚¬ââ€â‚¬ââ€â‚¬ââ€â‚¬ââ€â‚¬ââ€â‚¬ââ€â‚¬ââ€â‚¬ââ€â‚¬ââ€â‚¬ââ€â‚¬ââ€â‚¬ââ€â‚¬ââ€â‚¬ââ€â‚¬ââ€â‚¬ââ€â‚¬ââ€â‚¬ââ€â‚¬ââ€â‚¬ââ€â‚¬ââ€â‚¬ââ€â‚¬ââ€â‚¬ââ€â‚¬ââ€â‚¬ââ€â‚¬
@@ -1586,7 +1587,9 @@ export const loanRouter = router({
         && !['pago', 'cancelado', 'reprovado', 'pendente'].includes(r.status)
         && !(r.status === 'aprovado' && !r.pixSentAt),
     }));
-    if (input?.status && input.status !== 'todos') {
+    const archivedIds = await readLoanAdminArchiveIds(db, "loan");
+    result = result.filter(row => archivedIds.has(Number(row.id)) === (input?.status === 'arquivados'));
+    if (input?.status && input.status !== 'todos' && input.status !== 'arquivados') {
       if (input.status === 'solicitacoes_novas') {
         // Solicitação ainda em análise ou aprovada, porém sem confirmação do PIX de liberação.
         result = result.filter((r: any) => r.status === 'pendente' || (r.status === 'aprovado' && !r.pixSentAt));
@@ -2057,13 +2060,12 @@ export const loanRouter = router({
     return { ok: true, sentTo, whatsappUrl, clientPhone: loan.clientPhone, clientName: loan.clientName };
   }),
 
-  deleteLoan: adminProcedure.input(z.object({ id: z.number() })).mutation(async ({ input }) => {
+  deleteLoan: adminProcedure.input(z.object({ id: z.number() })).mutation(async ({ input, ctx }) => {
     const db = await getDb() as any;
-    return withLoanProtectedContractMutation(db, input.id, async (db) => {
-      await db.execute(drizzleSql`DELETE FROM loanInstallments WHERE loanId=${input.id}`);
-      await db.execute(drizzleSql`DELETE FROM loans WHERE id=${input.id}`);
-      return { ok: true };
-    });
+    return archiveLoanAdminEntity(db, "loan", input.id, ctx.user?.name || "admin");
+  }),
+  restoreArchivedLoan: adminProcedure.input(z.object({ id: z.number() })).mutation(async ({ input, ctx }) => {
+    return restoreLoanAdminEntity(await getDb(), "loan", input.id, ctx.user?.name || "admin");
   }),
 
   confirmInstallmentPayment: adminProcedure.input(z.object({
@@ -2074,6 +2076,7 @@ export const loanRouter = router({
     const paidBy = ctx.user?.name || "admin";
     await ensureLoanH2ScoreTables(db);
     await ensureLoanPixAttemptStorage(db);
+    const manualPixEvidence = await collectManualLoanPixEvidence(db, input.installmentId, new ValidraPayClient());
     const settlement = await withLoanPaymentTransaction(db, input.installmentId, async (db) => {
       const paymentRows = await qRows(db, drizzleSql`
         SELECT li.*, l.paymentType AS loanPaymentType, lc.late_fee_disabled AS clientLateFeeDisabled,
@@ -2092,6 +2095,7 @@ export const loanRouter = router({
       if (wasAlreadyPaid) {
         return { alreadyPaid: true as const };
       }
+      await releaseVerifiedLoanPixForManualSettlement(db, input.installmentId, manualPixEvidence);
       await assertNoUnresolvedLoanBankPayment(db, input.installmentId);
       if (String(paymentRow.loanPaymentType || '') === 'diario' && Number(paymentRow.clientLateFeeDisabled || 0) !== 1) {
         const cfgRows = await qRows(db, drizzleSql`SELECT * FROM loan_late_fee_config WHERE id=1 LIMIT 1`);
@@ -3865,6 +3869,7 @@ export const loanRouter = router({
     }
     await ensureLoanH2ScoreTables(db);
     await ensureLoanPixAttemptStorage(db);
+    const manualPixEvidence = await collectManualLoanPixEvidence(db, input.installmentId, new ValidraPayClient());
     const settlement = await withLoanPaymentTransaction(db, input.installmentId, async (db) => {
       const currentRows = await qRows(db, drizzleSql`
         SELECT li.*, l.clientId, lc.name AS clientName, lc.phone AS clientPhone, NULL AS clientEmail FROM loanInstallments li
@@ -3876,6 +3881,7 @@ export const loanRouter = router({
       const inst = currentRows[0];
       const wasAlreadyPaid = isSettledLoanInstallment(inst.status);
       if (wasAlreadyPaid) return { alreadyPaid: true as const };
+      await releaseVerifiedLoanPixForManualSettlement(db, input.installmentId, manualPixEvidence);
       await assertNoUnresolvedLoanBankPayment(db, input.installmentId);
       // Se a data selecionada for hoje, usa a hora atual (NOW()). Para datas passadas, usa meio-dia BRT (15:00 UTC = 12:00 BRT)
       const today = getBrazilToday();
