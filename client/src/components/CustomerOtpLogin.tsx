@@ -74,7 +74,7 @@ function clearOtpDraft() {
 }
 import { trpc } from "@/lib/trpc";
 import { toast } from "sonner";
-import { Mail, MessageCircle, Phone, ShieldCheck } from "lucide-react";
+import { MessageCircle, Phone, ShieldCheck } from "lucide-react";
 
 export type CustomerOtpResult = {
   token: string;
@@ -412,15 +412,14 @@ export function CustomerOtpLogin({ title = "Acesso H2 Colombiano", initialPhone 
           </form>
         ) : (
           <form onSubmit={confirm}>
-            {!showEmailNotice && <div className="h2g-instructions">
-              {deliveryChannel !== "email" ? <MessageCircle className="h-5 w-5 text-[#ff6060]" /> : <Mail className="h-5 w-5" />}
+            {!showEmailNotice && deliveryChannel !== "email" && <div className="h2g-instructions">
+              <MessageCircle className="h-5 w-5 text-[#ff6060]" />
               <span>{deliveryChannel === "both"
                 ? "Digite os 6 números do código aqui. Se o WhatsApp não responder, o mesmo código foi enviado ao e-mail cadastrado. Confira também o spam."
-                : deliveryChannel === "whatsapp"
-                ? "Envie a mensagem pronta no WhatsApp e volte aqui para digitar os 6 números."
-                : "Digite o código recebido no e-mail cadastrado. Confira também a pasta de spam."}</span>
+                : "Envie a mensagem pronta no WhatsApp e volte aqui para digitar os 6 números."}</span>
             </div>}
             {showEmailNotice && <H2AutoLoginEmailNotice message={emailNoticeText} />}
+            {deliveryChannel === "email" && <H2AutoLoginEmailNotice message={emailNoticeText} emailOnly />}
             <label htmlFor="h2-otp-code" className="h2g-label">Código de 6 números</label>
             <input id="h2-otp-code" type="text" inputMode="numeric" autoComplete="one-time-code"
               pattern="[0-9]{6}" maxLength={6} value={code} autoFocus
