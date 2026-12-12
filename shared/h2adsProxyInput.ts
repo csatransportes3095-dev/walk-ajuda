@@ -1,5 +1,6 @@
 export const H2ADS_PROXY_PROTOCOLS = ["http", "https", "socks5"] as const;
 export type H2AdsProxyProtocol = (typeof H2ADS_PROXY_PROTOCOLS)[number];
+export type H2AdsProxyMode = "fixed" | "rotating";
 
 export type ParsedH2AdsProxy = {
   protocol: H2AdsProxyProtocol;

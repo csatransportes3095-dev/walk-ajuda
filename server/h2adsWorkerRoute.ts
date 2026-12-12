@@ -1,5 +1,7 @@
 import { getH2AdsAutoRefreshPolicy } from "./h2adsAutoRefreshPolicy";
+import { getH2AdsCustomerCard } from "./h2adsCustomerCard";
 import { listH2AdsStartupSites } from "./h2adsGlobalStartupSites";
+import { addSavedLink, consumeSavedLinkGrant, listSavedLinks, savedLinkInput } from "./h2adsSavedLinks";
 import type { Express, Request, Response } from "express";
 import { safeH2AdsWorkerRoute } from "./h2adsWorkerErrorGuard";
 import { listH2AdsGlobalExtensions } from "./h2adsGlobalExtensions";
@@ -7,8 +9,8 @@ import path from "node:path";
 import { and, eq, lt } from "drizzle-orm";
 import { h2AdsWorkerBrowserCommands, h2AdsWorkerCommands } from "../drizzle/schema";
 import { getDb } from "./db";
-import { authenticateH2AdsWorker, claimH2AdsWorker, claimNextH2AdsWorkerCommand, completeH2AdsWorkerBrowserCommand, completeH2AdsWorkerPreparation, expireH2AdsStalledPreparationsForWorker, getH2AdsInstance, getH2AdsPreparedObservedIp, getH2AdsProxyCredential, recordH2AdsBrowserRuntimeState, recordH2AdsWorkerHeartbeat } from "./h2ads";
-import { recordH2AdsRuntimeIp } from "./h2adsIpHistory";
+import { authenticateH2AdsWorker, claimH2AdsWorker, claimNextH2AdsWorkerCloseCommand, claimNextH2AdsWorkerCommand, completeH2AdsWorkerBrowserCommand, completeH2AdsWorkerPreparation, expireH2AdsStalledPreparationsForWorker, getH2AdsInstance, getH2AdsPreparedObservedIp, getH2AdsProxyCredential, recordH2AdsBrowserRuntimeState, recordH2AdsBrowserRuntimeTelemetry, recordH2AdsWorkerHeartbeat } from "./h2ads";
+import { authorizeH2AdsExitIp, recordH2AdsRuntimeIp } from "./h2adsIpHistory";
 import { confirmH2AdsLocalRemoval, getNextH2AdsInstanceDeletion } from "./h2adsDeletionState";
 import { finalizeH2AdsInstancePermanentDeletion } from "./h2ads";
 
@@ -16,10 +18,17 @@ import { decryptH2AdsProxy } from "./h2adsProxySecurity";
 import { openH2AdsProfileSnapshot, recordH2AdsProfileRestoreResult, storeH2AdsProfileSnapshot } from "./h2adsProfileSnapshots";
 import { h2AdsMobileBridge, h2AdsMobileRemoteEnabled, MOBILE_REMOTE_MAX_FRAME_BYTES } from "./h2adsMobileRemoteBridge";
 import { h2AdsRemoteOwnerForOpenInstance } from "./h2adsMobileRemoteOwner";
+import { confirmH2AdsProxyActivation, getH2AdsProxyForLiveWorker } from "./h2adsProxyActivation";
 import { isSystemRestoreLocked } from "./backupRestoreService";
+import { areH2AdsWorkerComponentHashesCurrent, getH2AdsServedComponentHashes, H2ADS_MIN_WORKER_VERSION, isH2AdsWorkerVersionAtLeast } from "./h2adsWorkerRevision";
 
 const MAX_NAME_LENGTH = 128;
 const STALE_BROWSER_COMMAND_MS = 30_000;
+// Pre-opening proxy + Chrome + registry checks take place before launch ACK.
+const STALE_LAUNCH_COMMAND_MS = 180_000;
+// Windows closes Chrome (15s), then waits for its runner (25s), plus I/O.
+// Keep claimed close valid long enough; never requeue it into a new session.
+const STALE_CLAIMED_CLOSE_MS = 90_000;
 const MIN_BROWSER_AGENT_VERSION = "1.4.3";
 
 function compareVersions(a: string, b: string): number {
@@ -35,6 +44,11 @@ function compareVersions(a: string, b: string): number {
 
 function workerString(value: unknown, maxLength = MAX_NAME_LENGTH): string | null {
   return typeof value === "string" && value.trim().length > 0 && value.trim().length <= maxLength ? value.trim() : null;
+}
+
+function workerHash(value: unknown): string | null {
+  const hash = workerString(value, 64);
+  return hash && /^[a-f0-9]{64}$/i.test(hash) ? hash.toLowerCase() : null;
 }
 
 function noStore(res: Response) {
@@ -57,11 +71,25 @@ async function authenticateRequest(req: Request, res: Response) {
   return worker;
 }
 
+async function isCurrentWorkerRevision(req: Request): Promise<boolean> {
+  const agentVersion = workerString(req.header("x-h2ads-agent-version"), 32);
+  const componentHashes = {
+    agentScriptHash: workerHash(req.header("x-h2ads-agent-script-sha256")),
+    runnerScriptHash: workerHash(req.header("x-h2ads-runner-script-sha256")),
+    sessionScriptHash: workerHash(req.header("x-h2ads-session-script-sha256")),
+    sessionIoScriptHash: workerHash(req.header("x-h2ads-session-io-script-sha256")),
+  };
+  const servedComponentHashes = await getH2AdsServedComponentHashes();
+  return isH2AdsWorkerVersionAtLeast(agentVersion, H2ADS_MIN_WORKER_VERSION) &&
+    areH2AdsWorkerComponentHashesCurrent(componentHashes, servedComponentHashes);
+}
+
 async function requeueStaleWorkerCommands(workerId: number): Promise<void> {
   const db = await getDb();
   if (!db) return;
   const now = Date.now();
   const staleBrowserCutoff = new Date(now - STALE_BROWSER_COMMAND_MS);
+  const staleClaimedCloseCutoff = new Date(now - STALE_CLAIMED_CLOSE_MS);
 
   // Somente abertura pode ser reentregue. Um close antigo nunca deve atingir uma sessão nova.
   await db.update(h2AdsWorkerBrowserCommands)
@@ -70,17 +98,18 @@ async function requeueStaleWorkerCommands(workerId: number): Promise<void> {
       eq(h2AdsWorkerBrowserCommands.workerId, workerId),
       eq(h2AdsWorkerBrowserCommands.command, "launch_browser"),
       eq(h2AdsWorkerBrowserCommands.status, "claimed"),
-      lt(h2AdsWorkerBrowserCommands.claimedAt, staleBrowserCutoff),
+      lt(h2AdsWorkerBrowserCommands.claimedAt, new Date(now - STALE_LAUNCH_COMMAND_MS)),
     ));
 
-  // Close é comando efêmero: se não for consumido rapidamente, cancela em vez de reaparecer depois.
+  // Keep queued close short-lived, but give a claimed close time to finish.
+  // Neither case is replayed automatically.
   await db.update(h2AdsWorkerBrowserCommands)
-    .set({ status: "cancelled", completedAt: new Date() })
+    .set({ status: "cancelled", completedAt: new Date(), errorCategory: "close_timeout" })
     .where(and(
       eq(h2AdsWorkerBrowserCommands.workerId, workerId),
       eq(h2AdsWorkerBrowserCommands.command, "close_browser"),
       eq(h2AdsWorkerBrowserCommands.status, "claimed"),
-      lt(h2AdsWorkerBrowserCommands.claimedAt, staleBrowserCutoff),
+      lt(h2AdsWorkerBrowserCommands.claimedAt, staleClaimedCloseCutoff),
     ));
   await db.update(h2AdsWorkerBrowserCommands)
     .set({ status: "cancelled", completedAt: new Date() })
@@ -97,6 +126,25 @@ async function requeueStaleWorkerCommands(workerId: number): Promise<void> {
 }
 
 export function registerH2AdsWorkerRoute(app: Express): void {
+  // Read-only decoration. Existing Worker authentication and ownership are mandatory.
+  app.get("/api/h2ads/worker/customer-card/:instanceId", safeH2AdsWorkerRoute(async (req: Request, res: Response) => {
+    noStore(res);
+    const worker = await authenticateRequest(req, res);
+    if (!worker) return;
+    const instanceId = Number(req.params.instanceId);
+    if (!Number.isSafeInteger(instanceId) || instanceId < 1) { res.status(400).end(); return; }
+    if (isSystemRestoreLocked() || await h2AdsRemoteOwnerForOpenInstance(instanceId) !== worker.id) {
+      res.status(403).end(); return;
+    }
+    const known = typeof req.query?.known === "string" && /^[a-f0-9]{64}$/.test(req.query.known) ? req.query.known : null;
+    const data = await getH2AdsCustomerCard(instanceId, known);
+    // Recheck after the optional storage request; no information if reassigned/closed.
+    if (isSystemRestoreLocked() || await h2AdsRemoteOwnerForOpenInstance(instanceId) !== worker.id) {
+      res.status(403).end(); return;
+    }
+    res.status(200).json(data);
+  }));
+
   // Read-only optional timer policy for the ONE worker that owns this browser.
   // Independent of proxy routes, mobile remote leases and browser commands.
   app.get("/api/h2ads/worker/auto-refresh/:instanceId", safeH2AdsWorkerRoute(async (req: Request, res: Response) => {
@@ -113,6 +161,33 @@ export function registerH2AdsWorkerRoute(app: Express): void {
     }
     const policy = await getH2AdsAutoRefreshPolicy(instanceId);
     res.status(200).json(policy);
+  }));
+
+  // Isolated management traffic. No access to profiles, proxy or browser commands.
+  app.get("/api/h2ads/worker/saved-links", safeH2AdsWorkerRoute(async (req: Request, res: Response) => {
+    noStore(res);
+    const worker = await authenticateRequest(req, res);
+    if (!worker) return;
+    res.status(200).json((await listSavedLinks()).filter(item => item.enabled));
+  }));
+  app.post("/api/h2ads/worker/saved-links", safeH2AdsWorkerRoute(async (req: Request, res: Response) => {
+    noStore(res);
+    const worker = await authenticateRequest(req, res);
+    if (!worker) return;
+    if (isSystemRestoreLocked()) { res.status(409).json({ error: "Sistema em restauração." }); return; }
+    const parsed = savedLinkInput.safeParse(req.body);
+    if (!parsed.success) { res.status(400).json({ error: "Nome, grupo ou endereço inválido." }); return; }
+    if (!consumeSavedLinkGrant(worker.id, req.header("x-h2ads-links-grant"))) {
+      res.status(403).json({ error: "Autorize o cadastro no painel administrativo." }); return;
+    }
+    try {
+      res.status(201).json((await addSavedLink(parsed.data)).filter(item => item.enabled));
+    } catch (error) {
+      if (error instanceof Error && ["Link já cadastrado.", "Limite de 100 links atingido.", "Catálogo atingiu o limite de armazenamento."].includes(error.message)) {
+        res.status(409).json({ error: error.message }); return;
+      }
+      throw error;
+    }
   }));
 
   app.get("/api/h2ads/worker/startup-sites", safeH2AdsWorkerRoute(async (req: Request, res: Response) => {
@@ -135,13 +210,51 @@ export function registerH2AdsWorkerRoute(app: Express): void {
       res.status(403).json({ error: "Instância não pertence a este Worker." });
       return;
     }
-    const encryptedPayload = await getH2AdsProxyCredential(instanceId);
-    if (!encryptedPayload) {
+    const route = await getH2AdsProxyForLiveWorker(instanceId);
+    if (!route) {
       res.status(404).json({ error: "Proxy não configurado." });
       return;
     }
-    const proxy = decryptH2AdsProxy(encryptedPayload);
-    res.status(200).json({ proxy });
+    if (route.pendingActivation && !await isCurrentWorkerRevision(req)) {
+      res.status(426).json({ error: `Atualize o Worker H2 Ads para a versão ${H2ADS_MIN_WORKER_VERSION} e baixe os componentes atuais.` });
+      return;
+    }
+    res.status(200).json({
+      proxy: {
+        ...route.proxy,
+        ...(route.pendingActivation ? {
+          activationPoolId: route.pendingActivation.poolId,
+        } : {}),
+      },
+    });
+  }));
+  app.post("/api/h2ads/worker/proxy/:instanceId/confirm", safeH2AdsWorkerRoute(async (req: Request, res: Response) => {
+    noStore(res);
+    const worker = await authenticateRequest(req, res);
+    if (!worker) return;
+    if (!await isCurrentWorkerRevision(req)) {
+      res.status(426).json({ error: `Atualize o Worker H2 Ads para a versão ${H2ADS_MIN_WORKER_VERSION} e baixe os componentes atuais.` });
+      return;
+    }
+    const instanceId = Number(req.params.instanceId);
+    const poolId = Number(req.body?.activationPoolId);
+    const observedIp = workerString(req.body?.observedIp, 64);
+    if (!Number.isSafeInteger(instanceId) || instanceId < 1 ||
+        !Number.isSafeInteger(poolId) || poolId < 1 || !observedIp) {
+      res.status(400).json({ error: "Confirmação de proxy inválida." });
+      return;
+    }
+    const confirmed = await confirmH2AdsProxyActivation({
+      instanceId,
+      workerId: worker.id,
+      poolId,
+      observedIp,
+    });
+    if (!confirmed) {
+      res.status(409).json({ error: "A rota pendente não foi confirmada pelo Worker atribuído." });
+      return;
+    }
+    res.status(204).end();
   }));
 
   app.get("/api/h2ads/worker/extensions/enabled", safeH2AdsWorkerRoute(async (req: Request, res: Response) => {
@@ -188,6 +301,14 @@ export function registerH2AdsWorkerRoute(app: Express): void {
     const sessionPath = path.resolve(process.cwd(), "workers", "windows", "browser-session.mjs");
     res.download(sessionPath, "browser-session.mjs", (error) => {
       if (error && !res.headersSent) res.status(404).json({ error: "Componente de sessão não disponível." });
+    });
+  });
+
+  app.get("/api/h2ads/worker/windows-session-json-io.mjs", (_req: Request, res: Response) => {
+    noStore(res);
+    const componentPath = path.resolve(process.cwd(), "workers", "windows", "session-json-io.mjs");
+    res.download(componentPath, "session-json-io.mjs", error => {
+      if (error && !res.headersSent) res.status(404).json({ error: "Componente de persistência de sessão não disponível." });
     });
   });
 
@@ -304,7 +425,20 @@ export function registerH2AdsWorkerRoute(app: Express): void {
       res.status(401).json({ error: "Worker não autorizado." });
       return;
     }
-    const accepted = await recordH2AdsWorkerHeartbeat({ workerKey, workerToken, computerName, agentVersion });
+    const componentHashes = {
+      agentScriptHash: workerHash(req.body?.agentScriptHash),
+      runnerScriptHash: workerHash(req.body?.runnerScriptHash),
+      sessionScriptHash: workerHash(req.body?.sessionScriptHash),
+      sessionIoScriptHash: workerHash(req.body?.sessionIoScriptHash),
+    };
+    const accepted = await recordH2AdsWorkerHeartbeat({
+      workerKey,
+      workerToken,
+      computerName,
+      agentVersion,
+      componentHashes,
+      diagnostics: req.body?.diagnostics,
+    });
     if (!accepted) {
       res.status(401).json({ error: "Worker não autorizado." });
       return;
@@ -412,9 +546,14 @@ export function registerH2AdsWorkerRoute(app: Express): void {
     noStore(res);
     const worker = await authenticateRequest(req, res);
     if (!worker) return;
-    const agentVersion = workerString(req.header("x-h2ads-agent-version"), 32);
-    if (!agentVersion || compareVersions(agentVersion, MIN_BROWSER_AGENT_VERSION) < 0) {
-      res.status(426).json({ error: `Atualize o agente H2 Ads para a versão ${MIN_BROWSER_AGENT_VERSION} ou superior.` });
+    const revisionCurrent = await isCurrentWorkerRevision(req);
+    if (!revisionCurrent) {
+      const closeCommand = await claimNextH2AdsWorkerCloseCommand(worker.id);
+      if (closeCommand) {
+        res.status(200).json({ command: { id: closeCommand.id, instanceId: closeCommand.instanceId, command: closeCommand.command } });
+        return;
+      }
+      res.status(426).json({ error: `Atualize o Worker H2 Ads para a versão ${H2ADS_MIN_WORKER_VERSION} e baixe os componentes atuais.` });
       return;
     }
     try {
@@ -466,13 +605,49 @@ export function registerH2AdsWorkerRoute(app: Express): void {
       res.status(400).json({ error: "Resultado de preparação inválido." });
       return;
     }
+    if (command==="launch_browser" && state==="browser_open") {
+      if (!observedIp || !await isCurrentWorkerRevision(req)) {
+        res.status(409).json({error:"ip_exclusivity_unavailable"}); return;
+      }
+      const db = await getDb();
+      if (!db) {res.status(503).json({error:"ip_exclusivity_unavailable"});return;}
+      const [launch] = await db.select({instanceId:h2AdsWorkerBrowserCommands.instanceId})
+        .from(h2AdsWorkerBrowserCommands).where(and(eq(h2AdsWorkerBrowserCommands.id,commandId),
+          eq(h2AdsWorkerBrowserCommands.workerId,worker.id),eq(h2AdsWorkerBrowserCommands.command,"launch_browser"))).limit(1);
+      if (!launch) {res.status(409).json({error:"route_unavailable"});return;}
+      const origins=[req.socket.remoteAddress,...(req.header("x-forwarded-for")||"").split(",")];
+      const authorized=await authorizeH2AdsExitIp({workerId:worker.id,instanceId:launch.instanceId,commandId,observedIp,workerOrigins:origins});
+      if (!authorized.allowed) {res.status(409).json({error:authorized.reason});return;}
+    }
     const completed = command === "prepare_browser"
       ? (state === "proxy_verified" || state === "blocked") && await completeH2AdsWorkerPreparation({ workerId: worker.id, commandId, state, observedIp, errorCategory })
-      : (state === "browser_open" || state === "closed" || state === "blocked") && await completeH2AdsWorkerBrowserCommand({ workerId: worker.id, commandId, command, state, errorCategory });
+      : (state === "browser_open" || state === "closed" || state === "blocked") && await completeH2AdsWorkerBrowserCommand({ workerId: worker.id, commandId, command, state, errorCategory, observedIp });
     if (!completed) {
       res.status(409).json({ error: "Comando não disponível para este Worker." });
       return;
     }
+    res.status(204).end();
+  }));
+
+  // Mandatory before the session relay is made available for navigation.
+  app.post("/api/h2ads/worker/runs/:instanceId/ip-authorization", safeH2AdsWorkerRoute(async (req: Request, res: Response) => {
+    noStore(res);
+    const worker = await authenticateRequest(req,res);
+    if (!worker) return;
+    if (!await isCurrentWorkerRevision(req)) {
+      res.status(426).json({error:"ip_exclusivity_unavailable"}); return;
+    }
+    const instanceId = Number(req.params.instanceId);
+    const commandId = Number(req.body?.commandId);
+    const observedIp = workerString(req.body?.observedIp,64);
+    if (!Number.isSafeInteger(instanceId) || instanceId<1 || !Number.isSafeInteger(commandId) || commandId<1 || !observedIp) {
+      res.status(400).json({error:"invalid_exit_ip"}); return;
+    }
+    // Supplementary comparison against origin addresses already available
+    // to the server. No direct external probe or trust in this header as a grant.
+    const origins = [req.socket.remoteAddress, ...(req.header("x-forwarded-for") || "").split(",")];
+    const result = await authorizeH2AdsExitIp({workerId:worker.id,instanceId,commandId,observedIp,workerOrigins:origins});
+    if (!result.allowed) { res.status(409).json({error:result.reason}); return; }
     res.status(204).end();
   }));
 
@@ -487,9 +662,47 @@ export function registerH2AdsWorkerRoute(app: Express): void {
       res.status(400).json({ error: "Estado de execução inválido." });
       return;
     }
+    const recoveryValue = req.body?.recoveryBootAt;
+    const recoveryBootAt = recoveryValue === undefined ? undefined : new Date(typeof recoveryValue === "string" ? recoveryValue : NaN);
+    if (recoveryBootAt && (state !== "closed" || !Number.isFinite(recoveryBootAt.getTime()) || recoveryBootAt.getTime() > Date.now())) {
+      res.status(400).json({ error: "Data de recuperação inválida." });
+      return;
+    }
     const updated = state === "browser_open"
       ? await recordH2AdsRuntimeIp({ workerId: worker.id, instanceId, observedIp: observedIp! })
-      : await recordH2AdsBrowserRuntimeState({ workerId: worker.id, instanceId, state: "closed" });
+      : await recordH2AdsBrowserRuntimeState({ workerId: worker.id, instanceId, state: "closed", ...(recoveryBootAt ? { recoveryBootAt } : {}) });
+    if (!updated) {
+      res.status(409).json({ error: "Execução não disponível para este Worker." });
+      return;
+    }
+    res.status(204).end();
+  }));
+
+  app.post("/api/h2ads/worker/runs/:instanceId/telemetry", safeH2AdsWorkerRoute(async (req: Request, res: Response) => {
+    noStore(res);
+    const worker = await authenticateRequest(req, res);
+    if (!worker) return;
+    const instanceId = Number(req.params.instanceId);
+    const relayStatus = ["unknown", "online", "offline", "suspended"].includes(req.body?.relayStatus) ? req.body.relayStatus : null;
+    const chromeStatus = ["unknown", "starting", "open", "closed", "failed"].includes(req.body?.chromeStatus) ? req.body.chromeStatus : null;
+    const proxyStatus = ["unknown", "verified", "unverified", "blocked", "suspended"].includes(req.body?.proxyStatus) ? req.body.proxyStatus : null;
+    const observedIp = req.body?.observedIp === undefined ? undefined : req.body.observedIp === null ? null : workerString(req.body.observedIp, 64);
+    const errorCategory = req.body?.errorCategory === undefined ? undefined : req.body.errorCategory === null ? null : workerString(req.body.errorCategory, 64);
+    if (!Number.isSafeInteger(instanceId) || instanceId < 1 || !relayStatus || !chromeStatus || !proxyStatus ||
+        (req.body?.observedIp !== undefined && req.body?.observedIp !== null && !observedIp) ||
+        (req.body?.errorCategory !== undefined && req.body?.errorCategory !== null && (!errorCategory || !/^[a-z0-9_]+$/i.test(errorCategory)))) {
+      res.status(400).json({ error: "Telemetria de execução inválida." });
+      return;
+    }
+    const updated = await recordH2AdsBrowserRuntimeTelemetry({
+      workerId: worker.id,
+      instanceId,
+      relayStatus,
+      chromeStatus,
+      proxyStatus,
+      observedIp,
+      errorCategory,
+    });
     if (!updated) {
       res.status(409).json({ error: "Execução não disponível para este Worker." });
       return;

@@ -26,7 +26,7 @@ type ScoreSubmissionInput = {
   loanId: number;
   clientId: number;
   dueDate: string | Date;
-  proofUrl: string;
+  proofUrl: string | null;
   submittedAt?: Date;
 };
 
@@ -482,7 +482,7 @@ export async function getCustomerH2ScoreHistory(db: any, customerId: number, loa
   };
 }
 
-export async function applyH2ScoreEventFromSubmission(db: any, installmentId: number) {
+export async function applyH2ScoreEventFromSubmission(db: any, installmentId: number, reason = 'Comprovante aprovado pelo ADM') {
   await ensureLoanH2ScoreTables(db);
   const submission = rows(await db.execute(sql`
     SELECT * FROM loanH2ScoreSubmissions WHERE installmentId=${installmentId} AND status='aprovado' ORDER BY id DESC LIMIT 1
@@ -504,7 +504,7 @@ export async function applyH2ScoreEventFromSubmission(db: any, installmentId: nu
     INSERT IGNORE INTO customerH2ScoreEvents
       (customerId, loanClientId, loanId, installmentId, submissionId, eventType, scoreBand, pointsBefore, pointsChange, pointsAfter, reason, createdBy)
     VALUES
-      (${customer.id}, ${submission.clientId}, ${submission.loanId}, ${submission.installmentId}, ${submission.id}, 'pagamento_aprovado', ${submission.scoreBand}, ${before}, ${submission.proposedPoints}, ${after}, 'Comprovante aprovado pelo ADM', ${submission.approvedBy || 'Administrador'})
+      (${customer.id}, ${submission.clientId}, ${submission.loanId}, ${submission.installmentId}, ${submission.id}, 'pagamento_aprovado', ${submission.scoreBand}, ${before}, ${submission.proposedPoints}, ${after}, ${reason}, ${submission.approvedBy || 'Administrador'})
   `);
   const inserted = Number((eventInsert as any)?.[0]?.affectedRows ?? (eventInsert as any)?.affectedRows ?? 0) > 0;
   if (inserted) {

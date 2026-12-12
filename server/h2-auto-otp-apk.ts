@@ -9,6 +9,8 @@ import { sql } from "drizzle-orm";
 import { getDb } from "./db";
 import { getAdminJwtSecret } from "./adminJwt";
 import { validSiteCode } from "../shared/siteAccessCodePolicy";
+import { readH2AutoOtpHealth } from "./h2-auto-otp-health";
+import { isH2AutoOtpHealthReady } from "../shared/h2AutoOtpHealth";
 
 const FLAG = "H2_AUTO_OTP_APK_ENABLED";
 const DEVICE = "H2_AUTO_OTP_DEVICE_ID";
@@ -45,18 +47,17 @@ async function ensure(db: any): Promise<void> {
 export function isH2AutoApkOtpConfigured(): boolean {
   return process.env[FLAG] === "true" && /^[a-f0-9]{24}$/.test(process.env[DEVICE] || "");
 }
-/** Only advertise the optional channel when its actual paired device exists.
- * Never expose the device identifier or token to the public login screen.
+/** A paired token alone does not establish WhatsApp readiness. The Android
+ * continuity watchdog normally reports diagnostics every two minutes.
+ * Allow five minutes of transport jitter; stale or disconnected devices
+ * keep email as the login channel. No diagnostic details are public.
  */
 export async function isH2AutoApkOtpReady(): Promise<boolean> {
   if (!isH2AutoApkOtpConfigured()) return false;
   try {
     const db: any = await getDb();
     if (!db) return false;
-    const deviceId = process.env[DEVICE]!;
-    const result = await db.execute(sql`SELECT token_hash FROM h2_auto_devices
-      WHERE id=${deviceId} LIMIT 1`);
-    return /^[a-f0-9]{64}$/.test(String(result[0]?.[0]?.token_hash || ""));
+    return isH2AutoOtpHealthReady(await readH2AutoOtpHealth(db, process.env[DEVICE]!), Date.now());
   } catch {
     return false;
   }

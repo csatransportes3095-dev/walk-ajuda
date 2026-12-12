@@ -37,7 +37,7 @@ describe("fundação multi-Worker H2 Ads", () => {
     const script = read("workers/windows/H2AdsWorker.ps1");
     const runner = read("workers/windows/browser-runner.mjs");
     const session = read("workers/windows/browser-session.mjs");
-    expect(script).toContain('$AgentVersion = "1.4.5"');
+    expect(script).toContain('$AgentVersion = "1.4.8"');
     expect(script).toContain('$TestingRelease = "156.0.8078.80"');
     expect(script).toContain("ConvertFrom-SecureString");
     expect(script).toContain("ConvertTo-SecureString");
@@ -55,8 +55,9 @@ describe("fundação multi-Worker H2 Ads", () => {
     expect(script).toContain("StartH2AdsWorker.vbs");
     expect(script).toContain("schtasks.exe /Run /TN");
     expect(script).toContain("wscript.exe");
-    expect(script).toContain("Get-Process -Id $nodePid -ErrorAction SilentlyContinue");
-    expect(script).toContain("taskkill.exe /PID $nodePid /T /F 1>$null 2>$null");
+    expect(script).toContain("Get-H2AdsOwnedCloseProcess");
+    expect(script).toContain("$nodeProcess.Kill()");
+    expect(script).not.toContain("taskkill.exe /PID $nodePid /T /F");
     expect(script).toContain("CloseMainWindow()");
     expect(script).toContain("$pendingItems = @(");
     expect(script).toContain("$saved = [bool](Send-H2AdsProfileSnapshot $config $instanceId)");
@@ -99,6 +100,20 @@ describe("fundação multi-Worker H2 Ads", () => {
       expect(runner.toLowerCase()).not.toContain(prohibited.toLowerCase());
       expect(session.toLowerCase()).not.toContain(prohibited.toLowerCase());
     }
+  });
+
+  it("reuses verified core components on launch without bypassing the integrity gate", () => {
+    const script = read("workers/windows/H2AdsWorker.ps1");
+    const start = script.indexOf("function Ensure-BrowserPreparationComponent");
+    const end = script.indexOf("function Test-H2AdsProfileHasBrowserData", start);
+    const method = script.slice(start, end);
+    expect(method).toContain("$VerifiedLaunchHeaders");
+    expect(method).toContain("$current = Get-WorkerComponentHashes");
+    expect(method).toContain("worker_components_changed_after_claim");
+    expect(method).toContain("sessionIoScriptHash");
+    expect(script).toContain("Ensure-BrowserPreparationComponent $Config $headers");
+    const route = read("server/h2adsWorkerRoute.ts");
+    expect(route).toContain("const revisionCurrent = await isCurrentWorkerRevision(req)");
   });
 
   it("permite usar Chrome for Testing ja instalado e protegido sem elevar o Worker", () => {
@@ -170,9 +185,14 @@ describe("fundação multi-Worker H2 Ads", () => {
     const events: string[] = [];
     const sandbox: Record<string, any> = {
       browser: { exitCode: null }, relayPort: 9876,
-      rotationInProgress: false, ipCheckInProgress: false, networkSuspended: false, browserExitHandled: false,
+      rotationInProgress: false, ipCheckInProgress: false, killSwitchCheckInProgress: false,
+      browserProbeInProgress: false, networkSuspended: false, browserExitHandled: false,
+      sessionLockedIp: "198.51.100.11", normalizeIp: (ip: string) => ip.trim().toLowerCase(),
+      getProxyMode: () => "fixed",
       lastReportedIp: "198.51.100.10",
       checkIp: async () => "198.51.100.11",
+      authorizeVerifiedExit: async (ip:string)=>ip,
+      reportRuntimeTelemetry:()=>undefined,
       writeSession: () => undefined,
       post: async () => { throw new Error("panel_http_503"); },
       panelFailure: () => { events.push("panel_offline"); },
@@ -193,7 +213,10 @@ describe("fundação multi-Worker H2 Ads", () => {
     const events: string[] = [];
     const sandbox: Record<string, any> = {
       browser: { exitCode: null }, relayPort: 9876,
-      rotationInProgress: false, ipCheckInProgress: false, networkSuspended: false, browserExitHandled: false,
+      rotationInProgress: false, ipCheckInProgress: false, killSwitchCheckInProgress: false,
+      browserProbeInProgress: false, networkSuspended: false, browserExitHandled: false,
+      sessionLockedIp: "198.51.100.11", normalizeIp: (ip: string) => ip.trim().toLowerCase(),
+      getProxyMode: () => "fixed",
       checkIp: async () => { throw new Error("proxy_tcp_timeout"); },
       suspendProxyTraffic: async () => { events.push("proxy_suspended"); },
       post: async () => { events.push("panel_post"); },
@@ -205,7 +228,7 @@ describe("fundação multi-Worker H2 Ads", () => {
     expect(sandbox.browser.exitCode).toBeNull();
   });
 
-  it("suspensao desliga relays antigos e conserva a porta local bloqueada", async () => {
+  it("suspende o upstream e preserva o relay local saudavel", async () => {
     const session = read("workers/windows/browser-session.mjs");
     const start = session.indexOf("async function suspendProxyTraffic(");
     const end = session.indexOf("async function resumeProxyTraffic()", start);
@@ -218,20 +241,22 @@ describe("fundação multi-Worker H2 Ads", () => {
       suspendingProxyTraffic: null,
       frontRelay: { kind: "front" }, backendRelay: { kind: "backend" },
       classifyNetworkError: () => "proxy_tcp_timeout",
+      verifyLocalRelay: async (port: number) => { expect(port).toBe(4567); },
       closeRelay: async (relay: { kind: string }) => { events.push("close_" + relay.kind); },
       createFrontRelay: (port: number) => ({
         kind: "front_blocked", port, listen: async () => { events.push("rebind_front"); },
       }),
       writeSession: (status: Record<string, string>) => { events.push(status.networkState); },
+      reportRuntimeTelemetry: () => undefined,
     };
     runInNewContext(session.slice(start, end), sandbox);
     await sandbox.suspendProxyTraffic("proxy_tcp_timeout");
     expect(sandbox.networkSuspended).toBe(true);
     expect(sandbox.activeBackendPort).toBeUndefined();
-    expect(sandbox.frontRelay.port).toBe(4567);
+    expect(sandbox.frontRelay.kind).toBe("front");
     expect(sandbox.backendRelay).toBeUndefined();
     expect(browser.pid).toBe(12345);
-    expect(events).toEqual(["close_front", "close_backend", "rebind_front", "suspended"]);
+    expect(events).toEqual(["close_backend", "suspended"]);
   });
 
   it("nao reabre trafego durante recuperacao se a verificacao do proxy falha", async () => {
@@ -242,12 +267,19 @@ describe("fundação multi-Worker H2 Ads", () => {
     expect(end).toBeGreaterThan(start);
     const events: string[] = [];
     const sandbox: Record<string, any> = {
-      networkSuspended: true, browserExitHandled: false, browserProbeInProgress: false, sessionIpChanged: false, activeBackendPort: undefined,
+      networkSuspended: true, browserExitHandled: false, browserProbeInProgress: false,
+      recoveryRetryCount: 0, nextRecoveryRetryAt: 0, sessionIpChanged: false, activeBackendPort: undefined,
       suspendingProxyTraffic: null,
       backendRelay: undefined, frontRelay: { kind: "front_blocked" }, relayPort: 9876,
+      getProxyMode: () => "fixed",
+      classifyNetworkError: (error: Error) => error.message,
       createBackendRelay: () => ({ port: 6543, listen: async () => undefined }),
-      checkIpThroughPort: async () => { throw new Error("proxy_tcp_timeout"); },
-      suspendProxyTraffic: async () => { events.push("keep_blocked"); },
+      verifyCandidateExit: async () => { throw new Error("proxy_tcp_timeout"); },
+      chromeExecutable:()=>"chrome.exe",
+      suspendProxyTraffic: async (error: Error) => {
+        expect(error.message).toBe("proxy_tcp_timeout");
+        events.push("keep_blocked");
+      },
     };
     runInNewContext(session.slice(start, end), sandbox);
     await sandbox.resumeProxyTraffic();

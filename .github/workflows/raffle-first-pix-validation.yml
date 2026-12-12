@@ -1,0 +1,63 @@
+name: Sorteio - validar primeira cobranca PIX
+on:
+  push:
+    branches:
+      - fix/raffle-pix-first-charge-20261210
+      - fix/raffle-cancelled-release-20261210
+      - fix/raffle-payment-mode-switch-20261210
+      - fix/raffle-manual-group-payment-20261210
+    paths:
+      - 'server/rafflePayments.ts'
+      - 'server/rafflePayments.test.ts'
+      - 'client/src/pages/Raffle.tsx'
+      - 'client/src/pages/AdminRaffles.tsx'
+      - 'server/routers.ts'
+      - 'server/db.ts'
+      - 'server/raffleAutomation.ts'
+      - 'drizzle/schema.ts'
+      - 'server/_core/index.ts'
+      - 'server/rafflePrizes.mariadb.test.ts'
+      - '.github/workflows/raffle-first-pix-validation.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  validate:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    services:
+      mariadb:
+        image: mariadb:11.4
+        env:
+          MARIADB_ROOT_PASSWORD: raffle-ci-root-only
+          MARIADB_DATABASE: raffle_ci
+          MARIADB_USER: raffle_ci
+          MARIADB_PASSWORD: raffle-ci-fixture-only
+        ports:
+          - 3306:3306
+        options: >-
+          --health-cmd="healthcheck.sh --connect --innodb_initialized"
+          --health-interval=5s
+          --health-timeout=5s
+          --health-retries=24
+    env:
+      RAFFLE_TEST_DATABASE_URL: mysql://raffle_ci:raffle-ci-fixture-only@127.0.0.1:3306/raffle_ci
+      TZ: UTC
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile --ignore-scripts
+      - name: Testes isolados do sorteio, sem cobrancas reais
+        run: pnpm exec vitest run server/rafflePayments.test.ts server/rafflePaymentPolicy.test.ts server/rafflePrizes.test.ts server/rafflePrizes.mariadb.test.ts
+      - name: Compilar os arquivos alterados
+        run: pnpm exec esbuild server/rafflePayments.ts server/routers.ts server/db.ts server/raffleAutomation.ts drizzle/schema.ts server/_core/index.ts client/src/pages/Raffle.tsx client/src/pages/AdminRaffles.tsx --format=esm --target=es2022 --outbase=. --outdir="$RUNNER_TEMP/raffle-pix-check"
+      - name: Build da aplicacao
+        run: |
+          node -e 'const fs=require("node:fs"); const cp=require("node:child_process"); const docker=fs.readFileSync("Dockerfile","utf8"); const paths=[...docker.matchAll(/node (scripts\/patch-[\w.-]+\.mjs|scripts\/fix-patch-[\w.-]+\.mjs|scripts\/fix-email-[\w.-]+\.mjs)/g)].map(x=>x[1]); if(!paths.length) throw Error("Docker patch chain not found"); for(const p of paths) cp.execFileSync(process.execPath,[p],{stdio:"inherit"});'
+          pnpm build

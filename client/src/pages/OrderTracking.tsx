@@ -1,4 +1,6 @@
 import TrackingScheduleTopCard from "@/components/TrackingScheduleTopCard";
+import { useAssignedCoupons } from "@/hooks/useAssignedCoupons";
+import { AssignedCouponsPanel } from "@/components/AssignedCouponsPanel";
 import { selectTrackingSchedule } from "@shared/trackingScheduleCard";
 import { resolveStatusVisibility, getNextVisibleStatusKey } from "@shared/orderStatusVisibility";
 import { compactCurrentDescription } from "@shared/orderTrackingPresentation";
@@ -539,6 +541,7 @@ function OrderTrackingContent() {
   // Verificar sessão salva ao carregar
   const sessionOk = cpwdCheckSessionQuery.data?.valid === true;
   const canAccess = pwdVerified || sessionOk || admMode;
+  const assigned=useAssignedCoupons(pwdToken,searchPhone,canAccess&&!admMode);
 
   // Sincronizar pwdVerified com sessão válida
   useEffect(() => {
@@ -944,6 +947,7 @@ function OrderTrackingContent() {
       </div>
 
       <div className="max-w-lg mx-auto px-4 py-6 space-y-6">
+        {canAccess&&!admMode&&pwdToken.length>=32&&(assigned.ready||assigned.failed)&&<AssignedCouponsPanel coupons={assigned.coupons} orders failed={assigned.failed} onRetry={assigned.refresh}/> }
         {/* Campo de busca — oculto quando cliente já tem sessão válida */}
         {!sessionOk && <div className="bg-[#12122a] rounded-2xl border border-white/10 p-5 space-y-4">
           <div className="flex items-center gap-2 text-purple-400">

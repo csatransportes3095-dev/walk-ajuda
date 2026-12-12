@@ -1,0 +1,62 @@
+name: Validar multiplos premios H2
+on:
+  push:
+    branches: [feature/raffle-multiplos-premios]
+  pull_request:
+    branches: [feat/jacare-dourado-demo-20261129]
+    paths:
+      - 'client/src/pages/Raffle.tsx'
+      - 'shared/rafflePrizes.ts'
+      - 'server/rafflePrizes*.test.ts'
+      - 'server/raffleAutomation.ts'
+      - '.github/workflows/raffle-multiple-prizes-checks.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  raffle-integration:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    services:
+      mariadb:
+        image: mariadb:11.4
+        env:
+          MARIADB_ROOT_PASSWORD: raffle-ci-root-only
+          MARIADB_DATABASE: raffle_ci
+          MARIADB_USER: raffle_ci
+          MARIADB_PASSWORD: raffle-ci-fixture-only
+        ports:
+          - 3306:3306
+        options: >-
+          --health-cmd="healthcheck.sh --connect --innodb_initialized"
+          --health-interval=5s
+          --health-timeout=5s
+          --health-retries=24
+    env:
+      RAFFLE_TEST_DATABASE_URL: mysql://raffle_ci:raffle-ci-fixture-only@127.0.0.1:3306/raffle_ci
+      TZ: UTC
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - name: Testes de sorteios e pagamentos sem chamadas reais
+        run: pnpm exec vitest run server/rafflePrizes.test.ts server/rafflePrizes.mariadb.test.ts server/rafflePaymentPolicy.test.ts server/rafflePayments.test.ts server/raffleWhatsappList.test.ts server/renderRaffleBotReturnBuild.test.ts
+  production-build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - name: Reproduzir os patches da imagem de producao
+        run: |
+          node -e 'const fs=require("node:fs"); const cp=require("node:child_process"); const docker=fs.readFileSync("Dockerfile","utf8"); const paths=[...docker.matchAll(/node (scripts\/patch-[\w.-]+\.mjs|scripts\/fix-patch-[\w.-]+\.mjs|scripts\/fix-email-[\w.-]+\.mjs)/g)].map(x=>x[1]); if(!paths.length) throw Error("Docker patch chain not found"); for(const p of paths) cp.execFileSync(process.execPath,[p],{stdio:"inherit"});'
+      - run: pnpm build

@@ -4,7 +4,11 @@ import { z } from "zod";
 import { sql } from "drizzle-orm";
 import { TRPCError } from "@trpc/server";
 import { adminProcedure, router } from "./_core/trpc";
-import { getDb } from "./db";
+import { getDb, getSetting, upsertSetting } from "./db";
+import { recordH2AutoOtpHealth } from "./h2-auto-otp-health";
+import { applyH2AutoFixedCopyForExistingDevices } from "./h2-auto-fixed-copy";
+import { getH2AutoOtpCommandAdmin, saveH2AutoOtpCommand, h2AutoOtpCommandSaveSchema, getH2AutoOtpCommandForDevice, acknowledgeH2AutoOtpCommand } from "./h2-auto-otp-command";
+import { H2_AUTO_LOGIN_EMAIL_NOTICE_KEY, H2_AUTO_LOGIN_EMAIL_NOTICE_MAX_LENGTH, h2AutoLoginEmailNoticeText } from "../shared/h2AutoLoginEmailNotice";
 import { listActiveValidationBlocks, releaseValidationBlock, releaseAllValidationBlocks } from "./h2-auto-validation-blocks";
 import { changeSilencedPhone, manualSilencedPhones, legacySilencedEntries, releaseLegacySilencedEntry, normalizeSilencedPhone } from "./h2-auto-silenced-contacts";
 import { h2AutoTreeSchema, H2_AUTO_TREE_DEFAULT } from "../shared/h2AutoTree";
@@ -17,6 +21,7 @@ import { h2AutoConfirmationSchema as confirmationSchema } from "../shared/h2Auto
 import {
   decodeH2AutoDiagnostics,
   h2AutoDiagnosticsSchema,
+  normalizeH2AutoAckPayload,
 } from "./h2-auto-diagnostics";
 import {
   decodeH2AutoHistory,
@@ -215,9 +220,10 @@ function ensure() {
       });
       // Uma migração idempotente, apenas de textos. Cada aparelho tem backup.
       // A importação inicial de um APK novo (revision=0) permanece intacta.
-      void migrateH2AutoShortCopyOnce(db).catch(error => {
+      await migrateH2AutoShortCopyOnce(db).catch(error => {
         console.error("[H2Auto] falha na atualização de mensagens curtas", error);
       });
+      await applyH2AutoFixedCopyForExistingDevices(db);
     })().catch(e => {
       ready = undefined;
       throw e;
@@ -501,6 +507,22 @@ async function writeUnifiedPause(deviceId:string,phone:string,mode:H2PauseMode,m
 }
 
 export const h2AutoAdminRouter = router({
+  loginWhatsappCommand: adminProcedure.query(() => getH2AutoOtpCommandAdmin()),
+  saveLoginWhatsappCommand: adminProcedure.input(h2AutoOtpCommandSaveSchema)
+    .mutation(({ input }) => saveH2AutoOtpCommand(input)),
+  // Website-only copy, independent of all APK/device revisions and OTP rules.
+  loginEmailNotice: adminProcedure.query(async () => ({
+    message: h2AutoLoginEmailNoticeText(await getSetting(H2_AUTO_LOGIN_EMAIL_NOTICE_KEY)),
+  })),
+  saveLoginEmailNotice: adminProcedure
+    .input(z.object({ message: z.string().trim().min(1).max(H2_AUTO_LOGIN_EMAIL_NOTICE_MAX_LENGTH) }).strict())
+    .mutation(async ({ input }) => {
+      if (!await getDb()) throw new TRPCError({ code: "SERVICE_UNAVAILABLE", message: "Configuração temporariamente indisponível." });
+      await upsertSetting(H2_AUTO_LOGIN_EMAIL_NOTICE_KEY, input.message);
+      if (await getSetting(H2_AUTO_LOGIN_EMAIL_NOTICE_KEY) !== input.message)
+        throw new TRPCError({ code: "CONFLICT", message: "Não foi possível confirmar o salvamento. Atualize e tente novamente." });
+      return { message: input.message };
+    }),
   // Each pause-release request is explicit, revision-bound and scoped to one device.
   // A target must be in the most recently authenticated APK diagnostic snapshot.
   releaseLocalPause: adminProcedure
@@ -668,7 +690,10 @@ export const h2AutoAdminRouter = router({
   list: adminProcedure.query(async () => {
     await ensure();
     const db=await getDb();
-    if(db) await applyH2AutoFaqExpansion(db);
+    if(db) {
+      await applyH2AutoFixedCopyForExistingDevices(db);
+      await applyH2AutoFaqExpansion(db);
+    }
     return (
       await rows(
         sql`SELECT d.*, s.snapshot_json, s.received_at, q.diagnostics_json, q.received_at AS diagnostics_received_at, h.history_json, h.received_at AS history_received_at FROM h2_auto_devices d LEFT JOIN h2_auto_local_snapshots s ON s.device_id=d.id LEFT JOIN h2_auto_diagnostics q ON q.device_id=d.id LEFT JOIN h2_auto_history h ON h.device_id=d.id ORDER BY d.created_at DESC LIMIT 30`
@@ -1122,6 +1147,19 @@ export const h2AutoAdminRouter = router({
 const respond = (res: Response, status: number, body: unknown) =>
   res.status(status).set("Cache-Control", "no-store").json(body);
 export function registerH2AutoDeviceRoutes(app: Express) {
+  app.post("/api/h2-auto/otp/command/ack", acknowledgeH2AutoOtpCommand);
+  // Read only the website command. Other paired devices receive null.
+  // Independent from normal configuration/history revisions.
+  app.get("/api/h2-auto/otp/command", async (req, res) => {
+    try {
+      const id = String(req.header("x-h2-device-id") || ""), token = String(req.header("x-h2-device-token") || "");
+      if (!/^[a-f0-9]{24}$/.test(id) || !/^[a-f0-9]{64}$/.test(token)) return respond(res, 401, { error: "unauthorized" });
+      await ensure();
+      const data = await rows(sql`SELECT token_hash FROM h2_auto_devices WHERE id=${id} LIMIT 1`);
+      if (!data[0]?.token_hash || !matchesHash(data[0].token_hash, token)) return respond(res, 401, { error: "unauthorized" });
+      return respond(res, 200, { otpCommand: await getH2AutoOtpCommandForDevice(id, String(data[0].token_hash)) });
+    } catch { return respond(res, 503, { error: "temporary_error" }); }
+  });
   // Request bodies contain only the pairing code or opaque device token; no WhatsApp content.
   app.post("/api/h2-auto/pair", async (req: Request, res: Response) => {
     try {
@@ -1211,6 +1249,7 @@ export function registerH2AutoDeviceRoutes(app: Express) {
         revision: Number(activeDevice.revision),
         needsInitialImport: Number(activeDevice.revision) === 0,
         config: Number(activeDevice.revision) === 0 ? null : safeDevice(activeDevice).config,
+        otpCommand: await getH2AutoOtpCommandForDevice(id, String(activeDevice.token_hash)),
       });
     } catch {
       return respond(res, 500, { error: "temporary_error" });
@@ -1387,8 +1426,16 @@ export function registerH2AutoDeviceRoutes(app: Express) {
           history: h2AutoHistorySchema.optional(),
         })
         .strict()
-        .safeParse(req.body);
-      if (!p.success) return respond(res, 400, { error: "invalid_ack" });
+        .safeParse(normalizeH2AutoAckPayload(req.body));
+      if (!p.success) {
+        // No submitted values, unknown keys, contact identifiers or message content.
+        const category = p.error.issues.some(issue => issue.path[0] === "diagnostics" && issue.path[1] === "otpDeliveryStatusCode")
+          ? "otp_status" : p.error.issues.some(issue => issue.path[0] === "diagnostics")
+          ? "diagnostics" : p.error.issues.some(issue => issue.path[0] === "history")
+          ? "history" : "envelope";
+        console.warn("[H2Auto] ack_rejected category=" + category);
+        return respond(res, 400, { error: "invalid_ack" });
+      }
       const id = String(req.header("x-h2-device-id") || ""),
         token = String(req.header("x-h2-device-token") || "");
       if (!/^[a-f0-9]{24}$/.test(id) || !/^[a-f0-9]{64}$/.test(token))
@@ -1400,11 +1447,20 @@ export function registerH2AutoDeviceRoutes(app: Express) {
       const d = data[0];
       if (!d?.token_hash || !matchesHash(d.token_hash, token))
         return respond(res, 401, { error: "unauthorized" });
-      if (Number(d.revision) !== p.data.revision)
-        return respond(res, 409, { error: "outdated_revision" });
+      // OTP health is not proof of applied settings or history. Record only
+      // validated listener/version data for the authenticated designated device
+      // before revision and history checks. Keep all normal ACK guards intact.
       const db = await getDb();
       if (!db || typeof (db as any).transaction !== "function")
         throw Error("transaction_required");
+      if (p.data.diagnostics) {
+        try { await recordH2AutoOtpHealth(db, id, hash(token), p.data.diagnostics, Date.now()); }
+        catch { console.warn("[H2Auto] otp_health_write_unavailable"); }
+      }
+      if (Number(d.revision) !== p.data.revision) {
+        console.info("[H2Auto] ack_conflict category=outdated_revision");
+        return respond(res, 409, { error: "outdated_revision" });
+      }
       const persist = async (tx: any) => {
         const updated: any = await tx.execute(
           sql`UPDATE h2_auto_devices SET applied_revision=${p.data.revision},last_seen=${Date.now()} WHERE id=${id} AND revision=${p.data.revision} AND token_hash=${hash(token)}`
@@ -1434,13 +1490,16 @@ export function registerH2AutoDeviceRoutes(app: Express) {
         return true;
       };
       const persisted = await (db as any).transaction(persist);
-      if (!persisted) return respond(res, 409, { error: "outdated_revision" });
+      if (!persisted) {
+        console.info("[H2Auto] ack_conflict category=outdated_revision");
+        return respond(res, 409, { error: "outdated_revision" });
+      }
       return respond(res, 200, { success: true });
     } catch (error) {
-      if (error instanceof Error && error.message === "HISTORY_CONFLICT")
+      if (error instanceof Error && (error.message === "HISTORY_CONFLICT" || error.name === "H2AutoHistoryConflictError")) {
+        console.info("[H2Auto] ack_conflict category=history_conflict");
         return respond(res, 409, { error: "history_conflict" });
-      if (error instanceof Error && error.name === "H2AutoHistoryConflictError")
-        return respond(res, 409, { error: "history_conflict" });
+      }
       return respond(res, 500, { error: "temporary_error" });
     }
   });

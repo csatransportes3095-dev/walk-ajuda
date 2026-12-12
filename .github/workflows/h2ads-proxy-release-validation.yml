@@ -1,0 +1,57 @@
+name: H2 Ads proxy release validation
+
+on:
+  push:
+    branches:
+      - release/h2ads-proxy-20261206
+  pull_request:
+    branches:
+      - feat/jacare-dourado-demo-20261129
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Validate Windows H2ADS component syntax
+        run: |
+          node --check workers/windows/browser-runner.mjs
+          node --check workers/windows/browser-session.mjs
+          node --check workers/windows/h2ads-extension-sync.mjs
+          node --check workers/windows/mobile-remote.mjs
+          node --check workers/windows/session-json-io.mjs
+
+      - name: Test protected proxy switching and recovery
+        run: node --test workers/windows/browser-session-recovery.test.mjs workers/windows/browser-session-manual-swap.test.mjs workers/windows/browser-session-rotating.test.mjs workers/windows/error-classification.test.mjs workers/windows/session-json-io.test.mjs
+
+      - name: Run focused H2ADS proxy tests
+        run: pnpm vitest run server/h2adsWorkerRoute.test.ts server/h2adsWorkerFoundation.test.ts server/h2adsRuntimeDiagnostics.test.ts server/h2adsProxyRotationGuard.test.ts server/h2adsProxyActivation.test.ts server/h2adsProxySecurity.test.ts server/h2adsProxyValidation.test.ts server/h2adsProxyPoolCleanup.test.ts server/h2adsWorkerRevision.test.ts server/h2adsFinalPrivacyGuard.test.ts
+
+      - name: Build production bundle
+        run: pnpm build
+
+      - name: Verify packaged worker version
+        run: |
+          grep -Fq '$AgentVersion = "1.4.8"' workers/windows/H2AdsWorker.ps1
+          grep -Fq '$TestingRelease = "156.0.8078.80"' workers/windows/H2AdsWorker.ps1
+          grep -Fq 'prodversion: "156.0.8078.80"' workers/windows/h2ads-extension-sync.mjs
+          echo "Packaged worker 1.4.8 and Chrome for Testing 156.0.8078.80 confirmed"

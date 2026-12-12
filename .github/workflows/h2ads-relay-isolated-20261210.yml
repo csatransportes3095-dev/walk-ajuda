@@ -1,0 +1,36 @@
+name: H2ADS relay isolated checks
+
+on:
+  push:
+    branches:
+      - fix/h2ads-relay-isolated-20261210
+    paths:
+      - 'workers/windows/**'
+      - '.github/workflows/h2ads-relay-isolated-20261210.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  simulated:
+    runs-on: windows-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Syntax checks
+        shell: pwsh
+        run: |
+          Get-ChildItem workers/windows -Filter '*.mjs' | ForEach-Object {
+            node --check $_.FullName
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
+      - name: Simulated relay, recovery and diagnostic regression tests
+        shell: pwsh
+        run: |
+          node --test workers/windows/browser-session-network-probes.test.mjs workers/windows/browser-session-recovery.test.mjs workers/windows/browser-session-manual-swap.test.mjs workers/windows/browser-session-rotating.test.mjs workers/windows/error-classification.test.mjs workers/windows/session-json-io.test.mjs workers/windows/browser-session-panel-diagnostics.test.mjs
+          exit $LASTEXITCODE

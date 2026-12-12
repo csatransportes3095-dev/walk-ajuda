@@ -8,6 +8,8 @@ import "dotenv/config";
 import express from "express";
 import { registerValidraWebhook } from "../validraWebhook";
 import { startValidraRecoveryWorker } from "../validraPaymentRecovery";
+import { startValidraCartWorker } from "../validraCartWorker";
+import { startChassiCorePaymentWorker } from "../chassiCorePayments";
 import type { TrpcContext } from "./context";
 import { registerSiteIdentity } from "../siteAccessIdentity";
 import { createSiteAccessGateway } from "../siteAccessGateway";
@@ -24,12 +26,12 @@ import { registerH2AutoAccessRoutes } from "../h2-auto-access";
 import { registerH2AutoCodeJobRoutes } from "../h2-auto-code-jobs";
 import { registerUnifiedCustomerSessionRoutes } from "../unifiedCustomerSessionRoutes";
 import { appRouter } from "../routers";
-import { reconcileDailyLoanLateFees } from "../routers/loans";
+import { reconcileDailyLoanLateFees, startLoanPixRecoveryWorker } from "../routers/loans";
 import { startLoanAdminEmailWorker } from "../loans/adminEmailOutbox";
 import { createContext } from "./context";
 import { isAdminJwtValid } from "./trpc";
 import { serveStatic, setupVite } from "./vite";
-import { isIpBlocked, getSetting, getDb, getRaffleById, getRaffleEntries, deleteRaffleEntry, getAppointmentById, reopenAppointment } from "../db";
+import { isIpBlocked, getSetting, getDb, getRaffleById, getAppointmentById, reopenAppointment } from "../db";
 import { broadcastEmailHandler } from "../broadcastEmailHandler";
 import { registerPingRoute } from "./pingRoute";
 import { registerRaffleIntegrityRoutes } from "../raffleIntegrityRoutes";
@@ -47,6 +49,7 @@ import { bootstrapCardInvoices } from "../cardsBilling";
 import { getBackupDownload, getBackupDownloadName } from "../routers/backup";
 import { logProcessDiagnostic, reconcileBackupsAfterRestart } from "../backupService";
 import { ensureRaffleAutomationInfrastructure, startRaffleAutoDrawWorker } from "../raffleAutomation";
+import { startRafflePaymentReconciliationWorker } from "../rafflePayments";
 import path from "path";
 import fs from "fs";
 
@@ -343,6 +346,7 @@ async function startServer() {
   try {
     await ensureRaffleAutomationInfrastructure();
     startRaffleAutoDrawWorker();
+    startRafflePaymentReconciliationWorker();
   } catch (error) {
     console.error("[RaffleAuto] infraestrutura/worker não iniciado:", error);
   }
@@ -380,6 +384,7 @@ async function startServer() {
   // Configure body parser with larger size limit for file uploads
   // O piloto H2ADS Mobile recebe somente JPEG pequeno, nunca uploads gerais de 200 MB.
   app.use("/api/h2ads/worker/mobile", express.json({ limit: "525kb" }));
+  app.use("/api/chassicore", express.json({ limit: "8kb" }));
   app.use(express.json({ limit: "200mb" }));
   app.use(express.urlencoded({ limit: "200mb", extended: true }));
   // Ponte da sessão central para Gastos/Empréstimos/Cartões.
@@ -403,18 +408,19 @@ async function startServer() {
         return;
       }
       const raffle = await getRaffleById(raffleId);
-      if (!raffle?.winnerPhone) {
-        res.status(404).end();
-        return;
-      }
+      const rank = Number(req.query.rank ?? 1);
+      if (!Number.isInteger(rank) || rank < 1 || rank > 100) { res.status(400).end(); return; }
+      const { readPrizeWinners } = await import("../../shared/rafflePrizes");
+      const winner = raffle?.status === "drawn" ? readPrizeWinners(raffle).find(item => item.rank === rank) : undefined;
+      if (!raffle || !winner?.phone) { res.status(404).end(); return; }
       const { getCustomerByPhoneNormalized, updateRaffle } = await import("../db");
-      const customer = await getCustomerByPhoneNormalized(String(raffle.winnerPhone));
-      const photoUrl = String(raffle.winnerProfilePhotoUrl || customer?.profilePhotoUrl || "").trim();
+      const customer = await getCustomerByPhoneNormalized(winner.phone);
+      const photoUrl = String(winner.photoUrl || customer?.profilePhotoUrl || "").trim();
       if (!photoUrl) {
         res.status(404).end();
         return;
       }
-      if (!raffle.winnerProfilePhotoUrl && customer?.profilePhotoUrl) {
+      if (rank === 1 && !raffle.winnerProfilePhotoUrl && customer?.profilePhotoUrl) {
         await updateRaffle(raffleId, { winnerProfilePhotoUrl: customer.profilePhotoUrl });
       }
       const absoluteUrl = photoUrl.startsWith("http")
@@ -448,28 +454,39 @@ async function startServer() {
         res.status(400).json({ success: false, error: "Dados inválidos para liberar o número." });
         return;
       }
-      const raffle = await getRaffleById(raffleId);
-      if (!raffle) {
+      const manualGroupId = req.body?.manualGroupId;
+      if (manualGroupId !== undefined && (typeof manualGroupId !== "string" || !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(manualGroupId))) {
+        res.status(400).json({ success: false, error: "Identificador de conjunto inválido." });
+        return;
+      }
+      const { releaseRaffleEntrySafely } = await import("../rafflePayments");
+      const result = await releaseRaffleEntrySafely(raffleId, entryId, manualGroupId);
+      if (result.status === "raffle_not_found") {
         res.status(404).json({ success: false, error: "Sorteio não encontrado." });
         return;
       }
-      if (raffle.status !== "open") {
+      if (result.status === "raffle_not_open") {
         res.status(409).json({ success: false, error: "Só é possível liberar números enquanto o sorteio estiver aberto." });
         return;
       }
-      const entries = await getRaffleEntries(raffleId);
-      const entry = entries.find((item: any) => Number(item.id) === entryId);
-      if (!entry) {
+      if (result.status === "entry_not_found") {
         res.status(404).json({ success: false, error: "Reserva não encontrada neste sorteio." });
         return;
       }
-      if (entry.paymentStatus === "paid") {
+      if (result.status === "paid") {
         res.status(409).json({ success: false, error: "Número pago está protegido. Altere para Aguardando antes de liberar." });
         return;
       }
-      await deleteRaffleEntry(entryId);
+      if (result.status === "payment_in_progress") {
+        res.status(409).json({ success: false, error: "A cobrança ValidraPay já foi iniciada. Não libere este número enquanto o pagamento é conciliado." });
+        return;
+      }
+      if (result.status !== "released") {
+        res.status(409).json({ success: false, error: "Reserva protegida por comprovante ou conjunto. Atualize e confira antes de liberar." });
+        return;
+      }
       res.setHeader("Cache-Control", "no-store");
-      res.status(200).json({ success: true, number: Number(entry.number) });
+      res.status(200).json({ success: true, number: result.number, numbers: result.numbers ?? [result.number] });
     } catch (error) {
       console.error("[Raffle] falha ao liberar número:", error);
       res.status(500).json({ success: false, error: "Não foi possível liberar o número." });
@@ -481,6 +498,20 @@ async function startServer() {
   registerRaffleIntegrityRoutes(app);
   registerH2AdsWorkerRoute(app);
   registerFipeCatalogRoutes(app);
+  // Lazy, isolated API: never initialize ChassiCore while booting the H2 app.
+  let chassiCoreApi: Promise<ReturnType<typeof express>> | undefined;
+  app.use((req, res, next) => {
+    if (!/^\/api\/chassicore(?:\/|$)/.test(req.path)) return next();
+    chassiCoreApi ??= import("../chassiCoreAccounts").then(({registerChassiCoreAccounts}) => {
+      const isolated = express();
+      registerChassiCoreAccounts(isolated);
+      isolated.use((_req, response) => response.status(404).json({error:"Rota indisponível."}));
+      return isolated;
+    }).catch(error => { chassiCoreApi = undefined; throw error; });
+    void chassiCoreApi.then(isolated => isolated(req,res,next)).catch(() => {
+      if (!res.headersSent) res.status(503).json({error:"ChassiCore temporariamente indisponível."});
+    });
+  });
   // Garantir charset UTF-8 em todas as respostas para evitar quebra de encoding
   app.use((_req, res, next) => {
     const origJson = res.json.bind(res);
@@ -757,6 +788,7 @@ async function startServer() {
     }
     // Notificações de empréstimos: filas persistentes e reenvio sem alterar pagamentos.
     startLoanAdminEmailWorker();
+    startLoanPixRecoveryWorker();
     // In-process caller reuses the original procedure; there is no HTTP
     // endpoint that can supply the trusted recovery context.
     startValidraRecoveryWorker(async recovery=>{
@@ -767,6 +799,8 @@ async function startServer() {
       const caller=appRouter.createCaller(context);
       return caller.uploads.submitFiles(recovery.snapshot.input as Parameters<typeof caller.uploads.submitFiles>[0]);
     });
+    startValidraCartWorker();
+    startChassiCorePaymentWorker();
     // Empréstimos: reconcilia multas sem depender do ADM aberto.
     // Reutiliza a rotina do painel e os bloqueios de concorrência do MySQL.
     const reconcileLateFees = () => {

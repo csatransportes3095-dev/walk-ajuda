@@ -7,6 +7,19 @@ const hash = (value: string) => createHash("sha256").update(value).digest("hex")
 const respond = (res: Response, status: number, body: unknown) =>
   res.status(status).set("Cache-Control", "no-store").json(body);
 let ready: Promise<void> | undefined;
+// V2 leases are recoverable ONLY before dispatch authorization. Legacy claims
+// and authorized sends may already have reached Android; never requeue them.
+export const H2_CODE_LEASE_MS = 90_000;
+export const H2_CODE_MAX_ATTEMPTS = 30;
+export function h2CodeClaimToken(value: unknown): number | null {
+  return typeof value === "number" && Number.isSafeInteger(value) && value > 0 ? value : null;
+}
+export function h2CodeResultTransition(current: string, status: "sent" | "failed", failure: string | null, attempts: number) {
+  if (current === "leased" && status === "failed")
+    return failure === "WAITING_TARGET" && attempts < H2_CODE_MAX_ATTEMPTS ? "pending" : "failed";
+  if (current === "dispatching" && !(status === "failed" && failure === "WAITING_TARGET")) return status;
+  return null;
+}
 
 export async function ensureH2AutoCodeJobs(): Promise<void> {
   if (!ready) ready = (async () => {
@@ -78,17 +91,46 @@ export function registerH2AutoCodeJobRoutes(app: Express): void {
       const db = await getDb();
       if (!db) throw new Error("db_unavailable");
       const now = Date.now();
-      await db.execute(sql`UPDATE h2_auto_code_jobs SET status='expired',failure_code='EXPIRED'
-        WHERE device_id=${deviceId} AND status IN ('pending','claimed') AND expires_at<=${now}`);
+      await db.execute(sql`UPDATE h2_auto_code_jobs SET status='expired',failure_code='EXPIRED',message=''
+        WHERE device_id=${deviceId} AND status IN ('pending','claimed','leased') AND expires_at<=${now}`);
+      await db.execute(sql`UPDATE h2_auto_code_jobs SET status='failed',failure_code='DISPATCH_UNCERTAIN',message=''
+        WHERE device_id=${deviceId} AND status='dispatching' AND expires_at<=${now}`);
+      // The only automatic recovery is an expired pre-dispatch lease. A late
+      // dispatch request must still match the exact claim token and live lease.
+      await db.execute(sql`UPDATE h2_auto_code_jobs SET status=IF(attempts<${H2_CODE_MAX_ATTEMPTS},'pending','failed'),
+        available_at=${now},failure_code='LEASE_EXPIRED'
+        WHERE device_id=${deviceId} AND status='leased' AND claimed_at<=${now-H2_CODE_LEASE_MS} AND expires_at>${now}`);
+      await db.execute(sql`UPDATE h2_auto_code_jobs SET status='failed',failure_code='ATTEMPTS_EXHAUSTED',message=''
+        WHERE device_id=${deviceId} AND status='pending' AND attempts>=${H2_CODE_MAX_ATTEMPTS}`);
+      const v2 = req.query.protocol === "2";
       const rows: any = await db.execute(sql`SELECT * FROM h2_auto_code_jobs
         WHERE device_id=${deviceId} AND status='pending' AND available_at<=${now} AND expires_at>${now}
         ORDER BY created_at ASC LIMIT 1`);
       const job = rows[0]?.[0];
       if (!job) return respond(res, 200, { job: null });
-      const claimed: any = await db.execute(sql`UPDATE h2_auto_code_jobs SET status='claimed',attempts=attempts+1,claimed_at=${now}
-        WHERE id=${job.id} AND device_id=${deviceId} AND status='pending' AND expires_at>${now} AND attempts<30`);
+      const claimed: any = await db.execute(sql`UPDATE h2_auto_code_jobs SET status=${v2 ? "leased" : "claimed"},attempts=attempts+1,claimed_at=${now},failure_code=NULL
+        WHERE id=${job.id} AND device_id=${deviceId} AND status='pending' AND available_at<=${now} AND expires_at>${now} AND attempts<${H2_CODE_MAX_ATTEMPTS}`);
       if (!claimed[0]?.affectedRows) return respond(res, 200, { job: null });
-      return respond(res, 200, { job: { id: job.id, targetPhone: job.target_phone, source: job.source, message: job.message, expiresAt: Number(job.expires_at) } });
+      return respond(res, 200, { job: { id: job.id, targetPhone: job.target_phone, source: job.source, message: job.message, expiresAt: Number(job.expires_at),
+        ...(v2 ? { protocol: 2, claimToken: now } : {}) } });
+    } catch { return respond(res, 503, { error: "temporarily_unavailable" }); }
+  });
+
+  app.post("/api/h2-auto/code-jobs/:id/dispatch", async (req, res) => {
+    try {
+      const deviceId = await authenticate(req);
+      if (!deviceId || !/^[a-f0-9]{64}$/.test(req.params.id)) return respond(res, 401, { error: "unauthorized" });
+      const claimToken = h2CodeClaimToken(req.body?.claimToken);
+      if (claimToken === null) return respond(res, 400, { error: "invalid_claim" });
+      await ensureH2AutoCodeJobs();
+      const db = await getDb(); if (!db) throw new Error("db_unavailable");
+      const now = Date.now();
+      const changed: any = await db.execute(sql`UPDATE h2_auto_code_jobs SET status='dispatching'
+        WHERE id=${req.params.id} AND device_id=${deviceId} AND status='leased'
+          AND claimed_at=${claimToken} AND claimed_at>${now-H2_CODE_LEASE_MS} AND expires_at>${now}`);
+      // Non-repeatable permission: a lost response must NOT authorize another send.
+      if (!changed[0]?.affectedRows) return respond(res, 409, { error: "job_not_claimed" });
+      return respond(res, 200, { authorized: true });
     } catch { return respond(res, 503, { error: "temporarily_unavailable" }); }
   });
 
@@ -102,12 +144,33 @@ export function registerH2AutoCodeJobRoutes(app: Express): void {
       await ensureH2AutoCodeJobs();
       const db = await getDb(); if (!db) throw new Error("db_unavailable");
       const now = Date.now();
+      if (req.body?.claimToken !== undefined) {
+        const claimToken = h2CodeClaimToken(req.body.claimToken);
+        if (claimToken === null) return respond(res, 400, { error: "invalid_claim" });
+        const rows: any = await db.execute(sql`SELECT status,attempts,claimed_at,failure_code FROM h2_auto_code_jobs
+          WHERE id=${req.params.id} AND device_id=${deviceId} LIMIT 1`);
+        const row = rows[0]?.[0];
+        if (!row || Number(row.claimed_at) !== claimToken) return respond(res, 409, { error: "job_not_claimed" });
+        const next = h2CodeResultTransition(row.status, status, failure, Number(row.attempts));
+        if (!next) {
+          // Idempotent ACK retry for the exact same attempt. No new dispatch.
+          const same = ((row.status === status) || (row.status === "pending" && status === "failed" && failure === "WAITING_TARGET"))
+            && row.failure_code === failure;
+          return same ? respond(res, 200, { success: true }) : respond(res, 409, { error: "job_not_claimed" });
+        }
+        const changed: any = await db.execute(sql`UPDATE h2_auto_code_jobs SET status=${next},
+          available_at=${next === "pending" ? now+10_000 : now},sent_at=${status === "sent" ? now : null},
+          failure_code=${failure},message=IF(${next}='pending',message,'')
+          WHERE id=${req.params.id} AND device_id=${deviceId} AND status=${row.status} AND claimed_at=${claimToken}`);
+        if (!changed[0]?.affectedRows) return respond(res, 409, { error: "job_not_claimed" });
+        return respond(res, 200, { success: true });
+      }
       const waiting = status === "failed" && failure === "WAITING_TARGET";
       const changed: any = await db.execute(sql`UPDATE h2_auto_code_jobs SET
         status=${waiting ? "pending" : status},
         available_at=${waiting ? now + 10_000 : now},
         claimed_at=NULL,
-        sent_at=${status === "sent" ? now : null},failure_code=${failure}
+        sent_at=${status === "sent" ? now : null},failure_code=${failure},message=IF(${waiting},message,'')
         WHERE id=${req.params.id} AND device_id=${deviceId} AND status='claimed'`);
       if (!changed[0]?.affectedRows) return respond(res, 409, { error: "job_not_claimed" });
       return respond(res, 200, { success: true });

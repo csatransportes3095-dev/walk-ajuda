@@ -8,7 +8,7 @@ import { resolveReferralDeclaration } from "./referral";
 import { sendH2AutoOrderCode } from "./h2-auto-order-email";
 import { recordH2AutoPhoneFailure, clearH2AutoPhoneFailures, type PhoneStage } from "./h2-auto-validation-blocks";
 import { h2AutoPhoneFailureMessage, type H2AutoPhoneKind, type H2AutoPhoneFailure } from "./h2-auto-phone-attempt-message";
-import { invalidH2AutoPhoneStageAnswer, normalizeH2AutoPhone11, h2AutoNavigationCommand, initialH2AutoChoiceStage, repeatedH2AutoChoice, isH2AutoHelpRequest, isH2AutoFreeTextDuringPhoneStage, isH2AutoGreeting, h2AutoNaturalNewCustomerIntent, h2AutoNaturalExistingCustomerIntent, h2AutoNaturalReferralsIntent, h2AutoGreetingWelcome, h2AutoGreetingPrefix } from "./h2-auto-validation-policy";
+import { invalidH2AutoPhoneStageAnswer, normalizeH2AutoPhone11, h2AutoNavigationCommand, repeatedH2AutoChoice, isH2AutoHelpRequest, isH2AutoFreeTextDuringPhoneStage, isH2AutoGreeting, h2AutoNaturalNewCustomerIntent, h2AutoNaturalExistingCustomerIntent, h2AutoGreetingPrefix } from "./h2-auto-validation-policy";
 import { manualSilencedPhones, normalizeSilencedPhone } from "./h2-auto-silenced-contacts";
 import { h2AutoConfirmationSchema } from "../shared/h2AutoConfirmation";
 import { h2AutoPersonalizationSchema, H2_AUTO_PERSONALIZATION_DEFAULT, getH2AutoPersonalizedReply } from "../shared/h2AutoPersonalization";
@@ -16,6 +16,8 @@ import { h2AutoCustomerNeedsProfileUpdate, selectH2AutoCustomerByPhone } from ".
 import { recordH2AutoUnknownQuestion, safeH2AutoUnknownQuestion } from "./h2-auto-learning";
 import { H2_AUTO_UNKNOWN_REPLY_DEFAULT, renderH2AutoUnknownReply, isH2AutoUnknownTextEligible, matchesH2AutoLocalReply, type H2AutoLocalTextRule } from "../shared/h2AutoUnknownReply";
 import { enqueueH2AutoCodeJob } from "./h2-auto-code-jobs";
+import { applyH2AutoFixedCopyForDevice } from "./h2-auto-fixed-copy";
+import { h2AutoFixedInitialChoice, h2AutoIndicatorAnswer, h2AutoFixedHumanRequest, h2AutoFixedResend, h2AutoFixedCodeHelp, h2AutoFixedPhoneAttempt, h2AutoFixedCodeAttempt, h2AutoFixedBack, type H2AutoFixedChoiceStage } from "./h2-auto-fixed-policy";
 
 /**
  * WhatsApp first-contact gate. State is server-side and bound to a paired device
@@ -36,7 +38,7 @@ const minute = 60_000;
 const hour = 60 * minute;
 const defaultAccessHours = 24;
 const otpLifetime = 10 * minute;
-type Stage = "choice" | "referrals_phone" | "referrals_code" | "customer_phone" | "customer_code" | "referral_phone" | "customer" | "new" | "customer_menu" | "new_menu" | "blocked" | "released_customer_phone" | "released_referral_phone" | "released_referrals_phone";
+type Stage = "choice" | "referral_choice" | "referrals_phone" | "referrals_code" | "customer_phone" | "customer_code" | "referral_phone" | "customer" | "new" | "customer_menu" | "new_menu" | "blocked" | "released_customer_phone" | "released_referral_phone" | "released_referrals_phone";
 type Session = {
   id: string; device_id: string; stage: Stage; customer_id: number | null; referrer_id: number | null;
   customer_phone_hash: string | null; customer_email_hash: string | null;
@@ -113,7 +115,7 @@ async function rows(statement: ReturnType<typeof sql>): Promise<any[]> {
 async function update(sessionId: string, changes: ReturnType<typeof sql>) {
   const db = await getDb();
   if (!db) throw new Error("db_unavailable");
-  await db.execute(sql`UPDATE h2_auto_access_sessions SET ${changes} WHERE id=${sessionId}`);
+  await db.execute(sql`UPDATE h2_auto_access_sessions SET ${changes} WHERE id=${sessionId} AND stage<>'blocked'`);
 }
 async function limited(key: string, max: number, windowMs: number, now: number): Promise<boolean> {
   const db = await getDb();
@@ -191,6 +193,9 @@ export function registerH2AutoAccessRoutes(app: Express): void {
         // Ativar uma única vez a coleta pedida, sem reativar após desligar no ADM.
         try { await enableLearningOnce(deviceId); }
         catch (error) { console.error("[H2Auto] ativação da coleta indisponível",error); }
+        const fixedDb = await getDb();
+        if (!fixedDb) throw Error("db_unavailable");
+        await applyH2AutoFixedCopyForDevice(fixedDb, deviceId);
         const live = await rows(sql`SELECT JSON_EXTRACT(config_json,'$.confirmation') AS confirmation_json, JSON_EXTRACT(config_json,'$.personalization') AS personalization_json, JSON_UNQUOTE(JSON_EXTRACT(config_json,'$.tree.enabled')) AS tree_on, JSON_UNQUOTE(JSON_EXTRACT(config_json,'$.questionCollectionEnabled')) AS collection_on, JSON_UNQUOTE(JSON_EXTRACT(config_json,'$.enabled')) AS bot_on,
           CAST(JSON_UNQUOTE(JSON_EXTRACT(config_json,'$.identificationSessionHours')) AS UNSIGNED) AS session_hours,
           JSON_UNQUOTE(JSON_EXTRACT(config_json,'$.identificationEnabled')) AS identity_on,
@@ -227,6 +232,13 @@ export function registerH2AutoAccessRoutes(app: Express): void {
       const phoneMessage = confirmation.existingCustomerPrompt;
       const referrerMessage = confirmation.newCustomerPrompt;
       const noReferral = confirmation.noIndicatorMessage;
+      const promptFor = (stage: H2AutoFixedChoiceStage): string =>
+        stage === "customer_phone" ? phoneMessage : stage === "referrals_phone" ? confirmation.phonePrompt :
+        stage === "referral_choice" ? confirmation.indicatorChoice : stage === "referral_phone" ? referrerMessage : initialMessage;
+      // APK 2.28 renders the message of the existing choice response.
+      // Authorization still lives exclusively in the server session.
+      const confirmed = (audience: "customer" | "new") => ({state:"choice",
+        message: audience === "customer" ? confirmation.customerConfirmed : confirmation.indicatorConfirmed});
       const rawHours=Number(liveConfig?.session_hours);
       const configuredHours=Number.isInteger(rawHours) && rawHours>=1 && rawHours<=720 ? rawHours : defaultAccessHours;
       const accessLifetime=configuredHours*hour;
@@ -293,6 +305,8 @@ export function registerH2AutoAccessRoutes(app: Express): void {
           message:h2AutoPhoneFailureMessage(kind,reason,result.attempts,confirmation)};
       };
       if (identificationDisabled) return respond(res,200,{state:"identification_disabled"});
+      if (h2AutoFixedHumanRequest(input, s?.stage))
+        return respond(res, 200, {state:"human", message:confirmation.referralHumanHelp});
       if (s?.stage === "released_customer_phone" || s?.stage === "released_referral_phone" || s?.stage === "released_referrals_phone") {
         const stage = s.stage === "released_customer_phone" ? "customer_phone" :
           s.stage === "released_referrals_phone" ? "referrals_phone" : "referral_phone";
@@ -312,7 +326,7 @@ export function registerH2AutoAccessRoutes(app: Express): void {
         // 1/2/3 são atalhos de autenticação, não a árvore antiga.
         // A escolha deve funcionar também na primeira mensagem, sem sessão.
         if (isH2AutoGreeting(input))
-          return respond(res, 200, {state: "choice", message: h2AutoGreetingWelcome(input, initialMessage)});
+          return respond(res, 200, {state: "choice", message: initialMessage});
         const groupedLines = input.split(/\r?\n/).map(line => line.trim()).filter(Boolean);
         const groupedReplies = groupedLines
           .filter(line => !isH2AutoGreeting(line))
@@ -320,14 +334,10 @@ export function registerH2AutoAccessRoutes(app: Express): void {
           .filter((reply): reply is NonNullable<typeof reply> => Boolean(reply));
         if (groupedLines.length > 1 && groupedReplies.length >= 2)
           return respond(res, 200, {state: "choice", message: groupedReplies.map(reply => reply.message).join("\n\n"), topic: groupedReplies.map(reply => reply.topic).join(",")});
-        const firstStage = initialH2AutoChoiceStage(input) ||
-          (h2AutoNaturalExistingCustomerIntent(input) ? "customer_phone" :
-          h2AutoNaturalReferralsIntent(input) ? "referrals_phone" :
-          h2AutoNaturalNewCustomerIntent(input) ? "referral_phone" : null);
+        const firstStage = h2AutoFixedInitialChoice(input);
         if (firstStage) {
           await update(sessionId, sql`stage=${firstStage},updated_at=${now}`);
-          const nextMessage = firstStage==="customer_phone" ? phoneMessage :
-            firstStage==="referrals_phone" ? confirmation.phonePrompt : referrerMessage;
+          const nextMessage = promptFor(firstStage);
           const greetingPrefix = h2AutoGreetingPrefix(input);
           return respond(res, 200, {state:firstStage, message:greetingPrefix ? `${greetingPrefix}\n\n${nextMessage}` : nextMessage});
         }
@@ -336,7 +346,7 @@ export function registerH2AutoAccessRoutes(app: Express): void {
           // APKs antigos exibem message nos estados conhecidos, mas podem
           // descartar silenciosamente o estado novo "personalized".
           return respond(res, 200, {state:"choice",message:openingPersonalization.message,topic:openingPersonalization.topic});
-        if (["oi","ola","olá","menu","inicio","início"].includes(normalized))
+        if (h2AutoNavigationCommand(input) || /^[0-9]{1,2}$/.test(normalized))
           return respond(res, 200, {state:"choice",message:initialMessage});
         if (!treeEnabled) {
           const fallback = await unansweredResponse();
@@ -367,7 +377,7 @@ export function registerH2AutoAccessRoutes(app: Express): void {
           await update(sessionId, sql`stage='choice',customer_id=NULL,referrer_id=NULL,
             customer_phone_hash=NULL,customer_email_hash=NULL,code_hash=NULL,code_expires=NULL,
             code_attempts=0,expires_at=0,updated_at=${now}`);
-          return respond(res, 200, { state: "choice", message: initialMessage });
+          return respond(res, 200, { state: "choice", message: allowed ? initialMessage : confirmation.customerAccessNotConfirmed });
         }
         if (isMenu) {
           // Only MENU resets the audience choice. Zero stays local to the tree back stack.
@@ -380,20 +390,18 @@ export function registerH2AutoAccessRoutes(app: Express): void {
           if (isBack) return respond(res, 200, {state: "choice", message: initialMessage});
           // Não repetir as boas-vindas quando a pessoa escolhe por texto.
           // A escolha é um destino de autenticação; jamais libera outra conta.
-          const selectedMenuStage = initialH2AutoChoiceStage(input) ||
-            (h2AutoNaturalExistingCustomerIntent(input) ? "customer_phone" :
-             h2AutoNaturalReferralsIntent(input) ? "referrals_phone" :
-             h2AutoNaturalNewCustomerIntent(input) ? "referral_phone" : null);
+          const selectedMenuStage = h2AutoFixedInitialChoice(input);
+          if (selectedMenuStage === "choice")
+            return respond(res, 200, {state:"choice",message:initialMessage});
           // Quem já validou o próprio telefone e e-mail pode consultar indicações
           // sem repetir o OTP durante a validade da sessão autorizada.
           if (authorizedAudience === "customer" && selectedMenuStage === "referrals_phone") {
             await update(sessionId, sql`stage='customer'`);
             return respond(res, 200, grant("referrals"));
           }
-          if ((authorizedAudience === "customer" && selectedMenuStage === "customer_phone") ||
-              (authorizedAudience === "new" && selectedMenuStage === "referral_phone")) {
+          if (authorizedAudience === "customer" && selectedMenuStage === "customer_phone") {
             await update(sessionId, sql`stage=${authorizedAudience}`);
-            return respond(res, 200, grant(authorizedAudience));
+            return respond(res, 200, confirmed(authorizedAudience));
           }
           // Trocar de público exige a validação correspondente no servidor.
           if (selectedMenuStage) {
@@ -402,9 +410,7 @@ export function registerH2AutoAccessRoutes(app: Express): void {
               customer_id=NULL,referrer_id=NULL,customer_phone_hash=NULL,
               customer_email_hash=NULL,code_hash=NULL,code_expires=NULL,
               code_attempts=0,resend_after=0,expires_at=0,updated_at=${now}`);
-            return respond(res, 200, { state: destination,
-              message: destination === "customer_phone" ? phoneMessage :
-                destination === "referrals_phone" ? confirmation.phonePrompt : referrerMessage });
+            return respond(res, 200, { state: destination, message: promptFor(destination) });
           }
           // Mesmo após abrir MENU, uma pergunta livre continua a conversa.
           // Números fora de 1/2/3 continuam mostrando as opções disponíveis.
@@ -439,19 +445,17 @@ export function registerH2AutoAccessRoutes(app: Express): void {
       // navigation, never failed phone answers or OTP attempts.
       // Do not allow these commands to release a previously blocked session.
       if (isMenu || (isBack && s.stage !== "choice")) {
-        const destination = isBack && (s.stage === "customer_code" || s.stage === "referrals_code")
-          ? (s.stage === "referrals_code" ? "referrals_phone" : "customer_phone") : "choice";
+        const destination = isBack ? h2AutoFixedBack(s.stage) : "choice";
         await update(sessionId, sql`stage=${destination},customer_id=NULL,referrer_id=NULL,
           customer_phone_hash=NULL,customer_email_hash=NULL,code_hash=NULL,code_expires=NULL,
           code_attempts=0,resend_after=0,expires_at=0,updated_at=${now}`);
-        return respond(res, 200, {state: destination,
-          message: destination === "referrals_phone" ? confirmation.phonePrompt : destination === "customer_phone" ? phoneMessage : initialMessage});
+        return respond(res, 200, {state: destination, message: promptFor(destination)});
       }
 
       if (s.stage === "choice") {
         // Numeric choice is separate from the retired question tree.
         if (isH2AutoGreeting(input)) {
-          const greeting = h2AutoGreetingWelcome(input, initialMessage);
+          const greeting = initialMessage;
           return respond(res, 200, {state: "choice", message: greeting});
         }
         const groupedLines = input.split(/\r?\n/).map(line => line.trim()).filter(Boolean);
@@ -461,29 +465,16 @@ export function registerH2AutoAccessRoutes(app: Express): void {
           .filter((reply): reply is NonNullable<typeof reply> => Boolean(reply));
         if (groupedLines.length > 1 && groupedReplies.length >= 2)
           return respond(res, 200, {state: "choice", message: groupedReplies.map(reply => reply.message).join("\n\n"), topic: groupedReplies.map(reply => reply.topic).join(",")});
-        const selectedInitialStage = initialH2AutoChoiceStage(input);
+        const selectedInitialStage = h2AutoFixedInitialChoice(input);
         if (selectedInitialStage) {
           await update(sessionId, sql`stage=${selectedInitialStage},updated_at=${now}`);
-          return respond(res, 200, { state: selectedInitialStage,
-            message: selectedInitialStage === "customer_phone" ? phoneMessage :
-              selectedInitialStage === "referrals_phone" ? confirmation.phonePrompt : referrerMessage });
-        }
-        if (h2AutoNaturalExistingCustomerIntent(input)) {
-          await update(sessionId, sql`stage='customer_phone',updated_at=${now}`);
-          return respond(res, 200, { state: "customer_phone", message: phoneMessage });
-        }
-        if (h2AutoNaturalReferralsIntent(input)) {
-          await update(sessionId, sql`stage='referrals_phone',updated_at=${now}`);
-          return respond(res, 200, { state: "referrals_phone", message: confirmation.phonePrompt });
-        }
-        if (h2AutoNaturalNewCustomerIntent(input)) {
-          await update(sessionId, sql`stage='referral_phone',updated_at=${now}`);
           const greetingPrefix = h2AutoGreetingPrefix(input);
-          return respond(res, 200, { state: "referral_phone", message: greetingPrefix ? `${greetingPrefix}\n\n${referrerMessage}` : referrerMessage });
+          const nextMessage = promptFor(selectedInitialStage);
+          return respond(res, 200, { state: selectedInitialStage, message: greetingPrefix ? `${greetingPrefix}\n\n${nextMessage}` : nextMessage });
         }
         const personalized = getH2AutoPersonalizedReply(input, personalization, {stage: "choice"});
         if (personalized) return respond(res, 200, {state: "choice", message: personalized.message, topic: personalized.topic});
-        if (["oi","ola","olá","menu","inicio","início"].includes(normalized))
+        if (h2AutoNavigationCommand(input) || /^[0-9]{1,2}$/.test(normalized))
           return respond(res, 200, {state:"choice",message:initialMessage});
         if (!treeEnabled) {
           const fallback = await unansweredResponse();
@@ -493,47 +484,32 @@ export function registerH2AutoAccessRoutes(app: Express): void {
         return respond(res, 200, { state: "choice", message: initialMessage });
       }
 
-      if (s.stage === "customer_phone" || s.stage === "referrals_phone") {
-        // A retransmissão da opção inicial não é um telefone inválido.
-        if (repeatedH2AutoChoice(s.stage, input))
-          return respond(res,200,{state:s.stage,message:s.stage==="referrals_phone" ? confirmation.phonePrompt : phoneMessage});
-        if (isH2AutoHelpRequest(input))
-          return respond(res, 200, { state: s.stage, message: s.stage === "referrals_phone" ? confirmation.phonePrompt : phoneMessage });
-        // Pergunta livre não é telefone inválido: tenta FAQ aprovada e, sem
-        // correspondência, repete o pedido do telefone sem consumir tentativa.
-        if (isH2AutoFreeTextDuringPhoneStage(s.stage, input)) {
-          const freeTextReply = getH2AutoPersonalizedReply(input, personalization, {stage: "customer_phone"});
-          if (freeTextReply)
-            return respond(res, 200, {state: s.stage, message: freeTextReply.message, topic: freeTextReply.topic});
-          return respond(res, 200, {state: s.stage, message: s.stage === "referrals_phone" ? confirmation.phonePrompt : phoneMessage});
-        }
-        const phone = normalizeH2AutoPhone11(input);
-        const referralEntry = s.stage === "referrals_phone";
-        if (invalidH2AutoPhoneStageAnswer(s.stage, input) || !phone)
-          return respond(res,200,await phoneError(
-            referralEntry ? "referrals_phone" : "customer_phone",
-            referralEntry ? "indicacoes" : "cadastro","formato"));
-        if (Number(s.resend_after) > now)
-          return respond(res, 200, { state: "customer_phone", message: confirmation.codeResendWait });
-        if (await limited("device:" + deviceId, 400, hour, now) ||
-            await limited("phone:" + phone, 5, hour, now))
-          return respond(res, 200, { state: "customer_phone", message: confirmation.codeRateLimit });
-        const customer = await customerFor(phone);
+      // Existing WhatsApp identity challenge issuance, shared by initial
+      // phone entry and explicit REENVIAR. Website OTP is untouched.
+      const issueCode = async (customer: NonNullable<Awaited<ReturnType<typeof customerFor>>>, phone: string,
+        sourceStage: "customer_phone" | "referrals_phone" | "customer_code" | "referrals_code", previous?: Session) => {
+        const referralEntry = sourceStage === "referrals_phone" || sourceStage === "referrals_code";
+        const phoneStage = referralEntry ? "referrals_phone" : "customer_phone";
+        if (previous && Number(previous.resend_after) > now)
+          return respond(res, 200, {state:sourceStage,message:confirmation.codeResendWait});
+        if (previous && (await limited("device:" + deviceId, 400, hour, now) ||
+            await limited("phone:" + phone, 5, hour, now)))
+          return respond(res, 200, {state:sourceStage,message:confirmation.codeRateLimit});
         const db = await getDb();
-        // Never tell a fully completed customer to update the profile because
-        // the phone lookup or site-email authorization could not be confirmed.
         if (!db) throw Error("db_unavailable");
-        if (!customer) return respond(res,200,await phoneError(
-          referralEntry ? "referrals_phone" : "customer_phone",
-          referralEntry ? "indicacoes" : "cadastro","nao_confirmado"));
+        // A resend is bound to the same pending identity and exact challenge.
+        const resendGuard = previous ? sql`AND customer_id=${previous.customer_id}
+          AND customer_phone_hash=${previous.customer_phone_hash}
+          AND customer_email_hash=${previous.customer_email_hash}
+          AND code_hash <=> ${previous.code_hash}` : sql``;
         if (h2AutoCustomerNeedsProfileUpdate(customer))
-          return respond(res, 200, { state: "customer_phone", message: confirmation.customerProfileUpdate });
+          return respond(res, 200, { state: sourceStage, message: confirmation.customerProfileUpdate });
         // H2 AUTO customers are validated against the main customer registry.
         // The restricted-site email allowlist is unrelated to customer identity.
         // Never bypass the registered-email OTP or the blocked/incomplete checks.
         const registeredEmail = normalizeCustomerEmail(customer.email);
         if (!registeredEmail)
-          return respond(res, 200, { state: "customer_phone", message: confirmation.customerProfileUpdate });
+          return respond(res, 200, { state: sourceStage, message: confirmation.customerProfileUpdate });
         const code = generateOwnSiteCode();
         const codeHash = otpHash(sessionId, code);
         const changed: any = await db.execute(sql`UPDATE h2_auto_access_sessions SET
@@ -542,17 +518,18 @@ export function registerH2AutoAccessRoutes(app: Express): void {
           customer_email_hash=${digest(registeredEmail)},
           code_hash=${codeHash},code_expires=${now+otpLifetime},code_attempts=0,
           resend_after=${now+minute},updated_at=${now}
-          WHERE id=${sessionId} AND stage=${referralEntry ? 'referrals_phone' : 'customer_phone'} AND resend_after<=${now}`);
+          WHERE id=${sessionId} AND device_id=${deviceId} AND stage=${sourceStage} AND resend_after<=${now} ${resendGuard}`);
         if (!changed[0]?.affectedRows)
-          return respond(res, 200, { state: "customer_phone", message: confirmation.codeRequestWait });
+          return respond(res, 200, { state: sourceStage, message: confirmation.codeRequestWait });
         try {
           await sendH2AutoOrderCode(registeredEmail, code, 10, "access");
         } catch {
           await db.execute(sql`UPDATE h2_auto_access_sessions SET stage=${referralEntry ? 'referrals_phone' : 'customer_phone'},
             code_hash=NULL,code_expires=NULL,updated_at=${Date.now()}
-            WHERE id=${sessionId} AND code_hash=${codeHash}`);
-          return respond(res, 200, { state: "customer_phone", message: confirmation.codeSendFailed });
+            WHERE id=${sessionId} AND device_id=${deviceId} AND code_hash=${codeHash} AND stage=${referralEntry ? "referrals_code" : "customer_code"}`);
+          return respond(res, 200, { state: phoneStage, message: confirmation.codeSendFailed });
         }
+        let whatsappQueued = false;
         try {
           await enqueueH2AutoCodeJob({
             deviceId, targetPhone: String(customer.phone),
@@ -560,19 +537,109 @@ export function registerH2AutoAccessRoutes(app: Express): void {
             source: typeof req.body?.source === "string" ? req.body.source : undefined,
             ttlMs: otpLifetime,
           });
-        } catch (queueError) {
-          console.warn("[H2Auto] code delivery queue unavailable", queueError);
+          whatsappQueued = true;
+        } catch {
+          // Never log the OTP, customer phone, or database query parameters.
+          console.warn("[H2Auto] code delivery queue unavailable");
         }
         await clearH2AutoPhoneFailures(deviceId,sessionId);
         return respond(res, 200, { state: referralEntry ? "referrals_code" : "customer_code",
-          message: confirmation.codeSent });
+          delivery: { email: "accepted", whatsapp: whatsappQueued ? "queued" : "unavailable" },
+          message: whatsappQueued ? confirmation.codeSent : confirmation.emailOnlyCodeSent });
+      };
+      const resendBoundCode = async (s: Session, sourceStage: "customer_phone" | "referrals_phone" | "customer_code" | "referrals_code") => {
+        if (!s.customer_id || !(await activeCustomerBinding(s)))
+          return respond(res,200,{state:sourceStage,message:confirmation.customerAccessNotConfirmed});
+        const selected = await rows(sql`SELECT phone FROM customers WHERE id=${s.customer_id}
+          AND deletedAt IS NULL AND COALESCE(blocked,0)=0 LIMIT 1`);
+        const registeredPhone = normalizeCustomerPhone(selected[0]?.phone);
+        const phone = normalizeH2AutoPhone11(registeredPhone.length === 10
+          ? registeredPhone.slice(0,2) + "9" + registeredPhone.slice(2) : registeredPhone);
+        if (!phone || blockedPhones.includes(phone) || blockedPhones.includes(registeredPhone))
+          return respond(res,200,{state:"disabled"});
+        const customer = await customerFor(phone);
+        if (!customer || customer.id !== Number(s.customer_id)
+            || digest(String(normalizeCustomerPhone(customer.phone) || "")) !== s.customer_phone_hash
+            || digest(normalizeCustomerEmail(customer.email) || "") !== s.customer_email_hash)
+          return respond(res,200,{state:sourceStage,message:confirmation.customerAccessNotConfirmed});
+        return issueCode(customer, phone, sourceStage, s);
+      };
+
+      if (s.stage === "referral_choice") {
+        const answer = h2AutoIndicatorAnswer(input);
+        if (answer === "yes") {
+          const db = await getDb();
+          if (!db) throw Error("db_unavailable");
+          const changed: any = await db.execute(sql`UPDATE h2_auto_access_sessions
+            SET stage='referral_phone',updated_at=${now}
+            WHERE id=${sessionId} AND device_id=${deviceId} AND stage='referral_choice'`);
+          if (!changed[0]?.affectedRows) return respond(res,200,{state:"disabled"});
+          return respond(res,200,{state:"referral_phone",message:referrerMessage});
+        }
+        if (answer === "no") return respond(res,200,{state:"referral_choice",message:noReferral});
+        const freeTextReply = getH2AutoPersonalizedReply(input, personalization, {stage:"referral_choice"});
+        if (freeTextReply) return respond(res,200,{state:s.stage,message:freeTextReply.message,topic:freeTextReply.topic});
+        const fallback = await unansweredResponse();
+        if (fallback) return respond(res,200,{...fallback,state:s.stage});
+        return respond(res,200,{state:s.stage,message:confirmation.indicatorChoice});
+      }
+
+      if (s.stage === "customer_phone" || s.stage === "referrals_phone") {
+        if (h2AutoFixedResend(input) && s.customer_id) return resendBoundCode(s,s.stage);
+        // A retransmissão da opção inicial não é um telefone inválido.
+        if (repeatedH2AutoChoice(s.stage, input))
+          return respond(res,200,{state:s.stage,message:s.stage==="referrals_phone" ? confirmation.phonePrompt : phoneMessage});
+        if (isH2AutoHelpRequest(input))
+          return respond(res, 200, { state: s.stage, message: s.stage === "referrals_phone" ? confirmation.phonePrompt : phoneMessage });
+        // Pergunta livre não é telefone inválido: tenta FAQ aprovada e, sem
+        // correspondência, repete o pedido do telefone sem consumir tentativa.
+        if (isH2AutoFreeTextDuringPhoneStage(s.stage, input)) {
+          const freeTextReply = getH2AutoPersonalizedReply(input, personalization, {stage: s.stage});
+          if (freeTextReply)
+            return respond(res, 200, {state: s.stage, message: freeTextReply.message, topic: freeTextReply.topic});
+          const fallback = await unansweredResponse();
+          if (fallback) return respond(res,200,{...fallback,state:s.stage});
+          return respond(res, 200, {state: s.stage, message: promptFor(s.stage)});
+        }
+        if (!h2AutoFixedPhoneAttempt(input))
+          return respond(res,200,{state:s.stage,message:promptFor(s.stage)});
+        const phone = normalizeH2AutoPhone11(input);
+        const referralEntry = s.stage === "referrals_phone";
+        if (invalidH2AutoPhoneStageAnswer(s.stage, input) || !phone)
+          return respond(res,200,await phoneError(
+            referralEntry ? "referrals_phone" : "customer_phone",
+            referralEntry ? "indicacoes" : "cadastro","formato"));
+        if (Number(s.resend_after) > now)
+          return respond(res, 200, { state: s.stage, message: confirmation.codeResendWait });
+        if (await limited("device:" + deviceId, 400, hour, now) ||
+            await limited("phone:" + phone, 5, hour, now))
+          return respond(res, 200, { state: s.stage, message: confirmation.codeRateLimit });
+        const customer = await customerFor(phone);
+        const db = await getDb();
+        // Never tell a fully completed customer to update the profile because
+        // the phone lookup or site-email authorization could not be confirmed.
+        if (!db) throw Error("db_unavailable");
+        if (!customer) return respond(res,200,await phoneError(
+          referralEntry ? "referrals_phone" : "customer_phone",
+          referralEntry ? "indicacoes" : "cadastro","nao_confirmado"));
+        return issueCode(customer, phone, s.stage);
       }
 
       if (s.stage === "customer_code" || s.stage === "referrals_code") {
         const referralEntry = s.stage === "referrals_code";
         if (isH2AutoHelpRequest(input))
           return respond(res, 200, { state: s.stage, message: confirmation.codePrompt });
-        const actual = /^[0-9]{6}$/.test(input.trim()) ? otpHash(sessionId, input.trim()) : "";
+        if (h2AutoFixedResend(input)) return resendBoundCode(s,s.stage);
+        if (h2AutoFixedCodeHelp(input)) return respond(res,200,{state:s.stage,message:confirmation.codeNotReceived});
+        if (!h2AutoFixedCodeAttempt(input))
+          return respond(res,200,{state:s.stage,message:confirmation.codePrompt});
+        if (Number(s.code_expires) <= now)
+          return respond(res,200,{state:s.stage,message:confirmation.codeExpired});
+        if (Number(s.code_attempts) >= 5)
+          return respond(res,200,{state:s.stage,message:confirmation.codeRateLimit});
+        if (!(await activeCustomerBinding(s)))
+          return respond(res,200,{state:s.stage,message:confirmation.customerAccessNotConfirmed});
+        const actual = otpHash(sessionId, input.trim());
         const expected = String(s.code_hash || "");
         const same = /^[a-f0-9]{64}$/.test(expected) && /^[a-f0-9]{64}$/.test(actual) &&
           timingSafeEqual(Buffer.from(expected, "hex"), Buffer.from(actual, "hex"));
@@ -582,7 +649,7 @@ export function registerH2AutoAccessRoutes(app: Express): void {
           const db = await getDb();
           if (!db) throw new Error("db_unavailable");
           await db.execute(sql`UPDATE h2_auto_access_sessions SET code_attempts=LEAST(code_attempts+1,5)
-            WHERE id=${sessionId} AND stage=${referralEntry ? 'referrals_code' : 'customer_code'}`);
+            WHERE id=${sessionId} AND device_id=${deviceId} AND stage=${referralEntry ? 'referrals_code' : 'customer_code'} AND code_hash=${expected} AND code_expires>${now} AND code_attempts<5`);
           return respond(res, 200, { state: referralEntry ? "referrals_code" : "customer_code",
             message: confirmation.codeInvalid });
         }
@@ -595,7 +662,7 @@ export function registerH2AutoAccessRoutes(app: Express): void {
             AND code_expires>${now} AND code_attempts<5`);
         if (!changed[0]?.affectedRows)
           return respond(res, 200, { state: referralEntry ? "referrals_code" : "customer_code", message: confirmation.codeInvalid });
-        return respond(res, 200, grant(referralEntry ? "referrals" : "customer"));
+        return respond(res, 200, referralEntry ? grant("referrals") : confirmed("customer"));
       }
 
       if (s.stage === "referral_phone") {
@@ -603,24 +670,33 @@ export function registerH2AutoAccessRoutes(app: Express): void {
         // is not an invalid indicator number and must not count as a failure.
         if (isH2AutoGreeting(input)) {
           await update(sessionId, sql`stage='choice',updated_at=${now}`);
-          return respond(res, 200, {state: "choice", message: h2AutoGreetingWelcome(input, initialMessage)});
+          return respond(res, 200, {state: "choice", message: initialMessage});
         }
-        if (repeatedH2AutoChoice(s.stage,input) || h2AutoNaturalNewCustomerIntent(input))
+        // Legacy sessions may still be waiting for the indicator. An explicit
+        // existing-client answer changes to that secure flow; bare 1 is a
+        // repeated SIM, not an invalid phone or a new audience.
+        if (h2AutoNaturalExistingCustomerIntent(input)) {
+          await update(sessionId, sql`stage='customer_phone',updated_at=${now}`);
+          return respond(res,200,{state:"customer_phone",message:phoneMessage});
+        }
+        if (h2AutoNaturalNewCustomerIntent(input))
           return respond(res,200,{state:"referral_phone",message:referrerMessage});
-        if (normalized === "6") return respond(res, 200, { state: "human",
-          message: confirmation.referralHumanHelp });
-        if (normalized === "nao" || normalized === "não" ||
-            normalized.includes("nao tenho") || normalized.includes("não tenho") ||
-            normalized.includes("sem indicador"))
-          return respond(res,200,{state:"referral_phone",message:noReferral});
+        if (h2AutoIndicatorAnswer(input) === "no") {
+          await update(sessionId, sql`stage='referral_choice',updated_at=${now}`);
+          return respond(res,200,{state:"referral_choice",message:noReferral});
+        }
         // Texto livre não é um telefone de indicador inválido. Responde uma
         // FAQ aprovada ou repete o pedido sem consumir tentativa/bloquear.
         if (isH2AutoFreeTextDuringPhoneStage(s.stage, input)) {
-          const freeTextReply = getH2AutoPersonalizedReply(input, personalization, {stage: "customer_phone"});
+          const freeTextReply = getH2AutoPersonalizedReply(input, personalization, {stage: s.stage});
           if (freeTextReply)
             return respond(res, 200, {state: s.stage, message: freeTextReply.message, topic: freeTextReply.topic});
+          const fallback = await unansweredResponse();
+          if (fallback) return respond(res,200,{...fallback,state:s.stage});
           return respond(res, 200, {state: "referral_phone", message: referrerMessage});
         }
+        if (!h2AutoFixedPhoneAttempt(input))
+          return respond(res,200,{state:"referral_phone",message:referrerMessage});
         if (invalidH2AutoPhoneStageAnswer(s.stage, input))
           return respond(res,200,await phoneError("referral_phone","indicador","formato"));
         if (await limited("referral:" + sessionId, 30, hour, now))
@@ -632,13 +708,14 @@ export function registerH2AutoAccessRoutes(app: Express): void {
           return respond(res,200,await phoneError("referral_phone","indicador","nao_confirmado"));
         const db = await getDb();
         if (!db) throw new Error("db_unavailable");
-        await db.execute(sql`UPDATE h2_auto_access_sessions SET stage='new',
+        const changed: any = await db.execute(sql`UPDATE h2_auto_access_sessions SET stage='new',
           referrer_id=${found.linkedReferrer.id},customer_id=NULL,
           customer_phone_hash=NULL,customer_email_hash=NULL,
           code_hash=NULL,code_expires=NULL,expires_at=${now+accessLifetime},
           updated_at=${now} WHERE id=${sessionId} AND stage='referral_phone'`);
+        if (!changed[0]?.affectedRows) return respond(res,200,{state:"disabled"});
         await clearH2AutoPhoneFailures(deviceId,sessionId);
-        return respond(res, 200, grant("new"));
+        return respond(res, 200, confirmed("new"));
       }
       return respond(res, 200, { state: "choice", message: initialMessage });
     } catch {

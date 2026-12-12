@@ -3,17 +3,30 @@ import { selectLoanInstallmentFocus } from "@shared/loanInstallmentFocus";
 import { TRPCError } from "@trpc/server";
 import { z } from "zod";
 import { publicProcedure, adminProcedure, router } from "../_core/trpc";
-import { getDb, createFinancialSale, getSetting } from "../db";
+import { getDb, getSetting } from "../db";
 import { syncUnifiedCustomerRegistry, requireCompleteMainCustomerProfile } from "../customerIdentity";
-import { CUSTOMER_ROUTES, findMainCustomerByIdentity, getRouteAccess, getRouteReleaseMode, reconcileLegacyLoanPermissions, setCustomerRoutePermissions } from "../customerAccess";
+import { CUSTOMER_ROUTES, findMainCustomerByIdentity, getRouteAccess, getRouteReleaseMode, normalizeCustomerPhone, reconcileLegacyLoanPermissions, setCustomerRoutePermissions } from "../customerAccess";
 import { storagePut } from "../storage";
-import { spreadsheetSessions } from "../../drizzle/schema";
+import { spreadsheetSessions, financialSales } from "../../drizzle/schema";
 import { eq, sql as drizzleSql } from "drizzle-orm";
-import { applyH2ScoreEventFromSubmission, approveH2ScoreSubmission, backfillLegacyH2ScoreEvents, getClientH2ScoreSummary, getCustomerH2ScoreHistory, getCustomerH2ScoreSummary, getH2ScoreCustomerDirectory, getH2ScoreSubmissionMap, getLoanH2ScoreConfig, registerH2ScoreSubmission, refuseH2ScoreSubmission, setCustomerH2ScoreExact } from "../loans/h2Score";
+import { ensureLoanH2ScoreTables, applyH2ScoreEventFromSubmission, approveH2ScoreSubmission, backfillLegacyH2ScoreEvents, getClientH2ScoreSummary, getCustomerH2ScoreHistory, getCustomerH2ScoreSummary, getH2ScoreCustomerDirectory, getH2ScoreSubmissionMap, getLoanH2ScoreConfig, registerH2ScoreSubmission, refuseH2ScoreSubmission, setCustomerH2ScoreExact } from "../loans/h2Score";
 import { calculateLateFeeDetailsForInstallment, calculateLateFeeForInstallment } from "../loans/lateFee";
+import { calculateFullInstallmentQuote, calculateInterestOnlyQuote, isSettledLoanInstallment, resolveEffectiveLateFee } from "../loans/paymentQuote";
 import { summarizeLoanDashboard } from "../loans/dashboardAccounting";
+import { withLoanPaymentTransaction } from "../loans/paymentSettlement";
+import { ensureManualInterestJournal, recordManualInterestRenewal, reverseLinkedManualInterest } from "../loans/manualInterestReversal";
+import { withLoanProtectedContractMutation, withLoanProtectedInstallmentMutation, runLoanFeeUpdateUnlessPixActive, assertNoUnresolvedLoanBankPayment } from "../loans/paymentHistoryGuard";
+import { buildLoanPixReservation, ensureLoanPixAttemptStorage, reserveLoanPixAttempt, readActiveLoanPixAttempt, readLoanPixAttempt, fetchOrCreateLoanPixCharge, quoteLoanPix, sameLoanPixQuote } from "../loans/validraPayments";
+import { ValidraPayClient } from "../validraPay";
+import { reconcileLoanPixPayment, LOAN_BANK_PAID_BY, type LoanPixSettlementHooks } from "../loans/validraSettlement";
+import { ensureLoanPixRecoveryStorage, runLoanPixRecovery, type LoanPixNotice } from "../loans/validraRecovery";
+import { listAdminLoanPix, getAdminLoanPixDetail, requestAdminLoanPixRecheck, inspectAdminLoanPixBank, LOAN_PIX_ADMIN_FILTERS } from "../loans/validraAdmin";
+import { escapeLoanNoticeHtml } from "../loans/adminEmailOutbox";
+import { buildLoanPixAdminEmail, trustedLoanProfilePhoto, type LoanPixAdminNoticeView } from "../loans/validraAdminEmail";
+import { buildR2PublicUrl } from "../r2Storage";
+import { LOAN_AUTOMATIC_READY, readLoanPaymentMode, writeLoanPaymentMode, manualLoanPaymentVisible, assertManualLoanPayment } from "../loans/paymentMode";
 import { isSystemRestoreLocked } from "../backupRestoreService";
-import { calculateParceladoFromAdminPlan } from "../loans/parcelado";
+import { buildAdminParceladoContract, calculateParceladoFromAdminPlan } from "../loans/parcelado";
 import PDFDocument from "pdfkit";
 import { sendMailDirect } from "../_core/sendMailDirect";
 import { queueLoanAdminNotice } from "../loans/adminEmailOutbox";
@@ -483,6 +496,134 @@ async function qRows(db: any, query: ReturnType<typeof drizzleSql>): Promise<any
   return (result[0] || result) as any[];
 }
 
+/** Shared by client reconciliation and the dedicated recovery worker. */
+const loanPixSettlementHooks: LoanPixSettlementHooks = {
+  async loadQuote(tx, attempt, loan, installment) {
+    const owner = (await qRows(tx, drizzleSql`SELECT id,cpf,phone,late_fee_disabled FROM loanClients WHERE id=${loan.clientId} LIMIT 1`))[0];
+    if (!owner) return null;
+    const customer = await findMainCustomerByIdentity({phone:owner.phone,cpf:owner.cpf},tx);
+    if (!customer || Number(customer.id) !== attempt.quote.customerId ||
+      (onlyDigits(owner.cpf) && onlyDigits(customer.cpf) && onlyDigits(owner.cpf) !== onlyDigits(customer.cpf))) return null;
+    const config = (await qRows(tx, drizzleSql`SELECT * FROM loan_late_fee_config WHERE id=1 LIMIT 1`))[0];
+    return {customerId:Number(customer.id),loan,installment,purpose:attempt.quote.purpose,
+      clientLateFeeDisabled:Number(owner.late_fee_disabled || 0) === 1,config};
+  },
+  async scoreFull(tx, input) {
+    // Reuse the existing score rules at the bank timestamp, with no fabricated proof.
+    await qRows(tx, drizzleSql`SELECT id FROM customers WHERE id=${input.customerId} FOR UPDATE`);
+    const previous = await qRows(tx, drizzleSql`SELECT id FROM loanH2ScoreSubmissions
+      WHERE installmentId=${input.installmentId} AND status='aprovado' LIMIT 1`);
+    if (previous.length) return;
+    await registerH2ScoreSubmission(tx,{installmentId:input.installmentId,loanId:input.loanId,
+      clientId:input.clientId,dueDate:input.dueDate,proofUrl:null,submittedAt:input.paidAt});
+    const approved = await approveH2ScoreSubmission(tx,input.installmentId,LOAN_BANK_PAID_BY);
+    if (approved) await applyH2ScoreEventFromSubmission(tx,input.installmentId,"PIX confirmado pelo ValidraPay");
+  },
+};
+
+async function deliverLoanPixNotice(db:any, notice:LoanPixNotice):Promise<"accepted"|"skipped"> {
+  const {quote:q}=notice.attempt;
+  const escape=escapeLoanNoticeHtml;
+  const isReview=notice.kind==="admin_review";
+  const paid=notice.providerPaidAt ? new Date(notice.providerPaidAt) : null;
+  const amount=(q.amountCents/100).toLocaleString("pt-BR",{style:"currency",currency:"BRL"});
+  const kind=q.purpose==="interest" ? "Juros" : "Parcela integral";
+  if (notice.kind==="client_settled") {
+    if (notice.attempt.state!=="settled" || !paid || !Number.isFinite(paid.getTime())) throw new Error("loan_notice_not_settled");
+    const info=(await qRows(db,drizzleSql`SELECT li.installmentNumber,lc.name,lc.cpf,lc.phone
+      FROM loanInstallments li JOIN loans l ON l.id=li.loanId JOIN loanClients lc ON lc.id=l.clientId
+      WHERE li.id=${q.installmentId} AND l.id=${q.loanId} AND li.paidBy=${LOAN_BANK_PAID_BY}
+      AND li.status IN ('pago','pago_juros') LIMIT 1`))[0];
+    if (!info) throw new Error("loan_notice_history_changed");
+    const owner=await findMainCustomerByIdentity({cpf:info.cpf,phone:info.phone},db);
+    if (!owner || Number(owner.id)!==q.customerId ||
+        (onlyDigits(info.cpf)&&onlyDigits(owner.cpf)&&onlyDigits(info.cpf)!==onlyDigits(owner.cpf))) throw new Error("loan_notice_owner_changed");
+    const email=String(owner.email||"").trim();
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) return "skipped";
+    const receiptNumber=(q.purpose==="interest"?"JUR-":"REC-")+String(q.loanId).padStart(4,"0")+"-"+String(info.installmentNumber).padStart(3,"0")+"-"+notice.externalId.slice(-12);
+    const next=q.purpose==="interest"?(await qRows(db,drizzleSql`SELECT dueDate FROM loanInstallments
+      WHERE loanId=${q.loanId} AND notes LIKE ${"%validra_external_id="+notice.externalId+"%"} LIMIT 1`))[0]?.dueDate:undefined;
+    const pdf=await generateReceiptPdf({receiptNumber,clientName:String(info.name||"Cliente"),clientCpf:info.cpf||undefined,
+      installmentNumber:Number(info.installmentNumber),totalInstallments:q.originalInstallments,
+      amountPaid:(q.amountCents/100).toFixed(2),paidAt:getBrazilClock(paid).today,
+      confirmedBy:LOAN_BANK_PAID_BY,emittedAt:brazilDateTime(new Date()),
+      originalAmount:(q.baseCents/100).toFixed(2),feeApplied:q.feeCents>0?(q.feeCents/100).toFixed(2):undefined,
+      nextDueDate:next?String(next).slice(0,10):undefined,isInterestOnly:q.purpose==="interest"});
+    await sendMailDirect({to:email,subject:"PIX confirmado - "+receiptNumber,
+      html:"<p>Olá, "+escape(info.name||"Cliente")+".</p><p>Seu pagamento de "+escape(amount)+" foi confirmado pelo ValidraPay.</p><p>Segue o recibo bancário do empréstimo #"+q.loanId+".</p>",
+      attachments:[{filename:"recibo-"+receiptNumber+".pdf",content:pdf,contentType:"application/pdf"}]});
+    return "accepted";
+  }
+  const configured=String((await getSetting("contact_email"))||(await getSetting("email_to"))||"").trim();
+  const to=/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(configured)?configured:"h2@h2colombiano.com";
+  // Only enrich the administrative notification. Never mutate financial state here.
+  // The customer id was captured with the original payment quote; validate it
+  // against the contract owner before displaying any personal information.
+  let client: LoanPixAdminNoticeView["client"] = null;
+  try {
+    const info=(await qRows(db,drizzleSql`SELECT li.installmentNumber,lc.name,lc.cpf,lc.phone,
+      c.id AS customerId,c.name AS customerName,c.cpf AS customerCpf,c.phone AS customerPhone,c.profilePhotoUrl
+      FROM loanInstallments li JOIN loans l ON l.id=li.loanId JOIN loanClients lc ON lc.id=l.clientId
+      JOIN customers c ON c.id=${q.customerId} AND c.deletedAt IS NULL
+      WHERE li.id=${q.installmentId} AND l.id=${q.loanId} LIMIT 1`))[0];
+    if (info && Number(info.customerId)===q.customerId) {
+      const contractCpf=onlyDigits(info.cpf);
+      const customerCpf=onlyDigits(info.customerCpf);
+      const contractPhone=normalizeCustomerPhone(info.phone);
+      const customerPhone=normalizeCustomerPhone(info.customerPhone);
+      const sameCpf=contractCpf.length===11 && customerCpf.length===11 && contractCpf===customerCpf;
+      const conflictingCpf=Boolean(contractCpf && customerCpf && contractCpf!==customerCpf);
+      const samePhone=Boolean(contractPhone && customerPhone && contractPhone===customerPhone);
+      if (!conflictingCpf && (sameCpf || samePhone)) {
+        const installmentNumber=Number(info.installmentNumber);
+        client={
+          name:String(info.customerName||info.name||"").trim(),
+          phone:String(info.customerPhone||info.phone||"").trim(),
+          cpf:customerCpf||contractCpf,
+          installmentNumber:Number.isSafeInteger(installmentNumber)&&installmentNumber>0?installmentNumber:null,
+          photoUrl:trustedLoanProfilePhoto(info.profilePhotoUrl,buildR2PublicUrl("profile-photos/")),
+        };
+      }
+    }
+  } catch {
+    // A missing profile must not suppress a payment notice or cause a new debit.
+    console.warn("[LoanPixNotice] customer details unavailable; sending administrative notice without personal data");
+  }
+  const email=buildLoanPixAdminEmail({
+    isReview,loanId:q.loanId,installmentId:q.installmentId,customerId:q.customerId,
+    client,totalInstallments:q.originalInstallments,kind,amount,reference:notice.externalId,
+    paidAt:paid&&Number.isFinite(paid.getTime())?brazilDateTime(paid):null,
+    reviewReason:notice.reviewReason,
+  });
+  await sendMailDirect({to,...email});
+  return "accepted";
+}
+
+let loanPixWorkerStarted=false;
+export function startLoanPixRecoveryWorker():void {
+  if (loanPixWorkerStarted || !LOAN_AUTOMATIC_READY) return;
+  loanPixWorkerStarted=true;
+  let running=false;
+  const tick=async()=>{
+    if (running || isSystemRestoreLocked()) return;
+    running=true;
+    try {
+      const db=await getDb() as any;
+      if (!db) return;
+      await ensureLoanPixRecoveryStorage(db);
+      await ensureLateFeeAdminOverrideColumns(db);
+      await ensureLoanH2ScoreTables(db);
+      await runLoanPixRecovery(db,new ValidraPayClient(),{
+        ...loanPixSettlementHooks,shouldPause:isSystemRestoreLocked,
+        deliverNotice:notice=>deliverLoanPixNotice(db,notice)
+      });
+    } catch { console.error("[LoanPixRecovery] execução indisponível; fila preservada"); }
+    finally {running=false;}
+  };
+  const timer=setInterval(()=>{void tick();},30_000);timer.unref?.();
+  void tick();
+}
+
 // ── Chave PIX do cliente ────────────────────────────────────────────────────
 // O sistema já teve dois grupos de colunas para o PIX. Estes auxiliares tratam
 // ambos e também cobrem cadastros duplicados do mesmo CPF/telefone.
@@ -646,32 +787,6 @@ async function ensureLateFeeAdminOverrideColumns(db: any) {
   return _lateFeeAdminOverridePromise;
 }
 
-function resolveEffectiveLateFee(row: any, automaticFee: number) {
-  const rawOverrideActive = Number(row?.lateFeeAdminOverrideActive || 0) === 1;
-  const overrideFee = Math.max(0, Number(row?.lateFeeAdminOverride || 0));
-  const storedFee = Math.max(0, Number(row?.feeApplied || 0));
-  const baselineRaw = row?.lateFeeAdminOverrideBaseline;
-  const baseline = baselineRaw == null ? null : Math.max(0, Number(baselineRaw || 0));
-
-  const positiveOverrideActive = rawOverrideActive && overrideFee > 0;
-  const zeroOverrideActive = rawOverrideActive
-    && overrideFee <= 0
-    && baseline != null
-    && automaticFee <= baseline;
-  const overrideActive = positiveOverrideActive || zeroOverrideActive;
-
-  return {
-    overrideActive,
-    overrideFee,
-    baseline,
-    fee: positiveOverrideActive
-      ? overrideFee
-      : zeroOverrideActive
-        ? 0
-        : Math.max(storedFee, automaticFee),
-  };
-}
-
 /**
  * Aplica as mesmas regras de multa diária na tela do ADM e no worker do servidor.
  * Não cria cobranças extras: somente persiste a diferença que a regra já prevê.
@@ -687,6 +802,7 @@ export function reconcileDailyLoanLateFees(): Promise<{ ok: boolean; applied: nu
     const db = await getDb() as any;
     if (!db) throw new Error("Banco de empréstimos indisponível.");
     await ensureLateFeeAdminOverrideColumns(db);
+    if (LOAN_AUTOMATIC_READY) await ensureLoanPixAttemptStorage(db);
     const clock = getBrazilClock();
     const cfgRows = await qRows(db, drizzleSql`SELECT * FROM loan_late_fee_config WHERE id=1 LIMIT 1`);
     const cfg = cfgRows[0];
@@ -729,7 +845,7 @@ export function reconcileDailyLoanLateFees(): Promise<{ ok: boolean; applied: nu
       const note = `Taxa diária automática: +R$ ${effectiveFee.toFixed(2).replace(".", ",")} atualizada em ${spNow}`;
       // Compare-and-set no MySQL: nada de sobrescrever um pagamento, uma isenção,
       // ou uma multa alterada entre o SELECT e o UPDATE (inclusive entre instâncias).
-      const [result] = await db.execute(drizzleSql`
+      const persistFee=async(db:any)=>db.execute(drizzleSql`
         UPDATE loanInstallments
         SET amount=${newAmount.toFixed(2)}, originalAmount=${baseAmount.toFixed(2)},
             feeApplied=${effectiveFee.toFixed(2)}, notes=${note},
@@ -751,7 +867,10 @@ export function reconcileDailyLoanLateFees(): Promise<{ ok: boolean; applied: nu
               AND (lc.late_fee_disabled IS NULL OR lc.late_fee_disabled=0)
           )
       `);
-      if (Number((result as any)?.affectedRows || 0) === 1) applied++;
+      const result = LOAN_AUTOMATIC_READY
+        ? await runLoanFeeUpdateUnlessPixActive(db,Number(inst.id),persistFee)
+        : await persistFee(db);
+      if (Number(result?.[0]?.affectedRows || 0) === 1) applied++;
     }
     return { ok: true, applied };
   })();
@@ -936,6 +1055,77 @@ export const loanRouter = router({
   }),
 
   // ââ€â‚¬ââ€â‚¬ PIX CONFIG ââ€â‚¬ââ€â‚¬ââ€â‚¬ââ€â‚¬ââ€â‚¬ââ€â‚¬ââ€â‚¬ââ€â‚¬ââ€â‚¬ââ€â‚¬ââ€â‚¬ââ€â‚¬ââ€â‚¬ââ€â‚¬ââ€â‚¬ââ€â‚¬ââ€â‚¬ââ€â‚¬ââ€â‚¬ââ€â‚¬ââ€â‚¬ââ€â‚¬ââ€â‚¬ââ€â‚¬ââ€â‚¬ââ€â‚¬ââ€â‚¬ââ€â‚¬ââ€â‚¬ââ€â‚¬ââ€â‚¬ââ€â‚¬ââ€â‚¬ââ€â‚¬ââ€â‚¬ââ€â‚¬ââ€â‚¬ââ€â‚¬ââ€â‚¬ââ€â‚¬ââ€â‚¬ââ€â‚¬ââ€â‚¬ââ€â‚¬ââ€â‚¬ââ€â‚¬ââ€â‚¬ââ€â‚¬ââ€â‚¬ââ€â‚¬ââ€â‚¬ââ€â‚¬ââ€â‚¬ââ€â‚¬ââ€â‚¬ââ€â‚¬ââ€â‚¬ââ€â‚¬ââ€â‚¬ââ€â‚¬ââ€â‚¬
+  getPaymentMode: adminProcedure.query(async () => {
+    const db = await getDb() as any;
+    return { mode: await readLoanPaymentMode(db), automaticReady: LOAN_AUTOMATIC_READY };
+  }),
+
+  setPaymentMode: adminProcedure.input(z.object({
+    mode: z.enum(["manual", "automatic"]),
+    editPassword: z.string().min(1),
+  })).mutation(async ({ input }) => {
+    if (!isLoanEditPasswordValid(input.editPassword)) {
+      throw new TRPCError({ code: "FORBIDDEN", message: "Senha interna inválida ou não configurada." });
+    }
+    const db = await getDb() as any;
+    if(input.mode==="automatic" && LOAN_AUTOMATIC_READY){
+      if(isSystemRestoreLocked())throw new TRPCError({code:"PRECONDITION_FAILED",message:"Ativação indisponível durante restauração."});
+      await ensureLoanPixRecoveryStorage(db);
+      await ensureLateFeeAdminOverrideColumns(db);
+      await ensureLoanH2ScoreTables(db);
+      const ready=await new ValidraPayClient().checkReadiness().catch(()=>null);
+      if(!ready?.ready)throw new TRPCError({code:"PRECONDITION_FAILED",message:"Conexão bancária não aprovada."});
+      if(isSystemRestoreLocked())throw new TRPCError({code:"PRECONDITION_FAILED",message:"Ativação indisponível durante restauração."});
+    }
+    return writeLoanPaymentMode(db, input.mode);
+  }),
+
+  listAdminLoanPix: adminProcedure.input(z.object({
+    filter:z.enum(LOAN_PIX_ADMIN_FILTERS).default("all"),purpose:z.enum(["all","full","interest"]).default("all"),
+    search:z.string().max(128).default(""),page:z.number().int().min(1).max(10000).default(1),
+    pageSize:z.number().int().min(1).max(100).default(20),
+  })).query(async({input})=>{
+    const db=await getDb() as any;
+    return {...await listAdminLoanPix(db,input),mode:await readLoanPaymentMode(db),automaticReady:LOAN_AUTOMATIC_READY};
+  }),
+
+  getAdminLoanPixDetail: adminProcedure.input(z.object({externalId:z.string().regex(/^loan_[a-f0-9]{32}$/)}))
+    .query(async({input})=>getAdminLoanPixDetail(await getDb(),input.externalId)),
+
+  requestAdminLoanPixRecheck: adminProcedure.input(z.object({
+    externalId:z.string().regex(/^loan_[a-f0-9]{32}$/),editPassword:z.string().min(1),
+  })).mutation(async({input,ctx})=>{
+    if(!isLoanEditPasswordValid(input.editPassword))throw new TRPCError({code:"FORBIDDEN",message:"Senha interna inválida."});
+    if(!LOAN_AUTOMATIC_READY||isSystemRestoreLocked())throw new TRPCError({code:"PRECONDITION_FAILED",message:"Conciliação automática ainda não liberada."});
+    const actor=ctx.user?.role==="admin"?"admin:"+ctx.user.id:"admin-session";
+    return requestAdminLoanPixRecheck(await getDb(),input.externalId,actor);
+  }),
+
+  inspectAdminLoanPixBank: adminProcedure.input(z.object({
+    externalId:z.string().regex(/^loan_[a-f0-9]{32}$/),editPassword:z.string().min(1),
+  })).mutation(async({input})=>{
+    if(!isLoanEditPasswordValid(input.editPassword))throw new TRPCError({code:"FORBIDDEN",message:"Senha interna inválida."});
+    if(!LOAN_AUTOMATIC_READY||isSystemRestoreLocked())throw new TRPCError({code:"PRECONDITION_FAILED",message:"Consulta bancária ainda não liberada."});
+    const db=await getDb() as any;
+    await ensureLoanPixAttemptStorage(db);
+    try {return await inspectAdminLoanPixBank(db,input.externalId,new ValidraPayClient());}
+    catch(error){
+      if(error instanceof TRPCError)throw error;
+      throw new TRPCError({code:"PRECONDITION_FAILED",message:"Não foi possível verificar a cobrança no banco. Confira a referência; nenhuma baixa foi realizada."});
+    }
+  }),
+
+  checkLoanPixReadiness: adminProcedure.input(z.object({editPassword:z.string().min(1)})).mutation(async({input})=>{
+    if(!isLoanEditPasswordValid(input.editPassword))throw new TRPCError({code:"FORBIDDEN",message:"Senha interna inválida."});
+    if(isSystemRestoreLocked())throw new TRPCError({code:"PRECONDITION_FAILED",message:"Verificação indisponível durante restauração."});
+    try {
+      const result=await new ValidraPayClient().checkReadiness();
+      return {...result,checkedAt:new Date().toISOString()};
+    } catch {
+      throw new TRPCError({code:"PRECONDITION_FAILED",message:"Não foi possível verificar a configuração bancária. Nenhuma cobrança foi emitida."});
+    }
+  }),
+
   getPixConfig: adminProcedure.query(async () => {
     const db = await getDb() as any;
     return await qRows(db, drizzleSql`SELECT * FROM loanPixConfig ORDER BY isActive DESC, id DESC LIMIT 10`);
@@ -1655,9 +1845,10 @@ export const loanRouter = router({
     amount: z.number().positive(),
     interestRate: z.number().min(0),
     days: z.number().positive(),
-    paymentType: z.enum(["diario", "semanal", "mensal", "quinzenal"]),
+    paymentType: z.enum(["diario", "semanal", "mensal", "quinzenal", "parcelado"]),
     workDays: z.enum(["seg_sab", "seg_dom", "custom"]).default("seg_sab"),
     customInstallments: z.number().min(1).max(365).optional(),
+    parceladoPlanId: z.number().int().positive().optional(),
     releaseDate: z.string(),
     notes: z.string().optional(),
   })).mutation(async ({ input }) => {
@@ -1676,6 +1867,33 @@ export const loanRouter = router({
     // Valida se o valor não excede o limite do cliente
     if (input.amount > parseFloat(client.creditLimit)) {
       throw new TRPCError({ code: "BAD_REQUEST", message: `Valor R$ ${input.amount} excede o limite do cliente de R$ ${parseFloat(client.creditLimit).toFixed(2)}` });
+    }
+
+    if (input.paymentType === "parcelado") {
+      if (client.status !== "ativo" || !Number(client.loanEnabled)) throw new TRPCError({ code: "FORBIDDEN", message: "Cliente sem crédito liberado." });
+      if (!input.parceladoPlanId) throw new TRPCError({ code: "BAD_REQUEST", message: "Selecione um plano de parcelamento." });
+      await ensureInstallmentPlansTable(db);
+      return db.transaction(async (tx: any) => {
+        const current = (await qRows(tx, drizzleSql`SELECT * FROM loanClients WHERE id=${input.clientId} FOR UPDATE`))[0];
+        if (!current || current.status !== "ativo" || !Number(current.loanEnabled) || !String(current.allowedPaymentTypes || "diario").split(",").map(t => t.trim()).includes("parcelado"))
+          throw new TRPCError({ code: "FORBIDDEN", message: "Parcelado não liberado para este cliente." });
+        if (!Number.isFinite(Number(current.creditLimit)) || input.amount > Number(current.creditLimit))
+          throw new TRPCError({ code: "BAD_REQUEST", message: "Valor excede o limite do cliente." });
+        const plan = (await qRows(tx, drizzleSql`SELECT * FROM loanInstallmentPlans WHERE id=${input.parceladoPlanId} AND ativo=1 FOR UPDATE`))[0];
+        if (!plan) throw new TRPCError({ code: "BAD_REQUEST", message: "Plano de parcelamento indisponível." });
+        let quote: ReturnType<typeof buildAdminParceladoContract>;
+        try { quote = buildAdminParceladoContract({ amount: input.amount, installments: Number(plan.parcelas), percentage: Number(plan.percentual), releaseDate: input.releaseDate }); }
+        catch (error: any) { throw new TRPCError({ code: "BAD_REQUEST", message: error.message }); }
+        if (quote.percentage !== input.interestRate || quote.days !== input.days)
+          throw new TRPCError({ code: "CONFLICT", message: "Plano atualizado. Confira os valores e selecione novamente." });
+        const result = await tx.execute(drizzleSql`
+          INSERT INTO loans (userId, clientId, amount, interestRate, days, paymentType, installments, interestAmount, totalAmount, releaseDate, dueDate, status, notes, workDays)
+          VALUES (1, ${input.clientId}, ${quote.amount}, ${quote.percentage}, ${quote.days}, 'parcelado', ${quote.installments}, ${quote.interestAmount}, ${quote.totalAmount}, ${input.releaseDate}, ${quote.dueDate}, 'pendente', ${input.notes || null}, 'seg_dom')
+        `);
+        const loanId = result[0].insertId;
+        for (const inst of quote.schedule) await tx.execute(drizzleSql`INSERT INTO loanInstallments (loanId, installmentNumber, dueDate, amount) VALUES (${loanId}, ${inst.installmentNumber}, ${inst.dueDate}, ${inst.amount})`);
+        return { id: loanId, totalAmount: quote.totalAmount, installments: quote.installments, perInstallment: quote.perInstallment };
+      });
     }
 
     const interestAmount = Math.round(input.amount * (input.interestRate / 100) * 100) / 100;
@@ -1701,9 +1919,11 @@ export const loanRouter = router({
 
   approveLoan: adminProcedure.input(z.object({ id: z.number() })).mutation(async ({ ctx, input }) => {
     const db = await getDb() as any;
-    const approvedBy = ctx.user?.name || "admin";
-    await db.execute(drizzleSql`UPDATE loans SET status='aprovado', approvedAt=NOW(), approvedBy=${approvedBy} WHERE id=${input.id}`);
-    return { ok: true };
+    return withLoanProtectedContractMutation(db, input.id, async (db) => {
+      const approvedBy = ctx.user?.name || "admin";
+      await db.execute(drizzleSql`UPDATE loans SET status='aprovado', approvedAt=NOW(), approvedBy=${approvedBy} WHERE id=${input.id}`);
+      return { ok: true };
+    });
   }),
 
   confirmPixSent: adminProcedure.input(z.object({
@@ -1715,35 +1935,37 @@ export const loanRouter = router({
     const db = await getDb() as any;
     await ensurePixDisbursementColumns(db);
     await ensureClientPixFieldsSynced(db);
-    const rows = await qRows(db, drizzleSql`
-      SELECT l.id, l.clientId, l.status, l.pixSentAt, l.paymentType, l.installments, l.totalAmount, l.workDays,
-        lc.cpf as clientCpf, lc.phone as clientPhone,
-        COALESCE(NULLIF(lc.client_pix_key, ''), NULLIF(lc.pixKey, '')) as clientPixKey
-      FROM loans l JOIN loanClients lc ON lc.id=l.clientId
-      WHERE l.id=${input.id} LIMIT 1
-    `);
-    if (!rows.length) throw new TRPCError({ code: 'NOT_FOUND', message: 'Empréstimo não encontrado' });
-    const loan = rows[0];
-    const pixClients = await qRows(db, drizzleSql`
-      SELECT id, cpf, phone, pixKey, pixName, client_pix_key, client_pix_name, client_pix_bank, updatedAt
-      FROM loanClients
-    `);
-    const pixSource = resolvePixSource(loan, pixClients);
-    const clientPixKey = pixKeyOf(pixSource) || String(loan.clientPixKey || '').trim();
-    if (loan.status !== 'aprovado') throw new TRPCError({ code: 'BAD_REQUEST', message: 'A liberação só pode ser confirmada após a aprovação.' });
-    if (!clientPixKey) throw new TRPCError({ code: 'BAD_REQUEST', message: 'Cadastre a chave PIX do cliente antes de confirmar a liberação.' });
-    if (loan.pixSentAt) throw new TRPCError({ code: 'BAD_REQUEST', message: 'Este PIX já foi confirmado como enviado.' });
-    const sentBy = ctx.user?.name || 'admin';
-    const confirmedDate = input.confirmedDate || getBrazilToday();
+    return withLoanProtectedContractMutation(db, input.id, async (db) => {
+      const rows = await qRows(db, drizzleSql`
+        SELECT l.id, l.clientId, l.status, l.pixSentAt, l.paymentType, l.installments, l.totalAmount, l.workDays,
+          lc.cpf as clientCpf, lc.phone as clientPhone,
+          COALESCE(NULLIF(lc.client_pix_key, ''), NULLIF(lc.pixKey, '')) as clientPixKey
+        FROM loans l JOIN loanClients lc ON lc.id=l.clientId
+        WHERE l.id=${input.id} LIMIT 1
+      `);
+      if (!rows.length) throw new TRPCError({ code: 'NOT_FOUND', message: 'Empréstimo não encontrado' });
+      const loan = rows[0];
+      const pixClients = await qRows(db, drizzleSql`
+        SELECT id, cpf, phone, pixKey, pixName, client_pix_key, client_pix_name, client_pix_bank, updatedAt
+        FROM loanClients
+      `);
+      const pixSource = resolvePixSource(loan, pixClients);
+      const clientPixKey = pixKeyOf(pixSource) || String(loan.clientPixKey || '').trim();
+      if (loan.status !== 'aprovado') throw new TRPCError({ code: 'BAD_REQUEST', message: 'A liberação só pode ser confirmada após a aprovação.' });
+      if (!clientPixKey) throw new TRPCError({ code: 'BAD_REQUEST', message: 'Cadastre a chave PIX do cliente antes de confirmar a liberação.' });
+      if (loan.pixSentAt) throw new TRPCError({ code: 'BAD_REQUEST', message: 'Este PIX já foi confirmado como enviado.' });
+      const sentBy = ctx.user?.name || 'admin';
+      const confirmedDate = input.confirmedDate || getBrazilToday();
 
-    // A cobrança só nasce aqui: ao confirmar o PIX, a data real de liberação
-    // passa a ser a base das parcelas e do vencimento final.
-    await rescheduleLoanFromReleaseDate(db, input.id, confirmedDate);
-    await db.execute(drizzleSql`
-      UPDATE loans SET pixSentAt=NOW(), pixConfirmedDate=${confirmedDate}, pixSentBy=${sentBy}, pixSendNote=${input.note?.trim() || null}, updatedAt=NOW()
-      WHERE id=${input.id}
-    `);
-    return { ok: true, confirmedDate };
+      // A cobrança só nasce aqui: ao confirmar o PIX, a data real de liberação
+      // passa a ser a base das parcelas e do vencimento final.
+      await rescheduleLoanFromReleaseDate(db, input.id, confirmedDate);
+      await db.execute(drizzleSql`
+        UPDATE loans SET pixSentAt=NOW(), pixConfirmedDate=${confirmedDate}, pixSentBy=${sentBy}, pixSendNote=${input.note?.trim() || null}, updatedAt=NOW()
+        WHERE id=${input.id}
+      `);
+      return { ok: true, confirmedDate };
+    });
   }),
 
   updatePixConfirmedDate: adminProcedure.input(z.object({
@@ -1752,12 +1974,14 @@ export const loanRouter = router({
   })).mutation(async ({ input }) => {
     const db = await getDb() as any;
     await ensurePixDisbursementColumns(db);
-    const rows = await qRows(db, drizzleSql`SELECT pixSentAt FROM loans WHERE id=${input.id} LIMIT 1`);
-    if (!rows.length) throw new TRPCError({ code: 'NOT_FOUND', message: 'Empréstimo não encontrado' });
-    if (!rows[0].pixSentAt) throw new TRPCError({ code: 'BAD_REQUEST', message: 'Confirme o PIX enviado antes de editar a data.' });
-    await rescheduleLoanFromReleaseDate(db, input.id, input.confirmedDate);
-    await db.execute(drizzleSql`UPDATE loans SET pixConfirmedDate=${input.confirmedDate}, updatedAt=NOW() WHERE id=${input.id}`);
-    return { ok: true };
+    return withLoanProtectedContractMutation(db, input.id, async (db) => {
+      const rows = await qRows(db, drizzleSql`SELECT pixSentAt FROM loans WHERE id=${input.id} LIMIT 1`);
+      if (!rows.length) throw new TRPCError({ code: 'NOT_FOUND', message: 'Empréstimo não encontrado' });
+      if (!rows[0].pixSentAt) throw new TRPCError({ code: 'BAD_REQUEST', message: 'Confirme o PIX enviado antes de editar a data.' });
+      await rescheduleLoanFromReleaseDate(db, input.id, input.confirmedDate);
+      await db.execute(drizzleSql`UPDATE loans SET pixConfirmedDate=${input.confirmedDate}, updatedAt=NOW() WHERE id=${input.id}`);
+      return { ok: true };
+    });
   }),
 
   rejectLoan: adminProcedure.input(z.object({
@@ -1765,10 +1989,12 @@ export const loanRouter = router({
     reason: z.string().optional(),
   })).mutation(async ({ ctx, input }) => {
     const db = await getDb() as any;
-    const rejectedBy = ctx.user?.name || "admin";
-    const reason = input.reason || null;
-    await db.execute(drizzleSql`UPDATE loans SET status='reprovado', rejectedAt=NOW(), rejectedBy=${rejectedBy}, rejectedReason=${reason} WHERE id=${input.id}`);
-    return { ok: true };
+    return withLoanProtectedContractMutation(db, input.id, async (db) => {
+      const rejectedBy = ctx.user?.name || "admin";
+      const reason = input.reason || null;
+      await db.execute(drizzleSql`UPDATE loans SET status='reprovado', rejectedAt=NOW(), rejectedBy=${rejectedBy}, rejectedReason=${reason} WHERE id=${input.id}`);
+      return { ok: true };
+    });
   }),
 
   sendRejectionNotice: adminProcedure.input(z.object({
@@ -1833,9 +2059,11 @@ export const loanRouter = router({
 
   deleteLoan: adminProcedure.input(z.object({ id: z.number() })).mutation(async ({ input }) => {
     const db = await getDb() as any;
-    await db.execute(drizzleSql`DELETE FROM loanInstallments WHERE loanId=${input.id}`);
-    await db.execute(drizzleSql`DELETE FROM loans WHERE id=${input.id}`);
-    return { ok: true };
+    return withLoanProtectedContractMutation(db, input.id, async (db) => {
+      await db.execute(drizzleSql`DELETE FROM loanInstallments WHERE loanId=${input.id}`);
+      await db.execute(drizzleSql`DELETE FROM loans WHERE id=${input.id}`);
+      return { ok: true };
+    });
   }),
 
   confirmInstallmentPayment: adminProcedure.input(z.object({
@@ -1844,64 +2072,75 @@ export const loanRouter = router({
     const db = await getDb() as any;
     await ensureLateFeeAdminOverrideColumns(db);
     const paidBy = ctx.user?.name || "admin";
-    const paymentRows = await qRows(db, drizzleSql`
-      SELECT li.*, l.paymentType AS loanPaymentType, lc.late_fee_disabled AS clientLateFeeDisabled,
-        lc.name AS clientName, lc.phone AS clientPhone, NULL AS clientEmail
-      FROM loanInstallments li
-      JOIN loans l ON l.id=li.loanId
-      JOIN loanClients lc ON lc.id=l.clientId
-      WHERE li.id=${input.installmentId}
-      LIMIT 1
-    `);
-    if (!paymentRows.length) throw new TRPCError({ code: 'NOT_FOUND', message: 'Parcela não encontrada' });
-    const paymentRow = paymentRows[0];
-    const wasAlreadyPaid = paymentRow.status === 'pago';
-    // Idempotent retry after network/email failures: never change paidAt,
-    // loan score, late fees or paidBy again for an already settled installment.
-    if (wasAlreadyPaid) {
-      return { ok: true, alreadyPaid: true, h2ScoreApproval: null, permanentH2Score: null, clientEmailNotified: false };
-    }
-    if (String(paymentRow.loanPaymentType || '') === 'diario' && Number(paymentRow.clientLateFeeDisabled || 0) !== 1) {
-      const cfgRows = await qRows(db, drizzleSql`SELECT * FROM loan_late_fee_config WHERE id=1 LIMIT 1`);
-      const baseAmount = paymentRow.originalAmount != null ? Number(paymentRow.originalAmount || 0) : Number(paymentRow.amount || 0);
-      const feeClock = paymentRow.proofSentAt ? getBrazilClockFromStoredTimestamp(paymentRow.proofSentAt) : getBrazilClock();
-      const automaticFee = calculateLateFeeForInstallment({ dueDate: paymentRow.dueDate, amount: baseAmount, config: cfgRows[0], clock: feeClock });
-      const effectiveFee = resolveEffectiveLateFee(paymentRow, automaticFee).fee;
-      const correctedAmount = Math.round((baseAmount + effectiveFee) * 100) / 100;
-      if (effectiveFee !== Number(paymentRow.feeApplied || 0) || correctedAmount !== Number(paymentRow.amount || 0)) {
-        const note = effectiveFee > 0
-          ? `Taxa automática corrigida na confirmação: +R$ ${effectiveFee.toFixed(2).replace('.', ',')} conforme horário de São Paulo do comprovante`
-          : paymentRow.notes;
-        await db.execute(drizzleSql`
-          UPDATE loanInstallments
-          SET amount=${correctedAmount.toFixed(2)}, originalAmount=${baseAmount.toFixed(2)},
-              feeApplied=${effectiveFee.toFixed(2)}, notes=${note}
-          WHERE id=${input.installmentId}
-        `);
+    await ensureLoanH2ScoreTables(db);
+    await ensureLoanPixAttemptStorage(db);
+    const settlement = await withLoanPaymentTransaction(db, input.installmentId, async (db) => {
+      const paymentRows = await qRows(db, drizzleSql`
+        SELECT li.*, l.paymentType AS loanPaymentType, lc.late_fee_disabled AS clientLateFeeDisabled,
+          lc.name AS clientName, lc.phone AS clientPhone, NULL AS clientEmail
+        FROM loanInstallments li
+        JOIN loans l ON l.id=li.loanId
+        JOIN loanClients lc ON lc.id=l.clientId
+        WHERE li.id=${input.installmentId}
+        LIMIT 1
+      `);
+      if (!paymentRows.length) throw new TRPCError({ code: 'NOT_FOUND', message: 'Parcela não encontrada' });
+      const paymentRow = paymentRows[0];
+      const wasAlreadyPaid = isSettledLoanInstallment(paymentRow.status);
+      // Idempotent retry after network/email failures: never change paidAt,
+      // loan score, late fees or paidBy again for an already settled installment.
+      if (wasAlreadyPaid) {
+        return { alreadyPaid: true as const };
       }
-    }
-    await db.execute(drizzleSql`UPDATE loanInstallments SET status='pago', paidAt=NOW(), paidBy=${paidBy} WHERE id=${input.installmentId}`);
-    const h2ScoreApproval = await approveH2ScoreSubmission(db, input.installmentId, paidBy);
-    const permanentH2Score = h2ScoreApproval ? await applyH2ScoreEventFromSubmission(db, input.installmentId) : null;
-    const inst = await qRows(db, drizzleSql`SELECT loanId FROM loanInstallments WHERE id=${input.installmentId}`);
-    if (inst.length) {
-      const loanId = inst[0].loanId;
-      const pending = await qRows(db, drizzleSql`SELECT COUNT(*) as cnt FROM loanInstallments WHERE loanId=${loanId} AND status != 'pago'`);
-      if (parseInt(pending[0].cnt) === 0) {
-        // Todas as parcelas pagas ââ€ â€™ empréstimo pago
-        await db.execute(drizzleSql`UPDATE loans SET status='pago', paidAt=NOW(), paidBy=${paidBy} WHERE id=${loanId}`);
-      } else {
-        // Ainda há parcelas pendentes ââ€ â€™ verificar se há alguma aguardando análise
-        const awaitingProof = await qRows(db, drizzleSql`SELECT COUNT(*) as cnt FROM loanInstallments WHERE loanId=${loanId} AND status IN ('aguardando_confirmacao','em_analise')`);
-        if (parseInt(awaitingProof[0].cnt) > 0) {
-          // Ainda tem comprovante aguardando ââ€ â€™ mantém aguardando_pagamento
-          await db.execute(drizzleSql`UPDATE loans SET status='aguardando_pagamento' WHERE id=${loanId}`);
+      await assertNoUnresolvedLoanBankPayment(db, input.installmentId);
+      if (String(paymentRow.loanPaymentType || '') === 'diario' && Number(paymentRow.clientLateFeeDisabled || 0) !== 1) {
+        const cfgRows = await qRows(db, drizzleSql`SELECT * FROM loan_late_fee_config WHERE id=1 LIMIT 1`);
+        const baseAmount = paymentRow.originalAmount != null ? Number(paymentRow.originalAmount || 0) : Number(paymentRow.amount || 0);
+        const feeClock = paymentRow.proofSentAt ? getBrazilClockFromStoredTimestamp(paymentRow.proofSentAt) : getBrazilClock();
+        const automaticFee = calculateLateFeeForInstallment({ dueDate: paymentRow.dueDate, amount: baseAmount, config: cfgRows[0], clock: feeClock });
+        const effectiveFee = resolveEffectiveLateFee(paymentRow, automaticFee).fee;
+        const correctedAmount = Math.round((baseAmount + effectiveFee) * 100) / 100;
+        if (effectiveFee !== Number(paymentRow.feeApplied || 0) || correctedAmount !== Number(paymentRow.amount || 0)) {
+          const note = effectiveFee > 0
+            ? `Taxa automática corrigida na confirmação: +R$ ${effectiveFee.toFixed(2).replace('.', ',')} conforme horário de São Paulo do comprovante`
+            : paymentRow.notes;
+          await db.execute(drizzleSql`
+            UPDATE loanInstallments
+            SET amount=${correctedAmount.toFixed(2)}, originalAmount=${baseAmount.toFixed(2)},
+                feeApplied=${effectiveFee.toFixed(2)}, notes=${note}
+            WHERE id=${input.installmentId}
+          `);
+        }
+        paymentRow.amount = correctedAmount;
+      }
+      await db.execute(drizzleSql`UPDATE loanInstallments SET status='pago', paidAt=NOW(), paidBy=${paidBy} WHERE id=${input.installmentId}`);
+      const h2ScoreApproval = await approveH2ScoreSubmission(db, input.installmentId, paidBy);
+      const permanentH2Score = h2ScoreApproval ? await applyH2ScoreEventFromSubmission(db, input.installmentId) : null;
+      const inst = await qRows(db, drizzleSql`SELECT loanId FROM loanInstallments WHERE id=${input.installmentId}`);
+      if (inst.length) {
+        const loanId = inst[0].loanId;
+        const pending = await qRows(db, drizzleSql`SELECT COUNT(*) as cnt FROM loanInstallments WHERE loanId=${loanId} AND status NOT IN ('pago','pago_juros')`);
+        if (parseInt(pending[0].cnt) === 0) {
+          // Todas as parcelas pagas ââ€ â€™ empréstimo pago
+          await db.execute(drizzleSql`UPDATE loans SET status='pago', paidAt=NOW(), paidBy=${paidBy} WHERE id=${loanId}`);
         } else {
-          // Nenhum comprovante pendente ââ€ â€™ volta para ativo/aprovado
-          await db.execute(drizzleSql`UPDATE loans SET status='aprovado' WHERE id=${loanId} AND status='aguardando_pagamento'`);
+          // Ainda há parcelas pendentes ââ€ â€™ verificar se há alguma aguardando análise
+          const awaitingProof = await qRows(db, drizzleSql`SELECT COUNT(*) as cnt FROM loanInstallments WHERE loanId=${loanId} AND status IN ('aguardando_confirmacao','em_analise')`);
+          if (parseInt(awaitingProof[0].cnt) > 0) {
+            // Ainda tem comprovante aguardando ââ€ â€™ mantém aguardando_pagamento
+            await db.execute(drizzleSql`UPDATE loans SET status='aguardando_pagamento' WHERE id=${loanId}`);
+          } else {
+            // Nenhum comprovante pendente ââ€ â€™ volta para ativo/aprovado
+            await db.execute(drizzleSql`UPDATE loans SET status='aprovado' WHERE id=${loanId} AND status='aguardando_pagamento'`);
+          }
         }
       }
+      return { alreadyPaid: false as const, paymentRow, h2ScoreApproval, permanentH2Score };
+    });
+    if (settlement.alreadyPaid) {
+      return { ok: true, alreadyPaid: true, h2ScoreApproval: null, permanentH2Score: null, clientEmailNotified: false };
     }
+    const { paymentRow, h2ScoreApproval, permanentH2Score } = settlement;
     const clientEmail = await resolveLoanClientEmail(db, paymentRow.clientEmail, paymentRow.clientPhone);
     let clientEmailNotified = false;
     if (clientEmail) {
@@ -1941,8 +2180,16 @@ export const loanRouter = router({
   })).mutation(async ({ ctx, input }) => {
     const db = await getDb() as any;
     const refusedBy = ctx.user?.name || 'admin';
-    await refuseH2ScoreSubmission(db, input.installmentId, refusedBy);
-    await db.execute(drizzleSql`UPDATE loanInstallments SET status='pendente', proofUrl=NULL, proofSentAt=NULL WHERE id=${input.installmentId}`);
+    await ensureLoanH2ScoreTables(db);
+    await ensureLoanPixAttemptStorage(db);
+    await withLoanPaymentTransaction(db, input.installmentId, async (db, { installment }) => {
+      if (isSettledLoanInstallment(installment.status)) {
+        throw new TRPCError({ code: "BAD_REQUEST", message: "Parcela já liquidada. Não é possível recusar o comprovante." });
+      }
+      await assertNoUnresolvedLoanBankPayment(db, input.installmentId);
+      await refuseH2ScoreSubmission(db, input.installmentId, refusedBy);
+      await db.execute(drizzleSql`UPDATE loanInstallments SET status='pendente', proofUrl=NULL, proofSentAt=NULL WHERE id=${input.installmentId}`);
+    });
     return { ok: true };
   }),
 
@@ -1951,20 +2198,34 @@ export const loanRouter = router({
     installmentId: z.number(),
   })).mutation(async ({ input }) => {
     const db = await getDb() as any;
-    const inst = await qRows(db, drizzleSql`SELECT loanId FROM loanInstallments WHERE id=${input.installmentId}`);
-    if (!inst.length) throw new TRPCError({ code: 'NOT_FOUND' });
-    const loanId = inst[0].loanId;
-    // Volta para pendente mas MANTÉM proofUrl e proofSentAt para consulta futura
-    await db.execute(drizzleSql`UPDATE loanInstallments SET status='pendente', paidAt=NULL, paidBy=NULL WHERE id=${input.installmentId}`);
-    // Se o empréstimo estava marcado como pago, volta para aprovado
-    await db.execute(drizzleSql`UPDATE loans SET status='aprovado' WHERE id=${loanId} AND status='pago'`);
+    await ensureLoanPixAttemptStorage(db);
+    await withLoanPaymentTransaction(db, input.installmentId, async (db, { installment }) => {
+      const bankHistory=await qRows(db,drizzleSql`SELECT external_id FROM loan_pix_attempts WHERE installment_id=${input.installmentId}
+        AND (active_installment_id IS NOT NULL OR state='settled' OR paid_end_to_end_id IS NOT NULL) LIMIT 1`);
+      if(bankHistory.length)throw new TRPCError({code:"CONFLICT",message:"Parcela vinculada a recebimento bancário. Consulte a conciliação."});
+      if (String(installment.paidBy || "") === LOAN_BANK_PAID_BY) {
+        throw new TRPCError({ code: "PRECONDITION_FAILED", message: "Pagamento bancário confirmado. É necessária conciliação financeira; a baixa não pode ser desfeita diretamente." });
+      }
+      if (installment.status !== 'pago') {
+        throw new TRPCError({ code: "BAD_REQUEST", message: "Somente uma parcela integralmente paga pode ter a baixa desfeita." });
+      }
+      const inst = await qRows(db, drizzleSql`SELECT loanId FROM loanInstallments WHERE id=${input.installmentId}`);
+      if (!inst.length) throw new TRPCError({ code: 'NOT_FOUND' });
+      const loanId = inst[0].loanId;
+      // Volta para pendente mas MANTÉM proofUrl e proofSentAt para consulta futura
+      await db.execute(drizzleSql`UPDATE loanInstallments SET status='pendente', paidAt=NULL, paidBy=NULL WHERE id=${input.installmentId}`);
+      // Se o empréstimo estava marcado como pago, volta para aprovado
+      await db.execute(drizzleSql`UPDATE loans SET status='aprovado' WHERE id=${loanId} AND status='pago'`);
+    });
     return { ok: true };
   }),
 
   cancelLoan: adminProcedure.input(z.object({ id: z.number() })).mutation(async ({ input }) => {
     const db = await getDb() as any;
-    await db.execute(drizzleSql`UPDATE loans SET status='cancelado', updatedAt=NOW() WHERE id=${input.id}`);
-    return { ok: true };
+    return withLoanProtectedContractMutation(db, input.id, async (db) => {
+      await db.execute(drizzleSql`UPDATE loans SET status='cancelado', updatedAt=NOW() WHERE id=${input.id}`);
+      return { ok: true };
+    });
   }),
 
   // ââ€â‚¬ââ€â‚¬ DASHBOARD (admin) ââ€â‚¬ââ€â‚¬ââ€â‚¬ââ€â‚¬ââ€â‚¬ââ€â‚¬ââ€â‚¬ââ€â‚¬ââ€â‚¬ââ€â‚¬ââ€â‚¬ââ€â‚¬ââ€â‚¬ââ€â‚¬ââ€â‚¬ââ€â‚¬ââ€â‚¬ââ€â‚¬ââ€â‚¬ââ€â‚¬ââ€â‚¬ââ€â‚¬ââ€â‚¬ââ€â‚¬ââ€â‚¬ââ€â‚¬ââ€â‚¬ââ€â‚¬ââ€â‚¬ââ€â‚¬ââ€â‚¬ââ€â‚¬ââ€â‚¬ââ€â‚¬ââ€â‚¬ââ€â‚¬ââ€â‚¬ââ€â‚¬ââ€â‚¬ââ€â‚¬ââ€â‚¬ââ€â‚¬ââ€â‚¬ââ€â‚¬ââ€â‚¬ââ€â‚¬ââ€â‚¬ââ€â‚¬ââ€â‚¬ââ€â‚¬ââ€â‚¬ââ€â‚¬ââ€â‚¬ââ€â‚¬ââ€â‚¬
@@ -2280,7 +2541,7 @@ export const loanRouter = router({
       session = await requireLoanRouteAccess(db, input.token);
     } catch (error: any) {
       if (error?.message?.includes('Atualize foto')) {
-        return { enabled: false, profileIncomplete: true, message: error.message, client: null, loans: [], pixConfig: null };
+        return { enabled: false, profileIncomplete: true, message: error.message, client: null, loans: [], pixConfig: null, receiptPaymentMode: null, automaticReady: false };
       }
       throw error;
     }
@@ -2317,6 +2578,21 @@ export const loanRouter = router({
 
     const storedClient = clients[0];
     const mainCustomer = await findMainCustomerByIdentity({ phone: session.phone, cpf: session.cpf }, db);
+    // Read only the profile photo of the unique, active referrer linked to
+    // this authenticated customer. No arbitrary referrer lookup from input.
+    const referrerPhone = normalizeCustomerPhone(mainCustomer?.referredByPhone);
+    let referrerPhotoUrl: string | null = null;
+    if (mainCustomer && referrerPhone && referrerPhone !== normalizeCustomerPhone(mainCustomer.phone)) {
+      const referrers = await qRows(db, drizzleSql`
+        SELECT id, profilePhotoUrl, blocked FROM customers
+        WHERE deletedAt IS NULL
+          AND REGEXP_REPLACE(phone, '[^0-9]', '') IN (${referrerPhone}, ${'55' + referrerPhone})
+        LIMIT 2
+      `);
+      if (referrers.length === 1 && Number(referrers[0].id) !== Number(mainCustomer.id) && !Number(referrers[0].blocked || 0)) {
+        referrerPhotoUrl = String(referrers[0].profilePhotoUrl || '').trim() || null;
+      }
+    }
     // Mantém a compatibilidade dos clientes antigos que já possuíam chave PIX
     // antes dos campos específicos de recebimento. Não altera registros aqui.
     const client = {
@@ -2326,6 +2602,7 @@ export const loanRouter = router({
       client_pix_bank: String(storedClient.client_pix_bank || '').trim(),
       referredBy: mainCustomer?.referredBy ? String(mainCustomer.referredBy).trim() : null,
       referredByPhone: mainCustomer?.referredByPhone ? String(mainCustomer.referredByPhone).trim() : null,
+      referrerPhotoUrl,
     };
     try { await syncUnifiedCustomerRegistry(); } catch (error: any) {
       console.warn('[loans.getClientLoanInfo] sincronização unificada não aplicada:', error?.message);
@@ -2372,7 +2649,11 @@ export const loanRouter = router({
         && overdueClientLoanIds.has(l.id),
     }));
 
-    const pixRows = await qRows(db, drizzleSql`SELECT * FROM loanPixConfig WHERE isActive=1 ORDER BY id DESC LIMIT 1`);
+    const receiptPaymentMode = await readLoanPaymentMode(db);
+    // Never send the fixed receiving key to the browser in automatic mode.
+    const pixRows = manualLoanPaymentVisible(receiptPaymentMode)
+      ? await qRows(db, drizzleSql`SELECT * FROM loanPixConfig WHERE isActive=1 ORDER BY id DESC LIMIT 1`)
+      : [];
     const pixConfig = pixRows[0] || null;
 
     // ── Score A/B/C/D ────────────────────────────────────────────────────────
@@ -2458,7 +2739,7 @@ export const loanRouter = router({
       : await getClientH2ScoreSummary(db, relatedClientIds);
 
     return {
-      enabled: true, client, loans: loansWithStatus, pixConfig,
+      enabled: true, client, loans: loansWithStatus, pixConfig, receiptPaymentMode, automaticReady: LOAN_AUTOMATIC_READY,
       clientScore: { score, scorePct, scoreLabel, scoreColor },
       h2Score,
       nextInstallment,
@@ -2495,30 +2776,32 @@ export const loanRouter = router({
     const scoreByInstallment = await getH2ScoreSubmissionMap(db, rawInstallments.map((i: any) => Number(i.id)));
     const configRows = await qRows(db, drizzleSql`SELECT * FROM loan_late_fee_config WHERE id=1 LIMIT 1`);
     const lateFeeConfig = configRows[0];
-    const isDailyLoan = String(loan.paymentType || '') === 'diario';
-
+    let activePixInstallments = new Set<number>();
+    if (LOAN_AUTOMATIC_READY) {
+      await ensureLoanPixAttemptStorage(db);
+      const activeRows = await qRows(db, drizzleSql`SELECT active_installment_id FROM loan_pix_attempts
+        WHERE loan_id=${input.loanId} AND active_installment_id IS NOT NULL`);
+      activePixInstallments = new Set(activeRows.map((r:any)=>Number(r.active_installment_id)));
+    }
     const installments = rawInstallments.map((i: any) => {
-      const eligible = isDailyLoan
-        && !client.late_fee_disabled
-        && ["pendente", "atrasado", "em_analise"].includes(i.status);
-      const baseAmount = i.originalAmount != null ? Number(i.originalAmount || 0) : Number(i.amount || 0);
-      const storedFee = i.feeApplied != null ? Number(i.feeApplied || 0) : 0;
+      // A paid cycle (including interest only) is historical, not a new charge.
+      if (isSettledLoanInstallment(i.status)) {
+        return { ...i, hasActivePixAttempt: activePixInstallments.has(Number(i.id)), h2ScoreSubmission: scoreByInstallment.get(Number(i.id)) || null, isOverdue: false };
+      }
       const feeClock = i.status === 'em_analise' && i.proofSentAt
         ? getBrazilClockFromStoredTimestamp(i.proofSentAt)
         : clock;
-      const automaticFee = eligible
-        ? calculateLateFeeForInstallment({ dueDate: i.dueDate, amount: baseAmount, config: lateFeeConfig, clock: feeClock })
-        : 0;
-      // Uma taxa manual maior nunca e reduzida. Se a regra automatica subir, o cliente
-      // ve imediatamente o maior valor, mesmo antes da persistencia no banco.
-      const resolvedFee = resolveEffectiveLateFee(i, automaticFee);
-      const effectiveFee = resolvedFee.fee;
-      const amountWithFee = effectiveFee > 0 || resolvedFee.overrideActive
-        ? Math.round((baseAmount + effectiveFee) * 100) / 100
-        : Number(i.amount || 0);
+      const { baseAmount, storedFee, automaticFee, resolvedFee, effectiveFee, amountWithFee } = calculateFullInstallmentQuote({
+        installment: i,
+        paymentType: loan.paymentType,
+        clientLateFeeDisabled: Boolean(client.late_fee_disabled),
+        config: lateFeeConfig,
+        clock: feeClock,
+      });
 
       return {
         ...i,
+        hasActivePixAttempt: activePixInstallments.has(Number(i.id)),
         amount: amountWithFee,
         ...(effectiveFee > 0 ? {
           originalAmount: baseAmount.toFixed(2),
@@ -2534,6 +2817,139 @@ export const loanRouter = router({
     return { loan, installments };
   }),
 
+  // The release gate remains closed until durable settlement/recovery are implemented.
+  // This endpoint is authenticated independently from any signed provider event.
+  // Polling projects persisted state, never posts a bank charge.
+  getLoanPixStatus: publicProcedure.input(z.object({
+    token: z.string().min(1), installmentId: z.number().int().positive(),
+  })).query(async ({input})=>{
+    if (!LOAN_AUTOMATIC_READY || isSystemRestoreLocked()) throw new TRPCError({code:"PRECONDITION_FAILED"});
+    const db=await getDb() as any;
+    const session=await requireLoanRouteAccess(db,input.token);
+    const customer=await findMainCustomerByIdentity({phone:session.phone,cpf:session.cpf},db);
+    if (!customer || customer.blocked) throw new TRPCError({code:"FORBIDDEN"});
+    await ensureLoanPixAttemptStorage(db);
+    await ensureLateFeeAdminOverrideColumns(db);
+    return withLoanPaymentTransaction(db,input.installmentId,async(tx,{loan,installment})=>{
+      const owner=(await qRows(tx,drizzleSql`SELECT id,cpf,phone,status,late_fee_disabled FROM loanClients WHERE id=${loan.clientId} LIMIT 1`))[0];
+      const canonical=owner?await findMainCustomerByIdentity({phone:owner.phone,cpf:owner.cpf},tx):null;
+      if (!owner || !canonical || Number(canonical.id)!==Number(customer.id) ||
+          (onlyDigits(owner.cpf)&&onlyDigits(session.cpf)&&onlyDigits(owner.cpf)!==onlyDigits(session.cpf))) {
+        throw new TRPCError({code:"NOT_FOUND"});
+      }
+      const mode=await readLoanPaymentMode(tx);
+      const active=await readActiveLoanPixAttempt(tx,input.installmentId);
+      if (active && (active.quote.customerId!==Number(customer.id)||active.quote.loanId!==Number(loan.id))) {
+        throw new TRPCError({code:"CONFLICT",message:"Cobrança anterior requer análise do ADM."});
+      }
+      const last=active?[]:await qRows(tx,drizzleSql`SELECT external_id FROM loan_pix_attempts
+        WHERE installment_id=${input.installmentId} AND loan_id=${loan.id} AND customer_id=${customer.id}
+        ORDER BY created_at DESC,external_id DESC LIMIT 1`);
+      const latest=active||(last.length?await readLoanPixAttempt(tx,String(last[0].external_id)):null);
+      const config=(await qRows(tx,drizzleSql`SELECT * FROM loan_late_fee_config WHERE id=1 LIMIT 1`))[0];
+      const now=new Date();
+      const quotes:{full:number|null;interest:number|null}={full:null,interest:null};
+      const quoteWindowBlocked={full:false,interest:false};
+      let canResume=false;
+      if (mode==="automatic" && !["bloqueado","inativo"].includes(owner.status)) {
+        for (const purpose of ["full","interest"] as const) {
+          try {
+            const quoteInput={customerId:Number(customer.id),loan,installment,purpose,
+              clientLateFeeDisabled:Number(owner.late_fee_disabled||0)===1,config};
+            const quote=quoteLoanPix(quoteInput,now);
+            if (!active) {
+              quotes[purpose]=quote.amountCents;
+              try { buildLoanPixReservation(quoteInput,now); }
+              catch { quoteWindowBlocked[purpose]=true; }
+            } else if (active.quote.purpose===purpose && sameLoanPixQuote(active.quote,quote)) canResume=true;
+          } catch { /* Ineligible purpose: do not offer it. */ }
+        }
+      }
+      return {mode,serverNow:now.toISOString(),installmentStatus:String(installment.status),
+        settled:isSettledLoanInstallment(installment.status),quotes,canResume,quoteWindowBlocked,
+        attempt:latest?{externalId:latest.externalId,purpose:latest.quote.purpose,amountCents:latest.quote.amountCents,
+          state:latest.state,active:Boolean(active)}:null};
+    });
+  }),
+
+  reconcileLoanPix: publicProcedure.input(z.object({
+    token: z.string().min(1), installmentId: z.number().int().positive(),
+  })).mutation(async ({ input }) => {
+    if (!LOAN_AUTOMATIC_READY || isSystemRestoreLocked()) throw new TRPCError({ code: "PRECONDITION_FAILED" });
+    const db = await getDb() as any;
+    const session = await requireLoanRouteAccess(db, input.token);
+    const customer = await findMainCustomerByIdentity({ phone: session.phone, cpf: session.cpf }, db);
+    if (!customer) throw new TRPCError({ code: "FORBIDDEN" });
+    await ensureLoanPixAttemptStorage(db);
+    await ensureLateFeeAdminOverrideColumns(db);
+    await ensureLoanH2ScoreTables(db);
+    const attempt = await readActiveLoanPixAttempt(db, input.installmentId);
+    if (!attempt || attempt.quote.customerId !== Number(customer.id)) throw new TRPCError({ code: "NOT_FOUND" });
+    return reconcileLoanPixPayment(db, attempt.externalId, new ValidraPayClient(), loanPixSettlementHooks);
+  }),
+
+  createLoanPix: publicProcedure.input(z.object({
+    token: z.string().min(1),
+    installmentId: z.number().int().positive(),
+    purpose: z.enum(["full", "interest"]),
+    resumeExternalId: z.string().regex(/^loan_[a-f0-9]{32}$/).optional(),
+    resumeOnly: z.boolean().optional(),
+  }).refine(value=>!value.resumeOnly||Boolean(value.resumeExternalId),"Recuperação automática exige a referência anterior.")).mutation(async ({ input }) => {
+    if (!LOAN_AUTOMATIC_READY || isSystemRestoreLocked()) {
+      throw new TRPCError({ code: "PRECONDITION_FAILED", message: "PIX automático ainda não liberado para empréstimos." });
+    }
+    const db = await getDb() as any;
+    const session = await requireLoanRouteAccess(db, input.token);
+    const customer = await findMainCustomerByIdentity({ phone: session.phone, cpf: session.cpf }, db);
+    if (!customer || customer.blocked) throw new TRPCError({ code: "FORBIDDEN" });
+    if (await readLoanPaymentMode(db) !== "automatic") throw new TRPCError({ code: "PRECONDITION_FAILED", message: "Modo automático não está ativo." });
+    await ensureLateFeeAdminOverrideColumns(db);
+    await ensureLoanPixAttemptStorage(db);
+    const readOwnedQuoteInput = async (tx: any, loan: any, installment: any) => {
+      const rows = await qRows(tx, drizzleSql`SELECT id,cpf,phone,status,late_fee_disabled FROM loanClients WHERE id=${loan.clientId} LIMIT 1`);
+      const owner = rows[0];
+      if (!owner || ["bloqueado","inativo"].includes(owner.status)) throw new TRPCError({ code: "NOT_FOUND" });
+      const canonicalOwner = await findMainCustomerByIdentity({ phone: owner.phone, cpf: owner.cpf }, tx);
+      if (!canonicalOwner || Number(canonicalOwner.id) !== Number(customer.id) ||
+          (onlyDigits(owner.cpf) && onlyDigits(session.cpf) && onlyDigits(owner.cpf) !== onlyDigits(session.cpf))) {
+        throw new TRPCError({ code: "NOT_FOUND" });
+      }
+      const config = (await qRows(tx, drizzleSql`SELECT * FROM loan_late_fee_config WHERE id=1 LIMIT 1`))[0];
+      return { customerId: Number(customer.id), loan, installment, purpose: input.purpose,
+        clientLateFeeDisabled: Number(owner.late_fee_disabled || 0) === 1, config };
+    };
+    const attempt = await withLoanPaymentTransaction(db, input.installmentId, async (tx, { loan, installment }) => {
+      if (await readLoanPaymentMode(tx) !== "automatic") throw new TRPCError({ code: "PRECONDITION_FAILED" });
+      const quoteInput = await readOwnedQuoteInput(tx, loan, installment);
+      const now = new Date();
+      const active = await readActiveLoanPixAttempt(tx, input.installmentId);
+      if (input.resumeExternalId && active?.externalId!==input.resumeExternalId) {
+        throw new TRPCError({code:"CONFLICT",message:"A cobrança foi atualizada. Consulte a situação antes de gerar outro PIX."});
+      }
+      if (active) {
+        if (!sameLoanPixQuote(active.quote, quoteLoanPix(quoteInput, now))) throw new TRPCError({ code: "CONFLICT", message: "Cobrança anterior aguarda conciliação." });
+        return active;
+      }
+      if (input.resumeOnly) throw new TRPCError({code:"CONFLICT",message:"Cobrança anterior encerrada. Nenhum PIX novo foi emitido."});
+      return reserveLoanPixAttempt(tx, buildLoanPixReservation(quoteInput, now), now);
+    });
+    const provider = new ValidraPayClient();
+    const result = await fetchOrCreateLoanPixCharge(db, attempt.externalId, provider, new Date(), !input.resumeOnly);
+    // Recheck ownership, mode and the financial amount after network I/O, before showing any QR.
+    if (result.charge) {
+      const stillPayable = await withLoanPaymentTransaction(db, input.installmentId, async (tx, { loan, installment }) => {
+        if (await readLoanPaymentMode(tx) !== "automatic" || isSystemRestoreLocked()) return false;
+        try { return sameLoanPixQuote(result.attempt.quote, quoteLoanPix(await readOwnedQuoteInput(tx, loan, installment), new Date())); }
+        catch { return false; }
+      });
+      if (!stillPayable) return { status: "review" as const, externalId:attempt.externalId, purpose:attempt.quote.purpose, serverNow:new Date().toISOString(), amountCents: attempt.quote.amountCents, pixCopyPaste: null, qrCode: null, expiresAt: null };
+    }
+    return { status: result.attempt.state, externalId:attempt.externalId, purpose:attempt.quote.purpose, serverNow:new Date().toISOString(), amountCents: attempt.quote.amountCents,
+      pixCopyPaste: result.charge?.pix_copy_paste ?? null,
+      qrCode: result.charge?.qr_code_png_base64 ?? null,
+      expiresAt: result.charge?.expires_at ?? null };
+  }),
+
   submitInstallmentProof: publicProcedure.input(z.object({
     token: z.string(),
     installmentId: z.number(),
@@ -2543,6 +2959,8 @@ export const loanRouter = router({
   })).mutation(async ({ input }) => {
     const db = await getDb() as any;
     await requireLoanRouteAccess(db, input.token);
+    await assertManualLoanPayment(db);
+    if (LOAN_AUTOMATIC_READY) await ensureLoanPixAttemptStorage(db);
     const token = input.token.trim();
     const clients = await qRows(db, drizzleSql`SELECT * FROM loanClients WHERE spreadsheetToken=${token}`);
     if (!clients.length) throw new TRPCError({ code: "UNAUTHORIZED" });
@@ -2562,66 +2980,97 @@ export const loanRouter = router({
     if (inst[0].loanStatus === 'pendente' || (inst[0].loanStatus === 'aprovado' && !inst[0].loanPixSentAt)) {
       throw new TRPCError({ code: "BAD_REQUEST", message: "As parcelas ainda não estão ativas. Aguarde a liberação do PIX." });
     }
+    if (isSettledLoanInstallment(inst[0].status)) {
+      throw new TRPCError({ code: "BAD_REQUEST", message: "Esta parcela já possui pagamento registrado." });
+    }
     if (inst[0].status === 'em_analise' || inst[0].proofSentAt) {
       throw new TRPCError({ code: "BAD_REQUEST", message: "Já existe um comprovante em análise para esta parcela." });
     }
 
+    if (LOAN_AUTOMATIC_READY && await readActiveLoanPixAttempt(db,input.installmentId)) {
+      throw new TRPCError({code:"CONFLICT",message:"A parcela possui um PIX anterior em conciliação. Não envie outro pagamento."});
+    }
     const receivedAt = new Date();
     const buffer = Buffer.from(input.fileBase64, "base64");
     const key = `loan-proofs/${client.id}/${input.installmentId}-${Date.now()}-${input.fileName}`;
     const { url } = await storagePut(key, buffer, input.mimeType);
 
-    // Ultima barreira antes do comprovante: somente parcela DIARIA recebe taxa automatica.
-    // O servidor recalcula com o horario de Sao Paulo e nunca permite que uma taxa manual
-    // maior seja substituida por uma automatica menor.
-    const row = inst[0];
-    const clock = getBrazilClock();
-    const dueDateValue = row.dueDate;
-    const dueDate = typeof dueDateValue === 'string'
-      ? dueDateValue.slice(0, 10)
-      : new Date(dueDateValue).toISOString().slice(0, 10);
-    const eligibleForAutomaticFee = String(row.loanPaymentType || '') === 'diario'
-      && !client.late_fee_disabled
-      && ["pendente", "atrasado"].includes(row.status)
-      && dueDate <= clock.today;
-    const baseAmount = row.originalAmount != null ? parseFloat(row.originalAmount || 0) : parseFloat(row.amount || 0);
-    const storedFee = row.feeApplied != null ? parseFloat(row.feeApplied || 0) : 0;
-    let automaticFee = 0;
-    if (eligibleForAutomaticFee) {
-      const configRows = await qRows(db, drizzleSql`SELECT * FROM loan_late_fee_config WHERE id=1 LIMIT 1`);
-      automaticFee = calculateLateFeeForInstallment({
-        dueDate,
-        amount: baseAmount,
-        config: configRows[0],
-        clock,
-      });
-    }
-    const effectiveFee = resolveEffectiveLateFee(row, automaticFee).fee;
-
-    if (effectiveFee > 0) {
-      const updatedAmount = Math.round((baseAmount + effectiveFee) * 100) / 100;
-      const spNow = new Date().toLocaleString('pt-BR', { timeZone: 'America/Sao_Paulo' });
-      const note = automaticFee > storedFee
-        ? `Taxa diária automática atualizada para +R$ ${effectiveFee.toFixed(2).replace('.', ',')} no envio do comprovante em ${spNow}`
-        : (row.notes || `Taxa diária: +R$ ${effectiveFee.toFixed(2).replace('.', ',')}`);
-      await db.execute(drizzleSql`
-        UPDATE loanInstallments
-        SET amount=${updatedAmount.toFixed(2)}, originalAmount=${baseAmount.toFixed(2)},
-            feeApplied=${effectiveFee.toFixed(2)}, notes=${note}, proofUrl=${url}, proofSentAt=${receivedAt}, status='em_analise'
-        WHERE id=${input.installmentId}
+    await ensureLoanH2ScoreTables(db);
+    const settlement = await withLoanPaymentTransaction(db, input.installmentId, async (db) => {
+      await assertManualLoanPayment(db);
+      if (LOAN_AUTOMATIC_READY && await readActiveLoanPixAttempt(db,input.installmentId)) {
+        throw new TRPCError({code:"CONFLICT",message:"A parcela possui um PIX anterior em conciliação."});
+      }
+      const inst = await qRows(db, drizzleSql`
+        SELECT li.*, l.paymentType AS loanPaymentType, l.status AS loanStatus, l.pixSentAt AS loanPixSentAt FROM loanInstallments li
+        JOIN loans l ON l.id = li.loanId
+        WHERE li.id=${input.installmentId} AND l.clientId IN (${drizzleSql.raw(clientIds.join(','))})
       `);
-    } else {
-      await db.execute(drizzleSql`UPDATE loanInstallments SET proofUrl=${url}, proofSentAt=${receivedAt}, status='em_analise' WHERE id=${input.installmentId}`);
-    }
+      if (!inst.length) throw new TRPCError({ code: "NOT_FOUND" });
+      if (inst[0].loanStatus === 'pendente' || (inst[0].loanStatus === 'aprovado' && !inst[0].loanPixSentAt)) {
+        throw new TRPCError({ code: "BAD_REQUEST", message: "As parcelas ainda não estão ativas. Aguarde a liberação do PIX." });
+      }
+      if (isSettledLoanInstallment(inst[0].status)) {
+        throw new TRPCError({ code: "BAD_REQUEST", message: "Esta parcela já possui pagamento registrado." });
+      }
+      if (inst[0].status === 'em_analise' || inst[0].proofSentAt) {
+        throw new TRPCError({ code: "BAD_REQUEST", message: "Já existe um comprovante em análise para esta parcela." });
+      }
 
-    const h2ScoreSubmission = await registerH2ScoreSubmission(db, {
-      installmentId: input.installmentId,
-      loanId: Number(row.loanId),
-      clientId: Number(client.id),
-      dueDate,
-      proofUrl: url,
-      submittedAt: receivedAt,
+      // Ultima barreira antes do comprovante: somente parcela DIARIA recebe taxa automatica.
+      // O servidor recalcula com o horario de Sao Paulo e nunca permite que uma taxa manual
+      // maior seja substituida por uma automatica menor.
+      const row = inst[0];
+      const clock = getBrazilClock(receivedAt);
+      const dueDateValue = row.dueDate;
+      const dueDate = typeof dueDateValue === 'string'
+        ? dueDateValue.slice(0, 10)
+        : new Date(dueDateValue).toISOString().slice(0, 10);
+      const eligibleForAutomaticFee = String(row.loanPaymentType || '') === 'diario'
+        && !client.late_fee_disabled
+        && ["pendente", "atrasado"].includes(row.status)
+        && dueDate <= clock.today;
+      const baseAmount = row.originalAmount != null ? parseFloat(row.originalAmount || 0) : parseFloat(row.amount || 0);
+      const storedFee = row.feeApplied != null ? parseFloat(row.feeApplied || 0) : 0;
+      let automaticFee = 0;
+      if (eligibleForAutomaticFee) {
+        const configRows = await qRows(db, drizzleSql`SELECT * FROM loan_late_fee_config WHERE id=1 LIMIT 1`);
+        automaticFee = calculateLateFeeForInstallment({
+          dueDate,
+          amount: baseAmount,
+          config: configRows[0],
+          clock,
+        });
+      }
+      const effectiveFee = resolveEffectiveLateFee(row, automaticFee).fee;
+
+      if (effectiveFee > 0) {
+        const updatedAmount = Math.round((baseAmount + effectiveFee) * 100) / 100;
+        const spNow = new Date().toLocaleString('pt-BR', { timeZone: 'America/Sao_Paulo' });
+        const note = automaticFee > storedFee
+          ? `Taxa diária automática atualizada para +R$ ${effectiveFee.toFixed(2).replace('.', ',')} no envio do comprovante em ${spNow}`
+          : (row.notes || `Taxa diária: +R$ ${effectiveFee.toFixed(2).replace('.', ',')}`);
+        await db.execute(drizzleSql`
+          UPDATE loanInstallments
+          SET amount=${updatedAmount.toFixed(2)}, originalAmount=${baseAmount.toFixed(2)},
+              feeApplied=${effectiveFee.toFixed(2)}, notes=${note}, proofUrl=${url}, proofSentAt=${receivedAt}, status='em_analise'
+          WHERE id=${input.installmentId}
+        `);
+      } else {
+        await db.execute(drizzleSql`UPDATE loanInstallments SET proofUrl=${url}, proofSentAt=${receivedAt}, status='em_analise' WHERE id=${input.installmentId}`);
+      }
+
+      const h2ScoreSubmission = await registerH2ScoreSubmission(db, {
+        installmentId: input.installmentId,
+        loanId: Number(row.loanId),
+        clientId: Number(client.id),
+        dueDate,
+        proofUrl: url,
+        submittedAt: receivedAt,
+      });
+      return { row, effectiveFee, h2ScoreSubmission };
     });
+    const { row, effectiveFee, h2ScoreSubmission } = settlement;
     try {
       await queueLoanAdminNotice("proof:" + input.installmentId + ":" + receivedAt.getTime(), {
         kind: "proof", loanId: Number(row.loanId),
@@ -3047,7 +3496,7 @@ export const loanRouter = router({
     const db = await getDb() as any;
     // Busca parcelas pendentes em domingo de empréstimos seg_sab
     const sundayRows = await qRows(db, drizzleSql`
-      SELECT li.id, li.dueDate
+      SELECT li.id, li.loanId, li.dueDate
       FROM loanInstallments li
       JOIN loans l ON l.id = li.loanId
       WHERE li.status = 'pendente'
@@ -3055,13 +3504,19 @@ export const loanRouter = router({
         AND DAYOFWEEK(li.dueDate) = 1
     `);
     let fixed = 0;
+    let skipped = 0;
     for (const row of sundayRows) {
       // Move para segunda-feira (adiciona 1 dia)
       const sunday = new Date(row.dueDate + 'T12:00:00Z');
       sunday.setUTCDate(sunday.getUTCDate() + 1);
       const monday = sunday.toISOString().slice(0, 10);
-      await db.execute(drizzleSql`UPDATE loanInstallments SET dueDate=${monday} WHERE id=${row.id}`);
-      fixed++;
+      try {
+        await withLoanProtectedContractMutation(db,Number(row.loanId),async(db)=>{
+          const [changed]=await db.execute(drizzleSql`UPDATE loanInstallments SET dueDate=${monday} WHERE id=${row.id}
+            AND status='pendente' AND dueDate=${row.dueDate}`);
+          if(Number(changed?.affectedRows||0)===1)fixed++;
+        });
+      } catch(error){if(error instanceof TRPCError&&error.code==="CONFLICT")skipped++;else throw error;}
     }
     // Atualiza o dueDate do empréstimo (data da última parcela)
     const loansToFix = await qRows(db, drizzleSql`
@@ -3071,14 +3526,16 @@ export const loanRouter = router({
       WHERE l.workDays = 'seg_sab' AND l.status NOT IN ('pago','cancelado','reprovado')
     `);
     for (const loan of loansToFix) {
+      try { await withLoanProtectedContractMutation(db,Number(loan.id),async(db)=>{
       const lastInst = await qRows(db, drizzleSql`
         SELECT dueDate FROM loanInstallments WHERE loanId=${loan.id} ORDER BY installmentNumber DESC LIMIT 1
       `);
       if (lastInst[0]) {
         await db.execute(drizzleSql`UPDATE loans SET dueDate=${lastInst[0].dueDate} WHERE id=${loan.id}`);
       }
+      }); } catch(error){if(!(error instanceof TRPCError&&error.code==='CONFLICT'))throw error;}
     }
-    return { fixed, message: `${fixed} parcela(s) corrigida(s) de domingo para segunda-feira` };
+    return { fixed, skipped, message: `${fixed} parcela(s) corrigida(s) de domingo para segunda-feira` };
   }),
 
   // Confirma a senha adicional antes de abrir a edição no ADM.
@@ -3111,66 +3568,68 @@ export const loanRouter = router({
     }
 
     const db = await getDb() as any;
-    const loans = await qRows(db, drizzleSql`SELECT * FROM loans WHERE id=${input.id}`);
-    if (!loans.length) throw new TRPCError({ code: "NOT_FOUND", message: "Empréstimo não encontrado" });
-    const loan = loans[0];
+    return withLoanProtectedContractMutation(db, input.id, async (db) => {
+      const loans = await qRows(db, drizzleSql`SELECT * FROM loans WHERE id=${input.id}`);
+      if (!loans.length) throw new TRPCError({ code: "NOT_FOUND", message: "Empréstimo não encontrado" });
+      const loan = loans[0];
 
-    // Recalcula com os novos valores (parcelado usa releaseDate do banco se não fornecido)
-    const effectiveReleaseDate = input.releaseDate || loan.releaseDate || getBrazilToday();
-    // Para parcelado, simulateLoan usa mensal internamente
-    const simPaymentType = (input.paymentType === 'parcelado' ? 'mensal' : input.paymentType) as 'diario' | 'semanal' | 'mensal' | 'quinzenal';
-    const sim = simulateLoan(input.amount, input.interestRate, simPaymentType, input.days, input.workDays, effectiveReleaseDate, input.customInstallments);
+      // Recalcula com os novos valores (parcelado usa releaseDate do banco se não fornecido)
+      const effectiveReleaseDate = input.releaseDate || loan.releaseDate || getBrazilToday();
+      // Para parcelado, simulateLoan usa mensal internamente
+      const simPaymentType = (input.paymentType === 'parcelado' ? 'mensal' : input.paymentType) as 'diario' | 'semanal' | 'mensal' | 'quinzenal';
+      const sim = simulateLoan(input.amount, input.interestRate, simPaymentType, input.days, input.workDays, effectiveReleaseDate, input.customInstallments);
 
-    // Reserva parcelas já pagas ou com comprovante em análise. Elas não podem ser
-    // recriadas durante uma edição, pois isso duplicaria o mesmo número de parcela.
-    const reservedRows = await qRows(db, drizzleSql`
-      SELECT installmentNumber FROM loanInstallments
-      WHERE loanId=${input.id} AND status IN ('pago', 'pago_juros', 'em_analise', 'aguardando_confirmacao', 'atrasado')
-    `);
-    const reservedInstallmentNumbers = new Set(reservedRows.map((row: any) => Number(row.installmentNumber)));
+      // Reserva parcelas já pagas ou com comprovante em análise. Elas não podem ser
+      // recriadas durante uma edição, pois isso duplicaria o mesmo número de parcela.
+      const reservedRows = await qRows(db, drizzleSql`
+        SELECT installmentNumber FROM loanInstallments
+        WHERE loanId=${input.id} AND status IN ('pago', 'pago_juros', 'em_analise', 'aguardando_confirmacao', 'atrasado')
+      `);
+      const reservedInstallmentNumbers = new Set(reservedRows.map((row: any) => Number(row.installmentNumber)));
 
-    // Status a aplicar (usa o atual se não fornecido)
-    const newStatus = input.status || loan.status;
+      // Status a aplicar (usa o atual se não fornecido)
+      const newStatus = input.status || loan.status;
 
-    // Atualiza o empréstimo (inclui status e motivo de reprovação se fornecidos)
-    await db.execute(drizzleSql`
-      UPDATE loans SET
-        amount=${input.amount},
-        interestRate=${input.interestRate},
-        days=${input.days},
-        paymentType=${input.paymentType},
-        workDays=${input.workDays},
-        installments=${sim.installments},
-        interestAmount=${sim.interestAmount},
-        totalAmount=${sim.totalAmount},
-        releaseDate=${effectiveReleaseDate},
-        dueDate=${sim.dueDate},
-        notes=${input.notes || loan.notes || null},
-        status=${newStatus},
-        rejectedReason=${newStatus === 'reprovado' ? (input.rejectedReason || loan.rejectedReason || null) : loan.rejectedReason || null},
-        rejectedAt=${newStatus === 'reprovado' && loan.status !== 'reprovado' ? new Date().toISOString().slice(0,19).replace('T',' ') : loan.rejectedAt || null}
-      WHERE id=${input.id}
-    `);
+      // Atualiza o empréstimo (inclui status e motivo de reprovação se fornecidos)
+      await db.execute(drizzleSql`
+        UPDATE loans SET
+          amount=${input.amount},
+          interestRate=${input.interestRate},
+          days=${input.days},
+          paymentType=${input.paymentType},
+          workDays=${input.workDays},
+          installments=${sim.installments},
+          interestAmount=${sim.interestAmount},
+          totalAmount=${sim.totalAmount},
+          releaseDate=${effectiveReleaseDate},
+          dueDate=${sim.dueDate},
+          notes=${input.notes || loan.notes || null},
+          status=${newStatus},
+          rejectedReason=${newStatus === 'reprovado' ? (input.rejectedReason || loan.rejectedReason || null) : loan.rejectedReason || null},
+          rejectedAt=${newStatus === 'reprovado' && loan.status !== 'reprovado' ? new Date().toISOString().slice(0,19).replace('T',' ') : loan.rejectedAt || null}
+        WHERE id=${input.id}
+      `);
 
-    // Remove apenas as parcelas pendentes (preserva as pagas)
-    await db.execute(drizzleSql`DELETE FROM loanInstallments WHERE loanId=${input.id} AND status='pendente'`);
+      // Remove apenas as parcelas pendentes (preserva as pagas)
+      await db.execute(drizzleSql`DELETE FROM loanInstallments WHERE loanId=${input.id} AND status='pendente'`);
 
-    // Recria as parcelas pendentes a partir da (paidCount+1)
-    // (apenas se o status for ativo/aprovado — reprovado/cancelado não precisa de parcelas)
-    let pendingNum = 0;
-    if (!['reprovado', 'cancelado'].includes(newStatus)) {
-      for (const inst of sim.schedule) {
-        if (!reservedInstallmentNumbers.has(inst.installmentNumber)) {
-          await db.execute(drizzleSql`
-            INSERT INTO loanInstallments (loanId, installmentNumber, dueDate, amount)
-            VALUES (${input.id}, ${inst.installmentNumber}, ${inst.dueDate}, ${inst.amount})
-          `);
-          pendingNum++;
+      // Recria as parcelas pendentes a partir da (paidCount+1)
+      // (apenas se o status for ativo/aprovado — reprovado/cancelado não precisa de parcelas)
+      let pendingNum = 0;
+      if (!['reprovado', 'cancelado'].includes(newStatus)) {
+        for (const inst of sim.schedule) {
+          if (!reservedInstallmentNumbers.has(inst.installmentNumber)) {
+            await db.execute(drizzleSql`
+              INSERT INTO loanInstallments (loanId, installmentNumber, dueDate, amount)
+              VALUES (${input.id}, ${inst.installmentNumber}, ${inst.dueDate}, ${inst.amount})
+            `);
+            pendingNum++;
+          }
         }
       }
-    }
 
-    return { ok: true, totalAmount: sim.totalAmount, installments: sim.installments, pendingRecreated: pendingNum, newStatus };
+      return { ok: true, totalAmount: sim.totalAmount, installments: sim.installments, pendingRecreated: pendingNum, newStatus };
+    });
   }),
 
   // ââ€â‚¬ââ€â‚¬ Pagamento Só de Juros ââ€â‚¬ââ€â‚¬ââ€â‚¬ââ€â‚¬ââ€â‚¬ââ€â‚¬ââ€â‚¬ââ€â‚¬ââ€â‚¬ââ€â‚¬ââ€â‚¬ââ€â‚¬ââ€â‚¬ââ€â‚¬ââ€â‚¬ââ€â‚¬ââ€â‚¬ââ€â‚¬ââ€â‚¬ââ€â‚¬ââ€â‚¬ââ€â‚¬ââ€â‚¬ââ€â‚¬ââ€â‚¬ââ€â‚¬ââ€â‚¬ââ€â‚¬ââ€â‚¬ââ€â‚¬ââ€â‚¬ââ€â‚¬ââ€â‚¬ââ€â‚¬ââ€â‚¬ââ€â‚¬ââ€â‚¬ââ€â‚¬ââ€â‚¬ââ€â‚¬ââ€â‚¬ââ€â‚¬ââ€â‚¬ââ€â‚¬ââ€â‚¬ââ€â‚¬ââ€â‚¬ââ€â‚¬ââ€â‚¬ââ€â‚¬ââ€â‚¬ââ€â‚¬
@@ -3180,8 +3639,10 @@ export const loanRouter = router({
     enabled: z.boolean(),
   })).mutation(async ({ input }) => {
     const db = await getDb() as any;
-    await db.execute(drizzleSql`UPDATE loans SET interestOnlyEnabled=${input.enabled ? 1 : 0} WHERE id=${input.loanId}`);
-    return { ok: true };
+    return withLoanProtectedContractMutation(db, input.loanId, async (db) => {
+      await db.execute(drizzleSql`UPDATE loans SET interestOnlyEnabled=${input.enabled ? 1 : 0} WHERE id=${input.loanId}`);
+      return { ok: true };
+    }, "active");
   }),
 
   payInterestOnly: adminProcedure.input(z.object({
@@ -3189,102 +3650,104 @@ export const loanRouter = router({
     installmentId: z.number(), // ID da parcela pendente escolhida para pagar somente os juros
   })).mutation(async ({ ctx, input }) => {
     const db = await getDb() as any;
-    const loans = await qRows(db, drizzleSql`SELECT * FROM loans WHERE id=${input.loanId}`);
-    if (!loans.length) throw new TRPCError({ code: "NOT_FOUND", message: "Empréstimo não encontrado" });
-    const loan = loans[0];
-    if (!loan.interestOnlyEnabled) throw new TRPCError({ code: "BAD_REQUEST", message: "Função de pagamento só de juros não está ativada neste empréstimo" });
-    if (["pago", "cancelado", "reprovado"].includes(loan.status)) throw new TRPCError({ code: "BAD_REQUEST", message: "Empréstimo já encerrado" });
+    await ensureManualInterestJournal(db);
+    await ensureLoanPixAttemptStorage(db);
+    const settlement = await withLoanPaymentTransaction(db, input.installmentId, async (db) => {
+      const loans = await qRows(db, drizzleSql`SELECT * FROM loans WHERE id=${input.loanId}`);
+      if (!loans.length) throw new TRPCError({ code: "NOT_FOUND", message: "Empréstimo não encontrado" });
+      const loan = loans[0];
+      if (!loan.interestOnlyEnabled) throw new TRPCError({ code: "BAD_REQUEST", message: "Função de pagamento só de juros não está ativada neste empréstimo" });
+      if (["pago", "cancelado", "reprovado"].includes(loan.status)) throw new TRPCError({ code: "BAD_REQUEST", message: "Empréstimo já encerrado" });
 
-    // Busca a parcela específica
-    const today = getBrazilToday();
-    const instRows = await qRows(db, drizzleSql`SELECT * FROM loanInstallments WHERE id=${input.installmentId} AND loanId=${input.loanId}`);
-    if (!instRows.length) throw new TRPCError({ code: "NOT_FOUND", message: "Parcela não encontrada" });
-    const inst = instRows[0];
-    if (inst.status !== 'pendente') throw new TRPCError({ code: "BAD_REQUEST", message: "Parcela não está pendente" });
-    const dueDateValue = inst.dueDate;
-    const dueDate = typeof dueDateValue === 'string'
-      ? dueDateValue.slice(0, 10)
-      : new Date(dueDateValue).toISOString().slice(0, 10);
-    // O cliente pode antecipar somente os juros; multa continua aplicável apenas após vencer.
-    const isOverdue = dueDate < today;
-
-    const loanPrincipal = parseFloat(loan.amount);
-    const totalInstallments = parseInt(loan.installments);
-    const interestRate = parseFloat(loan.interestRate);
-    // Principal desta parcela = valor total do empréstimo / número de parcelas
-    const principalPerInstallment = Math.round((loanPrincipal / totalInstallments) * 100) / 100;
-    // Mesmo que uma taxa antiga exista no registro, ela nunca compõe o pagamento antecipado de juros.
-    const feeApplied = isOverdue ? parseFloat(inst.feeApplied || 0) : 0;
-    const interestOnPrincipal = Math.round(principalPerInstallment * (interestRate / 100) * 100) / 100;
-    const totalJuros = Math.round((interestOnPrincipal + feeApplied) * 100) / 100;
-    const paidBy = ctx.user?.name || "admin";
-
-    // Determina intervalo conforme periodicidade
-    const renewDays = loan.paymentType === "quinzenal" ? 15 : loan.paymentType === "semanal" ? 7 : 30;
-
-    // Busca a última data de vencimento existente entre as parcelas pendentes (excluindo a atual)
-    // para criar a nova parcela DEPOIS da última
-    const lastInstRow = await qRows(db, drizzleSql`
-      SELECT MAX(dueDate) as lastDue FROM loanInstallments
-      WHERE loanId=${input.loanId} AND status='pendente' AND id != ${input.installmentId}
-    `);
-    const lastDueDate = lastInstRow[0]?.lastDue || inst.dueDate;
-    const newDueDate = addDays(lastDueDate, renewDays);
-
-    // Novo amount da parcela rolada = principal + juros novos (sem a taxa, que já foi cobrada)
-    const newInstAmount = Math.round((principalPerInstallment + interestOnPrincipal) * 100) / 100;
-
-    // Próximo número de parcela (após o maior existente)
-    const maxInstRow = await qRows(db, drizzleSql`SELECT MAX(installmentNumber) as maxNum FROM loanInstallments WHERE loanId=${input.loanId}`);
-    const nextInstNum = (parseInt(maxInstRow[0]?.maxNum || 0) + 1);
-
-    // 1. Marca a parcela original como pago_juros
-    await db.execute(drizzleSql`
-      UPDATE loanInstallments
-      SET status='pago_juros', paidAt=NOW(), paidBy=${paidBy},
-          paidAmount=${totalJuros},
-          notes=CONCAT(COALESCE(notes,''), ' | juros_cobrados:', ${totalJuros.toFixed(2)}, ' em ', ${today})
-      WHERE id=${inst.id}
-    `);
-
-    // 2. Cria nova parcela com principal + juros novos (dívida rolada), vencendo após a última
-    await db.execute(drizzleSql`
-      INSERT INTO loanInstallments (loanId, installmentNumber, dueDate, amount, status, notes)
-      VALUES (${input.loanId}, ${nextInstNum}, ${newDueDate}, ${newInstAmount}, 'pendente',
-        ${'rolled_from_interest_only | Principal: R$ ' + principalPerInstallment.toFixed(2) + ' + Juros: R$ ' + interestOnPrincipal.toFixed(2)})
-    `);
-
-    // 3. Atualiza vencimento do empréstimo para a nova data e incrementa contador
-    await db.execute(drizzleSql`
-      UPDATE loans SET dueDate=${newDueDate}, interestOnlyCount=interestOnlyCount+1,
-        status='aguardando_pagamento'
-      WHERE id=${input.loanId}
-    `);
-
-    // 4. Registra entrada no financeiro (receita de juros cobrados)
-    try {
-      const clientRows = await qRows(db, drizzleSql`SELECT lc.name, lc.phone, COALESCE(lc.cpf, c.cpf) as cpf, c.email
-        FROM loanClients lc
-        LEFT JOIN customers c ON c.deletedAt IS NULL AND (
-          RIGHT(REGEXP_REPLACE(c.phone, '[^0-9]', ''), 9) = RIGHT(REGEXP_REPLACE(lc.phone, '[^0-9]', ''), 9)
-          OR (REGEXP_REPLACE(COALESCE(c.cpf,''), '[^0-9]', '') <> '' AND REGEXP_REPLACE(COALESCE(c.cpf,''), '[^0-9]', '') = REGEXP_REPLACE(COALESCE(lc.cpf,''), '[^0-9]', ''))
-        )
-        WHERE lc.id=${loan.clientId} LIMIT 1`);
-      const client = clientRows[0] || {};
-      await createFinancialSale({
-        customerName: client.name || 'Cliente',
-        customerPhone: (client.phone || '').replace(/\D/g, ''),
-        productName: `Juros Empréstimo #EMP-${String(input.loanId).padStart(4,'0')}`,
-        productOption: `Parcela #${inst.installmentNumber} ââ‚¬â€ Dívida rolada`,
-        saleValue: Math.round(totalJuros * 100), // em centavos
-        costValue: 0,
-        paymentMethod: 'pix',
-        status: 'pago',
-        saleDate: Date.now(),
-        receivedDate: Date.now(),
-        notes: `Juros cobrados: R$ ${interestOnPrincipal.toFixed(2)} + Taxa: R$ ${feeApplied.toFixed(2)} | Principal rolado: R$ ${principalPerInstallment.toFixed(2)} | Nova parcela vence em ${newDueDate}`,
+      // Busca a parcela específica
+      const today = getBrazilToday();
+      const instRows = await qRows(db, drizzleSql`SELECT * FROM loanInstallments WHERE id=${input.installmentId} AND loanId=${input.loanId}`);
+      if (!instRows.length) throw new TRPCError({ code: "NOT_FOUND", message: "Parcela não encontrada" });
+      const inst = instRows[0];
+      if (inst.status !== 'pendente') throw new TRPCError({ code: "BAD_REQUEST", message: "Parcela não está pendente" });
+      await assertNoUnresolvedLoanBankPayment(db, input.installmentId);
+      const dueDateValue = inst.dueDate;
+      const dueDate = typeof dueDateValue === 'string'
+        ? dueDateValue.slice(0, 10)
+        : new Date(dueDateValue).toISOString().slice(0, 10);
+      const { principalPerInstallment, feeApplied, interestOnPrincipal, totalJuros, newInstAmount, renewDays } = calculateInterestOnlyQuote({
+        loanPrincipal: parseFloat(loan.amount),
+        totalInstallments: parseInt(loan.installments),
+        interestRate: parseFloat(loan.interestRate),
+        storedFee: parseFloat(inst.feeApplied || 0),
+        dueDate,
+        today,
+        paymentType: String(loan.paymentType || ''),
       });
-    } catch (e) { console.error('[Financeiro] Erro ao registrar juros:', e); }
+      const paidBy = ctx.user?.name || "admin";
+
+      // Busca a última data de vencimento existente entre as parcelas pendentes (excluindo a atual)
+      // para criar a nova parcela DEPOIS da última
+      const lastInstRow = await qRows(db, drizzleSql`
+        SELECT MAX(dueDate) as lastDue FROM loanInstallments
+        WHERE loanId=${input.loanId} AND status='pendente' AND id != ${input.installmentId}
+      `);
+      const lastDueDate = lastInstRow[0]?.lastDue || inst.dueDate;
+      const newDueDate = addDays(lastDueDate, renewDays);
+
+      // Novo amount da parcela rolada = principal + juros novos (sem a taxa, que já foi cobrada)
+
+      // Próximo número de parcela (após o maior existente)
+      const maxInstRow = await qRows(db, drizzleSql`SELECT MAX(installmentNumber) as maxNum FROM loanInstallments WHERE loanId=${input.loanId}`);
+      const nextInstNum = (parseInt(maxInstRow[0]?.maxNum || 0) + 1);
+
+      // 1. Marca a parcela original como pago_juros
+      await db.execute(drizzleSql`
+        UPDATE loanInstallments
+        SET status='pago_juros', paidAt=NOW(), paidBy=${paidBy},
+            paidAmount=${totalJuros},
+            notes=CONCAT(COALESCE(notes,''), ' | juros_cobrados:', ${totalJuros.toFixed(2)}, ' em ', ${today})
+        WHERE id=${inst.id}
+      `);
+
+      // 2. Cria nova parcela com principal + juros novos (dívida rolada), vencendo após a última
+      const [renewalResult] = await db.execute(drizzleSql`
+        INSERT INTO loanInstallments (loanId, installmentNumber, dueDate, amount, status, notes)
+        VALUES (${input.loanId}, ${nextInstNum}, ${newDueDate}, ${newInstAmount}, 'pendente',
+          ${'rolled_from_interest_only | origin_installment_id=' + inst.id + ' | Principal: R$ ' + principalPerInstallment.toFixed(2) + ' + Juros: R$ ' + interestOnPrincipal.toFixed(2)})
+      `);
+
+      // 3. Atualiza vencimento do empréstimo para a nova data e incrementa contador
+      await db.execute(drizzleSql`
+        UPDATE loans SET dueDate=${newDueDate}, interestOnlyCount=interestOnlyCount+1,
+          status='aguardando_pagamento'
+        WHERE id=${input.loanId}
+      `);
+
+      // 4. Registra entrada no financeiro (receita de juros cobrados)
+      {
+        const clientRows = await qRows(db, drizzleSql`SELECT lc.name, lc.phone, COALESCE(lc.cpf, c.cpf) as cpf, c.email
+          FROM loanClients lc
+          LEFT JOIN customers c ON c.deletedAt IS NULL AND (
+            RIGHT(REGEXP_REPLACE(c.phone, '[^0-9]', ''), 9) = RIGHT(REGEXP_REPLACE(lc.phone, '[^0-9]', ''), 9)
+            OR (REGEXP_REPLACE(COALESCE(c.cpf,''), '[^0-9]', '') <> '' AND REGEXP_REPLACE(COALESCE(c.cpf,''), '[^0-9]', '') = REGEXP_REPLACE(COALESCE(lc.cpf,''), '[^0-9]', ''))
+          )
+          WHERE lc.id=${loan.clientId} LIMIT 1`);
+        const client = clientRows[0] || {};
+        const [saleResult] = await db.insert(financialSales).values({
+          customerName: client.name || 'Cliente',
+          customerPhone: (client.phone || '').replace(/\D/g, ''),
+          productName: `Juros Empréstimo #EMP-${String(input.loanId).padStart(4,'0')}`,
+          productOption: `Parcela #${inst.installmentNumber} ââ‚¬â€ Dívida rolada`,
+          saleValue: Math.round(totalJuros * 100), // em centavos
+          costValue: 0,
+          paymentMethod: 'pix',
+          status: 'pago',
+          saleDate: Date.now(),
+          receivedDate: Date.now(),
+          notes: `Juros cobrados: R$ ${interestOnPrincipal.toFixed(2)} + Taxa: R$ ${feeApplied.toFixed(2)} | Principal rolado: R$ ${principalPerInstallment.toFixed(2)} | Nova parcela vence em ${newDueDate}`,
+        });
+        await recordManualInterestRenewal(db,{loan,source:inst,renewalId:Number(renewalResult.insertId),saleId:Number(saleResult.insertId),amountCents:Math.round(totalJuros*100)});
+      }
+
+      return { loan, inst, today, paidBy, principalPerInstallment, feeApplied, interestOnPrincipal, totalJuros, newDueDate, renewDays };
+    });
+    const { loan, inst, today, paidBy, principalPerInstallment, feeApplied, interestOnPrincipal, totalJuros, newDueDate, renewDays } = settlement;
 
     // 5. Envia recibo por email ao cliente (se tiver email)
     try {
@@ -3352,46 +3815,12 @@ export const loanRouter = router({
   undoInterestOnly: adminProcedure.input(z.object({
     loanId: z.number(),
     installmentId: z.number(), // ID da parcela com status pago_juros
-  })).mutation(async ({ input }) => {
-    const db = await getDb() as any;
-    // 1. Busca a parcela pago_juros
-    const instRows = await qRows(db, drizzleSql`SELECT * FROM loanInstallments WHERE id=${input.installmentId} AND loanId=${input.loanId}`);
-    if (!instRows.length) throw new TRPCError({ code: 'NOT_FOUND', message: 'Parcela não encontrada' });
-    const inst = instRows[0];
-    if (inst.status !== 'pago_juros') throw new TRPCError({ code: 'BAD_REQUEST', message: 'Parcela não está com status pago_juros' });
-    // 2. Reverte a parcela para pendente
-    await db.execute(drizzleSql`
-      UPDATE loanInstallments
-      SET status='pendente', paidAt=NULL, paidBy=NULL,
-          notes=CONCAT(COALESCE(notes,''), ' | [Juros desfeitos]')
-      WHERE id=${input.installmentId}
-    `);
-    // 3. Deleta a parcela rolada (rolled_from_interest_only) criada após esta
-    // Busca a parcela com número maior que a atual e notes contendo rolled_from_interest_only
-    await db.execute(drizzleSql`
-      DELETE FROM loanInstallments
-      WHERE loanId=${input.loanId}
-        AND installmentNumber > ${inst.installmentNumber}
-        AND (notes LIKE '%rolled_from_interest_only%' OR status = 'pendente')
-        AND installmentNumber = (
-          SELECT maxNum FROM (
-            SELECT MAX(installmentNumber) as maxNum FROM loanInstallments
-            WHERE loanId=${input.loanId} AND notes LIKE '%rolled_from_interest_only%'
-          ) t
-        )
-    `);
-    // 4. Restaura o vencimento do empréstimo para a última parcela pendente restante
-    const lastPendRow = await qRows(db, drizzleSql`
-      SELECT MAX(dueDate) as lastDue FROM loanInstallments
-      WHERE loanId=${input.loanId} AND status='pendente'
-    `);
-    const newDueDate = lastPendRow[0]?.lastDue || inst.dueDate;
-    await db.execute(drizzleSql`
-      UPDATE loans SET dueDate=${newDueDate}, interestOnlyCount=GREATEST(0, interestOnlyCount-1),
-        status='aprovado'
-      WHERE id=${input.loanId}
-    `);
-    return { ok: true };
+  })).mutation(async ({input,ctx})=>{
+    const db=await getDb() as any;
+    await ensureManualInterestJournal(db);
+    return withLoanProtectedContractMutation(db,input.loanId,async(tx)=>
+      reverseLinkedManualInterest(tx,input.loanId,input.installmentId,ctx.user?.name||"admin"));
+  
   }),
 
   // ââ€â‚¬ââ€â‚¬ââ€â‚¬ COMPROVANTES DE PAGAMENTO (ADMIN) ââ€â‚¬ââ€â‚¬ââ€â‚¬ââ€â‚¬ââ€â‚¬ââ€â‚¬ââ€â‚¬ââ€â‚¬ââ€â‚¬ââ€â‚¬ââ€â‚¬ââ€â‚¬ââ€â‚¬ââ€â‚¬ââ€â‚¬ââ€â‚¬ââ€â‚¬ââ€â‚¬ââ€â‚¬ââ€â‚¬ââ€â‚¬ââ€â‚¬ââ€â‚¬ââ€â‚¬ââ€â‚¬ââ€â‚¬ââ€â‚¬ââ€â‚¬ââ€â‚¬ââ€â‚¬ââ€â‚¬ââ€â‚¬ââ€â‚¬ââ€â‚¬ââ€â‚¬ââ€â‚¬ââ€â‚¬ââ€â‚¬ââ€â‚¬
@@ -3410,14 +3839,13 @@ export const loanRouter = router({
     const db = await getDb() as any;
     const paidBy = ctx.user?.name || "admin";
     const instRows = await qRows(db, drizzleSql`
-      SELECT li.*, l.clientId, lc.name AS clientName, lc.phone AS clientPhone, NULL AS clientEmail FROM loanInstallments li
+      SELECT li.status, li.loanId, l.clientId FROM loanInstallments li
       JOIN loans l ON l.id = li.loanId
-      JOIN loanClients lc ON lc.id = l.clientId
       WHERE li.id=${input.installmentId}
     `);
     if (!instRows.length) throw new TRPCError({ code: 'NOT_FOUND' });
-    const inst = instRows[0];
-    const wasAlreadyPaid = inst.status === 'pago';
+    const preflightInst = instRows[0];
+    const wasAlreadyPaid = isSettledLoanInstallment(preflightInst.status);
     // A previous request may have saved the payment before optional email failed.
     // Do not insert a second installmentProofs record or apply H2 Score twice.
     if (wasAlreadyPaid) {
@@ -3429,47 +3857,68 @@ export const loanRouter = router({
     if (input.fileBase64 && input.fileName && input.mimeType) {
       const buffer = Buffer.from(input.fileBase64, "base64");
       const uniqueName = `${Date.now()}-${Math.random().toString(36).slice(2)}-${input.fileName}`;
-      const key = `loan-admin-proofs/${inst.clientId}/${inst.loanId}/${input.installmentId}/${uniqueName}`;
+      const key = `loan-admin-proofs/${preflightInst.clientId}/${preflightInst.loanId}/${input.installmentId}/${uniqueName}`;
       const result = await storagePut(key, buffer, input.mimeType);
       fileKey = result.key;
       fileUrl = result.url;
       hasProof = 1;
     }
-    // Se a data selecionada for hoje, usa a hora atual (NOW()). Para datas passadas, usa meio-dia BRT (15:00 UTC = 12:00 BRT)
-    const today = getBrazilToday();
-    let paidAtDate: Date;
-    if (!input.paidAt || input.paidAt === today) {
-      paidAtDate = new Date(); // hora exata atual
-    } else {
-      paidAtDate = new Date(input.paidAt + 'T15:00:00Z'); // meio-dia BRT para datas passadas
-    }
-    await db.execute(drizzleSql`UPDATE loanInstallments SET status='pago', paidAt=${paidAtDate}, paidBy=${paidBy} WHERE id=${input.installmentId}`);
-    const h2ScoreApproval = await approveH2ScoreSubmission(db, input.installmentId, paidBy);
-    const permanentH2Score = h2ScoreApproval ? await applyH2ScoreEventFromSubmission(db, input.installmentId) : null;
-    await db.execute(drizzleSql`
-      INSERT INTO installmentProofs
-        (installmentId, loanId, clientId, installmentNumber, amountPaid, paidAt, paidBy, observation, originalFileName, fileKey, fileUrl, fileMimeType, fileSizeBytes, hasProof)
-      VALUES
-        (${input.installmentId}, ${inst.loanId}, ${inst.clientId}, ${inst.installmentNumber}, ${input.amountPaid}, ${paidAtDate}, ${paidBy}, ${input.observation || null}, ${input.fileName || null}, ${fileKey}, ${fileUrl}, ${input.mimeType || null}, ${input.fileSizeBytes || null}, ${hasProof})
-    `);
-    if (hasProof) {
-      const proofRows = await qRows(db, drizzleSql`SELECT id FROM installmentProofs WHERE installmentId=${input.installmentId} ORDER BY id DESC LIMIT 1`);
-      if (proofRows.length) {
-        await db.execute(drizzleSql`INSERT INTO installmentProofLogs (proofId, installmentId, loanId, action, performedBy, newFileKey, newFileUrl, newFileName) VALUES (${proofRows[0].id}, ${input.installmentId}, ${inst.loanId}, 'attached', ${paidBy}, ${fileKey}, ${fileUrl}, ${input.fileName || null})`);
-      }
-    }
-    const loanId = inst.loanId;
-    const pending = await qRows(db, drizzleSql`SELECT COUNT(*) as cnt FROM loanInstallments WHERE loanId=${loanId} AND status != 'pago'`);
-    if (parseInt(pending[0].cnt) === 0) {
-      await db.execute(drizzleSql`UPDATE loans SET status='pago', paidAt=NOW(), paidBy=${paidBy} WHERE id=${loanId}`);
-    } else {
-      const awaitingProof = await qRows(db, drizzleSql`SELECT COUNT(*) as cnt FROM loanInstallments WHERE loanId=${loanId} AND status IN ('aguardando_confirmacao','em_analise')`);
-      if (parseInt(awaitingProof[0]?.cnt || 0) > 0) {
-        await db.execute(drizzleSql`UPDATE loans SET status='aguardando_pagamento' WHERE id=${loanId}`);
+    await ensureLoanH2ScoreTables(db);
+    await ensureLoanPixAttemptStorage(db);
+    const settlement = await withLoanPaymentTransaction(db, input.installmentId, async (db) => {
+      const currentRows = await qRows(db, drizzleSql`
+        SELECT li.*, l.clientId, lc.name AS clientName, lc.phone AS clientPhone, NULL AS clientEmail FROM loanInstallments li
+        JOIN loans l ON l.id = li.loanId
+        JOIN loanClients lc ON lc.id = l.clientId
+        WHERE li.id=${input.installmentId}
+      `);
+      if (!currentRows.length) throw new TRPCError({ code: 'NOT_FOUND' });
+      const inst = currentRows[0];
+      const wasAlreadyPaid = isSettledLoanInstallment(inst.status);
+      if (wasAlreadyPaid) return { alreadyPaid: true as const };
+      await assertNoUnresolvedLoanBankPayment(db, input.installmentId);
+      // Se a data selecionada for hoje, usa a hora atual (NOW()). Para datas passadas, usa meio-dia BRT (15:00 UTC = 12:00 BRT)
+      const today = getBrazilToday();
+      let paidAtDate: Date;
+      if (!input.paidAt || input.paidAt === today) {
+        paidAtDate = new Date(); // hora exata atual
       } else {
-        await db.execute(drizzleSql`UPDATE loans SET status='aprovado' WHERE id=${loanId} AND status='aguardando_pagamento'`);
+        paidAtDate = new Date(input.paidAt + 'T15:00:00Z'); // meio-dia BRT para datas passadas
       }
+      await db.execute(drizzleSql`UPDATE loanInstallments SET status='pago', paidAt=${paidAtDate}, paidBy=${paidBy} WHERE id=${input.installmentId}`);
+      const h2ScoreApproval = await approveH2ScoreSubmission(db, input.installmentId, paidBy);
+      const permanentH2Score = h2ScoreApproval ? await applyH2ScoreEventFromSubmission(db, input.installmentId) : null;
+      await db.execute(drizzleSql`
+        INSERT INTO installmentProofs
+          (installmentId, loanId, clientId, installmentNumber, amountPaid, paidAt, paidBy, observation, originalFileName, fileKey, fileUrl, fileMimeType, fileSizeBytes, hasProof)
+        VALUES
+          (${input.installmentId}, ${inst.loanId}, ${inst.clientId}, ${inst.installmentNumber}, ${input.amountPaid}, ${paidAtDate}, ${paidBy}, ${input.observation || null}, ${input.fileName || null}, ${fileKey}, ${fileUrl}, ${input.mimeType || null}, ${input.fileSizeBytes || null}, ${hasProof})
+      `);
+      if (hasProof) {
+        const proofRows = await qRows(db, drizzleSql`SELECT id FROM installmentProofs WHERE installmentId=${input.installmentId} ORDER BY id DESC LIMIT 1`);
+        if (proofRows.length) {
+          await db.execute(drizzleSql`INSERT INTO installmentProofLogs (proofId, installmentId, loanId, action, performedBy, newFileKey, newFileUrl, newFileName) VALUES (${proofRows[0].id}, ${input.installmentId}, ${inst.loanId}, 'attached', ${paidBy}, ${fileKey}, ${fileUrl}, ${input.fileName || null})`);
+        }
+      }
+      const loanId = inst.loanId;
+      const pending = await qRows(db, drizzleSql`SELECT COUNT(*) as cnt FROM loanInstallments WHERE loanId=${loanId} AND status NOT IN ('pago','pago_juros')`);
+      if (parseInt(pending[0].cnt) === 0) {
+        await db.execute(drizzleSql`UPDATE loans SET status='pago', paidAt=NOW(), paidBy=${paidBy} WHERE id=${loanId}`);
+      } else {
+        const awaitingProof = await qRows(db, drizzleSql`SELECT COUNT(*) as cnt FROM loanInstallments WHERE loanId=${loanId} AND status IN ('aguardando_confirmacao','em_analise')`);
+        if (parseInt(awaitingProof[0]?.cnt || 0) > 0) {
+          await db.execute(drizzleSql`UPDATE loans SET status='aguardando_pagamento' WHERE id=${loanId}`);
+        } else {
+          await db.execute(drizzleSql`UPDATE loans SET status='aprovado' WHERE id=${loanId} AND status='aguardando_pagamento'`);
+        }
+      }
+      return { alreadyPaid: false as const, inst, paidAtDate, h2ScoreApproval, permanentH2Score };
+    });
+    if (settlement.alreadyPaid) {
+      return { ok: true, alreadyPaid: true, hasProof: false, fileUrl: null, h2ScoreApproval: null, permanentH2Score: null, clientEmailNotified: false };
     }
+    const { inst, paidAtDate, h2ScoreApproval, permanentH2Score } = settlement;
+    // Use the locked, current contract identity for all notifications.
     const clientEmail = await resolveLoanClientEmail(db, inst.clientEmail, inst.clientPhone);
     let clientEmailNotified = false;
     if (clientEmail) {
@@ -4022,80 +4471,86 @@ export const loanRouter = router({
   })).mutation(async ({ input, ctx }) => {
     const db = await getDb() as any;
     await ensureLateFeeAdminOverrideColumns(db);
-    const inst = await qRows(db, drizzleSql`
-      SELECT li.*, l.paymentType AS loanPaymentType FROM loanInstallments li
-      JOIN loans l ON l.id=li.loanId WHERE li.id=${input.installmentId} LIMIT 1
-    `);
-    if (!inst.length) throw new TRPCError({ code: 'NOT_FOUND', message: 'Parcela não encontrada' });
-    const current = inst[0];
-    if (String(current.loanPaymentType || '') !== 'diario') throw new TRPCError({ code: 'BAD_REQUEST', message: 'Multa diária disponível somente em empréstimos diários.' });
-    const originalAmount = current.originalAmount != null ? parseFloat(current.originalAmount) : parseFloat(current.amount);
-    const feeAmount = Math.round(input.feeAmount * 100) / 100;
-    const newAmount = Math.round((originalAmount + feeAmount) * 100) / 100;
-    const note = input.feeNote?.trim() || `Multa definida manualmente pelo ADM: R$ ${feeAmount.toFixed(2)}`;
-    const adminName = ctx.user?.name || 'ADM';
-    await db.execute(drizzleSql`
-      UPDATE loanInstallments SET
-        amount=${newAmount.toFixed(2)}, originalAmount=${originalAmount.toFixed(2)}, feeApplied=${feeAmount.toFixed(2)},
-        lateFeeAdminOverride=${feeAmount.toFixed(2)}, lateFeeAdminOverrideActive=1, lateFeeAdminOverrideBaseline=NULL,
-        lateFeeAdminOverrideNote=${`${note} | ${adminName}`}, lateFeeAdminOverrideAt=NOW()
-      WHERE id=${input.installmentId}
-    `);
-    return { ok: true, originalAmount, feeAmount, newAmount, adminOverrideActive: true };
+    return withLoanProtectedInstallmentMutation(db, input.installmentId, async (db) => {
+      const inst = await qRows(db, drizzleSql`
+        SELECT li.*, l.paymentType AS loanPaymentType FROM loanInstallments li
+        JOIN loans l ON l.id=li.loanId WHERE li.id=${input.installmentId} LIMIT 1
+      `);
+      if (!inst.length) throw new TRPCError({ code: 'NOT_FOUND', message: 'Parcela não encontrada' });
+      const current = inst[0];
+      if (String(current.loanPaymentType || '') !== 'diario') throw new TRPCError({ code: 'BAD_REQUEST', message: 'Multa diária disponível somente em empréstimos diários.' });
+      const originalAmount = current.originalAmount != null ? parseFloat(current.originalAmount) : parseFloat(current.amount);
+      const feeAmount = Math.round(input.feeAmount * 100) / 100;
+      const newAmount = Math.round((originalAmount + feeAmount) * 100) / 100;
+      const note = input.feeNote?.trim() || `Multa definida manualmente pelo ADM: R$ ${feeAmount.toFixed(2)}`;
+      const adminName = ctx.user?.name || 'ADM';
+      await db.execute(drizzleSql`
+        UPDATE loanInstallments SET
+          amount=${newAmount.toFixed(2)}, originalAmount=${originalAmount.toFixed(2)}, feeApplied=${feeAmount.toFixed(2)},
+          lateFeeAdminOverride=${feeAmount.toFixed(2)}, lateFeeAdminOverrideActive=1, lateFeeAdminOverrideBaseline=NULL,
+          lateFeeAdminOverrideNote=${`${note} | ${adminName}`}, lateFeeAdminOverrideAt=NOW()
+        WHERE id=${input.installmentId}
+      `);
+      return { ok: true, originalAmount, feeAmount, newAmount, adminOverrideActive: true };
+    });
   }),
 
   // Remover zera somente a faixa automática vigente. Ao entrar na próxima faixa, a taxa volta.
   removeLateFeeFromInstallment: adminProcedure.input(z.object({ installmentId: z.number() })).mutation(async ({ input, ctx }) => {
     const db = await getDb() as any;
     await ensureLateFeeAdminOverrideColumns(db);
-    const rows = await qRows(db, drizzleSql`
-      SELECT li.*, l.paymentType AS loanPaymentType, lc.late_fee_disabled AS clientLateFeeDisabled
-      FROM loanInstallments li
-      JOIN loans l ON l.id=li.loanId
-      JOIN loanClients lc ON lc.id=l.clientId
-      WHERE li.id=${input.installmentId}
-      LIMIT 1
-    `);
-    if (!rows.length) throw new TRPCError({ code: 'NOT_FOUND', message: 'Parcela não encontrada' });
-    const current = rows[0];
-    if (String(current.loanPaymentType || '') !== 'diario') throw new TRPCError({ code: 'BAD_REQUEST', message: 'Multa diária disponível somente em empréstimos diários.' });
-    const originalAmount = current.originalAmount != null ? parseFloat(current.originalAmount) : parseFloat(current.amount);
-    const cfgRows = await qRows(db, drizzleSql`SELECT * FROM loan_late_fee_config WHERE id=1 LIMIT 1`);
-    const currentAutomaticFee = Number(current.clientLateFeeDisabled || 0) === 1
-      ? 0
-      : calculateLateFeeForInstallment({ dueDate: current.dueDate, amount: originalAmount, config: cfgRows[0], clock: getBrazilClock() });
-    const adminName = ctx.user?.name || 'ADM';
-    await db.execute(drizzleSql`
-      UPDATE loanInstallments SET amount=${originalAmount.toFixed(2)}, originalAmount=${originalAmount.toFixed(2)}, feeApplied='0.00',
-        lateFeeAdminOverride='0.00', lateFeeAdminOverrideActive=1, lateFeeAdminOverrideBaseline=${currentAutomaticFee.toFixed(2)},
-        lateFeeAdminOverrideNote=${`Multa removida manualmente por ${adminName}; válida somente para a faixa atual de São Paulo`}, lateFeeAdminOverrideAt=NOW()
-      WHERE id=${input.installmentId}
-    `);
-    return { ok: true, restoredAmount: originalAmount, adminOverrideActive: true, baseline: currentAutomaticFee };
+    return withLoanProtectedInstallmentMutation(db, input.installmentId, async (db) => {
+      const rows = await qRows(db, drizzleSql`
+        SELECT li.*, l.paymentType AS loanPaymentType, lc.late_fee_disabled AS clientLateFeeDisabled
+        FROM loanInstallments li
+        JOIN loans l ON l.id=li.loanId
+        JOIN loanClients lc ON lc.id=l.clientId
+        WHERE li.id=${input.installmentId}
+        LIMIT 1
+      `);
+      if (!rows.length) throw new TRPCError({ code: 'NOT_FOUND', message: 'Parcela não encontrada' });
+      const current = rows[0];
+      if (String(current.loanPaymentType || '') !== 'diario') throw new TRPCError({ code: 'BAD_REQUEST', message: 'Multa diária disponível somente em empréstimos diários.' });
+      const originalAmount = current.originalAmount != null ? parseFloat(current.originalAmount) : parseFloat(current.amount);
+      const cfgRows = await qRows(db, drizzleSql`SELECT * FROM loan_late_fee_config WHERE id=1 LIMIT 1`);
+      const currentAutomaticFee = Number(current.clientLateFeeDisabled || 0) === 1
+        ? 0
+        : calculateLateFeeForInstallment({ dueDate: current.dueDate, amount: originalAmount, config: cfgRows[0], clock: getBrazilClock() });
+      const adminName = ctx.user?.name || 'ADM';
+      await db.execute(drizzleSql`
+        UPDATE loanInstallments SET amount=${originalAmount.toFixed(2)}, originalAmount=${originalAmount.toFixed(2)}, feeApplied='0.00',
+          lateFeeAdminOverride='0.00', lateFeeAdminOverrideActive=1, lateFeeAdminOverrideBaseline=${currentAutomaticFee.toFixed(2)},
+          lateFeeAdminOverrideNote=${`Multa removida manualmente por ${adminName}; válida somente para a faixa atual de São Paulo`}, lateFeeAdminOverrideAt=NOW()
+        WHERE id=${input.installmentId}
+      `);
+      return { ok: true, restoredAmount: originalAmount, adminOverrideActive: true, baseline: currentAutomaticFee };
+    });
   }),
 
   // Volta a parcela para a regra automática cumulativa atual.
   restoreAutomaticLateFeeForInstallment: adminProcedure.input(z.object({ installmentId: z.number() })).mutation(async ({ input }) => {
     const db = await getDb() as any;
     await ensureLateFeeAdminOverrideColumns(db);
-    const rows = await qRows(db, drizzleSql`
-      SELECT li.*, l.paymentType AS loanPaymentType, lc.late_fee_disabled AS clientLateFeeDisabled
-      FROM loanInstallments li JOIN loans l ON l.id=li.loanId JOIN loanClients lc ON lc.id=l.clientId
-      WHERE li.id=${input.installmentId} LIMIT 1
-    `);
-    if (!rows.length) throw new TRPCError({ code: 'NOT_FOUND', message: 'Parcela não encontrada' });
-    const current = rows[0];
-    if (String(current.loanPaymentType || '') !== 'diario') throw new TRPCError({ code: 'BAD_REQUEST', message: 'Multa diária disponível somente em empréstimos diários.' });
-    const originalAmount = current.originalAmount != null ? parseFloat(current.originalAmount) : parseFloat(current.amount);
-    const cfgRows = await qRows(db, drizzleSql`SELECT * FROM loan_late_fee_config WHERE id=1 LIMIT 1`);
-    const automaticFee = Number(current.clientLateFeeDisabled || 0) === 1 ? 0 : calculateLateFeeForInstallment({ dueDate: current.dueDate, amount: originalAmount, config: cfgRows[0], clock: getBrazilClock() });
-    const newAmount = Math.round((originalAmount + automaticFee) * 100) / 100;
-    await db.execute(drizzleSql`
-      UPDATE loanInstallments SET amount=${newAmount.toFixed(2)}, originalAmount=${originalAmount.toFixed(2)}, feeApplied=${automaticFee.toFixed(2)},
-        lateFeeAdminOverride=NULL, lateFeeAdminOverrideActive=0, lateFeeAdminOverrideBaseline=NULL, lateFeeAdminOverrideNote=NULL, lateFeeAdminOverrideAt=NULL
-      WHERE id=${input.installmentId}
-    `);
-    return { ok: true, originalAmount, feeAmount: automaticFee, newAmount, adminOverrideActive: false };
+    return withLoanProtectedInstallmentMutation(db, input.installmentId, async (db) => {
+      const rows = await qRows(db, drizzleSql`
+        SELECT li.*, l.paymentType AS loanPaymentType, lc.late_fee_disabled AS clientLateFeeDisabled
+        FROM loanInstallments li JOIN loans l ON l.id=li.loanId JOIN loanClients lc ON lc.id=l.clientId
+        WHERE li.id=${input.installmentId} LIMIT 1
+      `);
+      if (!rows.length) throw new TRPCError({ code: 'NOT_FOUND', message: 'Parcela não encontrada' });
+      const current = rows[0];
+      if (String(current.loanPaymentType || '') !== 'diario') throw new TRPCError({ code: 'BAD_REQUEST', message: 'Multa diária disponível somente em empréstimos diários.' });
+      const originalAmount = current.originalAmount != null ? parseFloat(current.originalAmount) : parseFloat(current.amount);
+      const cfgRows = await qRows(db, drizzleSql`SELECT * FROM loan_late_fee_config WHERE id=1 LIMIT 1`);
+      const automaticFee = Number(current.clientLateFeeDisabled || 0) === 1 ? 0 : calculateLateFeeForInstallment({ dueDate: current.dueDate, amount: originalAmount, config: cfgRows[0], clock: getBrazilClock() });
+      const newAmount = Math.round((originalAmount + automaticFee) * 100) / 100;
+      await db.execute(drizzleSql`
+        UPDATE loanInstallments SET amount=${newAmount.toFixed(2)}, originalAmount=${originalAmount.toFixed(2)}, feeApplied=${automaticFee.toFixed(2)},
+          lateFeeAdminOverride=NULL, lateFeeAdminOverrideActive=0, lateFeeAdminOverrideBaseline=NULL, lateFeeAdminOverrideNote=NULL, lateFeeAdminOverrideAt=NULL
+        WHERE id=${input.installmentId}
+      `);
+      return { ok: true, originalAmount, feeAmount: automaticFee, newAmount, adminOverrideActive: false };
+    });
   }),
 
   // Corrige taxas históricas previamente auditadas, preservando comprovantes, recibos, datas e status.
@@ -4110,6 +4565,7 @@ export const loanRouter = router({
     const corrected: Array<{ installmentId: number; originalAmount: number; feeAmount: number; newAmount: number; status: string }> = [];
 
     for (const correction of input.corrections) {
+      await withLoanProtectedInstallmentMutation(db, correction.installmentId, async (db) => {
       const rows = await qRows(db, drizzleSql`SELECT * FROM loanInstallments WHERE id=${correction.installmentId}`);
       if (!rows.length) throw new TRPCError({ code: 'NOT_FOUND', message: `Parcela ${correction.installmentId} não encontrada` });
       const current = rows[0];
@@ -4127,6 +4583,7 @@ export const loanRouter = router({
         WHERE id=${correction.installmentId}
       `);
       corrected.push({ installmentId: correction.installmentId, originalAmount, feeAmount: correction.feeAmount, newAmount, status: current.status });
+      });
     }
 
     return { ok: true, corrected };
@@ -4190,51 +4647,53 @@ export const loanRouter = router({
     loanId: z.number().int().positive(),
   })).mutation(async ({ input }) => {
     const db = await getDb() as any;
-    const loanRows = await qRows(db, drizzleSql`SELECT * FROM loans WHERE id=${input.loanId} LIMIT 1`);
-    if (!loanRows.length) throw new TRPCError({ code: 'NOT_FOUND', message: 'Empréstimo não encontrado' });
-    const loan = loanRows[0];
-    if (loan.paymentType !== 'diario') throw new TRPCError({ code: 'BAD_REQUEST', message: 'Reconstrução disponível apenas para empréstimos diários' });
+    return withLoanProtectedContractMutation(db, input.loanId, async (db) => {
+      const loanRows = await qRows(db, drizzleSql`SELECT * FROM loans WHERE id=${input.loanId} LIMIT 1`);
+      if (!loanRows.length) throw new TRPCError({ code: 'NOT_FOUND', message: 'Empréstimo não encontrado' });
+      const loan = loanRows[0];
+      if (loan.paymentType !== 'diario') throw new TRPCError({ code: 'BAD_REQUEST', message: 'Reconstrução disponível apenas para empréstimos diários' });
 
-    const schedule = generateInstallments(
-      String(loan.releaseDate).slice(0, 10),
-      'diario',
-      Number(loan.installments),
-      Number(loan.totalAmount),
-      loan.workDays === 'seg_dom' ? 'seg_dom' : loan.workDays === 'custom' ? 'custom' : 'seg_sab'
-    );
-    const expectedByNumber = new Map(schedule.map((item) => [item.installmentNumber, item]));
-    const rows = await qRows(db, drizzleSql`
-      SELECT * FROM loanInstallments WHERE loanId=${input.loanId}
-      ORDER BY installmentNumber ASC, id ASC
-    `);
-    const protectedRows = rows.filter((row: any) => ['pago', 'em_analise'].includes(String(row.status)));
-    const protectedNumbers = new Set<number>();
-    for (const row of protectedRows) {
-      const number = Number(row.installmentNumber);
-      if (protectedNumbers.has(number)) {
-        throw new TRPCError({ code: 'BAD_REQUEST', message: `Há mais de uma parcela protegida de número ${number}; corrija manualmente antes de reconstruir.` });
-      }
-      const expected = expectedByNumber.get(number);
-      if (!expected) throw new TRPCError({ code: 'BAD_REQUEST', message: `Parcela protegida ${number} fora da grade do empréstimo.` });
-      protectedNumbers.add(number);
-      await db.execute(drizzleSql`UPDATE loanInstallments SET dueDate=${expected.dueDate} WHERE id=${row.id}`);
-    }
-
-    // Remove qualquer parcela não protegida, inclusive duplicatas já marcadas como atrasadas.
-    await db.execute(drizzleSql`
-      DELETE FROM loanInstallments
-      WHERE loanId=${input.loanId} AND status NOT IN ('pago', 'em_analise')
-    `);
-    for (const expected of schedule) {
-      if (protectedNumbers.has(expected.installmentNumber)) continue;
-      await db.execute(drizzleSql`
-        INSERT INTO loanInstallments (loanId, installmentNumber, dueDate, amount)
-        VALUES (${input.loanId}, ${expected.installmentNumber}, ${expected.dueDate}, ${expected.amount})
+      const schedule = generateInstallments(
+        String(loan.releaseDate).slice(0, 10),
+        'diario',
+        Number(loan.installments),
+        Number(loan.totalAmount),
+        loan.workDays === 'seg_dom' ? 'seg_dom' : loan.workDays === 'custom' ? 'custom' : 'seg_sab'
+      );
+      const expectedByNumber = new Map(schedule.map((item) => [item.installmentNumber, item]));
+      const rows = await qRows(db, drizzleSql`
+        SELECT * FROM loanInstallments WHERE loanId=${input.loanId}
+        ORDER BY installmentNumber ASC, id ASC
       `);
-    }
-    const finalDueDate = schedule[schedule.length - 1]?.dueDate;
-    await db.execute(drizzleSql`UPDATE loans SET dueDate=${finalDueDate} WHERE id=${input.loanId}`);
-    return { ok: true, loanId: input.loanId, protectedInstallments: [...protectedNumbers], dueDate: finalDueDate };
+      const protectedRows = rows.filter((row: any) => ['pago', 'em_analise'].includes(String(row.status)));
+      const protectedNumbers = new Set<number>();
+      for (const row of protectedRows) {
+        const number = Number(row.installmentNumber);
+        if (protectedNumbers.has(number)) {
+          throw new TRPCError({ code: 'BAD_REQUEST', message: `Há mais de uma parcela protegida de número ${number}; corrija manualmente antes de reconstruir.` });
+        }
+        const expected = expectedByNumber.get(number);
+        if (!expected) throw new TRPCError({ code: 'BAD_REQUEST', message: `Parcela protegida ${number} fora da grade do empréstimo.` });
+        protectedNumbers.add(number);
+        await db.execute(drizzleSql`UPDATE loanInstallments SET dueDate=${expected.dueDate} WHERE id=${row.id}`);
+      }
+
+      // Remove qualquer parcela não protegida, inclusive duplicatas já marcadas como atrasadas.
+      await db.execute(drizzleSql`
+        DELETE FROM loanInstallments
+        WHERE loanId=${input.loanId} AND status NOT IN ('pago', 'em_analise')
+      `);
+      for (const expected of schedule) {
+        if (protectedNumbers.has(expected.installmentNumber)) continue;
+        await db.execute(drizzleSql`
+          INSERT INTO loanInstallments (loanId, installmentNumber, dueDate, amount)
+          VALUES (${input.loanId}, ${expected.installmentNumber}, ${expected.dueDate}, ${expected.amount})
+        `);
+      }
+      const finalDueDate = schedule[schedule.length - 1]?.dueDate;
+      await db.execute(drizzleSql`UPDATE loans SET dueDate=${finalDueDate} WHERE id=${input.loanId}`);
+      return { ok: true, loanId: input.loanId, protectedInstallments: [...protectedNumbers], dueDate: finalDueDate };
+    });
   }),
 
   // Reagenda parcelas pendentes de um empréstimo diário para novo regime (seg_sab ou seg_dom)
@@ -4244,50 +4703,52 @@ export const loanRouter = router({
     startFromToday: z.boolean().optional().default(true),
   })).mutation(async ({ input }) => {
     const db = await getDb() as any;
-    // Buscar o empréstimo
-    const loanRows = await qRows(db, drizzleSql`SELECT * FROM loans WHERE id=${input.loanId} LIMIT 1`);
-    if (!loanRows.length) throw new TRPCError({ code: 'NOT_FOUND', message: 'Empréstimo não encontrado' });
-    const loan = loanRows[0];
-    if (loan.paymentType !== 'diario') throw new TRPCError({ code: 'BAD_REQUEST', message: 'Reagendamento disponível apenas para empréstimos diários' });
-    // Buscar parcelas pendentes (não pagas)
-    const pendingRows = await qRows(db, drizzleSql`
-      SELECT * FROM loanInstallments
-      WHERE loanId=${input.loanId} AND status IN ('pendente','atrasado')
-      ORDER BY installmentNumber ASC
-    `);
-    if (!pendingRows.length) throw new TRPCError({ code: 'BAD_REQUEST', message: 'Não há parcelas pendentes para reagendar' });
-    // Buscar última parcela paga para usar como base de data
-    const lastPaidRows = await qRows(db, drizzleSql`
-      SELECT dueDate FROM loanInstallments
-      WHERE loanId=${input.loanId} AND status='pago'
-      ORDER BY installmentNumber DESC LIMIT 1
-    `);
-    // Data base: hoje ou data da última parcela paga (o que for mais recente)
-    const todayStr = getBrazilToday();
-    let baseDate = todayStr;
-    if (lastPaidRows.length) {
-      const lastPaidDate = lastPaidRows[0].dueDate as string;
-      baseDate = lastPaidDate > todayStr ? lastPaidDate : todayStr;
-    }
-    // Reagendar parcelas pendentes a partir da data base
-    let currentDate = baseDate;
-    const updates: { id: number; dueDate: string }[] = [];
-    for (const inst of pendingRows) {
-      currentDate = nextWorkDay(currentDate, input.newWorkDays);
-      updates.push({ id: inst.id as number, dueDate: currentDate });
-    }
-    // Aplicar atualizações
-    for (const upd of updates) {
-      await db.execute(drizzleSql`UPDATE loanInstallments SET dueDate=${upd.dueDate} WHERE id=${upd.id}`);
-    }
-    // Atualizar workDays no empréstimo
-    await db.execute(drizzleSql`UPDATE loans SET workDays=${input.newWorkDays}, dueDate=${updates[updates.length - 1].dueDate} WHERE id=${input.loanId}`);
-    return {
-      ok: true,
-      rescheduled: updates.length,
-      newWorkDays: input.newWorkDays,
-      preview: updates.slice(0, 5),
-    };
+    return withLoanProtectedContractMutation(db, input.loanId, async (db) => {
+      // Buscar o empréstimo
+      const loanRows = await qRows(db, drizzleSql`SELECT * FROM loans WHERE id=${input.loanId} LIMIT 1`);
+      if (!loanRows.length) throw new TRPCError({ code: 'NOT_FOUND', message: 'Empréstimo não encontrado' });
+      const loan = loanRows[0];
+      if (loan.paymentType !== 'diario') throw new TRPCError({ code: 'BAD_REQUEST', message: 'Reagendamento disponível apenas para empréstimos diários' });
+      // Buscar parcelas pendentes (não pagas)
+      const pendingRows = await qRows(db, drizzleSql`
+        SELECT * FROM loanInstallments
+        WHERE loanId=${input.loanId} AND status IN ('pendente','atrasado')
+        ORDER BY installmentNumber ASC
+      `);
+      if (!pendingRows.length) throw new TRPCError({ code: 'BAD_REQUEST', message: 'Não há parcelas pendentes para reagendar' });
+      // Buscar última parcela paga para usar como base de data
+      const lastPaidRows = await qRows(db, drizzleSql`
+        SELECT dueDate FROM loanInstallments
+        WHERE loanId=${input.loanId} AND status='pago'
+        ORDER BY installmentNumber DESC LIMIT 1
+      `);
+      // Data base: hoje ou data da última parcela paga (o que for mais recente)
+      const todayStr = getBrazilToday();
+      let baseDate = todayStr;
+      if (lastPaidRows.length) {
+        const lastPaidDate = lastPaidRows[0].dueDate as string;
+        baseDate = lastPaidDate > todayStr ? lastPaidDate : todayStr;
+      }
+      // Reagendar parcelas pendentes a partir da data base
+      let currentDate = baseDate;
+      const updates: { id: number; dueDate: string }[] = [];
+      for (const inst of pendingRows) {
+        currentDate = nextWorkDay(currentDate, input.newWorkDays);
+        updates.push({ id: inst.id as number, dueDate: currentDate });
+      }
+      // Aplicar atualizações
+      for (const upd of updates) {
+        await db.execute(drizzleSql`UPDATE loanInstallments SET dueDate=${upd.dueDate} WHERE id=${upd.id}`);
+      }
+      // Atualizar workDays no empréstimo
+      await db.execute(drizzleSql`UPDATE loans SET workDays=${input.newWorkDays}, dueDate=${updates[updates.length - 1].dueDate} WHERE id=${input.loanId}`);
+      return {
+        ok: true,
+        rescheduled: updates.length,
+        newWorkDays: input.newWorkDays,
+        preview: updates.slice(0, 5),
+      };
+    });
   }),
 
   // ââ€â‚¬ââ€â‚¬ SYNC: Sincronizar clientes de empréstimo com senhas ativas do Gastos ââ€â‚¬ââ€â‚¬ââ€â‚¬ââ€â‚¬ââ€â‚¬ââ€â‚¬

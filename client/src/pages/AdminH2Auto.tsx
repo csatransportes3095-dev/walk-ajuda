@@ -21,10 +21,13 @@ import H2AutoValidationBlocks from "@/components/H2AutoValidationBlocks";
 import H2AutoSilencedContacts from "@/components/H2AutoSilencedContacts";
 import H2AutoManualControls from "@/components/H2AutoManualControls";
 import H2AutoWhatsAppPreview from "@/components/H2AutoWhatsAppPreview";
+import { H2AutoLoginEmailNotice } from "@/components/H2AutoLoginEmailNotice";
+import { H2_AUTO_OTP_COMMAND_DEFAULT, H2_AUTO_OTP_COMMAND_MAX_LENGTH, H2_AUTO_OTP_COMMAND_MIN_APK, isH2AutoOtpCommand } from "@shared/h2AutoOtpCommand";
 import { H2_AUTO_CONFIRMATION_DEFAULTS as confirmationDefaults, H2_AUTO_CONFIRMATION_GROUPS as confirmationGroups, type H2AutoConfirmation } from "@shared/h2AutoConfirmation";
 import { H2_AUTO_SHORT_MEDIA, H2_AUTO_SHORT_ORDER_NOT_FOUND } from "@shared/h2AutoShortReplies";
 import { H2_AUTO_PERSONALIZATION_DEFAULT, H2_AUTO_FAQ_MAX_VARIATION_CHARS, H2_AUTO_FAQ_MAX_VARIATION_LINES, h2AutoFaqVariationLineCount, type H2AutoPersonalization } from "@shared/h2AutoPersonalization";
 import { H2_AUTO_UNKNOWN_REPLY_DEFAULT } from "@shared/h2AutoUnknownReply";
+import { H2_AUTO_LOGIN_EMAIL_NOTICE_DEFAULT, H2_AUTO_LOGIN_EMAIL_NOTICE_MAX_LENGTH, h2AutoLoginEmailNoticeText } from "@shared/h2AutoLoginEmailNotice";
 import { prepareH2AutoCommonFaq, H2_AUTO_FAQ_SUGGESTIONS, H2_AUTO_BOT_LINK_FAQ, H2_AUTO_BOT_DIRECT_LINK } from "@shared/h2AutoFaqPresets";
 import { displayH2AutoFaqWithDraftFirst } from "@/lib/h2AutoFaqEditorOrder";
 
@@ -194,6 +197,97 @@ function H2AutoLearningPanel({deviceId, enabled, revision, appliedRevision, apkV
         </div>)}
       </div>}
   </section>;
+}
+
+function H2AutoLoginWhatsappCommandEditor() {
+  const utils = trpc.useUtils();
+  const query = trpc.h2AutoAdmin.loginWhatsappCommand.useQuery(undefined, { refetchInterval: 5000 });
+  const [draft, setDraft] = useState<string | null>(null);
+  const [editRevision, setEditRevision] = useState<string | null>(null);
+  const value = draft ?? query.data?.message ?? H2_AUTO_OTP_COMMAND_DEFAULT;
+  const valid = isH2AutoOtpCommand(value.trim());
+  const change = (message: string) => {
+    if (draft === null) setEditRevision(query.data?.revision ?? null);
+    setDraft(message);
+  };
+  const save = trpc.h2AutoAdmin.saveLoginWhatsappCommand.useMutation({
+    onSuccess: result => {
+      utils.h2AutoAdmin.loginWhatsappCommand.setData(undefined, result);
+      setDraft(null); setEditRevision(null);
+      toast.success(result.synchronized ? "Frase sincronizada." : "Frase salva. Aguardando confirmação do APK.");
+    },
+    onError: error => toast.error(error.message || "Falha ao salvar a frase."),
+  });
+  const data = query.data;
+  const stale = !!editRevision && editRevision !== data?.revision;
+  return (
+    <section data-testid="h2-auto-login-whatsapp-command-editor" className="rounded-2xl border border-emerald-400/40 bg-emerald-950/25 p-4 sm:p-5 space-y-3">
+      <h3 className="text-base font-black text-emerald-200">💬 FRASE QUE O SITE ENVIA AO WHATSAPP — CÓDIGO DE LOGIN</h3>
+      <p className="text-xs leading-relaxed text-slate-300">Edita somente a mensagem pronta que o cliente envia ao H2 AUTO. O site usa a nova frase apenas após confirmação do aparelho responsável pelo login. A frase original continua reconhecida; o aviso gamer e os códigos permanecem inalterados.</p>
+      <label htmlFor="h2-auto-login-whatsapp-command" className="block text-xs font-bold text-white">Mensagem pronta do WhatsApp</label>
+      <textarea id="h2-auto-login-whatsapp-command" value={value} rows={2}
+        maxLength={H2_AUTO_OTP_COMMAND_MAX_LENGTH} disabled={!data || query.isError || save.isPending}
+        onChange={event => change(event.target.value)}
+        className="w-full rounded-xl border border-emerald-400/30 bg-slate-950 p-3 text-sm text-white outline-none focus:border-emerald-400" />
+      <p className="text-xs text-slate-300">Até 80 caracteres, uma frase de solicitação de código com pelo menos 3 palavras, sem números ou links.</p>
+      {!valid && <p className="text-xs text-amber-300">Use uma frase válida, por exemplo: Preciso receber meu código.</p>}
+      <div className="rounded-xl border border-emerald-400/30 bg-slate-950 p-3 text-sm">
+        <p className="text-xs font-bold text-slate-400">FRASE ATIVA NO SITE</p>
+        <p className="mt-1 break-words font-bold text-white">{data?.activeMessage ?? H2_AUTO_OTP_COMMAND_DEFAULT}</p>
+        <p className="mt-2 text-xs font-bold text-emerald-200">{query.isError ? "CONSULTA INDISPONÍVEL" : !data ? "CONSULTANDO..." : data.synchronized ? "✅ SINCRONIZADO COM O APK" : data.message === H2_AUTO_OTP_COMMAND_DEFAULT ? "FRASE ORIGINAL ATIVA" : !data.configured ? "APARELHO DE LOGIN NÃO CONFIGURADO — FRASE ORIGINAL ATIVA" : (data.apkVersionCode ?? 0) < H2_AUTO_OTP_COMMAND_MIN_APK ? "AGUARDANDO APK 2.28 OU SUPERIOR" : "AGUARDANDO CONFIRMAÇÃO DO APK — FRASE ORIGINAL ATIVA"}</p>
+      </div>
+      {stale && <button type="button" onClick={() => { setDraft(null); setEditRevision(null); }} className="text-xs font-bold text-amber-300 underline">A frase mudou em outra sessão. Recarregar texto salvo.</button>}
+      <div className="flex flex-wrap gap-2">
+        <button type="button" disabled={!data || query.isError || save.isPending} onClick={() => change(H2_AUTO_OTP_COMMAND_DEFAULT)} className="rounded-lg border border-slate-500/40 px-3 py-2 text-xs font-bold text-slate-200 disabled:opacity-50">Restaurar original</button>
+        <button type="button" disabled={!data || query.isError || save.isPending || stale || !valid || value.trim() === data.message}
+          onClick={() => data && save.mutate({ message: value.trim(), expectedRevision: editRevision ?? data.revision })}
+          className="rounded-lg bg-emerald-400 px-4 py-2 text-xs font-black text-slate-950 disabled:opacity-50">{save.isPending ? "SALVANDO..." : "SALVAR E SINCRONIZAR FRASE"}</button>
+        <button type="button" onClick={() => void query.refetch()} className="rounded-lg border border-emerald-400/40 px-3 py-2 text-xs font-bold text-emerald-200">Atualizar status</button>
+      </div>
+    </section>
+  );
+}
+
+function H2AutoLoginEmailNoticeEditor() {
+  const utils = trpc.useUtils();
+  const query = trpc.h2AutoAdmin.loginEmailNotice.useQuery();
+  const [draft, setDraft] = useState<string | null>(null);
+  const value = draft ?? query.data?.message ?? H2_AUTO_LOGIN_EMAIL_NOTICE_DEFAULT;
+  const save = trpc.h2AutoAdmin.saveLoginEmailNotice.useMutation({
+    onSuccess: result => {
+      utils.h2AutoAdmin.loginEmailNotice.setData(undefined, result);
+      setDraft(null);
+      void utils.settings.getAll.invalidate();
+      toast.success("Aviso do login salvo.");
+    },
+    onError: error => toast.error(error.message || "Falha ao salvar o aviso."),
+  });
+  return (
+    <section data-testid="h2-auto-login-email-notice-editor" className="rounded-2xl border border-amber-400/40 bg-amber-950/25 p-4 sm:p-5 space-y-3">
+      <h3 className="text-base font-black text-amber-200">⚠️ AVISO DO LOGIN — CÓDIGO TAMBÉM NO E-MAIL</h3>
+      <p className="text-xs leading-relaxed text-slate-300">Aviso visual na página de código, 20 segundos após uma solicitação pelos dois canais. Não envia mensagens, não altera a IA, o APK, a frase de solicitação ou a autenticação. Esta configuração é geral do site, não depende do aparelho selecionado.</p>
+      <label htmlFor="h2-auto-login-email-notice-text" className="block text-xs font-bold text-white">Texto central do aviso (mantém os efeitos, títulos e alerta de spam do gabarito)</label>
+      <textarea id="h2-auto-login-email-notice-text" value={value} rows={3}
+        maxLength={H2_AUTO_LOGIN_EMAIL_NOTICE_MAX_LENGTH}
+        disabled={query.isLoading || query.isError || save.isPending}
+        onChange={event => setDraft(event.target.value)}
+        className="w-full rounded-xl border border-amber-400/30 bg-slate-950 p-3 text-sm text-white outline-none focus:border-amber-400" />
+      <div className="text-right text-xs text-slate-400">{value.length}/{H2_AUTO_LOGIN_EMAIL_NOTICE_MAX_LENGTH} caracteres</div>
+      <div className="mx-auto w-full max-w-[331px]">
+        <p className="mb-2 text-[10px] font-bold tracking-widest text-cyan-300">PRÉVIA NO LOGIN</p>
+        <H2AutoLoginEmailNotice message={h2AutoLoginEmailNoticeText(value)} />
+      </div>
+      {query.isError && <button type="button" onClick={() => void query.refetch()} className="text-xs font-bold text-amber-200 underline">Não foi possível consultar. Tentar novamente.</button>}
+      <div className="flex flex-wrap gap-2">
+        <button type="button" disabled={query.isLoading || query.isError || save.isPending}
+          onClick={() => setDraft(H2_AUTO_LOGIN_EMAIL_NOTICE_DEFAULT)}
+          className="rounded-lg border border-slate-500/40 px-3 py-2 text-xs font-bold text-slate-200 disabled:opacity-50">Restaurar padrão</button>
+        <button type="button" disabled={!query.data || query.isError || save.isPending || !value.trim() || value.trim().length > H2_AUTO_LOGIN_EMAIL_NOTICE_MAX_LENGTH || value.trim() === query.data.message}
+          onClick={() => save.mutate({ message: value.trim() })}
+          className="rounded-lg bg-amber-300 px-4 py-2 text-xs font-black text-slate-950 disabled:opacity-50">{save.isPending ? "SALVANDO..." : "SALVAR AVISO DO LOGIN"}</button>
+      </div>
+    </section>
+  );
 }
 
 export default function AdminH2Auto() {
@@ -465,6 +559,8 @@ export default function AdminH2Auto() {
             {name}
           </button>)}
         </nav>
+        {section === "fixed" && <H2AutoLoginWhatsappCommandEditor />}
+        {section === "fixed" && <H2AutoLoginEmailNoticeEditor />}
         {data.length>0 && (
           <button type="button" onClick={() => setSection("operations")}
             className="flex w-full flex-wrap items-center justify-between gap-3 rounded-2xl border border-cyan-400/40 bg-cyan-950/30 p-4 text-left transition hover:bg-cyan-900/35">
@@ -1257,14 +1353,15 @@ export default function AdminH2Auto() {
                         🔐 MENSAGENS FIXAS DO ATENDIMENTO — H2 AUTO
                       </h4>
                       <p className="mt-1 text-xs text-slate-300">
-                        Edite apenas os textos de início, opções 1, 2 e 3, telefone, código e avisos.
-                        Chaves, validação por e-mail, tentativas e bloqueios continuam obrigatórios. Os números e as frases são atalhos de autenticação, não a árvore antiga.
+                        Gabarito aprovado: SIM/NÃO conforme a pergunta atual, telefone, código e atendimento humano.
+                        O contador de tentativas é automático. ATENDENTE aciona a pausa existente; REENVIAR respeita o intervalo de segurança. Chaves, bloqueios e permissões permanecem obrigatórios.
                       </p>
                     </div>
                     <span className="rounded-lg border border-violet-400/30 px-3 py-2 text-xs font-bold text-violet-200">
-                      {confirmationGroups.reduce((total, group) => total + group.fields.length, 0)} campos editáveis
+                      {confirmationGroups.reduce((total, group) => total + group.fields.length, 0)} campos + resposta sem regra
                     </span>
                   </div>
+                  <button type="button" onClick={() => setSection("intelligence")} className="rounded-lg border border-cyan-400/30 px-3 py-2 text-xs font-bold text-cyan-200">Editar pergunta não reconhecida na Inteligência</button>
                   {confirmationGroups.map((group, groupIndex) => (
                     <details key={group.id} open={groupIndex === 0} className="rounded-xl border border-violet-400/20 bg-slate-950/60 p-3 sm:p-4">
                       <summary className="cursor-pointer select-none text-sm font-black text-violet-200">

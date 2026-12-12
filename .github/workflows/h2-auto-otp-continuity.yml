@@ -5,6 +5,21 @@ on:
       - 'server/h2-auto-diagnostics.ts'
       - 'client/src/pages/AdminH2Auto.tsx'
       - 'server/h2-auto-otp-continuity.test.ts'
+      - 'server/h2-auto-login-ack-compat.test.ts'
+      - 'server/h2-auto-login-email-notice.test.ts'
+      - 'shared/h2AutoLoginEmailNotice.ts'
+      - 'shared/h2AutoOtpCommand.ts'
+      - 'server/h2-auto-otp-command.ts'
+      - 'server/h2-auto-otp-health.ts'
+      - 'server/h2-auto-otp-health.test.ts'
+      - 'server/h2-auto-otp-apk.ts'
+      - 'shared/h2AutoOtpHealth.ts'
+      - 'server/h2-auto-otp-command.test.ts'
+      - 'server/customerOtpAccess.ts'
+      - 'server/h2-auto-remote.ts'
+      - 'client/src/components/CustomerOtpLogin.tsx'
+      - 'client/src/components/H2AutoLoginEmailNotice.tsx'
+      - 'client/src/components/h2AutoLoginGamer.css'
       - '.github/workflows/h2-auto-otp-continuity.yml'
 jobs:
   regression:
@@ -17,4 +32,4 @@ jobs:
           node-version: '22'
           cache: pnpm
       - run: pnpm install --frozen-lockfile
-      - run: pnpm exec vitest run server/h2-auto-otp-continuity.test.ts
+      - run: pnpm exec vitest run server/h2-auto-otp-continuity.test.ts server/h2-auto-login-ack-compat.test.ts server/h2-auto-login-email-notice.test.ts server/h2-auto-otp-command.test.ts server/h2-auto-otp-health.test.ts

@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { and, asc, eq, inArray, ne, sql } from "drizzle-orm";
-import { h2AdsInstanceProxyCredentials, h2AdsProxyPool, type H2AdsProxyPool } from "../drizzle/schema";
+import { h2AdsInstanceProxyCredentials, h2AdsProxyPendingActivations, h2AdsProxyPool, type H2AdsProxyPool } from "../drizzle/schema";
 import { getDb } from "./db";
 import { decryptH2AdsProxy, encryptH2AdsProxy, parseH2AdsProxyInput } from "./h2adsProxySecurity";
 import type { H2AdsProxyProtocol } from "../shared/h2adsProxyInput";
@@ -193,8 +193,109 @@ export async function deleteUnusedH2AdsProxyPool(): Promise<{
   });
 }
 
-export async function reserveH2AdsProxyForInstance(instanceId: number, retainPrevious = false): Promise<H2AdsReservedProxy | null> {
+export async function reserveH2AdsProxyForInstance(instanceId: number, retainPrevious = false, stageActivation = false): Promise<H2AdsReservedProxy | null> {
   const db = await requireDb();
+
+  if (stageActivation) {
+    return db.transaction(async tx => {
+      const lockedInstance = await tx.execute(sql`SELECT id FROM h2ads_instances WHERE id = ${instanceId} FOR UPDATE`);
+      if (!(lockedInstance[0] as unknown as Array<{ id: number }>)[0]) throw new Error("Instância H2ADS não encontrada para reservar proxy.");
+
+      const existingActivation = await tx.select({
+        id: h2AdsProxyPool.id,
+        encryptedPayload: h2AdsProxyPool.encryptedPayload,
+        protocol: h2AdsProxyPool.protocol,
+      }).from(h2AdsProxyPendingActivations)
+        .innerJoin(h2AdsProxyPool, eq(h2AdsProxyPool.id, h2AdsProxyPendingActivations.proxyPoolId))
+        .where(and(
+          eq(h2AdsProxyPendingActivations.instanceId, instanceId),
+          eq(h2AdsProxyPool.status, "assigned"),
+          eq(h2AdsProxyPool.assignedInstanceId, instanceId),
+        ))
+        .limit(1);
+      if (existingActivation[0]) return existingActivation[0];
+
+      const pendingVerification = await tx.select({
+        id: h2AdsProxyPool.id,
+        encryptedPayload: h2AdsProxyPool.encryptedPayload,
+        protocol: h2AdsProxyPool.protocol,
+      }).from(h2AdsProxyPool)
+        .where(and(
+          eq(h2AdsProxyPool.status, "assigned"),
+          eq(h2AdsProxyPool.assignedInstanceId, instanceId),
+          eq(h2AdsProxyPool.lastErrorCategory, "verifier_unavailable"),
+        ))
+        .orderBy(asc(h2AdsProxyPool.id))
+        .limit(1);
+      if (pendingVerification[0]) return pendingVerification[0];
+
+      for (let attempt = 0; attempt < 8; attempt += 1) {
+        const candidates = await tx.execute(sql`
+          SELECT id, encryptedPayload, protocol FROM h2ads_proxy_pool
+          WHERE status = 'available'
+          ORDER BY id
+          LIMIT 1
+          FOR UPDATE SKIP LOCKED
+        `);
+        const candidate = ((candidates[0] ?? []) as unknown as H2AdsReservedProxy[])[0];
+        if (!candidate) return null;
+
+        const now = new Date();
+        const updated = await tx.update(h2AdsProxyPool)
+          .set({
+            status: "assigned",
+            assignedInstanceId: instanceId,
+            assignedAt: now,
+            consumedAt: null,
+            lastErrorCategory: null,
+          })
+          .where(and(eq(h2AdsProxyPool.id, candidate.id), eq(h2AdsProxyPool.status, "available")));
+        if (Number(updated[0].affectedRows) !== 1) continue;
+
+        if (!retainPrevious) {
+          await tx.update(h2AdsProxyPool)
+            .set({ status: "used", consumedAt: now })
+            .where(and(
+              eq(h2AdsProxyPool.assignedInstanceId, instanceId),
+              eq(h2AdsProxyPool.status, "assigned"),
+              ne(h2AdsProxyPool.id, candidate.id),
+            ));
+        }
+        await tx.insert(h2AdsProxyPendingActivations).values({
+          instanceId,
+          proxyPoolId: candidate.id,
+          validationResult: null,
+        });
+        return candidate;
+      }
+
+      throw new Error("A fila de proxies recebeu outra reserva ao mesmo tempo. Tente novamente.");
+    });
+  }
+
+  const pendingActivation = await db.select({ instanceId: h2AdsProxyPendingActivations.instanceId })
+    .from(h2AdsProxyPendingActivations)
+    .where(eq(h2AdsProxyPendingActivations.instanceId, instanceId))
+    .limit(1);
+  if (pendingActivation[0]) {
+    throw new Error("Uma rota de proxy H2ADS aguarda confirmação do Worker atribuído.");
+  }
+
+  const pendingVerification = await db
+    .select({
+      id: h2AdsProxyPool.id,
+      encryptedPayload: h2AdsProxyPool.encryptedPayload,
+      protocol: h2AdsProxyPool.protocol,
+    })
+    .from(h2AdsProxyPool)
+    .where(and(
+      eq(h2AdsProxyPool.status, "assigned"),
+      eq(h2AdsProxyPool.assignedInstanceId, instanceId),
+      eq(h2AdsProxyPool.lastErrorCategory, "verifier_unavailable"),
+    ))
+    .orderBy(asc(h2AdsProxyPool.id))
+    .limit(1);
+  if (pendingVerification[0]) return pendingVerification[0];
 
   for (let attempt = 0; attempt < 8; attempt += 1) {
     const candidates = await db
@@ -250,14 +351,35 @@ export async function markH2AdsOtherAssignedProxiesUsed(instanceId: number, keep
 
 export async function markH2AdsProxyFailed(poolId: number, errorCategory: string) {
   const db = await requireDb();
+  await db.transaction(async tx => {
+    const pending = await tx.select({ instanceId: h2AdsProxyPendingActivations.instanceId })
+      .from(h2AdsProxyPendingActivations)
+      .where(eq(h2AdsProxyPendingActivations.proxyPoolId, poolId))
+      .limit(1);
+    if (pending[0]) {
+      await tx.execute(sql`SELECT id FROM h2ads_instances WHERE id = ${pending[0].instanceId} FOR UPDATE`);
+      await tx.delete(h2AdsProxyPendingActivations)
+        .where(eq(h2AdsProxyPendingActivations.proxyPoolId, poolId));
+    }
+    await tx.update(h2AdsProxyPool)
+      .set({
+        status: "failed",
+        consumedAt: new Date(),
+        lastErrorCategory: errorCategory.slice(0, 64),
+      })
+      .where(eq(h2AdsProxyPool.id, poolId));
+  });
+}
+
+export async function markH2AdsProxyVerificationPending(poolId: number) {
+  const db = await requireDb();
   await db
     .update(h2AdsProxyPool)
-    .set({
-      status: "failed",
-      consumedAt: new Date(),
-      lastErrorCategory: errorCategory.slice(0, 64),
-    })
-    .where(eq(h2AdsProxyPool.id, poolId));
+    .set({ lastErrorCategory: "verifier_unavailable", consumedAt: null })
+    .where(and(
+      eq(h2AdsProxyPool.id, poolId),
+      eq(h2AdsProxyPool.status, "assigned"),
+    ));
 }
 
 export async function markH2AdsProxyUsedByInstance(instanceId: number) {
