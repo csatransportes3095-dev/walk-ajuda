@@ -1,7 +1,8 @@
-import { useState, type MouseEvent, type ChangeEvent } from "react";
+import { useState, type MouseEvent, type ChangeEvent, type ReactNode } from "react";
 import { Play, Plus, RefreshCw, Square, Trash2 } from "lucide-react";
 import { toast } from "sonner";
 import { trpc } from "@/lib/trpc";
+import OrderH2AdsDisclosure from "./OrderH2AdsDisclosure";
 import { resolveH2AdsOrderBrowserShortcutState, resolveH2AdsOrderLinkRepairCandidate, describeH2AdsOrderBrowserBlock, isH2AdsPreparationStalled } from "@shared/h2adsOrderBrowserShortcut";
 import { normalizeH2AdsRoutingText, resolveH2AdsAutomaticGroup } from "@shared/h2adsGroupRouting";
 
@@ -464,34 +465,46 @@ export default function OrderH2AdsBrowserShortcut({ registrationId, subOrderInde
     <button type="button" onClick={() => setCreating(false)} className="min-h-8 rounded-lg border border-white/10 bg-black/20 px-2.5 text-[10px] font-black text-slate-200 sm:min-h-9 sm:text-[11px] lg:min-h-10 lg:text-xs">CANCELAR</button>
   </span> : <button type="button" onClick={event => { event.stopPropagation(); setNewNote(""); setCreating(true); }} disabled={pending} className="inline-flex min-h-8 items-center justify-center gap-1.5 rounded-lg border border-violet-400/35 bg-violet-400/15 px-2.5 py-1.5 text-[10px] font-black text-violet-100 sm:min-h-9 sm:px-3 sm:text-[11px] lg:min-h-10 lg:px-3.5 lg:text-xs"><Plus className="h-3.5 w-3.5 lg:h-4 lg:w-4" />CRIAR</button>;
 
+  const summary = linksQuery.isLoading || dashboardQuery.isLoading ? "CARREGANDO..."
+    : linksQuery.isError || dashboardQuery.isError ? "CONSULTE OS DETALHES"
+    : shortcut ? `#${shortcut.instanceId} · ${browserStage}`
+    : linkedIds.length > 1 ? `${linkedIds.length} INSTÂNCIAS`
+    : repairCandidate ? "VÍNCULO A CONFIRMAR"
+    : "SEM INSTÂNCIA";
+  const renderPanel = (content: ReactNode) => (
+    <OrderH2AdsDisclosure key={`${registrationId}_${subOrderIndex}`} summary={summary}>
+      {content}
+    </OrderH2AdsDisclosure>
+  );
+
   if (!shortcut && linkedIds.length > 1) {
-    return <span className="flex w-full max-w-full flex-wrap items-center gap-1.5 rounded-xl border border-cyan-500/40 bg-cyan-500/10 p-1.5 sm:gap-2 sm:p-2" onClick={event => event.stopPropagation()}>
+    return renderPanel(<span className="flex w-full max-w-full flex-wrap items-center gap-1.5 rounded-xl border border-cyan-500/40 bg-cyan-500/10 p-1.5 sm:gap-2 sm:p-2" onClick={event => event.stopPropagation()}>
       <span className="text-[10px] font-black text-cyan-100 sm:text-[11px] lg:text-xs">H2ADS: {linkedIds.length} instâncias</span>
       <select aria-label="Escolher instância H2ADS" value="" onChange={event => { event.stopPropagation(); setSelectedInstanceId(Number(event.target.value)); setEditingNote(false); }} className="h-8 min-w-[150px] max-w-full rounded-lg border border-cyan-400/30 bg-slate-950 px-2 text-[10px] font-bold text-white sm:h-9 sm:text-[11px] lg:h-10 lg:text-xs">
         <option value="" disabled>SELECIONE</option>
         {linkedIds.map(id => <option key={id} value={id}>{(dashboard?.instances ?? []).find(item => item.id === id)?.name || `Instância #${id}`}</option>)}
       </select>
       {createPanel}
-    </span>;
+    </span>);
   }
 
   if (!shortcut && repairCandidate && !linkedIds.length) {
     const sourceTitle = repairCandidate.linkedOrderNumber
       ? `Instância compatível vinculada ao pedido #${repairCandidate.linkedOrderNumber}. Clique em VINCULAR para revisar e confirmar a transferência.`
       : "Instância compatível vinculada a outro pedido/subpedido. Clique em VINCULAR para revisar e confirmar a transferência.";
-    return <span className="flex w-full max-w-full flex-wrap items-center gap-1.5 rounded-xl border border-amber-500/35 bg-amber-500/10 p-1.5 sm:gap-2 sm:p-2" title={sourceTitle} onClick={event => event.stopPropagation()}>
+    return renderPanel(<span className="flex w-full max-w-full flex-wrap items-center gap-1.5 rounded-xl border border-amber-500/35 bg-amber-500/10 p-1.5 sm:gap-2 sm:p-2" title={sourceTitle} onClick={event => event.stopPropagation()}>
       <span className="rounded-lg border border-amber-400/20 bg-amber-400/10 px-2 py-1.5 text-[10px] font-black uppercase tracking-wide text-amber-200 sm:px-2.5 sm:text-[11px] lg:text-xs">H2ADS</span>
       <button type="button" onClick={repairLink} disabled={pending} className="inline-flex min-h-8 items-center justify-center rounded-lg border border-amber-500/35 bg-amber-500/15 px-2.5 py-1.5 text-[10px] font-black text-amber-100 transition hover:bg-amber-500/25 disabled:opacity-30 sm:min-h-9 sm:px-3 sm:text-[11px] lg:min-h-10 lg:text-xs">VINCULAR</button>
       {linkExistingPanel}
-    </span>;
+    </span>);
   }
 
   if (!shortcut) {
-    return <span className="flex w-full max-w-full flex-wrap items-center gap-1.5 rounded-xl border border-violet-500/35 bg-violet-500/10 p-1.5 sm:gap-2 sm:p-2" title="Criar uma instância H2ADS já vinculada a este pedido" onClick={event => event.stopPropagation()}>
+    return renderPanel(<span className="flex w-full max-w-full flex-wrap items-center gap-1.5 rounded-xl border border-violet-500/35 bg-violet-500/10 p-1.5 sm:gap-2 sm:p-2" title="Criar uma instância H2ADS já vinculada a este pedido" onClick={event => event.stopPropagation()}>
       <span className="rounded-lg border border-violet-400/20 bg-violet-400/10 px-2 py-1.5 text-[10px] font-black uppercase tracking-wide text-violet-200 sm:px-2.5 sm:text-[11px] lg:text-xs">H2ADS</span>
       {linkExistingPanel}
       {createPanel}
-    </span>;
+    </span>);
   }
 
   const statusTitle = shortcut.reason || (shortcut.state === "browser_open" ? "Browser H2ADS aberto" : "Browser H2ADS pronto");
@@ -508,7 +521,7 @@ export default function OrderH2AdsBrowserShortcut({ registrationId, subOrderInde
       ? `A instância já está em ${deliveredGroup.name}.`
       : `Mover esta instância para ${deliveredGroup.name}.`;
 
-  return <span className="flex w-full min-w-0 max-w-full flex-wrap items-center gap-1.5 rounded-xl border border-cyan-500/35 bg-cyan-500/10 p-1.5 max-sm:[&>button]:min-w-0 max-sm:[&>button]:max-w-full max-sm:[&>button]:whitespace-normal max-sm:[&>button]:break-words max-sm:[&>select]:min-w-0 max-sm:[&>select]:w-full sm:gap-2 sm:p-2 xl:gap-2.5" title={statusTitle} onClick={event => event.stopPropagation()}>
+  return renderPanel(<span className="flex w-full min-w-0 max-w-full flex-wrap items-center gap-1.5 rounded-xl border border-cyan-500/35 bg-cyan-500/10 p-1.5 max-sm:[&>button]:min-w-0 max-sm:[&>button]:max-w-full max-sm:[&>button]:whitespace-normal max-sm:[&>button]:break-words max-sm:[&>select]:min-w-0 max-sm:[&>select]:w-full sm:gap-2 sm:p-2 xl:gap-2.5" title={statusTitle} onClick={event => event.stopPropagation()}>
     <span className="rounded-lg border border-cyan-400/20 bg-cyan-400/10 px-2 py-1.5 text-[10px] font-black uppercase tracking-wide text-cyan-200 sm:px-2.5 sm:text-[11px] lg:text-xs">H2ADS</span>
     {linkedIds.length > 1 && <select aria-label="Selecionar instância H2ADS" value={activeInstanceId ?? ""} onChange={event => { event.stopPropagation(); setSelectedInstanceId(Number(event.target.value)); setEditingNote(false); }} className="h-8 min-w-[120px] max-w-full rounded-lg border border-cyan-400/30 bg-slate-950 px-2 text-[10px] font-bold text-white sm:h-9 sm:min-w-[140px] sm:text-[11px] lg:h-10 lg:text-xs">{linkedIds.map(id => { const item = (dashboard?.instances ?? []).find(instance => instance.id === id); return <option key={id} value={id}>{item?.name || `Instância #${id}`}</option>; })}</select>}
     {linkedInstance && <select
@@ -613,5 +626,5 @@ export default function OrderH2AdsBrowserShortcut({ registrationId, subOrderInde
       <Trash2 className="h-3.5 w-3.5 lg:h-4 lg:w-4" />DELETAR
     </button>
     </span>
-  </span>;
+  </span>);
 }
