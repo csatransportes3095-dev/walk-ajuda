@@ -6,6 +6,7 @@ import { requireCustomerSession } from "./customerSession";
 import { getDb } from "./db";
 import { ensureRaffleAutomationInfrastructure } from "./raffleAutomation";
 import { getRaffleEntryReleaseBlockReason } from "./rafflePaymentPolicy";
+import { validateManualProofReview, type RaffleProofReviewInput, type RaffleProofReviewRow } from "../shared/raffleProofReviewPolicy";
 import { validraApiConfigured, ValidraPayClient, validraChargeIsPaid, validraAmount } from "./validraPay";
 import type { ValidraCharge } from "./validraPay";
 
@@ -616,6 +617,80 @@ export async function confirmRaffleAutomaticPayment(input: {
   return { paid, status: charge.status, reservationReleased };
 }
 
+/** Admin review archives evidence and changes the complete reservation atomically. */
+export async function reviewManualRaffleProof(input: RaffleProofReviewInput, reviewedBy: string) {
+  if (!reviewedBy || reviewedBy.length > 256) throw new TRPCError({ code: "FORBIDDEN" });
+  await ensureRaffleAutomationInfrastructure();
+  const db = await getDb();
+  if (!db) throw new TRPCError({ code: "SERVICE_UNAVAILABLE", message: "Banco indisponível." });
+  return db.transaction(async tx => {
+    const [raffleRows] = await tx.execute(sql`
+      SELECT status, autoDrawState, paymentMethod, winnerNumber, prizeWinnersJson
+      FROM raffles WHERE id = ${input.raffleId} LIMIT 1 FOR UPDATE
+    `);
+    const raffle = (raffleRows as unknown as Array<{ status: string; autoDrawState: string; paymentMethod: string; winnerNumber: number | null; prizeWinnersJson: string | null }>)[0];
+    const [entryRows] = await tx.execute(sql`
+      SELECT id, number, customerPhone, customerName, paymentStatus, paymentAmountCents,
+        paymentExternalId, paymentChargeId, manualPaymentGroupId, paymentProofUrl, paymentProofMimeType
+      FROM raffleEntries WHERE raffleId = ${input.raffleId}
+        AND ${input.manualGroupId ? sql`manualPaymentGroupId = ${input.manualGroupId}` : sql`id = ${input.entryId} AND manualPaymentGroupId IS NULL`}
+      ORDER BY id FOR UPDATE
+    `);
+    const rows = entryRows as unknown as Array<RaffleProofReviewRow & { customerName: string }>;
+    const blocked = validateManualProofReview(raffle, rows, input);
+    if (blocked || (raffle && (raffle.winnerNumber != null || raffle.prizeWinnersJson != null))) {
+      throw new TRPCError({ code: "CONFLICT", message: blocked === "bank_check_required"
+        ? "Confirme a consulta ao extrato e informe o motivo."
+        : "A reserva, o comprovante ou o sorteio mudou. Atualize o painel antes de revisar." });
+    }
+    const eventId = randomUUID();
+    for (const row of rows) {
+      await tx.execute(sql`
+        INSERT INTO raffleManualProofReviewHistory
+          (eventId, raffleId, entryId, number, customerName, paymentAmountCents, manualGroupId, proofUrl, proofMimeType, action, reason, reviewedBy)
+        VALUES (${eventId}, ${input.raffleId}, ${Number(row.id)}, ${Number(row.number)}, ${row.customerName},
+          ${Number(row.paymentAmountCents)}, ${input.manualGroupId || null}, ${row.paymentProofUrl!},
+          ${row.paymentProofMimeType || null}, ${input.action}, ${input.reason.trim()}, ${reviewedBy})
+      `);
+    }
+    const ids = sql.join(rows.map(row => sql`${Number(row.id)}`), sql`, `);
+    const where = sql`raffleId = ${input.raffleId} AND id IN (${ids}) AND paymentStatus = 'pending'
+      AND paymentExternalId IS NULL AND paymentChargeId IS NULL AND paymentProofUrl = ${input.expectedProofUrl}`;
+    const [changed] = input.action === "release"
+      ? await tx.execute(sql`DELETE FROM raffleEntries WHERE ${where}`)
+      : await tx.execute(sql`UPDATE raffleEntries SET paymentProofUrl = NULL, paymentProofMimeType = NULL WHERE ${where}`);
+    if (Number((changed as unknown as { affectedRows?: number }).affectedRows) !== rows.length) {
+      throw new TRPCError({ code: "CONFLICT", message: "Revisão não concluída. Nenhuma alteração parcial foi mantida." });
+    }
+    return { success: true, action: input.action, numbers: rows.map(row => Number(row.number)) };
+  }, { isolationLevel: "read committed" });
+}
+
+export async function listManualRaffleProofReviews(raffleId: number) {
+  await ensureRaffleAutomationInfrastructure();
+  const db = await getDb();
+  if (!db) throw new TRPCError({ code: "SERVICE_UNAVAILABLE" });
+  const [rows] = await db.execute(sql`
+    SELECT id, eventId, entryId, number, customerName, paymentAmountCents, proofUrl, action, reason, reviewedBy, reviewedAt
+    FROM raffleManualProofReviewHistory WHERE raffleId = ${raffleId} ORDER BY id DESC LIMIT 300
+  `);
+  return rows as unknown as Array<{ id: number; eventId: string; entryId: number; number: number; customerName: string;
+    paymentAmountCents: number; proofUrl: string; action: "request_new" | "release"; reason: string; reviewedBy: string; reviewedAt: Date }>;
+}
+
+export async function listRaffleProofReplacementIds(raffleId: number, entryIds: number[]): Promise<number[]> {
+  if (!entryIds.length) return [];
+  await ensureRaffleAutomationInfrastructure();
+  const db = await getDb();
+  if (!db) throw new TRPCError({ code: "SERVICE_UNAVAILABLE" });
+  const ids = sql.join(entryIds.map(id => sql`${id}`), sql`, `);
+  const [rows] = await db.execute(sql`
+    SELECT DISTINCT entryId FROM raffleManualProofReviewHistory
+    WHERE raffleId = ${raffleId} AND action = 'request_new' AND entryId IN (${ids})
+  `);
+  return (rows as unknown as Array<{ entryId: number | string }>).map(row => Number(row.entryId));
+}
+
 export async function submitRafflePaymentProof(input: {
   entryId: number;
   cpToken: string;
@@ -624,6 +699,7 @@ export async function submitRafflePaymentProof(input: {
   mimeType: string;
   manualGroupId?: string;
 }) {
+  await ensureRaffleAutomationInfrastructure();
   const { db, identity, row } = await loadOwnedEntry(input.entryId, input.cpToken, input.phone);
   if (row.rafflePaymentMethod !== "manual" || row.paymentExternalId || row.paymentChargeId) {
     throw new TRPCError({ code: "BAD_REQUEST", message: "Esta reserva não pode receber pagamento manual enquanto existir PIX automático." });
@@ -646,18 +722,18 @@ export async function submitRafflePaymentProof(input: {
   const paymentProofUrl = buildR2PublicUrl(input.fileKey);
   await db.transaction(async (tx) => {
     const [raffleRows] = await tx.execute(sql`
-      SELECT paymentMethod FROM raffles
+      SELECT paymentMethod, status, autoDrawState FROM raffles
       WHERE id = ${Number(row.raffleId)}
       LIMIT 1
       FOR UPDATE
     `);
-    const raffle = (raffleRows as unknown as Array<{ paymentMethod: "manual" | "automatic" }>)[0];
-    if (!raffle || raffle.paymentMethod !== "manual") {
+    const raffle = (raffleRows as unknown as Array<{ paymentMethod: "manual" | "automatic"; status: string; autoDrawState: string }>)[0];
+    if (!raffle || raffle.paymentMethod !== "manual" || raffle.status !== "open" || raffle.autoDrawState === "processing") {
       throw new TRPCError({ code: "CONFLICT", message: "A reserva não está disponível para receber este comprovante." });
     }
 
     const [lockedRows] = await tx.execute(sql`
-      SELECT paymentStatus, customerPhone, paymentExternalId, paymentChargeId, manualPaymentGroupId
+      SELECT paymentStatus, customerPhone, paymentExternalId, paymentChargeId, manualPaymentGroupId, paymentProofUrl, paymentProofMimeType
       FROM raffleEntries
       WHERE id = ${Number(row.id)} AND raffleId = ${Number(row.raffleId)}
       LIMIT 1
@@ -669,12 +745,19 @@ export async function submitRafflePaymentProof(input: {
       paymentExternalId: string | null;
       paymentChargeId: string | null;
       manualPaymentGroupId?: string | null;
+      paymentProofUrl: string | null;
+      paymentProofMimeType: string | null;
     }>)[0];
     if (!locked || phoneKey(locked.customerPhone) !== ownerPhone || locked.paymentStatus !== "pending" ||
         locked.paymentExternalId || locked.paymentChargeId) {
       throw new TRPCError({ code: "CONFLICT", message: "A reserva não está disponível para receber este comprovante." });
     }
     if ((locked.manualPaymentGroupId || undefined) !== input.manualGroupId) throw new TRPCError({ code: "CONFLICT", message: "Envie o comprovante pela tela do pagamento conjunto." });
+    const [rejectedRows] = await tx.execute(sql`
+      SELECT id FROM raffleManualProofReviewHistory WHERE raffleId = ${Number(row.raffleId)} AND entryId = ${Number(row.id)}
+        AND proofUrl = ${paymentProofUrl} LIMIT 1
+    `);
+    if ((rejectedRows as unknown[]).length) throw new TRPCError({ code: "CONFLICT", message: "Este comprovante já foi recusado. Envie um novo arquivo válido." });
     if (locked.manualPaymentGroupId) {
       const group = await lockManualPaymentGroup(tx, Number(row.raffleId), locked.manualPaymentGroupId);
       requireCompleteManualGroup(group, Number(row.id), ownerPhone);
@@ -690,12 +773,15 @@ export async function submitRafflePaymentProof(input: {
       if (Number((updated as unknown as { affectedRows?: number }).affectedRows) !== group.length) throw new Error("manual_group_partial_proof");
       return;
     }
-    await tx.execute(sql`
-      UPDATE raffleEntries
-      SET paymentProofUrl = ${paymentProofUrl}, paymentProofMimeType = ${input.mimeType}
-      WHERE id = ${Number(row.id)} AND paymentStatus = 'pending'
+    if (locked.paymentProofUrl === paymentProofUrl && locked.paymentProofMimeType === input.mimeType) return;
+    if (locked.paymentProofUrl || locked.paymentProofMimeType) throw new TRPCError({ code: "CONFLICT", message: "Já existe comprovante para esta reserva. Aguarde a conferência." });
+    const [updated] = await tx.execute(sql`
+      UPDATE raffleEntries SET paymentProofUrl = ${paymentProofUrl}, paymentProofMimeType = ${input.mimeType}
+      WHERE id = ${Number(row.id)} AND raffleId = ${Number(row.raffleId)} AND paymentStatus = 'pending'
         AND paymentExternalId IS NULL AND paymentChargeId IS NULL AND manualPaymentGroupId IS NULL
+        AND paymentProofUrl IS NULL AND paymentProofMimeType IS NULL
     `);
+    if (Number((updated as unknown as { affectedRows?: number }).affectedRows) !== 1) throw new TRPCError({ code: "CONFLICT", message: "A reserva mudou. Consulte o estado antes de reenviar." });
   }, { isolationLevel: "read committed" });
   return { success: true };
 }
