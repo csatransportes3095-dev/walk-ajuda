@@ -58,8 +58,23 @@ describe("loan receipt mode, isolated release gate", () => {
       const block = source.slice(source.indexOf("  "+start+":"), source.indexOf("  "+end+":"));
       expect(block).toContain("adminProcedure");
       expect(block).not.toContain("assertManualLoanPayment");
-      expect(block).toContain("await assertNoUnresolvedLoanBankPayment(db, input.installmentId)");
+      if (start === "payInterestOnly") {
+        expect(block).toContain("await assertNoUnresolvedLoanBankPayment(db, input.installmentId)");
+      } else {
+        expect(block).toContain("await assertOrRecordExternalLoanReceipt(db, input.installmentId");
+        expect(block.indexOf("await assertOrRecordExternalLoanReceipt")).toBeLessThan(block.indexOf("UPDATE loanInstallments SET status='pago'"));
+        if (start === "confirmInstallmentPaymentWithProof") {
+          expect(block).toContain("isLoanEditPasswordValid(input.externalReceipt.editPassword)");
+          expect(block).toContain("paidBy, input.externalReceipt, bankObservations");
+        } else {
+          expect(block).toContain("paidBy, undefined, bankObservations");
+        }
+      }
     }
+    const helper = fs.readFileSync(path.resolve(import.meta.dirname, "adminLoanOperations.ts"), "utf8");
+    expect(helper).toContain("if (!receipt)");
+    expect(helper).toContain("await assertNoUnresolvedLoanBankPayment(tx, installmentId)");
+    expect(helper).toContain('claimLoanPaymentReference(tx, reference, "external"');
     expect(source).toContain("const pixRows = manualLoanPaymentVisible(receiptPaymentMode)");
     const publicProof = source.slice(source.indexOf("  submitInstallmentProof:"), source.indexOf("  simulateLoan:"));
     expect(publicProof.match(/await assertManualLoanPayment\(db\)/g)).toHaveLength(2);
