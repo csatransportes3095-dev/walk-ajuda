@@ -3,6 +3,11 @@ on:
   pull_request:
     paths:
       - 'client/src/components/SharePreviewSettings.tsx'
+      - 'client/src/components/SharePreviewImageEditor.tsx'
+      - 'client/src/components/ImageCropModal.tsx'
+      - 'shared/shareImageComposition.ts'
+      - 'server/shareImageUpload.ts'
+      - 'server/shareImageComposition.test.ts'
       - 'client/src/components/PublishedSharePreviewCheck.tsx'
       - 'shared/sharePreviewCatalog.ts'
       - 'server/sharePreviewCatalog.test.ts'
@@ -33,7 +38,7 @@ jobs:
           cache: pnpm
       - run: pnpm install --frozen-lockfile
       - name: Testes de perfis e metadados
-        run: pnpm vitest run server/sharePreviewCatalog.test.ts server/sharePreviewProfiles.test.ts server/schedulePreviewLinks.test.ts server/h2BrowserIdentity.test.ts
+        run: pnpm vitest run server/sharePreviewCatalog.test.ts server/sharePreviewProfiles.test.ts server/schedulePreviewLinks.test.ts server/h2BrowserIdentity.test.ts server/shareImageComposition.test.ts
       - name: Testar painel real com dados ficticios no Chromium
         env:
           PREVIEW_PLAYWRIGHT: ${{ runner.temp }}/share-preview-browser/node_modules/playwright
