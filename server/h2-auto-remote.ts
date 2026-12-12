@@ -16,7 +16,7 @@ import { H2_AUTO_SHORT_MEDIA, H2_AUTO_SHORT_ORDER_NOT_FOUND, applyH2AutoShortCop
 import { h2AutoConfirmationSchema as confirmationSchema } from "../shared/h2AutoConfirmation";
 import {
   decodeH2AutoDiagnostics,
-  h2AutoDiagnosticsSchema,
+  h2AutoAckDiagnosticsSchema,
 } from "./h2-auto-diagnostics";
 import {
   decodeH2AutoHistory,
@@ -1383,7 +1383,7 @@ export function registerH2AutoDeviceRoutes(app: Express) {
       const p = z
         .object({
           revision: z.number().int().min(1),
-          diagnostics: h2AutoDiagnosticsSchema.optional(),
+          diagnostics: h2AutoAckDiagnosticsSchema.optional(),
           history: h2AutoHistorySchema.optional(),
         })
         .strict()
