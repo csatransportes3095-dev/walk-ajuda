@@ -279,7 +279,9 @@ export async function requestCustomerCode(phoneInput: string, request: Request, 
       resendBlocked:true,retryAfterSeconds:result.retryAfterSeconds,
       cooldownScope:result.state === "channel_cooldown" ? "channel" : "all"};
   }
-  log(channel === "email" ? "delivery_accepted" : channel === "whatsapp" ? "whatsapp_queued" : "dual_delivery_accepted");
+  // Log the actual prepared channel, not only the requested channel.
+  log(channel === "email" ? "delivery_accepted" : channel === "whatsapp" ? "whatsapp_queued" :
+    whatsappPrepared ? "dual_delivery_accepted" : "email_accepted_whatsapp_unavailable");
   return {success:true,message:GENERIC,resendBlocked:false,retryAfterSeconds:60,
     cooldownScope:channel === "both" ? "all" : "channel",whatsappPrepared};
 }

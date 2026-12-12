@@ -17,6 +17,7 @@ import { h2AutoConfirmationSchema as confirmationSchema } from "../shared/h2Auto
 import {
   decodeH2AutoDiagnostics,
   h2AutoDiagnosticsSchema,
+  normalizeH2AutoAckPayload,
 } from "./h2-auto-diagnostics";
 import {
   decodeH2AutoHistory,
@@ -1387,7 +1388,7 @@ export function registerH2AutoDeviceRoutes(app: Express) {
           history: h2AutoHistorySchema.optional(),
         })
         .strict()
-        .safeParse(req.body);
+        .safeParse(normalizeH2AutoAckPayload(req.body));
       if (!p.success) {
         // No submitted values, unknown keys, contact identifiers or message content.
         const category = p.error.issues.some(issue => issue.path[0] === "diagnostics" && issue.path[1] === "otpDeliveryStatusCode")

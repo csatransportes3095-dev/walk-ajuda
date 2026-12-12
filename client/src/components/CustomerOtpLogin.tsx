@@ -183,8 +183,8 @@ export function CustomerOtpLogin({ title = "Acesso H2 Colombiano", initialPhone 
     else window.location.assign("/cadastro");
   }
 
-  // No popup, placeholder tab or automatic navigation. The customer remains
-  // on the code-entry page and explicitly launches WhatsApp AFTER OTP creation.
+  // Keep the code-entry page persisted; attempt the native WhatsApp handoff
+  // only after the server confirms preparation, with a manual recovery link.
   async function send(channel: OtpChannel) {
     const remaining = channel === "both" ? Math.max(remainingEmail, remainingWhatsapp) : channel === "email" ? remainingEmail : remainingWhatsapp;
     if (remaining > 0) { toast.info("Aguarde " + formatOtpCooldown(remaining) + " para solicitar outro código."); return; }
@@ -240,8 +240,13 @@ export function CustomerOtpLogin({ title = "Acesso H2 Colombiano", initialPhone 
         setDeliveryChannel(actualChannel);
         setStep("code");
         setShowHelp(false);
-        setShowWhatsappLink(false);
+        // Keep a user-initiated link available even when the native scheme
+        // opens successfully, since the customer can return without a reply.
+        setShowWhatsappLink(whatsappPrepared);
       });
+      if (channel === "both" && !whatsappPrepared) {
+        toast.info("WhatsApp indisponível nesta solicitação. Confira o e-mail cadastrado ou solicite novamente.");
+      }
       if (whatsappPrepared) {
         // On phones, use the native app URI IN THIS TAB. This does not
         // create an about:blank tab or replace the /login document on success.
@@ -397,10 +402,10 @@ export function CustomerOtpLogin({ title = "Acesso H2 Colombiano", initialPhone 
                   rel={nativeWhatsapp ? undefined : "noopener noreferrer"}
                   data-testid="h2-otp-open-whatsapp"
                   className="flex min-h-10 w-full items-center justify-center gap-2 rounded-xl border border-emerald-400/40 px-3 py-2 text-center text-xs font-bold text-emerald-100 hover:bg-emerald-500/20">
-                  <MessageCircle className="h-4 w-4" /> WhatsApp não abriu? Abrir novamente
+                  <MessageCircle className="h-4 w-4" /> ABRIR WHATSAPP PARA RECEBER CÓDIGO
                 </a>
                 <p className="text-center text-xs text-slate-100">
-                  Volte ao campo acima para digitar o código recebido.
+                  Envie a mensagem pronta ao atendimento e volte aqui para digitar o código recebido.
                 </p>
               </div>
             )}

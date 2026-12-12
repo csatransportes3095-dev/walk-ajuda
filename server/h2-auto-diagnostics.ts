@@ -198,6 +198,29 @@ export const h2AutoDiagnosticsSchema = z
 
 export type H2AutoDiagnostics = z.infer<typeof h2AutoDiagnosticsSchema>;
 
+/**
+ * ACK compatibility only. Older installed APKs retain their last OTP stage
+ * across upgrades. An unrecognized, fixed-shape stage is not evidence that
+ * the notification listener is disconnected. Do not persist the raw value:
+ * map it to NOT_CHECKED and strictly validate every other diagnostic field.
+ * Stored diagnostics and arbitrary text remain subject to the strict schema.
+ */
+export function normalizeH2AutoAckDiagnostics(raw: unknown): unknown {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return raw;
+  const diagnostics = raw as Record<string, unknown>;
+  const status = diagnostics.otpDeliveryStatusCode;
+  if (typeof status !== "string" || !/^OTP_[A-Z_]{1,60}$/.test(status)
+      || (H2_AUTO_OTP_STATUS_CODES as readonly string[]).includes(status)) return raw;
+  return { ...diagnostics, otpDeliveryStatusCode: "NOT_CHECKED" };
+}
+
+export function normalizeH2AutoAckPayload(raw: unknown): unknown {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return raw;
+  const payload = raw as Record<string, unknown>;
+  if (!Object.prototype.hasOwnProperty.call(payload, "diagnostics")) return raw;
+  return { ...payload, diagnostics: normalizeH2AutoAckDiagnostics(payload.diagnostics) };
+}
+
 /** Parse stored JSON without ever exposing an unvalidated diagnostic object. */
 export function decodeH2AutoDiagnostics(
   raw: unknown
