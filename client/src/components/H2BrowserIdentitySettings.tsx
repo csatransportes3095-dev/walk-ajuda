@@ -69,7 +69,11 @@ function IdentityCard({kind,version}:{kind:H2BrowserIconKind;version:string}){
       </div>:<div className="flex items-center gap-2"><div className="rounded-2xl bg-black/20 p-2 text-center"><img src={preview} width={64} height={64} alt="Prévia do PWA na tela inicial" className="rounded-2xl object-contain"/><p className="mt-1 text-[10px] text-white">H2 COLOMBIANO</p></div><span className="text-[11px] text-gray-400">192, 512, Apple Touch e ícones adaptáveis</span></div>}
       </div>
     </div>
-    <p className="text-[11px] text-gray-400">Imagem quadrada de 512 × 512 px. PNG, JPG ou WEBP, até 5 MB. Os tamanhos são gerados automaticamente ao publicar.</p>
+    <div className="space-y-1 rounded-lg border border-cyan-500/20 bg-black/20 p-3 text-[11px] text-gray-300">
+      <p><strong className="text-cyan-200">Medida de envio: 512 × 512 px (1:1).</strong> PNG, JPG ou WEBP, até 5 MB.</p>
+      <p>{isFavicon?"Medidas geradas: 16 × 16, 32 × 32 e 48 × 48 px. O navegador escolhe o tamanho.":"Medidas geradas: 150 × 150, 180 × 180 (Apple Touch), 192 × 192 e 512 × 512 px; mais 192 e 512 px adaptáveis."}</p>
+      <p>{isFavicon?"Use um logo simples com margem; os detalhes muito pequenos podem não ficar legíveis.":"Use um logo centralizado com margem. Os ícones adaptáveis recebem fundo e espaço de segurança para não cortar o logo."}</p>
+    </div>
     <input id={fileId} type="file" aria-label={"Escolher imagem — "+title} accept="image/png,image/jpeg,image/webp" className="sr-only" disabled={busy} onChange={event=>{const file=event.target.files?.[0];event.currentTarget.value="";void select(file);}}/>
     <div className="flex flex-wrap gap-2">
       <label htmlFor={fileId} className={buttonStyle+" bg-purple-600 text-white "+(busy?"pointer-events-none opacity-40":"cursor-pointer")}><Upload className="h-4 w-4"/>{reading?"Conferindo...":"Escolher imagem"}</label>
