@@ -6,6 +6,7 @@ import { TRPCError } from "@trpc/server";
 import { adminProcedure, router } from "./_core/trpc";
 import { getDb, getSetting, upsertSetting } from "./db";
 import { recordH2AutoOtpHealth } from "./h2-auto-otp-health";
+import { applyH2AutoFixedCopyForExistingDevices } from "./h2-auto-fixed-copy";
 import { getH2AutoOtpCommandAdmin, saveH2AutoOtpCommand, h2AutoOtpCommandSaveSchema, getH2AutoOtpCommandForDevice, acknowledgeH2AutoOtpCommand } from "./h2-auto-otp-command";
 import { H2_AUTO_LOGIN_EMAIL_NOTICE_KEY, H2_AUTO_LOGIN_EMAIL_NOTICE_MAX_LENGTH, h2AutoLoginEmailNoticeText } from "../shared/h2AutoLoginEmailNotice";
 import { listActiveValidationBlocks, releaseValidationBlock, releaseAllValidationBlocks } from "./h2-auto-validation-blocks";
@@ -219,9 +220,10 @@ function ensure() {
       });
       // Uma migração idempotente, apenas de textos. Cada aparelho tem backup.
       // A importação inicial de um APK novo (revision=0) permanece intacta.
-      void migrateH2AutoShortCopyOnce(db).catch(error => {
+      await migrateH2AutoShortCopyOnce(db).catch(error => {
         console.error("[H2Auto] falha na atualização de mensagens curtas", error);
       });
+      await applyH2AutoFixedCopyForExistingDevices(db);
     })().catch(e => {
       ready = undefined;
       throw e;
@@ -688,7 +690,10 @@ export const h2AutoAdminRouter = router({
   list: adminProcedure.query(async () => {
     await ensure();
     const db=await getDb();
-    if(db) await applyH2AutoFaqExpansion(db);
+    if(db) {
+      await applyH2AutoFixedCopyForExistingDevices(db);
+      await applyH2AutoFaqExpansion(db);
+    }
     return (
       await rows(
         sql`SELECT d.*, s.snapshot_json, s.received_at, q.diagnostics_json, q.received_at AS diagnostics_received_at, h.history_json, h.received_at AS history_received_at FROM h2_auto_devices d LEFT JOIN h2_auto_local_snapshots s ON s.device_id=d.id LEFT JOIN h2_auto_diagnostics q ON q.device_id=d.id LEFT JOIN h2_auto_history h ON h.device_id=d.id ORDER BY d.created_at DESC LIMIT 30`

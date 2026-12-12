@@ -3,11 +3,7 @@
  * locally configured reply matches. This text is operator editable in ADM.
  * The registration line is conditional on a successful learning-queue write.
  */
-export const H2_AUTO_UNKNOWN_REPLY_DEFAULT =
-  "⚡ *H2 COLOMBIANO* 🇨🇴\n\n" +
-  "🤖 Ainda não tenho uma resposta cadastrada para essa pergunta.\n\n" +
-  "📝 Sua pergunta foi registrada para análise.\n\n" +
-  "💬 Pode enviar outra pergunta. Continuamos por aqui.";
+export const H2_AUTO_UNKNOWN_REPLY_DEFAULT = "⚡ *H2 COLOMBIANO* 🇨🇴\n\n🤖 Não consegui compreender sua solicitação.\n\n💬 Poderia explicar melhor o que você precisa?\n\n👨‍💻 Digite *ATENDENTE* para atendimento humano.\n\n🏠 *MENU* para início.";
 
 /** Lines starting with 📝 describe an actual registration, never a promise. */
 export function renderH2AutoUnknownReply(text: string, recorded: boolean): string {
@@ -27,7 +23,7 @@ export function isH2AutoUnknownTextEligible(input: string): boolean {
   if (typeof input !== "string") return false;
   const text = input.trim();
   if (text.length < 3 || text.length > 280 || !/[a-z\u00c0-\u00ff]/i.test(text)) return false;
-  if (/^(?:menu|in[ií]cio|0|voltar|retomar|voltar automatico|\/h2(?:\s.*)?|\/h3(?:\s.*)?|[0-9]+)$/i.test(text)) return false;
+  if (/^(?:menu|in[ií]cio|0|voltar|retomar|atendente|reenviar|voltar automatico|\/h2(?:\s.*)?|\/h3(?:\s.*)?|[0-9]+)$/i.test(text)) return false;
   if (/^(?:oi|ol[aá]|bom dia|boa tarde|boa noite|obrigad[ao]|ok|sim|n[aã]o)$/i.test(text)) return false;
   if (/\d{5,}|https?:\/\/|www\.|@/i.test(text)) return false;
   return true;

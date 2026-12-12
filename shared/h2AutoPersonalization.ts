@@ -61,7 +61,7 @@ export const H2_AUTO_PERSONALIZATION_DEFAULT: H2AutoPersonalization = {
 export type H2AutoPersonalizedContext = {
   verified?: boolean;
   verifiedFirstName?: string;
-  stage?: "choice" | "customer_phone" | "authorized";
+  stage?: "choice" | "customer_phone" | "referrals_phone" | "referral_phone" | "referral_choice" | "authorized";
 };
 
 export type H2AutoPersonalizedAnswer = {
@@ -180,9 +180,13 @@ export function getH2AutoPersonalizedReply(
   const greeting = config.tone === "acolhedor" ? (name ? "Oi, " + name + "! 😊" : "Entendi! 😊")
     : config.tone === "profissional" ? (name ? name + ", posso orientar você." : "Posso orientar você.")
       : name ? name + ", vamos lá." : "Certo.";
-  const reminder = context.stage === "customer_phone"
-    ? "\n\n📱 Para continuar a confirmação, informe seu telefone com DDD."
-    : "";
+  const reminder = context.stage === "referral_phone"
+    ? "\n\n📱 Para continuar, informe o telefone com DDD do seu indicador."
+    : context.stage === "customer_phone" || context.stage === "referrals_phone"
+      ? "\n\n📱 Para continuar a confirmação, informe seu próprio telefone cadastrado com DDD."
+      : context.stage === "referral_choice"
+        ? "\n\n🤝 Você possui indicador? Responda SIM ou NÃO."
+        : "";
   return {
     topic: "personalizada",
     faqId: rule.id,

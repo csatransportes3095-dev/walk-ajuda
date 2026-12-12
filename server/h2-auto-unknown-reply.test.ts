@@ -13,20 +13,15 @@ const adm=readFileSync("client/src/pages/AdminH2Auto.tsx","utf8");
 
 describe("H2 AUTO: resposta sem regra editável pelo ADM",()=>{
   it("conserva integralmente o texto aprovado pelo operador",()=>{
-    expect(H2_AUTO_UNKNOWN_REPLY_DEFAULT).toBe(
-      "⚡ *H2 COLOMBIANO* 🇨🇴\n\n"+
-      "🤖 Ainda não tenho uma resposta cadastrada para essa pergunta.\n\n"+
-      "📝 Sua pergunta foi registrada para análise.\n\n"+
-      "💬 Pode enviar outra pergunta. Continuamos por aqui."
-    );
+    expect(H2_AUTO_UNKNOWN_REPLY_DEFAULT).toBe("⚡ *H2 COLOMBIANO* 🇨🇴\n\n🤖 Não consegui compreender sua solicitação.\n\n💬 Poderia explicar melhor o que você precisa?\n\n👨‍💻 Digite *ATENDENTE* para atendimento humano.\n\n🏠 *MENU* para início.");
     expect(renderH2AutoUnknownReply(H2_AUTO_UNKNOWN_REPLY_DEFAULT,true))
       .toBe(H2_AUTO_UNKNOWN_REPLY_DEFAULT);
   });
   it("não promete registro sem gravação confirmada",()=>{
-    const text=renderH2AutoUnknownReply(H2_AUTO_UNKNOWN_REPLY_DEFAULT,false);
+    const text=renderH2AutoUnknownReply(H2_AUTO_UNKNOWN_REPLY_DEFAULT+"\n\n📝 Sua pergunta foi registrada para análise.",false);
     expect(text).not.toContain("Sua pergunta foi registrada");
-    expect(text).toContain("Ainda não tenho uma resposta cadastrada");
-    expect(text).toContain("Pode enviar outra pergunta");
+    expect(text).toContain("Não consegui compreender sua solicitação.");
+    expect(text).toContain("Poderia explicar melhor");
   });
   it("preserva comandos, OTP, telefones e dados sensíveis",()=>{
     for(const input of ["MENU","0","/H2","/H3","123456","11999999999","oi","bom dia",
