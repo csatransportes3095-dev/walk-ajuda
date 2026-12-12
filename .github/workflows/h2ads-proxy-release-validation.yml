@@ -46,6 +46,14 @@ jobs:
       - name: Run focused H2ADS proxy tests
         run: pnpm vitest run server/h2adsWorkerRoute.test.ts server/h2adsWorkerFoundation.test.ts server/h2adsRuntimeDiagnostics.test.ts server/h2adsProxyRotationGuard.test.ts server/h2adsProxyActivation.test.ts server/h2adsProxySecurity.test.ts server/h2adsProxyValidation.test.ts server/h2adsProxyPoolCleanup.test.ts server/h2adsWorkerRevision.test.ts server/h2adsFinalPrivacyGuard.test.ts
 
+      - name: Test order card collapse in Chromium
+        env:
+          H2ADS_PLAYWRIGHT: ${{ runner.temp }}/h2ads-order-browser/node_modules/playwright
+        run: |
+          npm install --prefix "$RUNNER_TEMP/h2ads-order-browser" --ignore-scripts --no-audit --no-fund --save-exact playwright@1.56.1
+          node "$RUNNER_TEMP/h2ads-order-browser/node_modules/playwright/cli.js" install --with-deps chromium
+          node tests/h2ads-order-disclosure/browser.mjs
+
       - name: Build production bundle
         run: pnpm build
 
