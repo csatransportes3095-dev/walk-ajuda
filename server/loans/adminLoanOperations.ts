@@ -121,7 +121,7 @@ export async function assertOrRecordExternalLoanReceipt(tx: any, installmentId: 
     throw new TRPCError({code:"BAD_REQUEST",message:"Informe a referência real do recebimento externo e confirme a conferência."});
   const locked = await rows(tx, sql`SELECT p.external_id,p.state,p.charge_id,p.review_reason,p.paid_end_to_end_id,p.provider_paid_at,COALESCE((${unresolved}),0) AS unresolved
     FROM loan_pix_attempts p WHERE p.installment_id=${installmentId} FOR UPDATE`);
-  const safeReviewReasons = new Set(["provider_status_requires_review","provider_pix_not_ready","provider_terminal_not_confirmed","provider_expiry_mismatch"]);
+  const safeReviewReasons = new Set(["provider_status_requires_review","provider_pix_not_ready","provider_terminal_not_confirmed"]);
   const unsafe = locked.some(p => p.paid_end_to_end_id != null || p.provider_paid_at != null ||
     ["settled","awaiting_settlement"].includes(p.state) ||
     ["bank_activity_after_release","bank_activity_after_settlement"].includes(p.review_reason) ||
@@ -140,7 +140,7 @@ export async function assertOrRecordExternalLoanReceipt(tx: any, installmentId: 
   const hash = loanPaymentReferenceHash(reference);
   const [existing] = await rows(tx, sql`SELECT installment_id FROM loan_admin_external_receipts WHERE installment_id=${installmentId} OR reference_hash=${hash} LIMIT 1 FOR UPDATE`);
   if (existing) throw new TRPCError({code:"CONFLICT",message:"Já existe um recebimento externo com esta referência ou nesta parcela. Confira o histórico."});
-  const [bankDuplicate] = await rows(tx, sql`SELECT external_id FROM loan_pix_attempts WHERE paid_end_to_end_id=${reference} LIMIT 1`);
+  const [bankDuplicate] = await rows(tx, sql`SELECT external_id FROM loan_pix_attempts WHERE UPPER(paid_end_to_end_id)=${normalized} LIMIT 1`);
   if (bankDuplicate) throw new TRPCError({code:"CONFLICT",message:"Referência já utilizada em pagamento bancário."});
   if (!await claimLoanPaymentReference(tx, reference, "external", String(installmentId))) throw new TRPCError({code:"CONFLICT",message:"Referência já utilizada em outro recebimento."});
   await tx.execute(sql`INSERT INTO loan_admin_external_receipts(installment_id,loan_id,reference_hash,receipt_reference,amount,actor,bank_observations)
