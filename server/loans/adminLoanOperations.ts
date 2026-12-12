@@ -7,7 +7,7 @@ import { ensureLoanPixAttemptStorage, readLoanPixAttempt, sameLoanPixQuote, veri
 
 type BankReader = Pick<ValidraPayClient, "getCharge" | "getChargeByExternalId">;
 type Evidence = { attempt: LoanPixAttempt; charge: ValidraCharge };
-export type ManualBankObservation = { externalId: string; status: string; money: boolean };
+export type ManualBankObservation = { externalId: string; status: string; money: boolean | null; localState: string; chargeId: string | null; reviewReason: string | null };
 export type VerifiedExternalReceipt = { reference: string; confirmed: true };
 type ArchiveKind = "loan" | "client";
 async function rows(db: any, query: ReturnType<typeof sql>): Promise<any[]> {
@@ -25,10 +25,11 @@ const unresolved = sql`(p.active_installment_id IS NOT NULL OR
  * or unknown state is never permission to release a charge. No POST or refund. */
 export async function collectManualLoanPixEvidence(db: any, installmentId: number, provider: BankReader, observations?: ManualBankObservation[]): Promise<Evidence[]> {
   const filter = observations ? unresolved : sql`p.active_installment_id=p.installment_id AND ${noBankEvidence} AND ${reconcilable}`;
-  const candidates = await rows(db, sql`SELECT p.external_id FROM loan_pix_attempts p
+  const candidates = await rows(db, sql`SELECT p.external_id,p.state,p.charge_id,p.review_reason FROM loan_pix_attempts p
     WHERE p.installment_id=${installmentId} AND ${filter} AND p.state<>'reserved'`);
   const evidence: Evidence[] = [];
   for (const candidate of candidates) {
+    const local = {localState:String(candidate.state),chargeId:candidate.charge_id==null?null:String(candidate.charge_id),reviewReason:candidate.review_reason==null?null:String(candidate.review_reason)};
     try {
       const attempt = await readLoanPixAttempt(db, String(candidate.external_id));
       if (!observations && !["posting","pending","review"].includes(attempt.state)) continue;
@@ -37,10 +38,10 @@ export async function collectManualLoanPixEvidence(db: any, installmentId: numbe
         ? await provider.getCharge({ ...binding, chargeId: attempt.chargeId })
         : await provider.getChargeByExternalId(binding);
       const money = charge.payment !== null || charge.amount_refunded !== "0.00" || Boolean(charge.paid_after_expiration || charge.paid_after_cancellation) || ["paid","refunded","partially_refunded","disputed","chargeback"].includes(charge.status);
-      observations?.push({ externalId: attempt.externalId, status: /^[a-zA-Z_]{1,40}$/.test(charge.status) ? charge.status : "unknown", money });
+      observations?.push({ ...local, externalId: attempt.externalId, status: /^[a-zA-Z_]{1,40}$/.test(charge.status) ? charge.status : "unknown", money });
       if (verifiedUnpaidLoanPixTerminal(attempt, charge, new Date())) evidence.push({ attempt, charge });
     } catch {
-      observations?.push({ externalId: String(candidate.external_id), status: "indisponivel", money: false });
+      observations?.push({ ...local, externalId: String(candidate.external_id), status: "indisponivel", money: null });
       // The ordinary guard stays closed if a bank observation cannot be verified.
     }
   }
@@ -96,7 +97,7 @@ export async function assertOrRecordExternalLoanReceipt(tx: any, installmentId: 
   const reference = receipt.reference.normalize("NFKC").trim();
   if (receipt.confirmed !== true || reference.length < 6 || reference.length > 128 || !Number.isFinite(amount) || amount <= 0)
     throw new TRPCError({code:"BAD_REQUEST",message:"Informe a referência real do recebimento externo e confirme a conferência."});
-  const locked = await rows(tx, sql`SELECT p.external_id,p.state,p.review_reason,p.paid_end_to_end_id,p.provider_paid_at,COALESCE((${unresolved}),0) AS unresolved
+  const locked = await rows(tx, sql`SELECT p.external_id,p.state,p.charge_id,p.review_reason,p.paid_end_to_end_id,p.provider_paid_at,COALESCE((${unresolved}),0) AS unresolved
     FROM loan_pix_attempts p WHERE p.installment_id=${installmentId} FOR UPDATE`);
   const safeReviewReasons = new Set(["provider_status_requires_review","provider_pix_not_ready","provider_terminal_not_confirmed","provider_expiry_mismatch"]);
   const unsafe = locked.some(p => p.paid_end_to_end_id != null || p.provider_paid_at != null ||
@@ -105,10 +106,20 @@ export async function assertOrRecordExternalLoanReceipt(tx: any, installmentId: 
     (p.state === "review" && !safeReviewReasons.has(p.review_reason)));
   if (unsafe || observations.some(o => o.money))
     throw new TRPCError({code:"CONFLICT",message:"Existe evidência de movimentação bancária ou divergência financeira. Confira a cobrança na conciliação antes de registrar outro recebimento."});
-  const seen = new Set(observations.map(o => o.externalId));
-  if (locked.some(p => Number(p.unresolved) === 1 && !seen.has(String(p.external_id))))
+  const seen = new Map(observations.map(o => [o.externalId,o]));
+  if (locked.some(p => {
+    if (Number(p.unresolved) !== 1) return false;
+    const observation = seen.get(String(p.external_id));
+    return !observation || observation.localState !== p.state || observation.chargeId !== (p.charge_id ?? null) || observation.reviewReason !== (p.review_reason ?? null);
+  }))
     throw new TRPCError({code:"CONFLICT",message:"Uma cobrança mudou durante a conferência. Tente novamente; nenhum pagamento foi registrado."});
-  const hash = createHash("sha256").update(reference.toUpperCase().replace(/\s+/g,"")).digest("hex");
+  const normalized = reference.toUpperCase().replace(/\s+/g,"");
+  if (normalized.length < 6) throw new TRPCError({code:"BAD_REQUEST",message:"Referência de recebimento inválida."});
+  const hash = createHash("sha256").update(normalized).digest("hex");
+  const [existing] = await rows(tx, sql`SELECT installment_id FROM loan_admin_external_receipts WHERE installment_id=${installmentId} OR reference_hash=${hash} LIMIT 1 FOR UPDATE`);
+  if (existing) throw new TRPCError({code:"CONFLICT",message:"Já existe um recebimento externo com esta referência ou nesta parcela. Confira o histórico."});
+  const [bankDuplicate] = await rows(tx, sql`SELECT external_id FROM loan_pix_attempts WHERE paid_end_to_end_id=${reference} LIMIT 1`);
+  if (bankDuplicate) throw new TRPCError({code:"CONFLICT",message:"Referência já utilizada em pagamento bancário."});
   await tx.execute(sql`INSERT INTO loan_admin_external_receipts(installment_id,loan_id,reference_hash,receipt_reference,amount,actor,bank_observations)
     VALUES(${installmentId},${loanId},${hash},${reference},${amount.toFixed(2)},${actor.slice(0,100)},${JSON.stringify(observations)})
     ON DUPLICATE KEY UPDATE installment_id=installment_id`);
