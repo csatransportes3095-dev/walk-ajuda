@@ -1,56 +1,11 @@
-import type { H2AutoConfirmation } from "./h2AutoConfirmation";
+import { H2_AUTO_CONFIRMATION_DEFAULTS, type H2AutoConfirmation } from "./h2AutoConfirmation";
 import type { H2AutoTree } from "./h2AutoTree";
 
 /**
  * Mensagens curtas para WhatsApp. Somente a apresentação muda:
  * nunca altera gatilhos, opções, IDs, destinos, regras ou permissões.
  */
-export const H2_AUTO_SHORT_CONFIRMATION: H2AutoConfirmation = {
-  identificationWelcome:
-    "⚡ *H2 COLOMBIANO* 🇨🇴\n📋 *COMO DESEJA CONTINUAR?*\n\n1️⃣ *JÁ SOU CLIENTE*\n2️⃣ *AINDA NÃO SOU CLIENTE*\n3️⃣ *MINHAS INDICAÇÕES*\n\n⌨️ Digite *1, 2 ou 3*.\n🏠 *MENU* para início.",
-  existingCustomerPrompt:
-    "✅ *JÁ SOU CLIENTE*\n\n📱 Digite seu telefone\ncom DDD (11 números).\n\n🔙 *0* para voltar.\n🏠 *MENU* para início.",
-  newCustomerPrompt:
-    "🆕 *NOVO CLIENTE*\n\n📱 Informe o telefone\ncom DDD do seu indicador.\n\n🔙 *0* para voltar.\n🏠 *MENU* para início.",
-  phonePrompt:
-    "💰 *MINHAS INDICAÇÕES*\n\n📱 Informe seu telefone\ncadastrado com DDD.\n\n🔙 *0* para voltar.\n🏠 *MENU* para início.",
-  phoneInvalid:
-    "⚠️ Informe um celular válido\nDigite 11 números com DDD.",
-  phoneNotFound:
-    "⚠️ Não foi possível confirmar\nseu acesso. Confira o DDD.",
-  referrerPhoneInvalid:
-    "⚠️ Informe o celular do indicador\nDigite 11 números com DDD.",
-  referrerNotFound:
-    "⚠️ Não foi possível confirmar\no indicador informado.",
-  referralsPhoneInvalid:
-    "⚠️ Telefone inválido.\nDigite 11 números com DDD.",
-  referralsPhoneNotFound:
-    "⚠️ Não foi possível confirmar\no acesso às indicações.",
-  noIndicatorMessage:
-    "🔐 *INDICADOR OBRIGATÓRIO*\n\n📱 Informe o telefone\ncom DDD de um indicador\ncadastrado e autorizado.\n\n🏠 *MENU* para início.",
-  codeSent:
-    "📧 *CÓDIGO ENVIADO*\n\n🔢 Digite os 6 números\nenviados ao seu e-mail.\n⏳ Válido por 10 minutos.\n\n🔙 *0* para voltar.",
-  codePrompt:
-    "🔢 Digite o código de\n6 números do e-mail.\n\n🔙 *0* para voltar.",
-  codeInvalid:
-    "⚠️ Código inválido ou\nexpirado. Confira o e-mail.\n\n🔙 *0* para voltar.",
-  codeResendWait:
-    "⏳ Aguarde 1 minuto\npara pedir outro código.",
-  codeRateLimit:
-    "⏳ Muitas tentativas.\nTente mais tarde.",
-  codeRequestWait:
-    "⏳ Aguarde e tente novamente.",
-  codeSendFailed:
-    "⚠️ Código não enviado.\nTente novamente.",
-  customerProfileUpdate:
-    "📝 *ATUALIZE SEU CADASTRO*\n\n✅ Complete os dados pendentes:\nhttps://h2colombiano.com/login\n\n📱 Depois, volte aqui.\n🏠 *MENU* para início.",
-  customerAccessNotConfirmed:
-    "🚫 *ACESSO NÃO CONFIRMADO*\n\n📱 Confira seu telefone\ncom DDD. Se persistir,\nsolicite atendimento.",
-  referrerRateLimit:
-    "⏳ Muitas tentativas.\nAguarde e tente novamente.",
-  referralHumanHelp:
-    "👨‍💻 *ATENDIMENTO HUMANO*\n\n✅ Encaminhado à equipe.\n⏳ Espera média: 5 minutos.\n🕒 Atendimento: 11h às 23h.\n\n🏠 *MENU* para início.",
-};
+export const H2_AUTO_SHORT_CONFIRMATION: H2AutoConfirmation = { ...H2_AUTO_CONFIRMATION_DEFAULTS };
 
 export const H2_AUTO_SHORT_MEDIA = {
   audioFallback:

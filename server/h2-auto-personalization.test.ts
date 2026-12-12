@@ -80,7 +80,7 @@ describe("H2 AUTO: respostas personalizadas com segurança", () => {
     expect(access).toContain('await enableLearningOnce(deviceId)');
     expect(access).toContain("h2_auto_learning_optin_20261105");
     expect(access).toContain('if (s?.stage === "blocked")');
-    expect(access).toContain('const selectedInitialStage = initialH2AutoChoiceStage(input)');
+    expect(access).toContain('const selectedInitialStage = h2AutoFixedInitialChoice(input)');
     const personalizedSource=readFileSync("shared/h2AutoPersonalization.ts","utf8");
     expect(personalizedSource).toContain("Pode enviar outra pergunta. Continuamos por aqui.");
     expect(personalizedSource).not.toContain("🏠 *MENU* início | 🔙 *0* voltar");

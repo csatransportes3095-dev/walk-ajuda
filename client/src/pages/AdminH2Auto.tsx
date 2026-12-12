@@ -1353,14 +1353,15 @@ export default function AdminH2Auto() {
                         🔐 MENSAGENS FIXAS DO ATENDIMENTO — H2 AUTO
                       </h4>
                       <p className="mt-1 text-xs text-slate-300">
-                        Edite apenas os textos de início, opções 1, 2 e 3, telefone, código e avisos.
-                        Chaves, validação por e-mail, tentativas e bloqueios continuam obrigatórios. Os números e as frases são atalhos de autenticação, não a árvore antiga.
+                        Gabarito aprovado: SIM/NÃO conforme a pergunta atual, telefone, código e atendimento humano.
+                        O contador de tentativas é automático. ATENDENTE aciona a pausa existente; REENVIAR respeita o intervalo de segurança. Chaves, bloqueios e permissões permanecem obrigatórios.
                       </p>
                     </div>
                     <span className="rounded-lg border border-violet-400/30 px-3 py-2 text-xs font-bold text-violet-200">
-                      {confirmationGroups.reduce((total, group) => total + group.fields.length, 0)} campos editáveis
+                      {confirmationGroups.reduce((total, group) => total + group.fields.length, 0)} campos + resposta sem regra
                     </span>
                   </div>
+                  <button type="button" onClick={() => setSection("intelligence")} className="rounded-lg border border-cyan-400/30 px-3 py-2 text-xs font-bold text-cyan-200">Editar pergunta não reconhecida na Inteligência</button>
                   {confirmationGroups.map((group, groupIndex) => (
                     <details key={group.id} open={groupIndex === 0} className="rounded-xl border border-violet-400/20 bg-slate-950/60 p-3 sm:p-4">
                       <summary className="cursor-pointer select-none text-sm font-black text-violet-200">

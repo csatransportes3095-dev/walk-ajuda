@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { readFileSync } from "node:fs";
+import { h2AutoFixedInitialChoice, h2AutoIndicatorAnswer } from "./h2-auto-fixed-policy";
 import { h2AutoNaturalNewCustomerIntent, initialH2AutoChoiceStage, h2AutoNavigationCommand } from "./h2-auto-validation-policy";
 
 describe("H2 AUTO: cliente indicado falando naturalmente",()=>{
@@ -13,7 +14,7 @@ describe("H2 AUTO: cliente indicado falando naturalmente",()=>{
     "Quero fazer meu cadastro",
     "Ainda nao sou cliente",
     "sou novo cliente",
-  ])("leva frase de novo cliente ao telefone do indicador: %s",input=>{
+  ])("reconhece intenção de novo cliente antes de confirmar as duas perguntas: %s",input=>{
     expect(h2AutoNaturalNewCustomerIntent(input)).toBe(true);
   });
   it.each([
@@ -28,13 +29,17 @@ describe("H2 AUTO: cliente indicado falando naturalmente",()=>{
   });
   it("preserva menu, telefone, codigo e indicador sem ativar atendimento automaticamente",()=>{
     const access=readFileSync("server/h2-auto-access.ts","utf8");
-    expect(access).toContain('const firstStage = initialH2AutoChoiceStage(input) ||');
-    expect(access).toContain('const selectedInitialStage = initialH2AutoChoiceStage(input);');
-    expect(access).toContain('const selectedMenuStage = initialH2AutoChoiceStage(input) ||');
+    expect(access).toContain('const firstStage = h2AutoFixedInitialChoice(input);');
+    expect(access).toContain('const selectedInitialStage = h2AutoFixedInitialChoice(input);');
+    expect(access).toContain('const selectedMenuStage = h2AutoFixedInitialChoice(input);');
     expect(access).toContain('const initialMessage = confirmation.identificationWelcome;');
-    expect(access).toContain('h2AutoNaturalNewCustomerIntent(input) ? "referral_phone" : null');
+    expect(h2AutoFixedInitialChoice('Queria uma conta')).toBe('choice');
+    expect(h2AutoFixedInitialChoice('2')).toBe('referral_choice');
+    expect(h2AutoIndicatorAnswer('1')).toBe('yes');
+    expect(h2AutoIndicatorAnswer('2')).toBe('no');
     expect(access).toContain('if (h2AutoNaturalNewCustomerIntent(input))');
-    expect(access).toContain('repeatedH2AutoChoice(s.stage,input) || h2AutoNaturalNewCustomerIntent(input)');
+    expect(access).toContain('if (!h2AutoFixedPhoneAttempt(input))');
+    expect(access).toContain('if (s.stage === "referral_choice")');
     expect(access).toContain('resolveReferralDeclaration(');
     expect(access).toContain('if (s.stage === "customer_code"');
     expect(access).toContain('if (s?.stage === "blocked")');

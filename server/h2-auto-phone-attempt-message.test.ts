@@ -27,7 +27,9 @@ describe("H2 AUTO - 3 tentativas de telefone por conversa", () => {
       const last=h2AutoPhoneFailureMessage(type,"nao_confirmado",3);
       expect(last).toContain("*ATENDIMENTO SUSPENSO*");
       expect(last).toContain("*3 DE 3 TENTATIVAS UTILIZADAS*");
-      expect(last).toContain("até a liberação pelo ADM");
+      expect(last).toContain("Aguarde a liberação pela nossa equipe.");
+      expect(last).not.toContain("MENU");
+      expect(last).not.toContain("*0*");
     }
   });
   it("MENU e 0 são comandos, não erros de telefone", () => {
