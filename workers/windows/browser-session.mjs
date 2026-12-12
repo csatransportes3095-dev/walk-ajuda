@@ -517,7 +517,7 @@ async function syncPanelOpening(observedIp = initialObservedIp) {
   panelSyncInProgress = true;
   try {
     if (!openingCommandConfirmed) {
-      await post("/api/h2ads/worker/commands/" + commandId + "/result", { command: "launch_browser", state: "browser_open" });
+      await post("/api/h2ads/worker/commands/" + commandId + "/result", { command: "launch_browser", state: "browser_open", observedIp: lastReportedIp || observedIp });
       openingCommandConfirmed = true;
     }
     if (!panelRuntimeConfirmed && observedIp) {
@@ -635,7 +635,7 @@ async function resumeProxyTraffic() {
     const executable = chromeExecutable();
     if (!executable) throw new Error("browser_not_found");
     const browserObservedIp = await verifyCandidateExit(executable,backendRelay.port);
-    if (browserExitHandled) return;
+    if (browserExitHandled) { await closeRelay(backendRelay); return; }
 
     if (!frontRelay) {
       const replacement = createFrontRelay(relayPort);

@@ -6,6 +6,15 @@ on:
       - 'workers/windows/browser-session.mjs'
       - 'workers/windows/browser-session-recovery.test.mjs'
       - 'workers/windows/browser-session-manual-swap.test.mjs'
+      - 'workers/windows/browser-session-exclusivity.test.mjs'
+      - 'server/h2adsIpHistory.ts'
+      - 'server/h2adsIpExclusivityPolicy.ts'
+      - 'server/h2adsIpExclusivity.test.ts'
+      - 'server/h2adsWorkerRoute.ts'
+      - 'server/h2adsWorkerFoundation.test.ts'
+      - 'server/h2adsProxyRotationGuard.test.ts'
+      - 'server/h2adsRuntimeDiagnostics.ts'
+      - 'server/h2ads.ts'
       - '.github/workflows/h2ads-tunnel-concurrency.yml'
   push:
     branches: [fix/h2ads-serialize-tunnel-watchdogs-20261205, fix/h2ads-same-route-recovery-20261205]
@@ -14,11 +23,14 @@ permissions:
 jobs:
   tunnel-regression:
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
       - run: node --check workers/windows/browser-session.mjs
-      - run: node --test workers/windows/browser-session-recovery.test.mjs workers/windows/browser-session-manual-swap.test.mjs
+      - run: node --test workers/windows/browser-session-recovery.test.mjs workers/windows/browser-session-manual-swap.test.mjs workers/windows/browser-session-exclusivity.test.mjs
+      - uses: pnpm/action-setup@v4
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm exec vitest run server/h2adsIpExclusivity.test.ts server/h2adsWorkerFoundation.test.ts server/h2adsProxyRotationGuard.test.ts server/h2adsRuntimeDiagnostics.test.ts

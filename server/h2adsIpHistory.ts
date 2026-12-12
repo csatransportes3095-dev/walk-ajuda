@@ -111,18 +111,24 @@ export async function authorizeH2AdsExitIp(input: {
   const db = await requireDb();
   return db.transaction(async tx => {
     const binding = await tx.execute(sql`
-      SELECT a.id FROM h2ads_instance_worker_assignments a
+      SELECT c.id AS commandId,c.status AS commandStatus,r.state AS runState
+      FROM h2ads_instance_worker_assignments a
       JOIN h2ads_instance_browser_runs r ON r.instanceId=a.instanceId AND r.workerId=a.workerId
-      JOIN h2ads_worker_browser_commands c ON c.instanceId=a.instanceId AND c.workerId=a.workerId
+      JOIN h2ads_worker_browser_commands c ON c.instanceId=a.instanceId
       WHERE a.instanceId=${input.instanceId} AND a.workerId=${input.workerId}
-        AND c.id=${input.commandId} AND c.command='launch_browser'
-        AND c.id=(SELECT MAX(id) FROM h2ads_worker_browser_commands
-          WHERE instanceId=${input.instanceId} AND command='launch_browser')
-        AND ((r.state IN ('proxy_verified','closed') AND c.status='claimed')
-          OR (r.state='browser_open' AND c.status IN ('claimed','succeeded')))
-      LIMIT 1 FOR UPDATE
+        AND c.command='launch_browser'
+      ORDER BY c.id DESC LIMIT 1 FOR UPDATE
     `);
-    if (!(binding[0] as unknown[]).length) return { allowed: false, reason: "route_unavailable" } as const;
+    const latest = (binding[0] as unknown as Array<{commandId:number;commandStatus:string;runState:string}>)[0];
+    if (!latest || Number(latest.commandId)!==input.commandId ||
+        !((["proxy_verified","closed"].includes(latest.runState) && latest.commandStatus==="claimed") ||
+          (latest.runState==="browser_open" && ["claimed","succeeded"].includes(latest.commandStatus))))
+      return { allowed: false, reason: "route_unavailable" } as const;
+    const commandOwner = await tx.execute(sql`
+      SELECT id FROM h2ads_worker_browser_commands
+      WHERE id=${input.commandId} AND workerId=${input.workerId} LIMIT 1 FOR UPDATE
+    `);
+    if (!(commandOwner[0] as unknown[]).length) return {allowed:false,reason:"route_unavailable"} as const;
     const deny = async (reason: H2AdsIpDenial, ownerInstanceId: number | null) => {
       await tx.execute(sql`
         INSERT INTO h2ads_ip_security_events (ipKey,instanceId,reason,ownerInstanceId)

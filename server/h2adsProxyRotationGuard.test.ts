@@ -5,12 +5,14 @@ import { describe, expect, it } from "vitest";
 const source = fs.readFileSync(path.resolve(process.cwd(), "workers/windows/browser-session.mjs"), "utf8");
 
 describe("H2ADS proxy rotation guard", () => {
-  it("não bloqueia a sessão somente porque o IP do fornecedor mudou", () => {
+  it("IP alterado exige nova autorização sem mudar a política do fornecedor", () => {
     expect(source).toContain("browserExitHandled || browserProbeInProgress");
     expect(source).not.toContain('if (fixedIp && sessionLockedIp && normalizeIp(observedIp) !== normalizeIp(sessionLockedIp))');
     expect(source).not.toContain('killSwitchReason: "session_ip_changed"');
     expect(source).toContain("isPublicExitIp(browserIp)");
-    expect(source).toContain('if (ipChanged) {');
+    expect(source).toContain('await suspendProxyTraffic("proxy_ip_changed_revalidating")');
+    expect(source).toContain('await authorizeVerifiedExit(observedIp,observedIp)');
+    expect(source).toContain('await verifyCandidateExit(executable,candidateBackend.port)');
   });
 
   it("preserva proteção de egress e só agenda reconexão configurada", () => {
