@@ -22,6 +22,7 @@ import H2AutoSilencedContacts from "@/components/H2AutoSilencedContacts";
 import H2AutoManualControls from "@/components/H2AutoManualControls";
 import H2AutoWhatsAppPreview from "@/components/H2AutoWhatsAppPreview";
 import { H2AutoLoginEmailNotice } from "@/components/H2AutoLoginEmailNotice";
+import { H2_AUTO_OTP_COMMAND_DEFAULT, H2_AUTO_OTP_COMMAND_MAX_LENGTH, H2_AUTO_OTP_COMMAND_MIN_APK, isH2AutoOtpCommand } from "@shared/h2AutoOtpCommand";
 import { H2_AUTO_CONFIRMATION_DEFAULTS as confirmationDefaults, H2_AUTO_CONFIRMATION_GROUPS as confirmationGroups, type H2AutoConfirmation } from "@shared/h2AutoConfirmation";
 import { H2_AUTO_SHORT_MEDIA, H2_AUTO_SHORT_ORDER_NOT_FOUND } from "@shared/h2AutoShortReplies";
 import { H2_AUTO_PERSONALIZATION_DEFAULT, H2_AUTO_FAQ_MAX_VARIATION_CHARS, H2_AUTO_FAQ_MAX_VARIATION_LINES, h2AutoFaqVariationLineCount, type H2AutoPersonalization } from "@shared/h2AutoPersonalization";
@@ -196,6 +197,55 @@ function H2AutoLearningPanel({deviceId, enabled, revision, appliedRevision, apkV
         </div>)}
       </div>}
   </section>;
+}
+
+function H2AutoLoginWhatsappCommandEditor() {
+  const utils = trpc.useUtils();
+  const query = trpc.h2AutoAdmin.loginWhatsappCommand.useQuery(undefined, { refetchInterval: 5000 });
+  const [draft, setDraft] = useState<string | null>(null);
+  const [editRevision, setEditRevision] = useState<string | null>(null);
+  const value = draft ?? query.data?.message ?? H2_AUTO_OTP_COMMAND_DEFAULT;
+  const valid = isH2AutoOtpCommand(value.trim());
+  const change = (message: string) => {
+    if (draft === null) setEditRevision(query.data?.revision ?? null);
+    setDraft(message);
+  };
+  const save = trpc.h2AutoAdmin.saveLoginWhatsappCommand.useMutation({
+    onSuccess: result => {
+      utils.h2AutoAdmin.loginWhatsappCommand.setData(undefined, result);
+      setDraft(null); setEditRevision(null);
+      toast.success(result.synchronized ? "Frase sincronizada." : "Frase salva. Aguardando confirmação do APK.");
+    },
+    onError: error => toast.error(error.message || "Falha ao salvar a frase."),
+  });
+  const data = query.data;
+  const stale = !!editRevision && editRevision !== data?.revision;
+  return (
+    <section data-testid="h2-auto-login-whatsapp-command-editor" className="rounded-2xl border border-emerald-400/40 bg-emerald-950/25 p-4 sm:p-5 space-y-3">
+      <h3 className="text-base font-black text-emerald-200">💬 FRASE QUE O SITE ENVIA AO WHATSAPP — CÓDIGO DE LOGIN</h3>
+      <p className="text-xs leading-relaxed text-slate-300">Edita somente a mensagem pronta que o cliente envia ao H2 AUTO. O site usa a nova frase apenas após confirmação do aparelho responsável pelo login. A frase original continua reconhecida; o aviso gamer e os códigos permanecem inalterados.</p>
+      <label htmlFor="h2-auto-login-whatsapp-command" className="block text-xs font-bold text-white">Mensagem pronta do WhatsApp</label>
+      <textarea id="h2-auto-login-whatsapp-command" value={value} rows={2}
+        maxLength={H2_AUTO_OTP_COMMAND_MAX_LENGTH} disabled={!data || query.isError || save.isPending}
+        onChange={event => change(event.target.value)}
+        className="w-full rounded-xl border border-emerald-400/30 bg-slate-950 p-3 text-sm text-white outline-none focus:border-emerald-400" />
+      <p className="text-xs text-slate-300">Até 80 caracteres, uma frase de solicitação de código com pelo menos 3 palavras, sem números ou links.</p>
+      {!valid && <p className="text-xs text-amber-300">Use uma frase válida, por exemplo: Preciso receber meu código.</p>}
+      <div className="rounded-xl border border-emerald-400/30 bg-slate-950 p-3 text-sm">
+        <p className="text-xs font-bold text-slate-400">FRASE ATIVA NO SITE</p>
+        <p className="mt-1 break-words font-bold text-white">{data?.activeMessage ?? H2_AUTO_OTP_COMMAND_DEFAULT}</p>
+        <p className="mt-2 text-xs font-bold text-emerald-200">{query.isError ? "CONSULTA INDISPONÍVEL" : !data ? "CONSULTANDO..." : data.synchronized ? "✅ SINCRONIZADO COM O APK" : data.message === H2_AUTO_OTP_COMMAND_DEFAULT ? "FRASE ORIGINAL ATIVA" : !data.configured ? "APARELHO DE LOGIN NÃO CONFIGURADO — FRASE ORIGINAL ATIVA" : (data.apkVersionCode ?? 0) < H2_AUTO_OTP_COMMAND_MIN_APK ? "AGUARDANDO APK 2.28 OU SUPERIOR" : "AGUARDANDO CONFIRMAÇÃO DO APK — FRASE ORIGINAL ATIVA"}</p>
+      </div>
+      {stale && <button type="button" onClick={() => { setDraft(null); setEditRevision(null); }} className="text-xs font-bold text-amber-300 underline">A frase mudou em outra sessão. Recarregar texto salvo.</button>}
+      <div className="flex flex-wrap gap-2">
+        <button type="button" disabled={!data || query.isError || save.isPending} onClick={() => change(H2_AUTO_OTP_COMMAND_DEFAULT)} className="rounded-lg border border-slate-500/40 px-3 py-2 text-xs font-bold text-slate-200 disabled:opacity-50">Restaurar original</button>
+        <button type="button" disabled={!data || query.isError || save.isPending || stale || !valid || value.trim() === data.message}
+          onClick={() => data && save.mutate({ message: value.trim(), expectedRevision: editRevision ?? data.revision })}
+          className="rounded-lg bg-emerald-400 px-4 py-2 text-xs font-black text-slate-950 disabled:opacity-50">{save.isPending ? "SALVANDO..." : "SALVAR E SINCRONIZAR FRASE"}</button>
+        <button type="button" onClick={() => void query.refetch()} className="rounded-lg border border-emerald-400/40 px-3 py-2 text-xs font-bold text-emerald-200">Atualizar status</button>
+      </div>
+    </section>
+  );
 }
 
 function H2AutoLoginEmailNoticeEditor() {
@@ -509,6 +559,7 @@ export default function AdminH2Auto() {
             {name}
           </button>)}
         </nav>
+        {section === "fixed" && <H2AutoLoginWhatsappCommandEditor />}
         {section === "fixed" && <H2AutoLoginEmailNoticeEditor />}
         {data.length>0 && (
           <button type="button" onClick={() => setSection("operations")}

@@ -5,6 +5,7 @@ import { sql } from "drizzle-orm";
 import { TRPCError } from "@trpc/server";
 import { adminProcedure, router } from "./_core/trpc";
 import { getDb, getSetting, upsertSetting } from "./db";
+import { getH2AutoOtpCommandAdmin, saveH2AutoOtpCommand, h2AutoOtpCommandSaveSchema, getH2AutoOtpCommandForDevice, acknowledgeH2AutoOtpCommand } from "./h2-auto-otp-command";
 import { H2_AUTO_LOGIN_EMAIL_NOTICE_KEY, H2_AUTO_LOGIN_EMAIL_NOTICE_MAX_LENGTH, h2AutoLoginEmailNoticeText } from "../shared/h2AutoLoginEmailNotice";
 import { listActiveValidationBlocks, releaseValidationBlock, releaseAllValidationBlocks } from "./h2-auto-validation-blocks";
 import { changeSilencedPhone, manualSilencedPhones, legacySilencedEntries, releaseLegacySilencedEntry, normalizeSilencedPhone } from "./h2-auto-silenced-contacts";
@@ -503,6 +504,9 @@ async function writeUnifiedPause(deviceId:string,phone:string,mode:H2PauseMode,m
 }
 
 export const h2AutoAdminRouter = router({
+  loginWhatsappCommand: adminProcedure.query(() => getH2AutoOtpCommandAdmin()),
+  saveLoginWhatsappCommand: adminProcedure.input(h2AutoOtpCommandSaveSchema)
+    .mutation(({ input }) => saveH2AutoOtpCommand(input)),
   // Website-only copy, independent of all APK/device revisions and OTP rules.
   loginEmailNotice: adminProcedure.query(async () => ({
     message: h2AutoLoginEmailNoticeText(await getSetting(H2_AUTO_LOGIN_EMAIL_NOTICE_KEY)),
@@ -1137,6 +1141,7 @@ export const h2AutoAdminRouter = router({
 const respond = (res: Response, status: number, body: unknown) =>
   res.status(status).set("Cache-Control", "no-store").json(body);
 export function registerH2AutoDeviceRoutes(app: Express) {
+  app.post("/api/h2-auto/otp/command/ack", acknowledgeH2AutoOtpCommand);
   // Request bodies contain only the pairing code or opaque device token; no WhatsApp content.
   app.post("/api/h2-auto/pair", async (req: Request, res: Response) => {
     try {
@@ -1226,6 +1231,7 @@ export function registerH2AutoDeviceRoutes(app: Express) {
         revision: Number(activeDevice.revision),
         needsInitialImport: Number(activeDevice.revision) === 0,
         config: Number(activeDevice.revision) === 0 ? null : safeDevice(activeDevice).config,
+        otpCommand: await getH2AutoOtpCommandForDevice(id, String(activeDevice.token_hash)),
       });
     } catch {
       return respond(res, 500, { error: "temporary_error" });
