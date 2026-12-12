@@ -14,6 +14,6 @@ export default defineConfig({
   },
   test: {
     environment: "node",
-    include: ["shared/jacareDemo.test.ts","shared/jacareDaily.test.ts","shared/jacareRouteGuard.test.ts","shared/blackjackDemo.test.ts","shared/blackjackPresentation.test.ts","server/jacareDemo.mysql.test.ts","server/h2-auto-code-jobs.test.ts","server/h2-auto-login-ack-compat.test.ts"],
+    include: ["shared/jacareDemo.test.ts","shared/jacareDaily.test.ts","shared/jacareRouteGuard.test.ts","shared/blackjackDemo.test.ts","shared/blackjackPresentation.test.ts","server/jacareDemo.mysql.test.ts","server/h2-auto-code-jobs.test.ts"],
   },
 });

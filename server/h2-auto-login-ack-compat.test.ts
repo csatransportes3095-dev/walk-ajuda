@@ -1,5 +1,8 @@
 import { describe, expect, it } from "vitest";
-import { decodeH2AutoDiagnostics, h2AutoAckDiagnosticsSchema, h2AutoDiagnosticsSchema } from "./h2-auto-diagnostics";
+import { z } from "zod";
+import { decodeH2AutoDiagnostics, normalizeH2AutoAckPayload, h2AutoDiagnosticsSchema } from "./h2-auto-diagnostics";
+
+const h2AutoAckDiagnosticsSchema = z.preprocess((diagnostics) => (normalizeH2AutoAckPayload({diagnostics}) as {diagnostics: unknown}).diagnostics, h2AutoDiagnosticsSchema);
 
 const baseline = {
   apkVersion: "2.27-code-job-recovery",
@@ -36,7 +39,7 @@ describe("H2 AUTO ACK compatibility for website WhatsApp OTP readiness", () => {
     expect(d.listenerConnected).toBe(false);
   });
   it("rejects invalid content and other invalid fields even with a legacy stage", () => {
-    for (const status of ["message content", "123456", "OTP_123456", "OTP_"+"A".repeat(70), null, 12])
+    for (const status of ["message content", "UNRELATED_STAGE", "123456", "OTP_123456", "OTP_"+"A".repeat(70), null, 12])
       expect(h2AutoAckDiagnosticsSchema.safeParse({...baseline, otpDeliveryStatusCode:status}).success).toBe(false);
     expect(h2AutoAckDiagnosticsSchema.safeParse({...baseline, otpDeliveryStatusCode:"OTP_LEGACY_STAGE", listenerConnected:"true"}).success).toBe(false);
     expect(h2AutoAckDiagnosticsSchema.safeParse({...baseline, otpDeliveryStatusCode:"OTP_LEGACY_STAGE", otpDeliveryStatusAt:-1}).success).toBe(false);

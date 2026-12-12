@@ -16,7 +16,8 @@ import { H2_AUTO_SHORT_MEDIA, H2_AUTO_SHORT_ORDER_NOT_FOUND, applyH2AutoShortCop
 import { h2AutoConfirmationSchema as confirmationSchema } from "../shared/h2AutoConfirmation";
 import {
   decodeH2AutoDiagnostics,
-  h2AutoAckDiagnosticsSchema,
+  h2AutoDiagnosticsSchema,
+  normalizeH2AutoAckPayload,
 } from "./h2-auto-diagnostics";
 import {
   decodeH2AutoHistory,
@@ -1383,11 +1384,11 @@ export function registerH2AutoDeviceRoutes(app: Express) {
       const p = z
         .object({
           revision: z.number().int().min(1),
-          diagnostics: h2AutoAckDiagnosticsSchema.optional(),
+          diagnostics: h2AutoDiagnosticsSchema.optional(),
           history: h2AutoHistorySchema.optional(),
         })
         .strict()
-        .safeParse(req.body);
+        .safeParse(normalizeH2AutoAckPayload(req.body));
       if (!p.success) {
         // No submitted values, unknown keys, contact identifiers or message content.
         const category = p.error.issues.some(issue => issue.path[0] === "diagnostics" && issue.path[1] === "otpDeliveryStatusCode")
