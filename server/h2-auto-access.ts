@@ -484,6 +484,85 @@ export function registerH2AutoAccessRoutes(app: Express): void {
         return respond(res, 200, { state: "choice", message: initialMessage });
       }
 
+      // Existing WhatsApp identity challenge issuance, shared by initial
+      // phone entry and explicit REENVIAR. Website OTP is untouched.
+      const issueCode = async (customer: NonNullable<Awaited<ReturnType<typeof customerFor>>>, phone: string,
+        sourceStage: "customer_phone" | "referrals_phone" | "customer_code" | "referrals_code", previous?: Session) => {
+        const referralEntry = sourceStage === "referrals_phone" || sourceStage === "referrals_code";
+        const phoneStage = referralEntry ? "referrals_phone" : "customer_phone";
+        if (previous && Number(previous.resend_after) > now)
+          return respond(res, 200, {state:sourceStage,message:confirmation.codeResendWait});
+        if (previous && (await limited("device:" + deviceId, 400, hour, now) ||
+            await limited("phone:" + phone, 5, hour, now)))
+          return respond(res, 200, {state:sourceStage,message:confirmation.codeRateLimit});
+        const db = await getDb();
+        if (!db) throw Error("db_unavailable");
+        // A resend is bound to the same pending identity and exact challenge.
+        const resendGuard = previous ? sql`AND customer_id=${previous.customer_id}
+          AND customer_phone_hash=${previous.customer_phone_hash}
+          AND customer_email_hash=${previous.customer_email_hash}
+          AND code_hash <=> ${previous.code_hash}` : sql``;
+        if (h2AutoCustomerNeedsProfileUpdate(customer))
+          return respond(res, 200, { state: sourceStage, message: confirmation.customerProfileUpdate });
+        // H2 AUTO customers are validated against the main customer registry.
+        // The restricted-site email allowlist is unrelated to customer identity.
+        // Never bypass the registered-email OTP or the blocked/incomplete checks.
+        const registeredEmail = normalizeCustomerEmail(customer.email);
+        if (!registeredEmail)
+          return respond(res, 200, { state: sourceStage, message: confirmation.customerProfileUpdate });
+        const code = generateOwnSiteCode();
+        const codeHash = otpHash(sessionId, code);
+        const changed: any = await db.execute(sql`UPDATE h2_auto_access_sessions SET
+          stage=${referralEntry ? "referrals_code" : "customer_code"},customer_id=${customer.id},referrer_id=NULL,
+          customer_phone_hash=${digest(String(normalizeCustomerPhone(customer.phone) || ""))},
+          customer_email_hash=${digest(registeredEmail)},
+          code_hash=${codeHash},code_expires=${now+otpLifetime},code_attempts=0,
+          resend_after=${now+minute},updated_at=${now}
+          WHERE id=${sessionId} AND device_id=${deviceId} AND stage=${sourceStage} AND resend_after<=${now} ${resendGuard}`);
+        if (!changed[0]?.affectedRows)
+          return respond(res, 200, { state: sourceStage, message: confirmation.codeRequestWait });
+        try {
+          await sendH2AutoOrderCode(registeredEmail, code, 10, "access");
+        } catch {
+          await db.execute(sql`UPDATE h2_auto_access_sessions SET stage=${referralEntry ? 'referrals_phone' : 'customer_phone'},
+            code_hash=NULL,code_expires=NULL,updated_at=${Date.now()}
+            WHERE id=${sessionId} AND device_id=${deviceId} AND code_hash=${codeHash} AND stage=${referralEntry ? "referrals_code" : "customer_code"}`);
+          return respond(res, 200, { state: phoneStage, message: confirmation.codeSendFailed });
+        }
+        let whatsappQueued = false;
+        try {
+          await enqueueH2AutoCodeJob({
+            deviceId, targetPhone: String(customer.phone),
+            message: "Seu código H2 AUTO é: " + code + ". Válido por 10 minutos.",
+            source: typeof req.body?.source === "string" ? req.body.source : undefined,
+            ttlMs: otpLifetime,
+          });
+          whatsappQueued = true;
+        } catch {
+          // Never log the OTP, customer phone, or database query parameters.
+          console.warn("[H2Auto] code delivery queue unavailable");
+        }
+        await clearH2AutoPhoneFailures(deviceId,sessionId);
+        return respond(res, 200, { state: referralEntry ? "referrals_code" : "customer_code",
+          delivery: { email: "accepted", whatsapp: whatsappQueued ? "queued" : "unavailable" },
+          message: whatsappQueued ? confirmation.codeSent : confirmation.emailOnlyCodeSent });
+      };
+      const resendBoundCode = async (s: Session, sourceStage: "customer_phone" | "referrals_phone" | "customer_code" | "referrals_code") => {
+        if (!s.customer_id || !(await activeCustomerBinding(s)))
+          return respond(res,200,{state:sourceStage,message:confirmation.customerAccessNotConfirmed});
+        const selected = await rows(sql`SELECT phone FROM customers WHERE id=${s.customer_id}
+          AND deletedAt IS NULL AND COALESCE(blocked,0)=0 LIMIT 1`);
+        const phone = normalizeH2AutoPhone11(String(selected[0]?.phone || ""));
+        if (!phone || blockedPhones.includes(phone))
+          return respond(res,200,{state:"disabled"});
+        const customer = await customerFor(phone);
+        if (!customer || customer.id !== Number(s.customer_id)
+            || digest(String(normalizeCustomerPhone(customer.phone) || "")) !== s.customer_phone_hash
+            || digest(normalizeCustomerEmail(customer.email) || "") !== s.customer_email_hash)
+          return respond(res,200,{state:sourceStage,message:confirmation.customerAccessNotConfirmed});
+        return issueCode(customer, phone, sourceStage, s);
+      };
+
       if (s.stage === "referral_choice") {
         const answer = h2AutoIndicatorAnswer(input);
         if (answer === "yes") {
@@ -502,6 +581,7 @@ export function registerH2AutoAccessRoutes(app: Express): void {
       }
 
       if (s.stage === "customer_phone" || s.stage === "referrals_phone") {
+        if (h2AutoFixedResend(input) && s.customer_id) return resendBoundCode(s,s.stage);
         // A retransmissão da opção inicial não é um telefone inválido.
         if (repeatedH2AutoChoice(s.stage, input))
           return respond(res,200,{state:s.stage,message:s.stage==="referrals_phone" ? confirmation.phonePrompt : phoneMessage});
@@ -524,10 +604,10 @@ export function registerH2AutoAccessRoutes(app: Express): void {
             referralEntry ? "referrals_phone" : "customer_phone",
             referralEntry ? "indicacoes" : "cadastro","formato"));
         if (Number(s.resend_after) > now)
-          return respond(res, 200, { state: "customer_phone", message: confirmation.codeResendWait });
+          return respond(res, 200, { state: s.stage, message: confirmation.codeResendWait });
         if (await limited("device:" + deviceId, 400, hour, now) ||
             await limited("phone:" + phone, 5, hour, now))
-          return respond(res, 200, { state: "customer_phone", message: confirmation.codeRateLimit });
+          return respond(res, 200, { state: s.stage, message: confirmation.codeRateLimit });
         const customer = await customerFor(phone);
         const db = await getDb();
         // Never tell a fully completed customer to update the profile because
@@ -536,59 +616,24 @@ export function registerH2AutoAccessRoutes(app: Express): void {
         if (!customer) return respond(res,200,await phoneError(
           referralEntry ? "referrals_phone" : "customer_phone",
           referralEntry ? "indicacoes" : "cadastro","nao_confirmado"));
-        if (h2AutoCustomerNeedsProfileUpdate(customer))
-          return respond(res, 200, { state: "customer_phone", message: confirmation.customerProfileUpdate });
-        // H2 AUTO customers are validated against the main customer registry.
-        // The restricted-site email allowlist is unrelated to customer identity.
-        // Never bypass the registered-email OTP or the blocked/incomplete checks.
-        const registeredEmail = normalizeCustomerEmail(customer.email);
-        if (!registeredEmail)
-          return respond(res, 200, { state: "customer_phone", message: confirmation.customerProfileUpdate });
-        const code = generateOwnSiteCode();
-        const codeHash = otpHash(sessionId, code);
-        const changed: any = await db.execute(sql`UPDATE h2_auto_access_sessions SET
-          stage=${referralEntry ? "referrals_code" : "customer_code"},customer_id=${customer.id},referrer_id=NULL,
-          customer_phone_hash=${digest(String(normalizeCustomerPhone(customer.phone) || ""))},
-          customer_email_hash=${digest(registeredEmail)},
-          code_hash=${codeHash},code_expires=${now+otpLifetime},code_attempts=0,
-          resend_after=${now+minute},updated_at=${now}
-          WHERE id=${sessionId} AND stage=${referralEntry ? 'referrals_phone' : 'customer_phone'} AND resend_after<=${now}`);
-        if (!changed[0]?.affectedRows)
-          return respond(res, 200, { state: "customer_phone", message: confirmation.codeRequestWait });
-        try {
-          await sendH2AutoOrderCode(registeredEmail, code, 10, "access");
-        } catch {
-          await db.execute(sql`UPDATE h2_auto_access_sessions SET stage=${referralEntry ? 'referrals_phone' : 'customer_phone'},
-            code_hash=NULL,code_expires=NULL,updated_at=${Date.now()}
-            WHERE id=${sessionId} AND code_hash=${codeHash}`);
-          return respond(res, 200, { state: "customer_phone", message: confirmation.codeSendFailed });
-        }
-        let whatsappQueued = false;
-        try {
-          await enqueueH2AutoCodeJob({
-            deviceId, targetPhone: String(customer.phone),
-            message: "Seu código H2 AUTO é: " + code + ". Válido por 10 minutos.",
-            source: typeof req.body?.source === "string" ? req.body.source : undefined,
-            ttlMs: otpLifetime,
-          });
-          whatsappQueued = true;
-        } catch {
-          // Never log the OTP, customer phone, or database query parameters.
-          console.warn("[H2Auto] code delivery queue unavailable");
-        }
-        await clearH2AutoPhoneFailures(deviceId,sessionId);
-        return respond(res, 200, { state: referralEntry ? "referrals_code" : "customer_code",
-          delivery: { email: "accepted", whatsapp: whatsappQueued ? "queued" : "unavailable" },
-          message: whatsappQueued
-            ? confirmation.codeSent + "\n\n📲 WhatsApp: envio em processamento, ainda não confirmado."
-            : "📧 Código solicitado por e-mail. O envio pelo WhatsApp está indisponível. Consulte seu e-mail cadastrado e digite o código de 6 números. Válido por 10 minutos." });
+        return issueCode(customer, phone, s.stage);
       }
 
       if (s.stage === "customer_code" || s.stage === "referrals_code") {
         const referralEntry = s.stage === "referrals_code";
         if (isH2AutoHelpRequest(input))
           return respond(res, 200, { state: s.stage, message: confirmation.codePrompt });
-        const actual = /^[0-9]{6}$/.test(input.trim()) ? otpHash(sessionId, input.trim()) : "";
+        if (h2AutoFixedResend(input)) return resendBoundCode(s,s.stage);
+        if (h2AutoFixedCodeHelp(input)) return respond(res,200,{state:s.stage,message:confirmation.codeNotReceived});
+        if (!h2AutoFixedCodeAttempt(input))
+          return respond(res,200,{state:s.stage,message:confirmation.codePrompt});
+        if (Number(s.code_expires) <= now)
+          return respond(res,200,{state:s.stage,message:confirmation.codeExpired});
+        if (Number(s.code_attempts) >= 5)
+          return respond(res,200,{state:s.stage,message:confirmation.codeRateLimit});
+        if (!(await activeCustomerBinding(s)))
+          return respond(res,200,{state:s.stage,message:confirmation.customerAccessNotConfirmed});
+        const actual = otpHash(sessionId, input.trim());
         const expected = String(s.code_hash || "");
         const same = /^[a-f0-9]{64}$/.test(expected) && /^[a-f0-9]{64}$/.test(actual) &&
           timingSafeEqual(Buffer.from(expected, "hex"), Buffer.from(actual, "hex"));
@@ -598,7 +643,7 @@ export function registerH2AutoAccessRoutes(app: Express): void {
           const db = await getDb();
           if (!db) throw new Error("db_unavailable");
           await db.execute(sql`UPDATE h2_auto_access_sessions SET code_attempts=LEAST(code_attempts+1,5)
-            WHERE id=${sessionId} AND stage=${referralEntry ? 'referrals_code' : 'customer_code'}`);
+            WHERE id=${sessionId} AND device_id=${deviceId} AND stage=${referralEntry ? 'referrals_code' : 'customer_code'} AND code_hash=${expected} AND code_expires>${now} AND code_attempts<5`);
           return respond(res, 200, { state: referralEntry ? "referrals_code" : "customer_code",
             message: confirmation.codeInvalid });
         }
