@@ -39,6 +39,16 @@ export function SharePreviewSettings() {
 
   const profiles = (data || {}) as Partial<Record<ProfileId, PreviewProfile>>;
   const activeProfile = profiles[activeProfileId];
+  const selectProfile = (id: ProfileId) => {
+    const next = profiles[id];
+    if (!next || id === activeProfileId) return;
+    // Switch the draft and selected profile together, not in a later effect.
+    setTitle(next.title);
+    setSummary(next.summary);
+    setPreview(next.imageUrl || null);
+    setImageUrlInput(next.imageUrl?.startsWith("http") ? next.imageUrl : "");
+    setActiveProfileId(id);
+  };
 
   const refreshProfiles = () => utils.sharePreview.list.invalidate();
 
@@ -157,8 +167,8 @@ export function SharePreviewSettings() {
               <button
                 key={profileId}
                 type="button"
-                disabled={profileLocked}
-                onClick={() => setActiveProfileId(profileId)}
+                disabled={profileLocked || !profile}
+                onClick={() => selectProfile(profileId)}
                 className={`text-left rounded-xl border p-3 transition-colors ${active ? "border-purple-400 bg-purple-500/15" : "border-white/10 bg-[#0a0a1a] hover:border-purple-400/50"}`}
               >
                 <div className="flex items-center justify-between gap-2">
