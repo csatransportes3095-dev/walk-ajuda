@@ -365,17 +365,17 @@ function Invoke-WorkerHeartbeat([object]$Config) {
   }
   try { $payload.diagnostics = @(Get-H2AdsRuntimeDiagnostics) } catch { }
   $body = $payload | ConvertTo-Json -Depth 5 -Compress
-  Invoke-WebRequest -UseBasicParsing -Method Post -Uri "$($Config.panelUrl)/api/h2ads/worker/heartbeat" -Headers (Get-WorkerHeaders $Config) -ContentType "application/json" -Body $body | Out-Null
+  Invoke-WebRequest -UseBasicParsing -Method Post -Uri "$($Config.panelUrl)/api/h2ads/worker/heartbeat" -Headers (Get-WorkerHeaders $Config) -ContentType "application/json" -Body $body -TimeoutSec 8 | Out-Null
 }
 
 function Ensure-BrowserPreparationComponent([object]$Config) {
   if (!(Get-Command node.exe -ErrorAction SilentlyContinue)) { throw "Node.js não está disponível neste Worker." }
   if (!(Get-Command npm.cmd -ErrorAction SilentlyContinue)) { throw "npm não está disponível neste Worker." }
-  Invoke-WebRequest -UseBasicParsing -Uri "$($Config.panelUrl)/api/h2ads/worker/windows-browser-runner.mjs" -OutFile $RunnerPath
-  Invoke-WebRequest -UseBasicParsing -Uri "$($Config.panelUrl)/api/h2ads/worker/windows-browser-session.mjs" -OutFile $SessionRunnerPath
-  Invoke-WebRequest -UseBasicParsing -Uri "$($Config.panelUrl)/api/h2ads/worker/windows-session-json-io.mjs" -OutFile $SessionJsonIoPath
-  Invoke-WebRequest -UseBasicParsing -Uri "$($Config.panelUrl)/api/h2ads/worker/windows-extension-sync.mjs" -OutFile (Join-Path $WorkerDirectory "h2ads-extension-sync.mjs")
-  Invoke-WebRequest -UseBasicParsing -Uri "$($Config.panelUrl)/api/h2ads/worker/windows-mobile-remote.mjs" -OutFile $MobileRemotePath
+  Invoke-WebRequest -UseBasicParsing -Uri "$($Config.panelUrl)/api/h2ads/worker/windows-browser-runner.mjs" -OutFile $RunnerPath -TimeoutSec 20
+  Invoke-WebRequest -UseBasicParsing -Uri "$($Config.panelUrl)/api/h2ads/worker/windows-browser-session.mjs" -OutFile $SessionRunnerPath -TimeoutSec 20
+  Invoke-WebRequest -UseBasicParsing -Uri "$($Config.panelUrl)/api/h2ads/worker/windows-session-json-io.mjs" -OutFile $SessionJsonIoPath -TimeoutSec 20
+  Invoke-WebRequest -UseBasicParsing -Uri "$($Config.panelUrl)/api/h2ads/worker/windows-extension-sync.mjs" -OutFile (Join-Path $WorkerDirectory "h2ads-extension-sync.mjs") -TimeoutSec 20
+  Invoke-WebRequest -UseBasicParsing -Uri "$($Config.panelUrl)/api/h2ads/worker/windows-mobile-remote.mjs" -OutFile $MobileRemotePath -TimeoutSec 20
   # Cosmetic companion only: failure to download never blocks preparation or Chrome.
   try {
     Invoke-WebRequest -UseBasicParsing -Uri "$($Config.panelUrl)/api/h2ads/worker/windows-phone-window.ps1" -OutFile $PhoneWindowPath -TimeoutSec 12
@@ -503,7 +503,7 @@ function Send-H2AdsProfileSnapshot([object]$Config, [int]$InstanceId) {
     $headers = Get-WorkerHeaders $Config
     $headers["X-H2ADS-Snapshot-Size"] = [string]$file.Length
     $headers["X-H2ADS-Snapshot-SHA256"] = $sha256
-    Invoke-WebRequest -UseBasicParsing -Method Post -Uri "$($Config.panelUrl)/api/h2ads/worker/profiles/$InstanceId/snapshot" -Headers $headers -ContentType "application/octet-stream" -InFile $archivePath | Out-Null
+    Invoke-WebRequest -UseBasicParsing -Method Post -Uri "$($Config.panelUrl)/api/h2ads/worker/profiles/$InstanceId/snapshot" -Headers $headers -ContentType "application/octet-stream" -InFile $archivePath -TimeoutSec 45 | Out-Null
     return $true
   } finally {
     Remove-Item -Force $archivePath -ErrorAction SilentlyContinue
@@ -559,7 +559,7 @@ function Restore-H2AdsProfileSnapshot([object]$Config, [int]$InstanceId) {
   $headers = Get-WorkerHeaders $Config
   try {
     try {
-      $response = Invoke-WebRequest -UseBasicParsing -Method Get -Uri "$($Config.panelUrl)/api/h2ads/worker/profiles/$InstanceId/snapshot" -Headers $headers -OutFile $archivePath -PassThru
+      $response = Invoke-WebRequest -UseBasicParsing -Method Get -Uri "$($Config.panelUrl)/api/h2ads/worker/profiles/$InstanceId/snapshot" -Headers $headers -OutFile $archivePath -PassThru -TimeoutSec 45
     } catch {
       $statusCode = $null
       try { $statusCode = [int]$_.Exception.Response.StatusCode } catch { }
@@ -577,12 +577,12 @@ function Restore-H2AdsProfileSnapshot([object]$Config, [int]$InstanceId) {
     if (Test-Path $profileDirectory) { Remove-Item -Recurse -Force $profileDirectory }
     Move-Item -Path $stagingDirectory -Destination $profileDirectory
     $body = @{ state = "restored" } | ConvertTo-Json -Compress
-    Invoke-WebRequest -UseBasicParsing -Method Post -Uri "$($Config.panelUrl)/api/h2ads/worker/profiles/$InstanceId/restore-result" -Headers $headers -ContentType "application/json" -Body $body | Out-Null
+    Invoke-WebRequest -UseBasicParsing -Method Post -Uri "$($Config.panelUrl)/api/h2ads/worker/profiles/$InstanceId/restore-result" -Headers $headers -ContentType "application/json" -Body $body -TimeoutSec 8 | Out-Null
     return $true
   } catch {
     try {
       $body = @{ state = "failed" } | ConvertTo-Json -Compress
-      Invoke-WebRequest -UseBasicParsing -Method Post -Uri "$($Config.panelUrl)/api/h2ads/worker/profiles/$InstanceId/restore-result" -Headers $headers -ContentType "application/json" -Body $body | Out-Null
+      Invoke-WebRequest -UseBasicParsing -Method Post -Uri "$($Config.panelUrl)/api/h2ads/worker/profiles/$InstanceId/restore-result" -Headers $headers -ContentType "application/json" -Body $body -TimeoutSec 8 | Out-Null
     } catch { }
     throw
   } finally {
@@ -897,7 +897,7 @@ function Complete-LocalCommandFailure([object]$Config, [object]$Payload, [string
   if ($commandName -notin @("prepare_browser", "launch_browser", "close_browser")) { return }
   $body = @{ command = $commandName; state = "blocked"; errorCategory = $ErrorCategory } | ConvertTo-Json -Compress
   try {
-    Invoke-WebRequest -UseBasicParsing -Method Post -Uri "$($Config.panelUrl)/api/h2ads/worker/commands/$($Payload.command.id)/result" -Headers (Get-WorkerHeaders $Config) -ContentType "application/json" -Body $body | Out-Null
+    Invoke-WebRequest -UseBasicParsing -Method Post -Uri "$($Config.panelUrl)/api/h2ads/worker/commands/$($Payload.command.id)/result" -Headers (Get-WorkerHeaders $Config) -ContentType "application/json" -Body $body -TimeoutSec 8 | Out-Null
   } catch { }
 }
 
@@ -998,7 +998,7 @@ function Invoke-PendingBrowserCommand([object]$Config) {
   $headers = Get-WorkerHeaders $Config
   $payload = $null
   try {
-    $response = Invoke-WebRequest -UseBasicParsing -Method Post -Uri "$($Config.panelUrl)/api/h2ads/worker/commands/next" -Headers $headers
+    $response = Invoke-WebRequest -UseBasicParsing -Method Post -Uri "$($Config.panelUrl)/api/h2ads/worker/commands/next" -Headers $headers -TimeoutSec 15
     if ($response.StatusCode -eq 204 -or [string]::IsNullOrWhiteSpace($response.Content)) { return }
     $payload = $response.Content | ConvertFrom-Json
     if ($payload.command.command -eq "prepare_browser") {
@@ -1021,7 +1021,7 @@ function Invoke-PendingBrowserCommand([object]$Config) {
         if ([string]::IsNullOrWhiteSpace($runnerError)) { $runnerError = "proxy_unavailable" }
         $resultBody = @{ command = "prepare_browser"; state = "blocked"; errorCategory = $runnerError } | ConvertTo-Json -Compress
       }
-      Invoke-WebRequest -UseBasicParsing -Method Post -Uri "$($Config.panelUrl)/api/h2ads/worker/commands/$($payload.command.id)/result" -Headers $headers -ContentType "application/json" -Body $resultBody | Out-Null
+      Invoke-WebRequest -UseBasicParsing -Method Post -Uri "$($Config.panelUrl)/api/h2ads/worker/commands/$($payload.command.id)/result" -Headers $headers -ContentType "application/json" -Body $resultBody -TimeoutSec 8 | Out-Null
       return
     }
     if ($payload.command.command -eq "launch_browser") {

@@ -77,6 +77,10 @@ describe("fundação multi-Worker H2 Ads", () => {
     expect(script).toContain("Queue-H2AdsProfileSnapshot");
     expect(script).toContain("Start-H2AdsSnapshotQueueWorker");
     expect(script).toContain('$ProgressPreference = "SilentlyContinue"');
+    expect(script).toContain('/api/h2ads/worker/heartbeat" -Headers (Get-WorkerHeaders $Config) -ContentType "application/json" -Body $body -TimeoutSec 8');
+    expect(script).toContain('/api/h2ads/worker/commands/next" -Headers $headers -TimeoutSec 15');
+    expect(script).toContain('/api/h2ads/worker/commands/$($payload.command.id)/result" -Headers $headers -ContentType "application/json" -Body $resultBody -TimeoutSec 8');
+    expect(script).toContain('/api/h2ads/worker/commands/$($Payload.command.id)/result" -Headers (Get-WorkerHeaders $Config) -ContentType "application/json" -Body $body -TimeoutSec 8');
     expect(session).toContain("rotationMinutes");
     expect(session).toContain("createFrontRelay");
     expect(session).toContain("createBackendRelay");
