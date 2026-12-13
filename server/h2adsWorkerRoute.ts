@@ -18,7 +18,7 @@ import { decryptH2AdsProxy } from "./h2adsProxySecurity";
 import { openH2AdsProfileSnapshot, recordH2AdsProfileRestoreResult, storeH2AdsProfileSnapshot } from "./h2adsProfileSnapshots";
 import { h2AdsMobileBridge, h2AdsMobileRemoteEnabled, MOBILE_REMOTE_MAX_FRAME_BYTES } from "./h2adsMobileRemoteBridge";
 import { h2AdsRemoteOwnerForOpenInstance } from "./h2adsMobileRemoteOwner";
-import { confirmH2AdsProxyActivation, getH2AdsProxyForLiveWorker } from "./h2adsProxyActivation";
+import { confirmH2AdsProxyActivation, getH2AdsProxyForLiveWorker, isH2AdsProxyRejectionCategory, rejectH2AdsProxyActivation } from "./h2adsProxyActivation";
 import { rotateH2AdsInstanceProxy } from "./h2adsAutoProvisioning";
 import { isSystemRestoreLocked } from "./backupRestoreService";
 import { areH2AdsWorkerComponentHashesCurrent, getH2AdsServedComponentHashes, H2ADS_MIN_WORKER_VERSION, isH2AdsWorkerVersionAtLeast } from "./h2adsWorkerRevision";
@@ -251,6 +251,33 @@ export function registerH2AdsWorkerRoute(app: Express): void {
     });
     if (!confirmed) {
       res.status(409).json({ error: "A rota pendente não foi confirmada pelo Worker atribuído." });
+      return;
+    }
+    res.status(204).end();
+  }));
+  app.post("/api/h2ads/worker/proxy/:instanceId/reject", safeH2AdsWorkerRoute(async (req: Request, res: Response) => {
+    noStore(res);
+    const worker = await authenticateRequest(req, res);
+    if (!worker) return;
+    if (!await isCurrentWorkerRevision(req)) {
+      res.status(426).json({ error: `Atualize o Worker H2 Ads para a versão ${H2ADS_MIN_WORKER_VERSION} e baixe os componentes atuais.` });
+      return;
+    }
+    const instanceId = Number(req.params.instanceId);
+    const poolId = Number(req.body?.activationPoolId);
+    const errorCategory = workerString(req.body?.errorCategory, 64);
+    if (!Number.isSafeInteger(instanceId) || instanceId < 1 ||
+        !Number.isSafeInteger(poolId) || poolId < 1 || !isH2AdsProxyRejectionCategory(errorCategory)) {
+      res.status(400).json({ error: "Rejeição de candidato H2ADS inválida." });
+      return;
+    }
+    if (await h2AdsRemoteOwnerForOpenInstance(instanceId) !== worker.id) {
+      res.status(403).json({ error: "Instância não pertence a este Worker." });
+      return;
+    }
+    const rejected = await rejectH2AdsProxyActivation({ instanceId, workerId: worker.id, poolId, errorCategory });
+    if (!rejected) {
+      res.status(409).json({ error: "O candidato já não está pendente para esta sessão." });
       return;
     }
     res.status(204).end();

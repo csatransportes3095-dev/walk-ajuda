@@ -11,17 +11,18 @@ const allowedFailures = new Set([
   "proxy_ip_response_invalid", "local_relay_down", "browser_proxy_unverified",
   "browser_proxy_probe_failed", "browser_probe_invalid_response", "exit_ip_mismatch",
   "route_unavailable", "proxy_unavailable", "hard_kill_switch_unavailable", "leak_protection_failed",
+  "verifier_unavailable",
 ]);
 type Sample = Omit<H2AdsRuntimeDiagnostic, "recordFresh">;
 const cache = new Map<string, Sample>();
 const key = (workerId: number, instanceId: number) => workerId + ":" + instanceId;
 const prune = (now: number) => {
-  for (const [id, value] of cache) if (now - value.reportedAt > TTL) cache.delete(id);
+  for (const [id, value] of cache) if (value.reportedAt > now || now - value.reportedAt > TTL) cache.delete(id);
 };
 function dateValue(value: unknown, now: number): number | null {
   if (typeof value !== "string" || value.length > 40) return null;
   const at = Date.parse(value);
-  return Number.isFinite(at) && at >= 946684800000 && at <= now + 60_000 ? at : null;
+  return Number.isFinite(at) && at >= 946684800000 && at <= now ? at : null;
 }
 function oneOf<T extends string>(value: unknown, values: readonly T[], fallback: T): T {
   return typeof value === "string" && values.includes(value as T) ? value as T : fallback;
@@ -62,8 +63,8 @@ export function recordH2AdsDiagnosticBatch(workerId: number, input: unknown, all
 export function getH2AdsRuntimeDiagnostic(workerId: number, instanceId: number, now = Date.now()): H2AdsRuntimeDiagnostic | null {
   const value = cache.get(key(workerId, instanceId));
   if (!value) return null;
-  if (now - value.reportedAt > TTL) { cache.delete(key(workerId, instanceId)); return null; }
+  if (value.reportedAt > now || now - value.reportedAt > TTL) { cache.delete(key(workerId, instanceId)); return null; }
   const recordFresh = value.recordAt !== null && value.startedAt !== null &&
-    value.recordAt >= value.startedAt && now - value.recordAt <= TTL && value.recordAt <= now + 60_000;
+    value.recordAt >= value.startedAt && value.recordAt <= now && now - value.recordAt <= TTL;
   return { ...value, recordFresh };
 }

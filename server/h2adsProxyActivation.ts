@@ -310,3 +310,66 @@ export async function confirmH2AdsProxyActivation(input: {
     return true;
   });
 }
+
+const proxyRejectionCategories = new Set([
+  "proxy_auth_407", "proxy_authentication", "proxy_dns_failed",
+  "proxy_dns_temporary_failure", "proxy_dns_timeout", "proxy_connection_refused",
+  "proxy_tcp_timeout", "proxy_unreachable", "proxy_tcp_failed",
+  "proxy_connect_denied", "proxy_tls_failed", "proxy_path_unverified",
+  "local_relay_down", "exit_ip_mismatch", "invalid_exit_ip",
+  "browser_probe_invalid_response", "verifier_unavailable",
+]);
+
+export function isH2AdsProxyRejectionCategory(value: unknown): value is string {
+  return typeof value === "string" && proxyRejectionCategories.has(value);
+}
+
+// Reject only this Worker's uncommitted candidate. Never remove the credential
+// or pool assignment of the route already used by the live Chrome session.
+export async function rejectH2AdsProxyActivation(input: {
+  instanceId: number;
+  workerId: number;
+  poolId: number;
+  errorCategory: string;
+}): Promise<boolean> {
+  if (![input.instanceId, input.workerId, input.poolId].every(value => Number.isSafeInteger(value) && value > 0) ||
+      !isH2AdsProxyRejectionCategory(input.errorCategory)) return false;
+  const db = await requireDb();
+  return db.transaction(async tx => {
+    const lockedInstance = await tx.execute(sql`SELECT id FROM h2ads_instances WHERE id = ${input.instanceId} FOR UPDATE`);
+    if (!(lockedInstance[0] as unknown as Array<{ id: number }>)[0]) return false;
+    const result = await tx.execute(sql`
+      SELECT pool.id AS poolId, pool.status, pending.instanceId AS pendingInstanceId,
+        pending.proxyPoolId AS pendingPoolId
+      FROM h2ads_proxy_pool AS pool
+      INNER JOIN h2ads_instance_worker_assignments AS assignment
+        ON assignment.instanceId = pool.assignedInstanceId
+      INNER JOIN h2ads_instance_browser_runs AS run
+        ON run.instanceId = assignment.instanceId AND run.workerId = assignment.workerId
+      LEFT JOIN h2ads_proxy_pending_activations AS pending ON pending.proxyPoolId = pool.id
+      WHERE pool.id = ${input.poolId} AND pool.assignedInstanceId = ${input.instanceId}
+        AND assignment.workerId = ${input.workerId} AND run.state = 'browser_open'
+      FOR UPDATE
+    `);
+    const candidate = ((result[0] ?? []) as unknown as Array<{
+      poolId: number; status: string; pendingInstanceId: number | null; pendingPoolId: number | null;
+    }>)[0];
+    if (!candidate) return false;
+    // The response to a committed rejection may have been lost in transit.
+    if (candidate.status === "failed" && candidate.pendingPoolId === null) return true;
+    if (candidate.status !== "assigned" || Number(candidate.pendingInstanceId) !== input.instanceId ||
+        Number(candidate.pendingPoolId) !== input.poolId) return false;
+    await tx.delete(h2AdsProxyPendingActivations).where(and(
+      eq(h2AdsProxyPendingActivations.instanceId, input.instanceId),
+      eq(h2AdsProxyPendingActivations.proxyPoolId, input.poolId),
+    ));
+    await tx.update(h2AdsProxyPool).set({
+      status: "failed", consumedAt: new Date(), lastErrorCategory: input.errorCategory,
+    }).where(and(
+      eq(h2AdsProxyPool.id, input.poolId),
+      eq(h2AdsProxyPool.assignedInstanceId, input.instanceId),
+      eq(h2AdsProxyPool.status, "assigned"),
+    ));
+    return true;
+  });
+}

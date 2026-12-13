@@ -3,6 +3,7 @@ import { Link, useLocation } from "wouter";
 import { toast } from "sonner";
 import { Activity, ArrowDown, ArrowLeft, ArrowUp, ArrowUpDown, CheckCircle2, ChevronDown, ChevronRight, Copy, Eye, EyeOff, FolderPlus, KeyRound, Layers3, LockKeyhole, Monitor, Network, Pencil, Play, Plus, RefreshCw, Search, ShieldCheck, Square, Trash2, Wifi, WifiOff, X } from "lucide-react";
 import { trpc } from "@/lib/trpc";
+import { deriveH2AdsRuntimeView, describeH2AdsRuntimeStatus } from "@/lib/h2adsRuntimeView";
 import type { H2AdsRuntimeDiagnostic } from "@shared/h2adsRuntimeDiagnostics";
 import H2AdsOrderLinkControl from "@/components/H2AdsOrderLinkControl";
 import H2AdsNewInstanceOrderPicker, { suggestedH2AdsInstanceName, type H2AdsPendingOrderLink } from "@/components/H2AdsNewInstanceOrderPicker";
@@ -41,7 +42,7 @@ type NetworkProfile = {
   expectedIsp: string | null; expectedAsn: string | null; setupStatus: "not_configured" | "metadata_ready" | "blocked";
   healthStatus: "not_checked" | "healthy" | "degraded" | "failed" | "blocked"; observedIp: string | null;
   observedCountryCode: string | null; observedCity: string | null; observedIsp: string | null; observedAsn: string | null;
-  latencyMs: number | null; lastCheckMessage: string | null;
+  latencyMs: number | null; lastCheckedAt?: Date | string | null; lastCheckMessage: string | null;
 };
 type WorkerForm = { name: string; capacity: string };
 type BrowserWorker = { id: number; workerKey: string; name: string; operatingSystem: "windows"; status: "active" | "revoked"; capacity: number; computerName: string | null; agentVersion: string | null; componentRevisionStatus: "current" | "outdated" | "incomplete" | "unknown"; lastSeenAt: Date | null; connectionStatus: "online" | "offline" | "revoked" };
@@ -114,25 +115,11 @@ const browserErrorName = (category: string | null | undefined) => ({
   testing_browser_firewall_unavailable: "Firewall do Chrome for Testing não confirmado",
 }[category || ""] ?? (category ? `Falha: ${category}` : "Operação bloqueada"));
 const componentRevisionName = (status: BrowserWorker["componentRevisionStatus"]) => ({
-  current: "hashes confirmados",
-  outdated: "componentes desatualizados",
-  incomplete: "hashes ainda não informados",
-  unknown: "revisão desconhecida",
+  current: "processos confirmados",
+  outdated: "processos desatualizados",
+  incomplete: "processos ainda não informados",
+  unknown: "processos não verificados",
 }[status]);
-const runtimeStatusName = (status: string | undefined) => ({
-  unknown: "Não informado",
-  online: "Ativo",
-  offline: "Offline",
-  suspended: "Suspenso",
-  starting: "Iniciando",
-  open: "Aberto",
-  closed: "Fechado",
-  failed: "Falhou",
-  verified: "Confirmado",
-  unverified: "Não confirmado",
-  blocked: "Bloqueado",
-}[status ?? "unknown"] ?? status ?? "Não informado");
-
 function Modal({ title, subtitle, onClose, children }: { title: string; subtitle: string; onClose: () => void; children: ReactNode }) {
   return <div className="fixed inset-0 z-50 grid place-items-center bg-black/75 p-4 backdrop-blur-sm" role="dialog" aria-modal="true" aria-label={title}>
     <section className="max-h-[92vh] w-full max-w-3xl overflow-y-auto rounded-3xl border border-white/10 bg-[#0D1016] shadow-2xl">
@@ -904,10 +891,7 @@ function GroupSection({ group, instances, profileByInstance, credentialByInstanc
 
 function RuntimeDiagnostic({ data, worker }: { data?: H2AdsRuntimeDiagnostic | null; worker?: BrowserWorker }) {
   const formatAt = (at: number | null) => at === null ? "Não informado" : new Date(at).toLocaleString("pt-BR");
-  const fresh = !!data && data.recordFresh && worker?.connectionStatus === "online";
-  const processesConfirmed = fresh && data.browserConfirmed && data.runnerConfirmed;
-  const verifiedRecently = processesConfirmed && data.lastVerifiedAt !== null && Math.abs(data.reportedAt - data.lastVerifiedAt) <= 90_000;
-  const healthyReported = verifiedRecently && data.networkState === "online" && data.browserVerification === "verified" && data.firewallRulesReported === true;
+  const view = deriveH2AdsRuntimeView(data, worker?.connectionStatus === "online", undefined, Date.now());
   const reportedState = data ? ({ online: "Online informado", suspended: "Suspenso", blocked: "Bloqueado", closed: "Encerrado", unknown: "Desconhecido" }[data.networkState]) : "Sem dados";
   const policy =
     data?.rotationPolicy === "fixed_ip" ? "IP fixo (sem bloqueio por mudança)" :
@@ -917,15 +901,17 @@ function RuntimeDiagnostic({ data, worker }: { data?: H2AdsRuntimeDiagnostic | n
   return <details className="mt-2 rounded-lg border border-white/10 bg-black/30 p-2 text-[11px] text-slate-300" open>
     <summary className="cursor-pointer font-black text-slate-100">Diagnóstico da conexão</summary>
     {!data ? <p className="mt-2 text-amber-200">Sem telemetria recente. Worker 1.4.8 ou superior necessário para o diagnóstico.</p> : <>
-      <p className={`mt-2 font-black ${healthyReported ? "text-emerald-200" : "text-amber-200"}`}>{!fresh ? "Registro desatualizado" : !processesConfirmed ? "Processos não confirmados" : healthyReported ? "Última verificação aprovada" : "Conexão não confirmada"}</p>
+      <p className={`mt-2 font-black ${view.healthyReported ? "text-emerald-200" : "text-amber-200"}`}>{!view.heartbeatFresh ? "Heartbeat desatualizado" : view.healthyReported ? "Última verificação aprovada" : "Conexão não confirmada"}</p>
       <dl className="mt-2 grid gap-1.5">
         <div><dt className="text-slate-400">Estado informado</dt><dd>{reportedState}</dd></div>
-        <div><dt className="text-slate-400">Navegador / componente local</dt><dd>{fresh && data.browserConfirmed ? "Navegador confirmado" : "Navegador não confirmado"} · {fresh && data.runnerConfirmed ? "Componente confirmado" : "Componente não confirmado"}</dd></div>
+        <div><dt className="text-slate-400">Chrome / processo</dt><dd>{view.processOwnershipAvailable && data.browserConfirmed ? "Chrome confirmado" : "Chrome não confirmado"}</dd></div>
+        <div><dt className="text-slate-400">Runner / processo</dt><dd>{view.processOwnershipAvailable && data.runnerConfirmed ? "Runner confirmado" : "Runner não confirmado"}</dd></div>
         <div><dt className="text-slate-400">Motivo registrado</dt><dd>{data.failure ? browserErrorName(data.failure) : "Nenhum motivo informado"}</dd></div>
         <div><dt className="text-slate-400">Última verificação da rota</dt><dd>{formatAt(data.lastVerifiedAt)}</dd></div>
         <div><dt className="text-slate-400">Última leitura recebida</dt><dd>{formatAt(data.reportedAt)}</dd></div>
-        <div><dt className="text-slate-400">Política do componente</dt><dd>{policy}</dd></div>
-        <div><dt className="text-slate-400">Firewall IPv4/IPv6</dt><dd>{fresh && data.firewallRulesReported === true ? "Regras de bloqueio reportadas pelo Worker" : "Regras não confirmadas"} </dd></div>
+        <div><dt className="text-slate-400">Registro JSON</dt><dd>{view.recordFresh ? "Atual" : "Histórico / não atual"}</dd></div>
+        <div><dt className="text-slate-400">Política de rotação</dt><dd>{policy}</dd></div>
+        <div><dt className="text-slate-400">Firewall IPv4/IPv6</dt><dd>{view.firewallCurrent ? "Regras de bloqueio reportadas pelo Worker" : "Regras não confirmadas"} </dd></div>
       </dl>
       <p className="mt-2 text-[10px] text-slate-400">Leitura operacional; não comprova ausência de vazamento nem altera a sessão.</p>
     </>}
@@ -972,6 +958,21 @@ function InstanceCard({
   const visibleActionState = actionCompleted ? undefined : actionState;
   const instanceBusy = Boolean(visibleActionState);
   const browserState = browserRun?.state === "browser_open" ? "Browser aberto no perfil local" : browserRun?.state === "closed" ? "Browser encerrado · perfil local preservado" : browserRun?.state === "proxy_verified" ? "Perfil local pronto · proxy e proteção confirmados" : browserRun?.state === "queued" ? "Comando na fila do Worker" : browserRun?.state === "preparing" ? "Verificando proxy e proteção de vazamento" : browserRun?.state === "blocked" ? browserErrorName(browserRun?.lastErrorCategory) : "Browser ainda não preparado";
+  const runtimeView = deriveH2AdsRuntimeView(browserRun?.runtimeDiagnostic, isOnline, browserRun, Date.now());
+  const telemetryLabel = runtimeView.telemetryCurrent ? "Atual" : browserRun?.telemetryAt ? "Última telemetria: não atual" : "Sem dados";
+  const relayLabel = describeH2AdsRuntimeStatus(browserRun?.relayStatus, runtimeView.relayCurrent, Boolean(browserRun?.telemetryAt));
+  const chromeLabel = describeH2AdsRuntimeStatus(browserRun?.chromeStatus, runtimeView.chromeCurrent, Boolean(browserRun?.telemetryAt));
+  const proxyLabel = describeH2AdsRuntimeStatus(browserRun?.proxyStatus, runtimeView.proxyCurrent, Boolean(browserRun?.telemetryAt));
+  const historicalCheck = profile?.lastCheckMessage
+    ? `Histórico · ${profile.lastCheckMessage}${profile.lastCheckedAt ? ` · ${new Date(profile.lastCheckedAt).toLocaleString("pt-BR")}` : ""}`
+    : "Nenhuma validação executada.";
+  const runtimeBadgeClass = (tone: "current" | "stale" | "neutral") => tone === "current"
+    ? "border-emerald-400/20 bg-emerald-400/10 text-emerald-100"
+    : tone === "stale"
+      ? "border-amber-400/20 bg-amber-400/[0.06] text-amber-100"
+      : "border-white/8 bg-black/20 text-slate-300";
+  const firewallBadgeClass = runtimeView.firewallCurrent ? "border-emerald-400/20 bg-emerald-400/10 text-emerald-100" : "border-white/8 bg-black/20 text-slate-300";
+  const proxyRelayBadgeClass = runtimeView.proxyRelayCurrent ? "border-emerald-400/20 bg-emerald-400/10 text-emerald-100" : "border-white/8 bg-black/20 text-slate-300";
   return <article id={`h2ads-instance-${instance.id}`} className="min-w-0 scroll-mt-6 rounded-[22px] border-2 border-black bg-[#050505] p-4 shadow-[inset_0_1px_0_rgba(255,255,255,0.08),inset_0_-1px_0_rgba(0,0,0,0.9),0_10px_24px_rgba(0,0,0,0.28)] xl:p-4" style={{ boxShadow: `inset 0 1px 0 ${visualColor}18, inset 0 -1px 0 rgba(0,0,0,0.95), 0 10px 24px rgba(0,0,0,0.28)` }}>
     <div className="flex items-start justify-between gap-2"><div className="min-w-0"><div className="flex flex-wrap items-center gap-2"><h5 className="max-w-full break-words rounded-lg border px-2.5 py-1 text-base font-black tracking-tight text-white" style={{ borderColor: visualColor, backgroundColor: colorBackground(visualColor) }}>{instance.name}</h5><span className="rounded-full border border-[#148CFF]/25 bg-[#148CFF]/10 px-2 py-0.5 text-[10px] font-black uppercase text-[#8CC8FF]">{statusName(instance.status)}</span></div><p className="mt-1.5 text-xs leading-5 text-slate-400">{instance.notes || "Rota individual desta instância."}</p></div><button type="button" disabled={isArchived} onClick={onEditRoute} className="inline-flex shrink-0 items-center gap-1 rounded-lg bg-[#F5B800] px-2.5 py-2 text-xs font-black text-[#171003] disabled:opacity-40"><KeyRound className="h-3.5 w-3.5" />{hasCredential ? "Proxy" : "Configurar"}</button></div>
     <div className="mt-4 grid grid-cols-2 gap-3 rounded-xl border border-white/8 bg-black/20 p-3 text-xs"><div><p className="font-semibold text-slate-400">Rota</p><p className={`mt-1 font-black ${hasCredential ? "text-emerald-200" : "text-slate-400"}`}>{hasCredential ? "Vinculada" : "Não configurada"}</p></div><div><p className="font-semibold text-slate-400">Último teste</p><p className={`mt-1 font-black ${healthClass(profile?.healthStatus ?? "not_checked")}`}>{healthName(profile?.healthStatus ?? "not_checked")}</p></div>{profile?.observedIp && <div className="col-span-2 border-t border-white/8 pt-2"><p className="font-semibold text-slate-400">Resultado</p><p className="mt-1 break-words font-bold text-slate-100">IP {profile.observedIp}{observedLocation ? ` · ${observedLocation}` : ""}{profile.latencyMs !== null ? ` · ${profile.latencyMs} ms` : ""}</p></div>}</div>
@@ -987,17 +988,17 @@ function InstanceCard({
       <p className={`mt-1 text-xs font-semibold leading-5 ${browserRun?.state === "blocked" ? "text-rose-200" : browserRun?.state === "browser_open" ? "text-emerald-100" : "text-slate-400"}`}>{visibleActionState || browserState}{browserRun?.observedIp ? ` · IP ${browserRun.observedIp}` : ""}</p>
       {browserRun?.state === "browser_open" && <RuntimeDiagnostic data={browserRun.runtimeDiagnostic} worker={worker} />}
       <div className="mt-2 grid grid-cols-2 gap-1.5 text-[10px]">
-        <p className="rounded-md border border-white/8 bg-black/20 px-2 py-1 text-slate-300">Relay · {runtimeStatusName(browserRun?.relayStatus)}</p>
-        <p className="rounded-md border border-white/8 bg-black/20 px-2 py-1 text-slate-300">Chrome · {runtimeStatusName(browserRun?.chromeStatus)}</p>
-        <p className="rounded-md border border-white/8 bg-black/20 px-2 py-1 text-slate-300">Proxy · {runtimeStatusName(browserRun?.proxyStatus)}</p>
-        <p className={`rounded-md border px-2 py-1 ${browserRun?.state === "browser_open" && (!browserRun.telemetryAt || Date.now() - browserRun.telemetryAt.getTime() > 45_000) ? "border-amber-400/20 text-amber-200" : "border-white/8 text-slate-300"}`}>Telemetria · {browserRun?.telemetryAt ? browserRun.state === "browser_open" && Date.now() - browserRun.telemetryAt.getTime() > 45_000 ? "Desatualizada" : "Atualizada" : "Sem dados"}</p>
+        <p className={`rounded-md border px-2 py-1 ${runtimeBadgeClass(relayLabel.tone)}`}>Relay · {relayLabel.text}</p>
+        <p className={`rounded-md border px-2 py-1 ${runtimeBadgeClass(chromeLabel.tone)}`}>Chrome · {chromeLabel.text}</p>
+        <p className={`rounded-md border px-2 py-1 ${runtimeBadgeClass(proxyLabel.tone)}`}>Proxy · {proxyLabel.text}</p>
+        <p className={`rounded-md border px-2 py-1 ${runtimeView.telemetryCurrent ? "border-emerald-400/20 bg-emerald-400/10 text-emerald-100" : browserRun?.telemetryAt ? "border-amber-400/20 bg-amber-400/[0.06] text-amber-200" : "border-white/8 text-slate-300"}`}>Telemetria · {telemetryLabel}</p>
         {browserRun?.lastErrorCategory && <p className="col-span-2 rounded-md border border-rose-400/20 bg-rose-400/5 px-2 py-1 text-rose-200">Erro · {browserErrorName(browserRun.lastErrorCategory)}</p>}
       </div>
       {proxyActivationPending && <p className="mt-2 rounded-md border border-amber-400/25 bg-amber-400/[0.06] px-2 py-1.5 text-[10px] font-semibold text-amber-100">Novo proxy validado. A rota atual continua ativa até a confirmação do Worker e do Chrome.</p>}
-      {(browserRun?.state === "proxy_verified" || browserRun?.state === "browser_open" || browserRun?.state === "closed") && <div className="mt-2 grid grid-cols-2 gap-1.5 text-[10px] font-bold"><span className="rounded-md border border-emerald-400/20 bg-emerald-400/10 px-2 py-1 text-emerald-100">IPv4 direto bloqueado</span><span className="rounded-md border border-emerald-400/20 bg-emerald-400/10 px-2 py-1 text-emerald-100">IPv6 direto bloqueado</span><span className="rounded-md border border-emerald-400/20 bg-emerald-400/10 px-2 py-1 text-emerald-100">WebRTC protegido</span><span className="rounded-md border border-emerald-400/20 bg-emerald-400/10 px-2 py-1 text-emerald-100">Proxy/relay confirmado</span></div>}
+      {(browserRun?.state === "proxy_verified" || browserRun?.state === "browser_open" || browserRun?.state === "closed") && <div className="mt-2 grid grid-cols-2 gap-1.5 text-[10px] font-bold"><span className={`rounded-md border px-2 py-1 ${firewallBadgeClass}`}>{runtimeView.firewallCurrent ? "IPv4 direto bloqueado" : "IPv4 direto · não revalidado"}</span><span className={`rounded-md border px-2 py-1 ${firewallBadgeClass}`}>{runtimeView.firewallCurrent ? "IPv6 direto bloqueado" : "IPv6 direto · não revalidado"}</span><span className="rounded-md border border-white/8 bg-black/20 px-2 py-1 text-slate-300">WebRTC {runtimeView.webRtcLabel}</span><span className={`rounded-md border px-2 py-1 ${proxyRelayBadgeClass}`}>{runtimeView.proxyRelayCurrent ? "Proxy/relay confirmado" : "Proxy/relay · não revalidado"}</span></div>}
       <div className="mt-2 flex flex-wrap gap-1.5"><button type="button" disabled={instanceBusy || !canPrepare || browserRun?.state === "queued" || browserRun?.state === "preparing" || browserRun?.state === "browser_open"} onClick={() => onPrepareBrowser(instance.id)} title={browserRun?.state === "browser_open" ? "Com Chrome aberto, use Trocar proxy sem fechar" : "Preparar o perfil e validar a rota"} className="inline-flex items-center gap-1 rounded-lg border border-emerald-400/30 bg-emerald-400/10 px-2 py-1.5 text-[11px] font-black text-emerald-100 disabled:cursor-not-allowed disabled:opacity-45"><ShieldCheck className="h-3 w-3" />Preparar</button><button type="button" disabled={instanceBusy || !canSwapProxy} onClick={() => onRotateProxy(instance.id)} className="inline-flex items-center gap-1 rounded-lg border border-cyan-400/40 bg-cyan-400/10 px-2 py-1.5 text-[11px] font-black text-cyan-200 disabled:cursor-not-allowed disabled:opacity-45" title="Trocar por proxy validado da fila mantendo o Chrome aberto"><RefreshCw className="h-3 w-3" />Trocar proxy</button><button type="button" disabled={instanceBusy || !canLaunch} onClick={() => onLaunchBrowser(instance.id)} className="inline-flex items-center gap-1 rounded-lg bg-[#F5B800] px-2 py-1.5 text-[11px] font-black text-[#171003] disabled:cursor-not-allowed disabled:opacity-45"><Play className="h-3 w-3" />Abrir</button><button type="button" disabled={instanceBusy || !canClose} onClick={() => onCloseBrowser(instance.id)} className="inline-flex items-center gap-1 rounded-lg border border-rose-400/30 bg-rose-400/10 px-2 py-1.5 text-[11px] font-black text-rose-100 disabled:cursor-not-allowed disabled:opacity-45"><Square className="h-3 w-3" />Fechar</button></div>
     </div>
-    <div className="mt-3 flex items-center justify-between gap-2"><p className="min-w-0 truncate text-[10px] font-medium text-slate-400">{profile?.lastCheckMessage || "Nenhuma validação executada."}</p><div className="flex shrink-0 items-center gap-2"><button type="button" onClick={onEditInstance} className="text-xs font-bold text-slate-300 hover:text-white">Editar</button><button type="button" disabled={instanceBusy || browserRun?.state === "browser_open"} onClick={onDelete} className="inline-flex items-center gap-1 text-xs font-bold text-rose-300 hover:text-rose-200 disabled:cursor-not-allowed disabled:opacity-35" title={browserRun?.state === "browser_open" ? "Encerre o browser antes de excluir" : "Excluir instância"}><Trash2 className="h-3 w-3" />Excluir</button></div></div>
+    <div className="mt-3 flex items-center justify-between gap-2"><p className="min-w-0 truncate text-[10px] font-medium text-slate-400" title={historicalCheck}>{historicalCheck}</p><div className="flex shrink-0 items-center gap-2"><button type="button" onClick={onEditInstance} className="text-xs font-bold text-slate-300 hover:text-white">Editar</button><button type="button" disabled={instanceBusy || browserRun?.state === "browser_open"} onClick={onDelete} className="inline-flex items-center gap-1 text-xs font-bold text-rose-300 hover:text-rose-200 disabled:cursor-not-allowed disabled:opacity-35" title={browserRun?.state === "browser_open" ? "Encerre o browser antes de excluir" : "Excluir instância"}><Trash2 className="h-3 w-3" />Excluir</button></div></div>
   </article>;
 }
 
