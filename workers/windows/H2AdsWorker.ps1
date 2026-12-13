@@ -353,7 +353,7 @@ function Get-H2AdsRuntimeDiagnostics {
   return $items
 }
 
-function Invoke-WorkerHeartbeat([object]$Config) {
+function Invoke-WorkerHeartbeat([object]$Config, [switch]$PresenceOnly) {
   $hashes = Get-WorkerComponentHashes
   $payload = @{
     computerName = Get-ComputerLabel
@@ -363,9 +363,48 @@ function Invoke-WorkerHeartbeat([object]$Config) {
     sessionScriptHash = $hashes.sessionScriptHash
     sessionIoScriptHash = $hashes.sessionIoScriptHash
   }
-  try { $payload.diagnostics = @(Get-H2AdsRuntimeDiagnostics) } catch { }
+  if (!$PresenceOnly) { try { $payload.diagnostics = @(Get-H2AdsRuntimeDiagnostics) } catch { } }
   $body = $payload | ConvertTo-Json -Depth 5 -Compress
-  Invoke-WebRequest -UseBasicParsing -Method Post -Uri "$($Config.panelUrl)/api/h2ads/worker/heartbeat" -Headers (Get-WorkerHeaders $Config) -ContentType "application/json" -Body $body | Out-Null
+  Invoke-WebRequest -UseBasicParsing -Method Post -Uri "$($Config.panelUrl)/api/h2ads/worker/heartbeat" -Headers (Get-WorkerHeaders $Config) -ContentType "application/json" -Body $body -TimeoutSec 8 | Out-Null
+}
+
+# An in-process runspace sends authenticated liveness without waiting for
+# Chrome preparation, profile scans or diagnostic collection. It is disposed
+# with its owner and stops reporting if the main loop stops making progress.
+function Start-H2AdsPresenceLoop([object]$Config, [hashtable]$Progress) {
+  $variables = @{}
+  foreach ($name in @("AgentVersion", "CurrentWorkerScriptPath", "InstalledScriptPath", "RunnerPath", "SessionRunnerPath", "SessionJsonIoPath")) {
+    $variables[$name] = Get-Variable -Name $name -ValueOnly
+  }
+  $definitions = @{}
+  foreach ($name in @("Get-ComputerLabel", "Get-WorkerComponentHashes", "Get-WorkerHeaders", "Invoke-WorkerHeartbeat")) {
+    $definitions[$name] = (Get-Command -Name $name -CommandType Function).Definition
+  }
+  $code = {
+    param($WorkerConfig, $Variables, $Definitions, $MainProgress)
+    $ErrorActionPreference = "Stop"
+    $ProgressPreference = "SilentlyContinue"
+    foreach ($item in $Variables.GetEnumerator()) { Set-Variable -Name $item.Key -Value $item.Value }
+    foreach ($item in $Definitions.GetEnumerator()) { Set-Item -Path ("Function:" + $item.Key) -Value ([scriptblock]::Create([string]$item.Value)) }
+    while ($true) {
+      if (([DateTime]::UtcNow - [DateTime]$MainProgress.LastProgressUtc).TotalSeconds -lt 240) {
+        try { Invoke-WorkerHeartbeat $WorkerConfig -PresenceOnly } catch { }
+      }
+      Start-Sleep -Seconds 15
+    }
+  }
+  $pipeline = [PowerShell]::Create()
+  try {
+    [void]$pipeline.AddScript($code.ToString()).AddArgument($Config).AddArgument($variables).AddArgument($definitions).AddArgument($Progress)
+    $asyncResult = $pipeline.BeginInvoke()
+    return [pscustomobject]@{ Pipeline = $pipeline; AsyncResult = $asyncResult }
+  } catch { $pipeline.Dispose(); throw }
+}
+
+function Stop-H2AdsPresenceLoop([object]$Presence) {
+  if ($null -eq $Presence) { return }
+  try { $Presence.Pipeline.Stop() } catch { }
+  $Presence.Pipeline.Dispose()
 }
 
 function Ensure-BrowserPreparationComponent([object]$Config, [hashtable]$VerifiedLaunchHeaders = $null) {
@@ -713,14 +752,26 @@ function Repair-H2AdsOrphanSession([int]$InstanceId, [DateTimeOffset]$BootTime) 
 }
 
 $script:H2AdsRecoveredSessions = @{}
+$script:H2AdsRecoveryConflicts = @{}
+$script:H2AdsRecoveryCursor = 0
 
 function Invoke-H2AdsSessionReconciliation([object]$Config) {
   $bootTime = Get-H2AdsRecoveryBootTime
   if ($bootTime -eq [DateTimeOffset]::MinValue) { return }
-  foreach ($directory in @(Get-ChildItem -LiteralPath $ProfilesDirectory -Directory -ErrorAction SilentlyContinue)) {
+  $directories = @(Get-ChildItem -LiteralPath $ProfilesDirectory -Directory -ErrorAction SilentlyContinue | Sort-Object Name)
+  if ($directories.Count -eq 0) { return }
+  $budget = [System.Diagnostics.Stopwatch]::StartNew()
+  $attempts = 0
+  $start = $script:H2AdsRecoveryCursor % $directories.Count
+  for ($offset = 0; $offset -lt $directories.Count; $offset++) {
+    if ($budget.ElapsedMilliseconds -ge 3000 -or $attempts -ge 3) { break }
+    $index = ($start + $offset) % $directories.Count
+    $script:H2AdsRecoveryCursor = ($index + 1) % $directories.Count
+    $directory = $directories[$index]
     if ($directory.Name -notmatch '^instance-([1-9][0-9]*)$') { continue }
     $instanceId = [int]$Matches[1]
     $sessionPath = Join-Path $directory.FullName "h2ads-browser-session.json"
+    $fingerprint = $null
     try {
       if (!(Test-Path -LiteralPath $sessionPath)) { continue }
       $session = Get-Content -Raw -LiteralPath $sessionPath -ErrorAction Stop | ConvertFrom-Json -ErrorAction Stop
@@ -729,15 +780,25 @@ function Invoke-H2AdsSessionReconciliation([object]$Config) {
       if ([DateTimeOffset]::Parse([string]$session.startedAt) -ge $bootTime) { continue }
       $fingerprint = "$($session.startedAt)|$($session.nodePid)|$($session.browserPid)|$($session.lastClosedAt)"
       if ($script:H2AdsRecoveredSessions[$instanceId] -eq $fingerprint) { continue }
+      $conflict = $script:H2AdsRecoveryConflicts[$instanceId]
+      if ($null -ne $conflict -and $conflict.fingerprint -eq $fingerprint -and $conflict.retryAt -gt [DateTime]::UtcNow) { continue }
+      $attempts++
       if (!(Repair-H2AdsOrphanSession $instanceId $bootTime)) { continue }
       # Existing authenticated, assignment-checked runtime state endpoint.
       $body = @{ state = "closed"; recoveryBootAt = $bootTime.ToUniversalTime().ToString("o") } | ConvertTo-Json -Compress
       Invoke-WebRequest -UseBasicParsing -Method Post -Uri "$($Config.panelUrl)/api/h2ads/worker/runs/$instanceId/state" -Headers (Get-WorkerHeaders $Config) -ContentType "application/json" -Body $body -TimeoutSec 5 -ErrorAction Stop | Out-Null
       $script:H2AdsRecoveredSessions[$instanceId] = $fingerprint
+      $script:H2AdsRecoveryConflicts.Remove($instanceId)
       if ([string]::IsNullOrWhiteSpace([string]$session.lastClosedAt) -and (Test-H2AdsProfileHasBrowserData $directory.FullName)) {
         try { Queue-H2AdsProfileSnapshot $instanceId } catch { }
       }
-    } catch { }
+    } catch {
+      # A rejected historical state is not a successful recovery. Retry later
+      # instead of blocking subsequent commands with the same conflict.
+      if ($fingerprint -and $_.Exception.Response -and [int]$_.Exception.Response.StatusCode -eq 409) {
+        $script:H2AdsRecoveryConflicts[$instanceId] = @{ fingerprint = $fingerprint; retryAt = [DateTime]::UtcNow.AddMinutes(10) }
+      }
+    }
   }
 }
 
@@ -1273,10 +1334,18 @@ if ($Run) {
   $nextHeartbeatAt = Get-Date
   $nextSnapshotQueueCheckAt = Get-Date
   $nextSessionReconciliationAt = Get-Date
+  $presence = $null
+  $mainProgress = [hashtable]::Synchronized(@{ LastProgressUtc = [DateTime]::UtcNow })
   try {
     Ensure-BrowserPreparationComponent $config
     while ($true) {
       $now = Get-Date
+      $mainProgress.LastProgressUtc = [DateTime]::UtcNow
+      if ($null -eq $presence -or $presence.AsyncResult.IsCompleted) {
+        Stop-H2AdsPresenceLoop $presence
+        $presence = $null
+        try { $presence = Start-H2AdsPresenceLoop $config $mainProgress } catch { Write-Warning "Sinal de presença independente indisponível; usando o ciclo principal." }
+      }
       if ($now -ge $nextHeartbeatAt) {
         try { Invoke-WorkerHeartbeat $config } catch { Write-Warning "Heartbeat H2 Ads falhou; os hashes serão enviados na próxima tentativa." }
         $nextHeartbeatAt = $now.AddSeconds(20)
@@ -1295,6 +1364,7 @@ if ($Run) {
       Start-Sleep -Seconds 2
     }
   } finally {
+    Stop-H2AdsPresenceLoop $presence
     try { $workerMutex.ReleaseMutex() } catch { }
     $workerMutex.Dispose()
   }
