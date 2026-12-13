@@ -14,10 +14,8 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - engine: mysql84
-            image: 'mysql:8.4'
-          - engine: mariadb114
-            image: 'mariadb:11.4'
+          - engine: tidb853
+            image: 'pingcap/tidb:v8.5.3'
     env:
       LIVE_SHA: 6ccbfb29dd1a964152ace18d7de9291df39f799d
       CANDIDATE_SHA: f92439ca357fa80a455f3f9126b273029a196f7a
@@ -72,34 +70,47 @@ jobs:
           console.log("Fixture-only FK aliases:",JSON.stringify([...names]));
           fs.writeFileSync(dest,fixed);
           JS
-      - name: Inicializar bancos identicos e testar os boots originais
+      - name: Inicializar TiDB 8.5.3 descartavel e testar os boots originais
         shell: bash
         run: |
           set -euo pipefail
           docker pull "$DB_IMAGE"
+          docker pull mysql:8.4
+          docker run --rm --network none --entrypoint /tidb-server "$DB_IMAGE" -V
           trap 'docker rm -f pr893-live-app pr893-candidate-app pr893-live-db pr893-candidate-db >/dev/null 2>&1 || true' EXIT
           for variant in live candidate; do
             db="pr893-$variant-db"
             app="pr893-$variant-app"
             report="$RUNNER_TEMP/boot-reports/$variant"
-            docker run -d --name "$db" --network none \
-              -e MYSQL_ROOT_PASSWORD=audit_root_only -e MYSQL_DATABASE=boot_ci \
-              -e MYSQL_USER=boot_ci -e MYSQL_PASSWORD=boot_fixture_only \
-              "$DB_IMAGE"
-            cli=$(docker exec "$db" sh -ec 'command -v mysql || command -v mariadb')
+            docker run -d --name "$db" --network none --entrypoint /tidb-server \
+              "$DB_IMAGE" --store=unistore --path=/tmp/boot-ci --host=127.0.0.1 --port=4000
+            # The SQL client shares only the local isolated network namespace.
+            # Neither database nor application can reach production or the Internet.
+            sqlroot() {
+              docker run --rm -i --network "container:$db" --entrypoint mysql mysql:8.4 \
+                --protocol=TCP --ssl-mode=DISABLED -h127.0.0.1 -P4000 -uroot "$@"
+            }
+            sqlfixture() {
+              docker run --rm -i --network "container:$db" --entrypoint mysql mysql:8.4 \
+                --protocol=TCP --ssl-mode=DISABLED -h127.0.0.1 -P4000 -uboot_ci -pboot_fixture_only -Dboot_ci "$@"
+            }
             ready=0
             for n in $(seq 1 90); do
-              if docker exec "$db" "$cli" --protocol=TCP -h127.0.0.1 -uboot_ci -pboot_fixture_only -Dboot_ci -Nse 'SELECT 1' >/dev/null 2>&1; then ready=1; break; fi
+              if sqlroot -Nse 'SELECT 1' >/dev/null 2>&1; then ready=1; break; fi
+              if [ "$(docker inspect --format='{{.State.Running}}' "$db")" != true ]; then break; fi
               sleep 2
             done
-            test "$ready" = 1
-            # Fail immediately if the full fixture schema cannot be created.
-            docker exec -i "$db" "$cli" --protocol=TCP -h127.0.0.1 -uboot_ci -pboot_fixture_only -Dboot_ci < "$RUNNER_TEMP/schema-fixture.sql"
-            docker exec "$db" "$cli" --protocol=TCP -h127.0.0.1 -uboot_ci -pboot_fixture_only -Dboot_ci -Nse "SELECT COUNT(*) FROM INFORMATION_SCHEMA.TABLES WHERE TABLE_SCHEMA=DATABASE(); SELECT COUNT(*) FROM INFORMATION_SCHEMA.KEY_COLUMN_USAGE WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='spreadsheetReferralDeclarations' AND COLUMN_NAME='clientId' AND REFERENCED_TABLE_NAME='spreadsheetClients';" > "$report.fixture"
+            if [ "$ready" != 1 ]; then docker logs --tail 80 "$db"; exit 1; fi
+            sqlroot -Nse 'SELECT VERSION(), @@version_comment' | tee "$report.engine"
+            grep -F 'TiDB-v8.5.3' "$report.engine"
+            sqlroot -e "CREATE DATABASE boot_ci CHARACTER SET utf8mb4; CREATE USER 'boot_ci'@'%' IDENTIFIED BY 'boot_fixture_only'; GRANT ALL PRIVILEGES ON boot_ci.* TO 'boot_ci'@'%';"
+            # Same synthetic schema for both commits; retain every FK relationship.
+            sqlfixture < "$RUNNER_TEMP/schema-fixture.sql"
+            sqlfixture -Nse "SELECT COUNT(*) FROM INFORMATION_SCHEMA.TABLES WHERE TABLE_SCHEMA=DATABASE(); SELECT COUNT(*) FROM INFORMATION_SCHEMA.KEY_COLUMN_USAGE WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='spreadsheetReferralDeclarations' AND COLUMN_NAME='clientId' AND REFERENCED_TABLE_NAME='spreadsheetClients';" > "$report.fixture"
             cat "$report.fixture"
             test "$(tail -1 "$report.fixture")" = 1
             docker run -d --name "$app" --network "container:$db" \
-              -e DATABASE_URL=mysql://boot_ci:boot_fixture_only@127.0.0.1:3306/boot_ci \
+              -e DATABASE_URL=mysql://boot_ci:boot_fixture_only@127.0.0.1:4000/boot_ci \
               -e JWT_SECRET=audit_fixture_secret_not_production \
               -e PORT=3000 -e SMTP_PASS= -e ZOHO_EMAIL_PASSWORD= -e GMAIL_APP_PASSWORD= \
               "pr893-boot-$variant:local"
@@ -109,8 +120,8 @@ jobs:
               if docker exec "$app" node -e 'fetch("http://127.0.0.1:3000/api/ping",{signal:AbortSignal.timeout(2000)}).then(r=>{if(!r.ok)process.exit(1)}).catch(()=>process.exit(1))'; then healthy=1; break; fi
               sleep 3
             done
-            docker logs "$app" 2>&1 | grep -E 'BOOT-DIAG|loans-compat|Error:|Falha:' > "$report.log" || true
-            tail -40 "$report.log"
+            docker logs "$app" > "$report.log" 2>&1
+            tail -60 "$report.log"
             echo "$healthy" > "$report.health"
             if [ "$healthy" = 1 ]; then
               set +e
