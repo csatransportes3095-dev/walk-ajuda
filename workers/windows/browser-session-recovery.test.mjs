@@ -621,3 +621,62 @@ test("verifier outage keeps the kill switch armed and records an automatic recov
   ]);
   assert.ok(record.ipVerifierRetryAt);
 });
+
+
+test("same-route verifier selection preserves all three observations and authorization", async () => {
+  const events = [];
+  const state = {
+    normalizeIp: value => value,
+    checkIpThroughPort: async (port, options) => {
+      assert.equal(port, 9001);
+      if (options.onVerifier) {
+        events.push("initial");
+        options.onVerifier("ipapi_json");
+      } else {
+        assert.equal(options.preferVerifier, "ipapi_json");
+        events.push("final");
+      }
+      return "8.8.8.8";
+    },
+    verifyChromeProxyPath: async (_exe, port, verifier) => {
+      assert.equal(port, 9001);
+      assert.equal(verifier, "ipapi_json");
+      events.push("chrome");
+      return "8.8.8.8";
+    },
+    authorizeVerifiedExit: async (a, b) => {
+      assert.equal(a, b);
+      events.push("authorization");
+      throw new Error("ip_exclusivity_conflict");
+    },
+  };
+  vm.createContext(state);
+  const helper = source.slice(source.indexOf("async function verifyCandidateExit("), source.indexOf("function isPublicExitIp("));
+  vm.runInContext(helper + "\nthis.verify = verifyCandidateExit;", state);
+  await assert.rejects(state.verify("chrome.exe", 9001), /ip_exclusivity_conflict/);
+  assert.deepEqual(events, ["initial", "chrome", "final", "authorization"]);
+});
+
+test("Chrome verifier rejects error pages, local addresses and unlisted verifier names", async () => {
+  const helper = source.slice(source.indexOf("async function verifyChromeProxyPath("), source.indexOf("function writeSession("));
+  const state = {
+    browserProbeInProgress: false, instanceId: 1, CHROME_PROBE_TIMEOUT_MS: 1000,
+    mkdtempSync: () => "mock-profile", join: (...parts) => parts.join("/"), tmpdir: () => "mock",
+    rmSync: () => {}, isPublicExitIp: value => value === "8.8.8.8",
+    classifyNetworkError: error => error.category || error.message,
+    execFileAsync: async (_exe, args) => {
+      assert.ok(args.includes("--proxy-server=http://127.0.0.1:9001"));
+      assert.ok(args.includes("--proxy-bypass-list=<-loopback>"));
+      assert.ok(args.includes("--force-webrtc-ip-handling-policy=disable_non_proxied_udp"));
+      return { stdout: state.payload };
+    },
+  };
+  vm.createContext(state);
+  vm.runInContext(helper + "\nthis.verify = verifyChromeProxyPath;", state);
+  state.payload = '<html><body><p>8.8.8.8</p></body></html>';
+  await assert.rejects(state.verify("chrome.exe", 9001, "ifconfig_text"), /verifier_unavailable/);
+  state.payload = '<html><body><pre>{"ip":"127.0.0.1"}</pre></body></html>';
+  await assert.rejects(state.verify("chrome.exe", 9001, "ipapi_json"), /browser_probe_invalid_response/);
+  await assert.rejects(state.verify("chrome.exe", 9001, "unknown"), /browser_probe_invalid_response/);
+  assert.equal(state.browserProbeInProgress, false);
+});
