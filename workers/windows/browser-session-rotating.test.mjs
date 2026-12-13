@@ -20,9 +20,35 @@ function rotatingRecoveryHarness({ routeError = false, probeError = false } = {}
     activeBackendPort: undefined,
     verifierRetryCount: 0,
     nextVerifierRetryAt: 0,
+    consecutiveNetworkFailures: 0,
+    lastNetworkFailureCategory: null,
+    recoveryAttemptCount: 0,
+    TRANSIENT_FAILURE_THRESHOLD: 2,
+    RECOVERY_BACKOFF_BASE_MS: 5_000,
+    RECOVERY_BACKOFF_MAX_MS: 60_000,
     suspendingProxyTraffic: null,
     records,
     getProxyMode: (route = state.proxy) => route?.proxyMode === "rotating" ? "rotating" : "fixed",
+    registerNetworkFailure: category => {
+      if (state.lastNetworkFailureCategory === category) state.consecutiveNetworkFailures += 1;
+      else {
+        state.lastNetworkFailureCategory = category;
+        state.consecutiveNetworkFailures = 1;
+      }
+      return state.consecutiveNetworkFailures;
+    },
+    clearNetworkFailures: () => {
+      state.consecutiveNetworkFailures = 0;
+      state.lastNetworkFailureCategory = null;
+      state.recoveryAttemptCount = 0;
+      state.nextVerifierRetryAt = 0;
+    },
+    isImmediateFailClosedCategory: category => [
+      "local_relay_down", "invalid_exit_ip", "exit_ip_mismatch", "session_ip_changed",
+    ].includes(category),
+    requestAutomaticFailover: async category => {
+      records.push({ automaticFailover: category });
+    },
     createBackendRelay: () => ({ port: 9001, listen: async () => {} }),
     checkIpThroughPort: async () => {
       if (routeError) throw Object.assign(new Error("verifier_unavailable"), { category: "verifier_unavailable" });
@@ -100,6 +126,25 @@ test("rotating mode records a changed exit IP without suspending the session", a
     proxy: { proxyMode: "rotating" },
     sessionLockedIp: "8.8.8.8",
     lastReportedIp: "8.8.8.8",
+    consecutiveNetworkFailures: 0,
+    lastNetworkFailureCategory: null,
+    recoveryAttemptCount: 0,
+    registerNetworkFailure: category => {
+      if (state.lastNetworkFailureCategory === category) state.consecutiveNetworkFailures += 1;
+      else {
+        state.lastNetworkFailureCategory = category;
+        state.consecutiveNetworkFailures = 1;
+      }
+      return state.consecutiveNetworkFailures;
+    },
+    clearNetworkFailures: () => {
+      state.consecutiveNetworkFailures = 0;
+      state.lastNetworkFailureCategory = null;
+      state.recoveryAttemptCount = 0;
+    },
+    isImmediateFailClosedCategory: category => [
+      "local_relay_down", "invalid_exit_ip", "exit_ip_mismatch", "session_ip_changed",
+    ].includes(category),
     getProxyMode: (route = state.proxy) => route?.proxyMode === "rotating" ? "rotating" : "fixed",
     normalizeIp: value => String(value).trim().toLowerCase(),
     checkIp: async () => "1.1.1.1",
