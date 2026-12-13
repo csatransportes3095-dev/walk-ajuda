@@ -17,7 +17,7 @@ import {
 import { assignH2AdsInstanceWorkerPortable } from "./h2adsProfilePortability";
 import { decryptH2AdsProxy, encryptH2AdsProxy } from "./h2adsProxySecurity";
 import { classifyH2AdsRouteFailure, getH2AdsRouteMismatches, validateH2AdsProxyRoute } from "./h2adsProxyValidation";
-import { stageH2AdsProxyActivation } from "./h2adsProxyActivation";
+import { getH2AdsProxyForLiveWorker, stageH2AdsProxyActivation } from "./h2adsProxyActivation";
 import {
   markH2AdsProxyFailed,
   markH2AdsOtherAssignedProxiesUsed,
@@ -221,6 +221,16 @@ export async function rotateH2AdsInstanceProxy(instanceId: number): Promise<H2Ad
         status: "worker_unavailable",
         instanceId,
         message: "O Worker desta sessão não está disponível. A rota atual foi preservada.",
+      };
+    }
+    const existingActivation = await getH2AdsProxyForLiveWorker(instanceId);
+    if (existingActivation?.pendingActivation) {
+      return {
+        status: "reconnecting",
+        instanceId,
+        proxyPoolId: existingActivation.pendingActivation.poolId,
+        workerId: runRows[0]?.workerId,
+        message: "Já existe uma rota pendente para esta instância. A reserva existente será confirmada pelo Worker.",
       };
     }
   }

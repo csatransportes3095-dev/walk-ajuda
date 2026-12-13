@@ -629,7 +629,7 @@ async function requestAutomaticFailover(errorCategory) {
   const automaticFailoverCategories = new Set([
     "proxy_auth_407", "proxy_dns_failed", "proxy_dns_temporary_failure", "proxy_dns_timeout",
     "proxy_connection_refused", "proxy_tcp_timeout", "proxy_unreachable", "proxy_tcp_failed",
-    "proxy_connect_denied", "proxy_tls_failed", "local_relay_down", "exit_ip_mismatch",
+    "proxy_connect_denied", "proxy_tls_failed", "proxy_path_unverified", "local_relay_down", "exit_ip_mismatch",
     "session_ip_changed", "invalid_exit_ip", "browser_probe_invalid_response",
   ]);
   if (!automaticFailoverCategories.has(errorCategory) || requestAutomaticFailover.inProgress || browserExitHandled || typeof browser === "undefined" || !browser || browser.exitCode !== null) return;
@@ -776,6 +776,7 @@ async function reportObservedIp() {
     writeSession({ observedIp, lastIpCheckedAt: new Date().toISOString(), killSwitch: "armed" });
   } catch (error) {
     await suspendProxyTraffic(error);
+    if (typeof requestAutomaticFailover === "function") void requestAutomaticFailover(classifyNetworkError(error));
     ipCheckInProgress = false;
     return;
   }
@@ -837,7 +838,11 @@ async function enforceKillSwitch() {
       writeSession({ killSwitch: "armed", killSwitchLastVerifiedAt: new Date().toISOString(), sessionLockedIp });
     }
   } catch (error) {
+    const category = typeof classifyNetworkError === "function"
+      ? classifyNetworkError(error)
+      : (error?.category || "proxy_path_unverified");
     await suspendProxyTraffic(error instanceof Error ? error.message : "proxy_path_unverified");
+    if (typeof requestAutomaticFailover === "function") void requestAutomaticFailover(category);
   } finally {
     killSwitchCheckInProgress = false;
   }

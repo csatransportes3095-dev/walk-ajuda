@@ -14,6 +14,8 @@ Quando a rota autorizada actualmente atribuída ao Worker falha de forma definit
 6. A confirmação da activação ocorre apenas com a sessão em `browser_open`, Worker autenticado, revisão actual, instância atribuída e IP público verificado.
 7. O backend do relay é trocado mantendo o mesmo front relay, a mesma janela do Chrome e o mesmo perfil. O tráfego só é libertado após a confirmação completa.
 
+Os watchdogs de IP, kill switch e telemetria também encaminham falhas definitivas para este fluxo, em vez de aguardarem apenas o ciclo periódico de recuperação. Falhas classificadas como `proxy_path_unverified` são tratadas como falhas de rota e não permitem que a sessão permaneça indefinidamente presa ao proxy degradado.
+
 ## Falhas que podem activar rotação
 
 A rotação automática é limitada a falhas de infraestrutura ou autorização da rota: autenticação `407`, falhas DNS da rota, conexão recusada, timeout TCP, proxy inacessível, falha TCP/CONNECT/TLS, relay local indisponível, IP de saída inválido ou falha de verificação do caminho do Chrome.
@@ -25,6 +27,7 @@ Desafios Google/anti-bot, indisponibilidade dos verificadores externos e respost
 - A fila utilizada é a fila existente de proxies previamente carregados e autorizados; não há fallback directo nem criação de credencial no Worker.
 - O endpoint é autenticado e não devolve credenciais de proxy.
 - Pedidos concorrentes do mesmo Worker são bloqueados e há um intervalo mínimo de 30 segundos entre pedidos automáticos.
+- Se já existir uma activação pendente para a instância, novas detecções reutilizam essa activação em vez de reservar outro proxy.
 - O Chrome, a janela e o perfil existentes permanecem abertos durante a troca.
 - O front relay permanece limitado a `127.0.0.1` e o backend só é activado depois da validação da rota.
 - IPv4/IPv6 directo, WebRTC e estados de relay continuam sujeitos às protecções de privacidade já existentes.
