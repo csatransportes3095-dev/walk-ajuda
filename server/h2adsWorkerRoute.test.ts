@@ -4,7 +4,7 @@ import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-const { authenticateH2AdsWorker, claimH2AdsWorker, claimNextH2AdsWorkerCloseCommand, claimNextH2AdsWorkerCommand, completeH2AdsWorkerBrowserCommand, completeH2AdsWorkerPreparation, confirmH2AdsProxyActivation, expireH2AdsStalledPreparationsForWorker, decryptH2AdsProxy, getH2AdsInstance, getH2AdsPreparedObservedIp, getH2AdsProxyCredential, getH2AdsProxyForLiveWorker, h2AdsRemoteOwnerForOpenInstance, recordH2AdsBrowserRuntimeState, recordH2AdsWorkerHeartbeat, rotateH2AdsInstanceProxy, getDb } = vi.hoisted(() => ({
+const { authenticateH2AdsWorker, claimH2AdsWorker, claimNextH2AdsWorkerCloseCommand, claimNextH2AdsWorkerCommand, completeH2AdsWorkerBrowserCommand, completeH2AdsWorkerPreparation, confirmH2AdsProxyActivation, rejectH2AdsProxyActivation, expireH2AdsStalledPreparationsForWorker, decryptH2AdsProxy, getH2AdsInstance, getH2AdsPreparedObservedIp, getH2AdsProxyCredential, getH2AdsProxyForLiveWorker, h2AdsRemoteOwnerForOpenInstance, recordH2AdsBrowserRuntimeState, recordH2AdsWorkerHeartbeat, rotateH2AdsInstanceProxy, getDb } = vi.hoisted(() => ({
   authenticateH2AdsWorker: vi.fn(),
   claimH2AdsWorker: vi.fn(),
   claimNextH2AdsWorkerCloseCommand: vi.fn(),
@@ -12,6 +12,7 @@ const { authenticateH2AdsWorker, claimH2AdsWorker, claimNextH2AdsWorkerCloseComm
   completeH2AdsWorkerBrowserCommand: vi.fn(),
   completeH2AdsWorkerPreparation: vi.fn(),
   confirmH2AdsProxyActivation: vi.fn(),
+  rejectH2AdsProxyActivation: vi.fn(),
   expireH2AdsStalledPreparationsForWorker: vi.fn(),
   decryptH2AdsProxy: vi.fn(),
   getH2AdsInstance: vi.fn(),
@@ -27,7 +28,10 @@ const { authenticateH2AdsWorker, claimH2AdsWorker, claimNextH2AdsWorkerCloseComm
 
 vi.mock("./h2ads", () => ({ authenticateH2AdsWorker, claimH2AdsWorker, claimNextH2AdsWorkerCloseCommand, claimNextH2AdsWorkerCommand, completeH2AdsWorkerBrowserCommand, completeH2AdsWorkerPreparation, expireH2AdsStalledPreparationsForWorker, getH2AdsInstance, getH2AdsPreparedObservedIp, getH2AdsProxyCredential, recordH2AdsBrowserRuntimeState, recordH2AdsWorkerHeartbeat }));
 vi.mock("./h2adsProxySecurity", () => ({ decryptH2AdsProxy }));
-vi.mock("./h2adsProxyActivation", () => ({ confirmH2AdsProxyActivation, getH2AdsProxyForLiveWorker }));
+vi.mock("./h2adsProxyActivation", async importOriginal => ({
+  ...await importOriginal<typeof import("./h2adsProxyActivation")>(),
+  confirmH2AdsProxyActivation, getH2AdsProxyForLiveWorker, rejectH2AdsProxyActivation,
+}));
 vi.mock("./h2adsMobileRemoteOwner", () => ({ h2AdsRemoteOwnerForOpenInstance }));
 vi.mock("./h2adsAutoProvisioning", () => ({ rotateH2AdsInstanceProxy }));
 vi.mock("./db", () => ({ getDb }));
@@ -156,6 +160,57 @@ describe("endpoints do Browser Worker H2 Ads", () => {
     expect(outdated.state.body).toEqual({ error: "Atualize o Worker H2 Ads para a versão 1.4.6 e baixe os componentes atuais." });
     expect(claimNextH2AdsWorkerCloseCommand).toHaveBeenCalledWith(7);
     expect(claimNextH2AdsWorkerCommand).not.toHaveBeenCalled();
+  });
+
+  it("não aceita rejeição de candidato sem autenticação ou com componentes antigos", async () => {
+    const routes = setupRoutes();
+    const missing = response();
+    await routes["POST /api/h2ads/worker/proxy/:instanceId/reject"]({ params: { instanceId: "9" }, body: { activationPoolId: 55, errorCategory: "proxy_connect_denied" }, header: () => undefined }, missing.res);
+    expect(missing.state.statusCode).toBe(401);
+    authenticateH2AdsWorker.mockResolvedValue({ id: 7 });
+    const outdated = response();
+    await routes["POST /api/h2ads/worker/proxy/:instanceId/reject"]({ params: { instanceId: "9" }, body: { activationPoolId: 55, errorCategory: "proxy_connect_denied" }, header: (name: string) => workerHeader(name, false) }, outdated.res);
+    expect(outdated.state.statusCode).toBe(426);
+    expect(rejectH2AdsProxyActivation).not.toHaveBeenCalled();
+  });
+
+  it("rejeita categoria arbitrária e Worker de outra instância antes do descarte", async () => {
+    authenticateH2AdsWorker.mockResolvedValue({ id: 7 });
+    const routes = setupRoutes();
+    const invalid = response();
+    await routes["POST /api/h2ads/worker/proxy/:instanceId/reject"]({ params: { instanceId: "9" }, body: { activationPoolId: 55, errorCategory: "password_or_url" }, header: workerHeader }, invalid.res);
+    expect(invalid.state.statusCode).toBe(400);
+    h2AdsRemoteOwnerForOpenInstance.mockResolvedValue(8);
+    const foreign = response();
+    await routes["POST /api/h2ads/worker/proxy/:instanceId/reject"]({ params: { instanceId: "9" }, body: { activationPoolId: 55, errorCategory: "proxy_connect_denied" }, header: workerHeader }, foreign.res);
+    expect(foreign.state.statusCode).toBe(403);
+    expect(rejectH2AdsProxyActivation).not.toHaveBeenCalled();
+  });
+
+  it("descarta somente o candidato exacto e não selecciona outro antes da resposta", async () => {
+    authenticateH2AdsWorker.mockResolvedValue({ id: 7 });
+    h2AdsRemoteOwnerForOpenInstance.mockResolvedValue(7);
+    rejectH2AdsProxyActivation.mockResolvedValue(true);
+    const routes = setupRoutes();
+    const accepted = response();
+    await routes["POST /api/h2ads/worker/proxy/:instanceId/reject"]({ params: { instanceId: "9" }, body: { activationPoolId: 55, errorCategory: "proxy_connect_denied" }, header: workerHeader }, accepted.res);
+    expect(accepted.state.statusCode).toBe(204);
+    expect(accepted.state.ended).toBe(true);
+    expect(rejectH2AdsProxyActivation).toHaveBeenCalledWith({ instanceId: 9, workerId: 7, poolId: 55, errorCategory: "proxy_connect_denied" });
+    expect(rotateH2AdsInstanceProxy).not.toHaveBeenCalled();
+    expect(confirmH2AdsProxyActivation).not.toHaveBeenCalled();
+    expect(recordH2AdsBrowserRuntimeState).not.toHaveBeenCalled();
+  });
+
+  it("não confirma rejeição de candidato que já deixou de estar pendente", async () => {
+    authenticateH2AdsWorker.mockResolvedValue({ id: 7 });
+    h2AdsRemoteOwnerForOpenInstance.mockResolvedValue(7);
+    rejectH2AdsProxyActivation.mockResolvedValue(false);
+    const routes = setupRoutes();
+    const stale = response();
+    await routes["POST /api/h2ads/worker/proxy/:instanceId/reject"]({ params: { instanceId: "9" }, body: { activationPoolId: 55, errorCategory: "verifier_unavailable" }, header: workerHeader }, stale.res);
+    expect(stale.state.statusCode).toBe(409);
+    expect(rotateH2AdsInstanceProxy).not.toHaveBeenCalled();
   });
 
   it("entrega uma rota candidata sem substituir a credencial ativa no servidor", async () => {

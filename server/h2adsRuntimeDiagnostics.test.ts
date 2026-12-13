@@ -23,6 +23,40 @@ describe("H2 Ads read-only runtime diagnostics", () => {
     recordH2AdsDiagnosticBatch(31, [{ instanceId: 1, startedAt: at(-180000), recordAt: at(-100000), networkState: "suspended", networkFailureCategory: "local_relay_down" }], new Set([1]), now);
     expect(getH2AdsRuntimeDiagnostic(31, 1, now)).toMatchObject({ recordFresh: false, networkState: "suspended", failure: "local_relay_down" });
   });
+  it("preserves process ownership booleans when the JSON record is stale", () => {
+    recordH2AdsDiagnosticBatch(32, [{
+      instanceId: 1,
+      startedAt: at(-180000),
+      recordAt: at(-100000),
+      browserConfirmed: true,
+      runnerConfirmed: true,
+    }], new Set([1]), now);
+    expect(getH2AdsRuntimeDiagnostic(32, 1, now)).toMatchObject({
+      recordFresh: false,
+      browserConfirmed: true,
+      runnerConfirmed: true,
+    });
+  });
+  it("does not make future record timestamps fresh", () => {
+    recordH2AdsDiagnosticBatch(33, [{
+      instanceId: 1,
+      startedAt: at(-1_000),
+      recordAt: at(1_000),
+      lastVerifiedAt: at(1_000),
+      browserConfirmed: true,
+      runnerConfirmed: true,
+    }], new Set([1]), now);
+    expect(getH2AdsRuntimeDiagnostic(33, 1, now)).toMatchObject({
+      recordFresh: false,
+      lastVerifiedAt: null,
+      browserConfirmed: true,
+      runnerConfirmed: true,
+    });
+  });
+  it("keeps verifier unavailability as an allowed diagnostic failure", () => {
+    recordH2AdsDiagnosticBatch(34, [{ instanceId: 1, networkFailureCategory: "verifier_unavailable" }], new Set([1]), now);
+    expect(getH2AdsRuntimeDiagnostic(34, 1, now)?.failure).toBe("verifier_unavailable");
+  });
   it("preserves explicit fixed and rotating proxy policies", () => {
     recordH2AdsDiagnosticBatch(41, [
       { instanceId: 1, rotationPolicy: "fixed_ip" },
