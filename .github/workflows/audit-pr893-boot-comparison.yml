@@ -125,6 +125,28 @@ jobs:
           console.log("Fixture-only FK aliases:",JSON.stringify([...names]));
           fs.writeFileSync(dest,fixed);
           JS
+      - name: Completar fixture com DDL legado versionado de emprestimos
+        shell: bash
+        run: |
+          set -euo pipefail
+          migration=scripts/apply-loans-recovery-migration.ts
+          git diff --exit-code "$LIVE_SHA" "$CANDIDATE_SHA" -- "$migration" scripts/apply-loans-recovery-preflight.ts scripts/apply-loans-compat-migration.ts
+          git show "$LIVE_SHA:$migration" > "$RUNNER_TEMP/loan-recovery-source.ts"
+          node --input-type=module - "$RUNNER_TEMP" <<'JS'
+          import fs from "node:fs";
+          const dir=process.argv[2];
+          const source=fs.readFileSync(dir+"/loan-recovery-source.ts","utf8");
+          const expected=["loanProfiles","loanClients","loans","loanInstallments","loanPixConfig","loan_late_fee_config","installmentProofs","installmentProofLogs","loanInstallmentPlans","loanRecoveryMeta"];
+          const ddl=[...source.matchAll(/await db\.query\(\x60(CREATE TABLE IF NOT EXISTS ([A-Za-z0-9_]+) \([\s\S]*?)\x60\);/g)];
+          if(ddl.length!==expected.length||ddl.some((m,i)=>m[2]!==expected[i]||/[;$]|\b(?:DROP|TRUNCATE|INSERT\s+INTO|DELETE\s+FROM|UPDATE\s+\w+\s+SET)\b/i.test(m[1])))throw Error("Unexpected legacy loan DDL");
+          const existing=new Set([...fs.readFileSync(dir+"/schema-live-original.ts","utf8").matchAll(/\bmysqlTable\(\s*["']([^"']+)["']/g)].map(m=>m[1]));
+          const absent=ddl.filter(m=>!existing.has(m[2]));
+          const missing=["loanInstallments","loanPixConfig","loan_late_fee_config","installmentProofs","installmentProofLogs","loanInstallmentPlans","loanRecoveryMeta"];
+          if(JSON.stringify(absent.map(m=>m[2]))!==JSON.stringify(missing))throw Error("Unexpected missing legacy tables");
+          fs.writeFileSync(dir+"/loan-fixture.sql",absent.map(m=>m[1]+";\n").join("\n"));
+          fs.writeFileSync(dir+"/boot-reports/legacy-loan-fixture.json",JSON.stringify({tables:missing,source:"scripts/apply-loans-recovery-migration.ts",scope:"DDL only; synthetic baseline; no data recovery or production connection"},null,2));
+          console.log("Legacy fixture tables:",missing.join(", "));
+          JS
       - name: Inicializar TiDB 8.5.3 descartavel e testar os boots originais
         shell: bash
         run: |
@@ -161,6 +183,14 @@ jobs:
             sqlroot -e "CREATE DATABASE boot_ci CHARACTER SET utf8mb4; CREATE USER 'boot_ci'@'%' IDENTIFIED BY 'boot_fixture_only'; GRANT ALL PRIVILEGES ON boot_ci.* TO 'boot_ci'@'%';"
             # Same synthetic schema for both commits; retain every FK relationship.
             sqlfixture < "$RUNNER_TEMP/schema-fixture.sql"
+            sqlfixture < "$RUNNER_TEMP/loan-fixture.sql"
+            # Verify the legacy schema in each disposable database before original boot.
+            sqlfixture -Nse "SELECT TABLE_NAME FROM INFORMATION_SCHEMA.TABLES WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME IN ('loanProfiles','loanClients','loans','loanInstallments','loanPixConfig','loan_late_fee_config','installmentProofs','installmentProofLogs','loanInstallmentPlans','loanRecoveryMeta') ORDER BY TABLE_NAME;" > "$report.loan-tables"
+            cat "$report.loan-tables"
+            test "$(wc -l < "$report.loan-tables")" = 10
+            test "$(sqlfixture -Nse "SELECT COUNT(*) FROM INFORMATION_SCHEMA.COLUMNS WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='loanInstallments' AND COLUMN_NAME IN ('id','loanId','installmentNumber','dueDate','amount','status')")" = 6
+            test "$(sqlfixture -Nse 'SELECT COUNT(*) FROM loanInstallments')" = 0
+            echo "Legacy loan structure verified; no real installments copied"
             sqlfixture -Nse "SELECT COUNT(*) FROM INFORMATION_SCHEMA.TABLES WHERE TABLE_SCHEMA=DATABASE(); SELECT COUNT(*) FROM INFORMATION_SCHEMA.KEY_COLUMN_USAGE WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='spreadsheetReferralDeclarations' AND COLUMN_NAME='clientId' AND REFERENCED_TABLE_NAME='spreadsheetClients';" > "$report.fixture"
             cat "$report.fixture"
             test "$(tail -1 "$report.fixture")" = 1
@@ -176,7 +206,7 @@ jobs:
             docker run -d --name "$app" --network "container:$db" \
               -e DATABASE_URL=mysql://boot_ci:boot_fixture_only@127.0.0.1:4000/boot_ci \
               -e JWT_SECRET=audit_fixture_secret_not_production \
-              -e PORT=3000 -e SMTP_PASS= -e ZOHO_EMAIL_PASSWORD= -e GMAIL_APP_PASSWORD= \
+              -e PORT=3000 -e SMTP_PASS= -e ZOHO_EMAIL_PASSWORD= -e GMAIL_APP_PASSWORD= -e LOAN_RESTORE_PAYLOAD_B64= \
               "pr893-boot-$variant:local"
             healthy=0
             for n in $(seq 1 150); do
