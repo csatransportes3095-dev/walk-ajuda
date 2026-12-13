@@ -17,6 +17,7 @@ import { openH2AdsProfileSnapshot, recordH2AdsProfileRestoreResult, storeH2AdsPr
 import { h2AdsMobileBridge, h2AdsMobileRemoteEnabled, MOBILE_REMOTE_MAX_FRAME_BYTES } from "./h2adsMobileRemoteBridge";
 import { h2AdsRemoteOwnerForOpenInstance } from "./h2adsMobileRemoteOwner";
 import { confirmH2AdsProxyActivation, getH2AdsProxyForLiveWorker } from "./h2adsProxyActivation";
+import { rotateH2AdsInstanceProxy } from "./h2adsAutoProvisioning";
 import { isSystemRestoreLocked } from "./backupRestoreService";
 import { areH2AdsWorkerComponentHashesCurrent, getH2AdsServedComponentHashes, H2ADS_MIN_WORKER_VERSION, isH2AdsWorkerVersionAtLeast } from "./h2adsWorkerRevision";
 
@@ -205,6 +206,31 @@ export function registerH2AdsWorkerRoute(app: Express): void {
       return;
     }
     res.status(204).end();
+  }));
+  app.post("/api/h2ads/worker/proxy/:instanceId/failover", safeH2AdsWorkerRoute(async (req: Request, res: Response) => {
+    noStore(res);
+    const worker = await authenticateRequest(req, res);
+    if (!worker) return;
+    if (!await isCurrentWorkerRevision(req)) {
+      res.status(426).json({ error: `Atualize o Worker H2 Ads para a versão ${H2ADS_MIN_WORKER_VERSION} e baixe os componentes atuais.` });
+      return;
+    }
+    const instanceId = Number(req.params.instanceId);
+    const errorCategory = workerString(req.body?.errorCategory, 64);
+    if (!Number.isSafeInteger(instanceId) || instanceId < 1 || !errorCategory || !/^[a-z0-9_]+$/i.test(errorCategory)) {
+      res.status(400).json({ error: "Falha de proxy inválida." });
+      return;
+    }
+    if (await h2AdsRemoteOwnerForOpenInstance(instanceId) !== worker.id) {
+      res.status(403).json({ error: "Instância não pertence a este Worker." });
+      return;
+    }
+    try {
+      const result = await rotateH2AdsInstanceProxy(instanceId);
+      res.status(200).json({ ...result, automatic: true, errorCategory });
+    } catch {
+      res.status(409).json({ error: "Não foi possível reservar a próxima rota autorizada." });
+    }
   }));
 
   app.get("/api/h2ads/worker/extensions/enabled", safeH2AdsWorkerRoute(async (req: Request, res: Response) => {

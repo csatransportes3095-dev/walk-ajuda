@@ -4,7 +4,7 @@ import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-const { authenticateH2AdsWorker, claimH2AdsWorker, claimNextH2AdsWorkerCloseCommand, claimNextH2AdsWorkerCommand, completeH2AdsWorkerBrowserCommand, completeH2AdsWorkerPreparation, confirmH2AdsProxyActivation, expireH2AdsStalledPreparationsForWorker, decryptH2AdsProxy, getH2AdsInstance, getH2AdsPreparedObservedIp, getH2AdsProxyCredential, getH2AdsProxyForLiveWorker, h2AdsRemoteOwnerForOpenInstance, recordH2AdsBrowserRuntimeState, recordH2AdsWorkerHeartbeat, getDb } = vi.hoisted(() => ({
+const { authenticateH2AdsWorker, claimH2AdsWorker, claimNextH2AdsWorkerCloseCommand, claimNextH2AdsWorkerCommand, completeH2AdsWorkerBrowserCommand, completeH2AdsWorkerPreparation, confirmH2AdsProxyActivation, expireH2AdsStalledPreparationsForWorker, decryptH2AdsProxy, getH2AdsInstance, getH2AdsPreparedObservedIp, getH2AdsProxyCredential, getH2AdsProxyForLiveWorker, h2AdsRemoteOwnerForOpenInstance, recordH2AdsBrowserRuntimeState, recordH2AdsWorkerHeartbeat, rotateH2AdsInstanceProxy, getDb } = vi.hoisted(() => ({
   authenticateH2AdsWorker: vi.fn(),
   claimH2AdsWorker: vi.fn(),
   claimNextH2AdsWorkerCloseCommand: vi.fn(),
@@ -21,6 +21,7 @@ const { authenticateH2AdsWorker, claimH2AdsWorker, claimNextH2AdsWorkerCloseComm
   h2AdsRemoteOwnerForOpenInstance: vi.fn(),
   recordH2AdsBrowserRuntimeState: vi.fn(),
   recordH2AdsWorkerHeartbeat: vi.fn(),
+  rotateH2AdsInstanceProxy: vi.fn(),
   getDb: vi.fn(),
 }));
 
@@ -28,6 +29,7 @@ vi.mock("./h2ads", () => ({ authenticateH2AdsWorker, claimH2AdsWorker, claimNext
 vi.mock("./h2adsProxySecurity", () => ({ decryptH2AdsProxy }));
 vi.mock("./h2adsProxyActivation", () => ({ confirmH2AdsProxyActivation, getH2AdsProxyForLiveWorker }));
 vi.mock("./h2adsMobileRemoteOwner", () => ({ h2AdsRemoteOwnerForOpenInstance }));
+vi.mock("./h2adsAutoProvisioning", () => ({ rotateH2AdsInstanceProxy }));
 vi.mock("./db", () => ({ getDb }));
 
 import { registerH2AdsWorkerRoute } from "./h2adsWorkerRoute";
@@ -203,6 +205,51 @@ describe("endpoints do Browser Worker H2 Ads", () => {
     });
     expect(confirmed.state.statusCode).toBe(204);
     expect(confirmed.state.ended).toBe(true);
+  });
+
+  it("reserva a próxima rota autorizada quando o Worker detecta falha definitiva", async () => {
+    authenticateH2AdsWorker.mockResolvedValue({ id: 7, workerKey: "h2w_synthetic", name: "Windows", status: "active", capacity: 1 });
+    h2AdsRemoteOwnerForOpenInstance.mockResolvedValue(7);
+    rotateH2AdsInstanceProxy.mockResolvedValue({ status: "reconnecting", instanceId: 32, proxyPoolId: 56, workerId: 7, message: "aguarda confirmação" });
+    const routes = setupRoutes();
+    const result = response();
+
+    await routes["POST /api/h2ads/worker/proxy/:instanceId/failover"]({
+      params: { instanceId: "32" },
+      body: { errorCategory: "proxy_connection_refused" },
+      header: (name: string) => workerHeader(name),
+    }, result.res);
+
+    expect(rotateH2AdsInstanceProxy).toHaveBeenCalledWith(32);
+    expect(result.state.statusCode).toBe(200);
+    expect(result.state.body).toMatchObject({ automatic: true, status: "reconnecting", proxyPoolId: 56 });
+  });
+
+  it("protege o failover contra Worker ausente, revisão antiga e instância alheia", async () => {
+    const routes = setupRoutes();
+
+    const unauthenticated = response();
+    await routes["POST /api/h2ads/worker/proxy/:instanceId/failover"]({
+      params: { instanceId: "32" }, body: { errorCategory: "proxy_connection_refused" }, header: () => undefined,
+    }, unauthenticated.res);
+    expect(unauthenticated.state.statusCode).toBe(401);
+    expect(rotateH2AdsInstanceProxy).not.toHaveBeenCalled();
+
+    authenticateH2AdsWorker.mockResolvedValue({ id: 7, workerKey: "h2w_synthetic", name: "Windows", status: "active", capacity: 1 });
+    const outdated = response();
+    await routes["POST /api/h2ads/worker/proxy/:instanceId/failover"]({
+      params: { instanceId: "32" }, body: { errorCategory: "proxy_connection_refused" }, header: (name: string) => workerHeader(name, false),
+    }, outdated.res);
+    expect(outdated.state.statusCode).toBe(426);
+    expect(rotateH2AdsInstanceProxy).not.toHaveBeenCalled();
+
+    h2AdsRemoteOwnerForOpenInstance.mockResolvedValue(8);
+    const foreign = response();
+    await routes["POST /api/h2ads/worker/proxy/:instanceId/failover"]({
+      params: { instanceId: "32" }, body: { errorCategory: "proxy_connection_refused" }, header: (name: string) => workerHeader(name),
+    }, foreign.res);
+    expect(foreign.state.statusCode).toBe(403);
+    expect(rotateH2AdsInstanceProxy).not.toHaveBeenCalled();
   });
 
   it("nega confirmação de proxy a um Worker com revisão antiga", async () => {

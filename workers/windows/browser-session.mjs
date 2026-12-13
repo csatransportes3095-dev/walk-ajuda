@@ -621,6 +621,32 @@ async function resumeProxyTraffic() {
       nextVerifierRetryAt = 0;
     }
     await suspendProxyTraffic(error);
+    void requestAutomaticFailover(category);
+  }
+}
+
+async function requestAutomaticFailover(errorCategory) {
+  const automaticFailoverCategories = new Set([
+    "proxy_auth_407", "proxy_dns_failed", "proxy_dns_temporary_failure", "proxy_dns_timeout",
+    "proxy_connection_refused", "proxy_tcp_timeout", "proxy_unreachable", "proxy_tcp_failed",
+    "proxy_connect_denied", "proxy_tls_failed", "local_relay_down", "exit_ip_mismatch",
+    "session_ip_changed", "invalid_exit_ip", "browser_probe_invalid_response",
+  ]);
+  if (!automaticFailoverCategories.has(errorCategory) || requestAutomaticFailover.inProgress || browserExitHandled || typeof browser === "undefined" || !browser || browser.exitCode !== null) return;
+  if (Date.now() < (requestAutomaticFailover.nextAt || 0)) return;
+  requestAutomaticFailover.inProgress = true;
+  requestAutomaticFailover.nextAt = Date.now() + 30_000;
+  try {
+    const response = await fetch(`${panelUrl.replace(/\/$/, "")}/api/h2ads/worker/proxy/${instanceId}/failover`, {
+      method: "POST", headers: headers(), body: JSON.stringify({ errorCategory }), signal: AbortSignal.timeout(12_000),
+    });
+    if (!response.ok) return;
+    const result = await response.json().catch(() => null);
+    if (["reconnecting", "preparing"].includes(result?.status)) await syncCurrentProxyCredential();
+  } catch (error) {
+    panelFailure(error);
+  } finally {
+    requestAutomaticFailover.inProgress = false;
   }
 }
 
