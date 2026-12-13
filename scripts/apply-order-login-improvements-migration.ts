@@ -1,12 +1,27 @@
 import { createConnection, type Connection, type RowDataPacket } from 'mysql2/promise';
 
-export async function migrateOrderLoginImprovements(connection: Connection) {
-  // Additive only: old links, QR bytes, passwords and statuses are untouched.
-  const [columns] = await connection.query<RowDataPacket[]>("SHOW COLUMNS FROM `orderLoginData` LIKE 'cnhCode'");
+// Widen only; never truncate, convert to numbers or rewrite existing values.
+export async function ensureOrderCnhColumn(
+  connection: Connection,
+  table: 'orderLoginData' | 'orderAdditionalLogins',
+) {
+  if (table !== 'orderLoginData' && table !== 'orderAdditionalLogins') throw new Error('Invalid CNH table');
+  const [columns] = await connection.query<RowDataPacket[]>(`SHOW COLUMNS FROM \`${table}\` LIKE 'cnhCode'`);
   if (!columns.length) {
-    try { await connection.query('ALTER TABLE `orderLoginData` ADD COLUMN `cnhCode` VARCHAR(6) NULL'); }
+    try { await connection.query(`ALTER TABLE \`${table}\` ADD COLUMN \`cnhCode\` VARCHAR(11) NULL`); }
     catch (error) { if ((error as any)?.code !== 'ER_DUP_FIELDNAME') throw error; }
+    return;
   }
+  const width = /^varchar\((\d+)\)$/i.exec(String(columns[0].Type));
+  if (!width) throw new Error('Unexpected CNH column type; manual review required.');
+  if (Number(width[1]) < 11) {
+    await connection.query(`ALTER TABLE \`${table}\` MODIFY COLUMN \`cnhCode\` VARCHAR(11) NULL`);
+  }
+}
+
+export async function migrateOrderLoginImprovements(connection: Connection) {
+  // Existing login values, links, QR bytes, passwords and statuses are untouched.
+  await ensureOrderCnhColumn(connection, 'orderLoginData');
   await connection.query(`CREATE TABLE IF NOT EXISTS orderLoginDefaults (
     id INT NOT NULL PRIMARY KEY,
     groupLink VARCHAR(1024) NULL,

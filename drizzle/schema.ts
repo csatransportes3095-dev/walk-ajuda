@@ -692,7 +692,7 @@ export const orderLoginData = mysqlTable("orderLoginData", {
   loginPassword: varchar("loginPassword", { length: 256 }),
   authCode: varchar("authCode", { length: 512 }),
   emailLink: varchar("emailLink", { length: 512 }), // Legacy links retained.
-  cnhCode: varchar("cnhCode", { length: 6 }), // Manual, preserving leading zeros.
+  cnhCode: varchar("cnhCode", { length: 11 }), // Manual, preserving leading zeros.
   loginNotes: text("loginNotes"),
   loginGroupLink: varchar("loginGroupLink", { length: 1024 }),
   // QR do autenticador: metadados somente; os bytes ficam cifrados no storage.
@@ -719,7 +719,7 @@ export const orderAdditionalLogins = mysqlTable("orderAdditionalLogins", {
   loginPassword: varchar("loginPassword", { length: 256 }),
   authCode: varchar("authCode", { length: 512 }),
   emailLink: varchar("emailLink", { length: 512 }),
-  cnhCode: varchar("cnhCode", { length: 6 }),
+  cnhCode: varchar("cnhCode", { length: 11 }),
   loginNotes: text("loginNotes"),
   loginGroupLink: varchar("loginGroupLink", { length: 1024 }),
   authenticatorQrStorageKey: varchar("authenticatorQrStorageKey", { length: 512 }),

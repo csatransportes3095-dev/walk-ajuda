@@ -2,17 +2,25 @@ import { beforeAll, afterAll, describe, it, expect } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { createConnection, type Connection } from 'mysql2/promise';
 import { drizzle } from 'drizzle-orm/mysql2';
-import { cnhCodeSchema, resolveOrderGroupLink, loginOptionalFields, globalOrderGroupSchema, safeLoginLink } from '../shared/orderLoginPresentation';
+import { cnhCodeSchema, clientCnhCode, resolveOrderGroupLink, loginOptionalFields, globalOrderGroupSchema, safeLoginLink } from '../shared/orderLoginPresentation';
 import { readOrderLoginDefaults, saveOrderGroupDefault, canReadOrderLoginExtras } from './orderLoginDefaults';
-import { migrateOrderLoginImprovements } from '../scripts/apply-order-login-improvements-migration';
+import { ensureOrderCnhColumn, migrateOrderLoginImprovements } from '../scripts/apply-order-login-improvements-migration';
 
 describe('manual CNH / global group rules', () => {
-  it.each(['012345', '000000', '123456', '999999', ''])('preserves the manual string %j', code => {
+  it.each(['012345', '000000', '123456', '999999', '01234567890', '12345000123', '00000000000', ''])('preserves the manual string %j', code => {
     expect(cnhCodeSchema.parse(code)).toBe(code);
     expect(loginOptionalFields({ cnhCode: code }).cnhCode).toBe(code || null);
   });
-  it.each(['12345', '1234567', '123a56', ' 123456', '123456 ', 'https://example.com', '1e3456'])('rejects invalid code %j', code => {
+  it.each(['12345', '1234567', '12345678', '123456789', '1234567890', '123456789012', '123a56', ' 123456', '123456 ', 'https://example.com', '1e3456'])('rejects invalid code %j', code => {
     expect(cnhCodeSchema.safeParse(code).success).toBe(false);
+  });
+  it('returns only the last six characters for a valid CNH, preserving zeros', () => {
+    expect(clientCnhCode('01234567890')).toBe('567890');
+    expect(clientCnhCode('12345000123')).toBe('000123');
+    expect(clientCnhCode('012345')).toBe('012345');
+    for (const invalid of ['', null, undefined, '1234567', '12345', 'invalid']) {
+      expect(clientCnhCode(invalid)).toBeNull();
+    }
   });
   it('does not erase old values from old tabs or reinterpret email URLs as CNH', () => {
     expect(loginOptionalFields({})).toEqual({});
@@ -42,7 +50,13 @@ describe('manual CNH / global group rules', () => {
     // The whole legacy payload is now gated by the owner/session/delivery check,
     // rather than returning an unprotected subset and conditionally adding CNH.
     expect(client).toContain('if (!db || !input.cpToken || !(await canReadOrderLoginExtras(db, input))) return null;');
-    expect(client).toContain('cnhCode: cleanLoginText(row.cnhCode)');
+    expect(client).toContain('cnhCode: clientCnhCode(row.cnhCode)');
+    const additional = route.slice(route.indexOf('    listReleasedForClient:'), route.indexOf('    getAdditionalQrForClient:'));
+    expect(additional).toContain('cnhCode: clientCnhCode(row.cnhCode)');
+    expect(source).toContain("['Código de Habilitação CNH', clientCnhCode(login.cnhCode)]");
+    expect(source).not.toContain("['Código de Habilitação CNH', login.cnhCode]");
+    const admin = route.slice(route.indexOf('    get: adminProcedure'), route.indexOf('    saveCredentials:'));
+    expect(admin).toContain('...safeRow');
     expect(client).toContain('if (releases[0] && releases[0].released !== 1) return null;');
     expect(client).not.toContain('...safeRow');
     expect(client).not.toContain('getCodeForOrder');
@@ -88,16 +102,29 @@ integration('isolated MySQL: migration, persistence and access', () => {
     await connection.query('INSERT INTO orderStatusHistory (registrationId, customerPhone, status) VALUES (101, ?, ?), (102, ?, ?)', ['11999999999', 'pedido_entregue', '11999999999', 'recebido']);
     await connection.query('INSERT INTO customerPasswordSessions VALUES (?, ?, DATE_ADD(NOW(), INTERVAL 1 DAY)), (?, ?, DATE_SUB(NOW(), INTERVAL 1 DAY))', ['valid-test-token-with-20-characters', '11999999999', 'expired-test-token-20-characters', '11999999999']);
     await migrateOrderLoginImprovements(connection);
+    // Simulate a database that already has the previous six-character schema.
+    await connection.query('ALTER TABLE orderLoginData MODIFY COLUMN cnhCode VARCHAR(6) NULL');
+    await connection.query('UPDATE orderLoginData SET cnhCode=? WHERE id=1', ['012345']);
+    await connection.query('CREATE TABLE orderAdditionalLogins (id INT PRIMARY KEY, cnhCode VARCHAR(6) NULL)');
+    await connection.query('INSERT INTO orderAdditionalLogins VALUES (1, ?)', ['000123']);
     await migrateOrderLoginImprovements(connection);
+    await migrateOrderLoginImprovements(connection);
+    await ensureOrderCnhColumn(connection, 'orderAdditionalLogins');
+    await ensureOrderCnhColumn(connection, 'orderAdditionalLogins');
   });
   afterAll(async () => { if (connection) await connection.end(); });
   it('migration is repeatable and retains original credentials and links', async () => {
     const [rows] = await connection.query<any[]>('SELECT * FROM orderLoginData WHERE id=1');
-    expect(rows[0]).toMatchObject({ emailLink: 'https://mail.example.com', loginGroupLink: 'https://chat.whatsapp.com/old', authCode: 'legacy-secret', loginPassword: 'legacy-password', cnhCode: null });
+    expect(rows[0]).toMatchObject({ emailLink: 'https://mail.example.com', loginGroupLink: 'https://chat.whatsapp.com/old', authCode: 'legacy-secret', loginPassword: 'legacy-password', cnhCode: '012345' });
     expect(await readOrderLoginDefaults(db as any)).toBeNull();
-    await connection.query('UPDATE orderLoginData SET cnhCode=? WHERE id=1', [cnhCodeSchema.parse('012345')]);
-    const [saved] = await connection.query<any[]>('SELECT cnhCode FROM orderLoginData WHERE id=1');
-    expect(saved[0].cnhCode).toBe('012345');
+    const [oldAdditional] = await connection.query<any[]>('SELECT cnhCode FROM orderAdditionalLogins WHERE id=1');
+    expect(oldAdditional[0].cnhCode).toBe('000123');
+    for (const table of ['orderLoginData', 'orderAdditionalLogins'] as const) {
+      await connection.query(`UPDATE ${table} SET cnhCode=? WHERE id=1`, [cnhCodeSchema.parse('01234567890')]);
+      const [saved] = await connection.query<any[]>(`SELECT cnhCode FROM ${table} WHERE id=1`);
+      expect(saved[0].cnhCode).toBe('01234567890');
+      expect(clientCnhCode(saved[0].cnhCode)).toBe('567890');
+    }
   });
   it('global changes cover old/new orders and removal survives a new read', async () => {
     const first = await saveOrderGroupDefault(db as any, { groupLink: 'https://chat.whatsapp.com/first', expectedRevision: 0 });

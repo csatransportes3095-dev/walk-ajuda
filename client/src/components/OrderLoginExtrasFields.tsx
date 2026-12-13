@@ -3,7 +3,7 @@ import { Copy, Check, Users, Settings2 } from 'lucide-react';
 import { toast } from 'sonner';
 import { trpc } from '@/lib/trpc';
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription, DialogFooter } from '@/components/ui/dialog';
-import { cnhCodeSchema, globalOrderGroupSchema, resolveOrderGroupLink } from '@shared/orderLoginPresentation';
+import { cnhCodeSchema, clientCnhCode, globalOrderGroupSchema, resolveOrderGroupLink } from '@shared/orderLoginPresentation';
 
 export function OrderLoginCnhField({ value, onChange }: { value: string; onChange: (value: string) => void }) {
   const id = useId();
@@ -16,15 +16,16 @@ export function OrderLoginCnhField({ value, onChange }: { value: string; onChang
   return <div className="min-w-0" data-login-field="cnh">
     <label htmlFor={id} className="mb-1 block text-xs font-medium text-lime-200">Código de Habilitação CNH <span className="text-white/40">· manual</span></label>
     <div className="flex min-w-0 gap-1.5">
-      <input id={id} type="text" inputMode="numeric" autoComplete="off" maxLength={6} pattern="[0-9]{6}" value={value}
-        onChange={e => onChange(e.target.value.replace(/\D/g, '').slice(0, 6))}
-        aria-invalid={invalid} aria-describedby={`${id}-hint`} placeholder="Ex: 012345"
+      <input id={id} type="text" inputMode="numeric" autoComplete="off" maxLength={11} pattern="(?:[0-9]{6}|[0-9]{11})" value={value}
+        onChange={e => onChange(e.target.value.replace(/\D/g, '').slice(0, 11))}
+        aria-invalid={invalid} aria-describedby={`${id}-hint`} placeholder="Ex: 01234567890"
         className="min-w-0 flex-1 rounded-lg border border-lime-500/30 bg-background px-3 py-2 font-mono text-sm tracking-widest focus:outline-none focus:ring-2 focus:ring-lime-500/40" />
       <button type="button" onClick={copy} disabled={!value || invalid} title="Copiar código CNH" className="shrink-0 rounded-lg border border-white/15 px-3 py-2 text-lime-200 disabled:opacity-30">{copied ? <Check className="h-4 w-4" /> : <Copy className="h-4 w-4" />}</button>
       {value && <button type="button" onClick={() => onChange('')} title="Limpar código CNH" className="shrink-0 rounded-lg border border-red-400/30 px-3 py-2 text-red-300">×</button>}
     </div>
     <p id={`${id}-hint`} className={`mt-1 text-[11px] ${invalid ? 'text-red-300' : 'text-white/45'}`}>
-      {invalid ? 'Complete os 6 números antes de salvar.' : 'Preencha manualmente. Opcional. Não é o código do autenticador.'}
+      {invalid ? 'Informe 11 números da CNH ou 6 do código anterior.' : 'Opcional. Número completo somente no ADM; o cliente recebe os últimos 6 dígitos. Não é o código do autenticador.'}
+      {!invalid && value && <span className="ml-1 font-semibold text-lime-200">Cliente: {clientCnhCode(value)}</span>}
     </p>
   </div>;
 }
