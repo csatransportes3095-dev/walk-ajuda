@@ -16,12 +16,15 @@ import { summarizeLoanDashboard } from "../loans/dashboardAccounting";
 import { withLoanPaymentTransaction } from "../loans/paymentSettlement";
 import { ensureManualInterestJournal, recordManualInterestRenewal, reverseLinkedManualInterest } from "../loans/manualInterestReversal";
 import { withLoanProtectedContractMutation, withLoanProtectedInstallmentMutation, runLoanFeeUpdateUnlessPixActive, assertNoUnresolvedLoanBankPayment } from "../loans/paymentHistoryGuard";
+import { collectManualLoanPixEvidence, releaseVerifiedLoanPixForManualSettlement, archiveLoanAdminEntity, restoreLoanAdminEntity, readLoanAdminArchiveIds, closeLoanAdminEntity, ensureExternalLoanReceiptStorage, assertOrRecordExternalLoanReceipt, type ManualBankObservation } from "../loans/adminLoanOperations";
 import { buildLoanPixReservation, ensureLoanPixAttemptStorage, reserveLoanPixAttempt, readActiveLoanPixAttempt, readLoanPixAttempt, fetchOrCreateLoanPixCharge, quoteLoanPix, sameLoanPixQuote } from "../loans/validraPayments";
 import { ValidraPayClient } from "../validraPay";
 import { reconcileLoanPixPayment, LOAN_BANK_PAID_BY, type LoanPixSettlementHooks } from "../loans/validraSettlement";
 import { ensureLoanPixRecoveryStorage, runLoanPixRecovery, type LoanPixNotice } from "../loans/validraRecovery";
 import { listAdminLoanPix, getAdminLoanPixDetail, requestAdminLoanPixRecheck, inspectAdminLoanPixBank, LOAN_PIX_ADMIN_FILTERS } from "../loans/validraAdmin";
 import { escapeLoanNoticeHtml } from "../loans/adminEmailOutbox";
+import { buildLoanPixAdminEmail, trustedLoanProfilePhoto, type LoanPixAdminNoticeView } from "../loans/validraAdminEmail";
+import { buildR2PublicUrl } from "../r2Storage";
 import { LOAN_AUTOMATIC_READY, readLoanPaymentMode, writeLoanPaymentMode, manualLoanPaymentVisible, assertManualLoanPayment } from "../loans/paymentMode";
 import { isSystemRestoreLocked } from "../backupRestoreService";
 import { buildAdminParceladoContract, calculateParceladoFromAdminPlan } from "../loans/parcelado";
@@ -554,12 +557,46 @@ async function deliverLoanPixNotice(db:any, notice:LoanPixNotice):Promise<"accep
   }
   const configured=String((await getSetting("contact_email"))||(await getSetting("email_to"))||"").trim();
   const to=/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(configured)?configured:"h2@h2colombiano.com";
-  const subject=isReview?"[EMPRÉSTIMOS] PIX em análise":"[EMPRÉSTIMOS] PIX confirmado";
-  await sendMailDirect({to,subject:subject+" #"+q.loanId,
-    html:"<p>"+escape(subject)+"</p><p>Contrato #"+q.loanId+" | Parcela ID "+q.installmentId+" | "+escape(kind)+"</p>"+
-      "<p>Valor previsto: "+escape(amount)+"</p><p>Referência: "+escape(notice.externalId)+"</p>"+
-      (isReview?"<p>Motivo: "+escape(notice.reviewReason||"revisão necessária")+". Não considerar como nova baixa.</p>":
-        "<p>Recebido pelo banco: "+escape(paid?brazilDateTime(paid):"consulte o registro")+"</p>")});
+  // Only enrich the administrative notification. Never mutate financial state here.
+  // The customer id was captured with the original payment quote; validate it
+  // against the contract owner before displaying any personal information.
+  let client: LoanPixAdminNoticeView["client"] = null;
+  try {
+    const info=(await qRows(db,drizzleSql`SELECT li.installmentNumber,lc.name,lc.cpf,lc.phone,
+      c.id AS customerId,c.name AS customerName,c.cpf AS customerCpf,c.phone AS customerPhone,c.profilePhotoUrl
+      FROM loanInstallments li JOIN loans l ON l.id=li.loanId JOIN loanClients lc ON lc.id=l.clientId
+      JOIN customers c ON c.id=${q.customerId} AND c.deletedAt IS NULL
+      WHERE li.id=${q.installmentId} AND l.id=${q.loanId} LIMIT 1`))[0];
+    if (info && Number(info.customerId)===q.customerId) {
+      const contractCpf=onlyDigits(info.cpf);
+      const customerCpf=onlyDigits(info.customerCpf);
+      const contractPhone=normalizeCustomerPhone(info.phone);
+      const customerPhone=normalizeCustomerPhone(info.customerPhone);
+      const sameCpf=contractCpf.length===11 && customerCpf.length===11 && contractCpf===customerCpf;
+      const conflictingCpf=Boolean(contractCpf && customerCpf && contractCpf!==customerCpf);
+      const samePhone=Boolean(contractPhone && customerPhone && contractPhone===customerPhone);
+      if (!conflictingCpf && (sameCpf || samePhone)) {
+        const installmentNumber=Number(info.installmentNumber);
+        client={
+          name:String(info.customerName||info.name||"").trim(),
+          phone:String(info.customerPhone||info.phone||"").trim(),
+          cpf:customerCpf||contractCpf,
+          installmentNumber:Number.isSafeInteger(installmentNumber)&&installmentNumber>0?installmentNumber:null,
+          photoUrl:trustedLoanProfilePhoto(info.profilePhotoUrl,buildR2PublicUrl("profile-photos/")),
+        };
+      }
+    }
+  } catch {
+    // A missing profile must not suppress a payment notice or cause a new debit.
+    console.warn("[LoanPixNotice] customer details unavailable; sending administrative notice without personal data");
+  }
+  const email=buildLoanPixAdminEmail({
+    isReview,loanId:q.loanId,installmentId:q.installmentId,customerId:q.customerId,
+    client,totalInstallments:q.originalInstallments,kind,amount,reference:notice.externalId,
+    paidAt:paid&&Number.isFinite(paid.getTime())?brazilDateTime(paid):null,
+    reviewReason:notice.reviewReason,
+  });
+  await sendMailDirect({to,...email});
   return "accepted";
 }
 
@@ -1179,6 +1216,7 @@ export const loanRouter = router({
   listClients: adminProcedure.input(z.object({
     search: z.string().optional(),
     status: z.string().optional(),
+    archived: z.boolean().optional(),
   }).optional()).query(async ({ input }) => {
     const db = await getDb() as any;
     const searchVal = input?.search ? `%${input.search}%` : null;
@@ -1238,7 +1276,8 @@ export const loanRouter = router({
         GROUP BY lc.id, lc.userId, lc.name, lc.phone, lc.status, lc.profileSlug, lc.creditLimit, lc.interestRate, lc.maxDays, lc.maxDaysSemanal, lc.maxDaysQuinzenal, lc.maxDaysMensal, lc.notes, lc.loanEnabled, lc.pixKey, lc.pixKeyType, lc.pixName, lc.spreadsheetToken, lc.allowedPaymentTypes, lc.late_fee_disabled, lc.client_pix_key, lc.client_pix_name, lc.client_pix_bank, lc.createdAt, lc.updatedAt ORDER BY lc.name ASC
       `);
     }
-    return rows;
+    const archivedIds = await readLoanAdminArchiveIds(db, "client");
+    return rows.filter(row => archivedIds.has(Number(row.id)) === Boolean(input?.archived));
   }),
 
   getClient: adminProcedure.input(z.object({ id: z.number() })).query(async ({ input }) => {
@@ -1355,14 +1394,12 @@ export const loanRouter = router({
     return { ok: true };
   }),
 
-  deleteClient: adminProcedure.input(z.object({ id: z.number() })).mutation(async ({ input }) => {
+  deleteClient: adminProcedure.input(z.object({ id: z.number() })).mutation(async ({ input, ctx }) => {
     const db = await getDb() as any;
-    const history = await qRows(db, drizzleSql`SELECT COUNT(*) as cnt FROM loans WHERE clientId=${input.id}`);
-    if (Number(history[0]?.cnt || 0) > 0) {
-      throw new TRPCError({ code: 'BAD_REQUEST', message: 'Este cliente possui histórico de empréstimos. Por segurança, o histórico financeiro não pode ser apagado por esta tela.' });
-    }
-    await db.execute(drizzleSql`DELETE FROM loanClients WHERE id=${input.id}`);
-    return { ok: true };
+    return archiveLoanAdminEntity(db, "client", input.id, ctx.user?.name || "admin");
+  }),
+  restoreArchivedClient: adminProcedure.input(z.object({ id: z.number() })).mutation(async ({ input, ctx }) => {
+    return restoreLoanAdminEntity(await getDb(), "client", input.id, ctx.user?.name || "admin");
   }),
 
   // ââ€â‚¬ââ€â‚¬ EMPRÉSTIMOS (admin) ââ€â‚¬ââ€â‚¬ââ€â‚¬ââ€â‚¬ââ€â‚¬ââ€â‚¬ââ€â‚¬ââ€â‚¬ââ€â‚¬ââ€â‚¬ââ€â‚¬ââ€â‚¬ââ€â‚¬ââ€â‚¬ââ€â‚¬ââ€â‚¬ââ€â‚¬ââ€â‚¬ââ€â‚¬ââ€â‚¬ââ€â‚¬ââ€â‚¬ââ€â‚¬ââ€â‚¬ââ€â‚¬ââ€â‚¬ââ€â‚¬ââ€â‚¬ââ€â‚¬ââ€â‚¬ââ€â‚¬ââ€â‚¬ââ€â‚¬ââ€â‚¬ââ€â‚¬ââ€â‚¬ââ€â‚¬ââ€â‚¬ââ€â‚¬ââ€â‚¬ââ€â‚¬ââ€â‚¬ââ€â‚¬ââ€â‚¬ââ€â‚¬ââ€â‚¬ââ€â‚¬ââ€â‚¬ââ€â‚¬ââ€â‚¬ââ€â‚¬ââ€â‚¬ââ€â‚¬
@@ -1550,7 +1587,9 @@ export const loanRouter = router({
         && !['pago', 'cancelado', 'reprovado', 'pendente'].includes(r.status)
         && !(r.status === 'aprovado' && !r.pixSentAt),
     }));
-    if (input?.status && input.status !== 'todos') {
+    const archivedIds = await readLoanAdminArchiveIds(db, "loan");
+    result = result.filter(row => archivedIds.has(Number(row.id)) === (input?.status === 'arquivados'));
+    if (input?.status && input.status !== 'todos' && input.status !== 'arquivados') {
       if (input.status === 'solicitacoes_novas') {
         // Solicitação ainda em análise ou aprovada, porém sem confirmação do PIX de liberação.
         result = result.filter((r: any) => r.status === 'pendente' || (r.status === 'aprovado' && !r.pixSentAt));
@@ -2021,13 +2060,17 @@ export const loanRouter = router({
     return { ok: true, sentTo, whatsappUrl, clientPhone: loan.clientPhone, clientName: loan.clientName };
   }),
 
-  deleteLoan: adminProcedure.input(z.object({ id: z.number() })).mutation(async ({ input }) => {
+  deleteLoan: adminProcedure.input(z.object({ id: z.number(), closeReason: z.string().trim().min(6).max(500).optional(), editPassword: z.string().min(1).optional() })).mutation(async ({ input, ctx }) => {
     const db = await getDb() as any;
-    return withLoanProtectedContractMutation(db, input.id, async (db) => {
-      await db.execute(drizzleSql`DELETE FROM loanInstallments WHERE loanId=${input.id}`);
-      await db.execute(drizzleSql`DELETE FROM loans WHERE id=${input.id}`);
-      return { ok: true };
-    });
+    if (input.closeReason) {
+      if (!input.editPassword || !isLoanEditPasswordValid(input.editPassword)) throw new TRPCError({code:"FORBIDDEN",message:"Senha interna inválida."});
+      return closeLoanAdminEntity(db, input.id, ctx.user?.name || "admin", input.closeReason, true);
+    }
+    const result = await archiveLoanAdminEntity(db, "loan", input.id, ctx.user?.name || "admin");
+    return {...result, bankPending:0};
+  }),
+  restoreArchivedLoan: adminProcedure.input(z.object({ id: z.number() })).mutation(async ({ input, ctx }) => {
+    return restoreLoanAdminEntity(await getDb(), "loan", input.id, ctx.user?.name || "admin");
   }),
 
   confirmInstallmentPayment: adminProcedure.input(z.object({
@@ -2038,7 +2081,12 @@ export const loanRouter = router({
     const paidBy = ctx.user?.name || "admin";
     await ensureLoanH2ScoreTables(db);
     await ensureLoanPixAttemptStorage(db);
-    const settlement = await withLoanPaymentTransaction(db, input.installmentId, async (db) => {
+    const bankObservations: ManualBankObservation[] = [];
+    const manualPixEvidence = await collectManualLoanPixEvidence(db, input.installmentId, {
+      getCharge: binding => new ValidraPayClient().getCharge(binding),
+      getChargeByExternalId: binding => new ValidraPayClient().getChargeByExternalId(binding),
+    }, bankObservations);
+    const settlement = await withLoanPaymentTransaction(db, input.installmentId, async (db, {loan}) => {
       const paymentRows = await qRows(db, drizzleSql`
         SELECT li.*, l.paymentType AS loanPaymentType, lc.late_fee_disabled AS clientLateFeeDisabled,
           lc.name AS clientName, lc.phone AS clientPhone, NULL AS clientEmail
@@ -2056,7 +2104,9 @@ export const loanRouter = router({
       if (wasAlreadyPaid) {
         return { alreadyPaid: true as const };
       }
-      await assertNoUnresolvedLoanBankPayment(db, input.installmentId);
+      if (["cancelado","reprovado"].includes(String(loan.status))) throw new TRPCError({code:"CONFLICT",message:"Contrato encerrado. Consulte a conciliação."});
+      await releaseVerifiedLoanPixForManualSettlement(db, input.installmentId, manualPixEvidence);
+      await assertOrRecordExternalLoanReceipt(db, input.installmentId, Number(loan.id), Number(paymentRow.amount), paidBy, undefined, bankObservations);
       if (String(paymentRow.loanPaymentType || '') === 'diario' && Number(paymentRow.clientLateFeeDisabled || 0) !== 1) {
         const cfgRows = await qRows(db, drizzleSql`SELECT * FROM loan_late_fee_config WHERE id=1 LIMIT 1`);
         const baseAmount = paymentRow.originalAmount != null ? Number(paymentRow.originalAmount || 0) : Number(paymentRow.amount || 0);
@@ -2163,7 +2213,11 @@ export const loanRouter = router({
   })).mutation(async ({ input }) => {
     const db = await getDb() as any;
     await ensureLoanPixAttemptStorage(db);
-    await withLoanPaymentTransaction(db, input.installmentId, async (db, { installment }) => {
+    await ensureExternalLoanReceiptStorage(db);
+    await withLoanPaymentTransaction(db, input.installmentId, async (db, { installment, loan }) => {
+      if (["cancelado","reprovado"].includes(String(loan.status))) throw new TRPCError({code:"CONFLICT",message:"Contrato encerrado. Consulte o histórico financeiro."});
+      const externalReceipts=await qRows(db,drizzleSql`SELECT installment_id FROM loan_admin_external_receipts WHERE installment_id=${input.installmentId} LIMIT 1`);
+      if(externalReceipts.length) throw new TRPCError({code:"CONFLICT",message:"Recebimento externo auditado. A reversão exige conciliação financeira."});
       const bankHistory=await qRows(db,drizzleSql`SELECT external_id FROM loan_pix_attempts WHERE installment_id=${input.installmentId}
         AND (active_installment_id IS NOT NULL OR state='settled' OR paid_end_to_end_id IS NOT NULL) LIMIT 1`);
       if(bankHistory.length)throw new TRPCError({code:"CONFLICT",message:"Parcela vinculada a recebimento bancário. Consulte a conciliação."});
@@ -2184,12 +2238,9 @@ export const loanRouter = router({
     return { ok: true };
   }),
 
-  cancelLoan: adminProcedure.input(z.object({ id: z.number() })).mutation(async ({ input }) => {
-    const db = await getDb() as any;
-    return withLoanProtectedContractMutation(db, input.id, async (db) => {
-      await db.execute(drizzleSql`UPDATE loans SET status='cancelado', updatedAt=NOW() WHERE id=${input.id}`);
-      return { ok: true };
-    });
+  cancelLoan: adminProcedure.input(z.object({ id: z.number(), reason: z.string().trim().min(6).max(500), editPassword: z.string().min(1) })).mutation(async ({ input, ctx }) => {
+    if (!isLoanEditPasswordValid(input.editPassword)) throw new TRPCError({code:"FORBIDDEN",message:"Senha interna inválida."});
+    return closeLoanAdminEntity(await getDb(), input.id, ctx.user?.name || "admin", input.reason, false);
   }),
 
   // ââ€â‚¬ââ€â‚¬ DASHBOARD (admin) ââ€â‚¬ââ€â‚¬ââ€â‚¬ââ€â‚¬ââ€â‚¬ââ€â‚¬ââ€â‚¬ââ€â‚¬ââ€â‚¬ââ€â‚¬ââ€â‚¬ââ€â‚¬ââ€â‚¬ââ€â‚¬ââ€â‚¬ââ€â‚¬ââ€â‚¬ââ€â‚¬ââ€â‚¬ââ€â‚¬ââ€â‚¬ââ€â‚¬ââ€â‚¬ââ€â‚¬ââ€â‚¬ââ€â‚¬ââ€â‚¬ââ€â‚¬ââ€â‚¬ââ€â‚¬ââ€â‚¬ââ€â‚¬ââ€â‚¬ââ€â‚¬ââ€â‚¬ââ€â‚¬ââ€â‚¬ââ€â‚¬ââ€â‚¬ââ€â‚¬ââ€â‚¬ââ€â‚¬ââ€â‚¬ââ€â‚¬ââ€â‚¬ââ€â‚¬ââ€â‚¬ââ€â‚¬ââ€â‚¬ââ€â‚¬ââ€â‚¬ââ€â‚¬ââ€â‚¬ââ€â‚¬ââ€â‚¬
@@ -2941,7 +2992,7 @@ export const loanRouter = router({
       WHERE li.id=${input.installmentId} AND l.clientId IN (${drizzleSql.raw(clientIds.join(','))})
     `);
     if (!inst.length) throw new TRPCError({ code: "NOT_FOUND" });
-    if (inst[0].loanStatus === 'pendente' || (inst[0].loanStatus === 'aprovado' && !inst[0].loanPixSentAt)) {
+    if (['pago','cancelado','reprovado','pendente'].includes(inst[0].loanStatus) || (inst[0].loanStatus === 'aprovado' && !inst[0].loanPixSentAt)) {
       throw new TRPCError({ code: "BAD_REQUEST", message: "As parcelas ainda não estão ativas. Aguarde a liberação do PIX." });
     }
     if (isSettledLoanInstallment(inst[0].status)) {
@@ -2971,7 +3022,7 @@ export const loanRouter = router({
         WHERE li.id=${input.installmentId} AND l.clientId IN (${drizzleSql.raw(clientIds.join(','))})
       `);
       if (!inst.length) throw new TRPCError({ code: "NOT_FOUND" });
-      if (inst[0].loanStatus === 'pendente' || (inst[0].loanStatus === 'aprovado' && !inst[0].loanPixSentAt)) {
+      if (['pago','cancelado','reprovado','pendente'].includes(inst[0].loanStatus) || (inst[0].loanStatus === 'aprovado' && !inst[0].loanPixSentAt)) {
         throw new TRPCError({ code: "BAD_REQUEST", message: "As parcelas ainda não estão ativas. Aguarde a liberação do PIX." });
       }
       if (isSettledLoanInstallment(inst[0].status)) {
@@ -3526,12 +3577,17 @@ export const loanRouter = router({
     notes: z.string().optional(),
     status: z.enum(["pendente", "aprovado", "reprovado", "cancelado", "pago"]).optional(),
     rejectedReason: z.string().optional(),
-  })).mutation(async ({ input }) => {
+    closeReason: z.string().trim().min(6).max(500).optional(),
+  })).mutation(async ({ input, ctx }) => {
     if (!isLoanEditPasswordValid(input.editPassword)) {
       throw new TRPCError({ code: "FORBIDDEN", message: "Senha interna inválida ou não configurada." });
     }
 
     const db = await getDb() as any;
+    if (input.status === "cancelado") {
+      if (!input.closeReason) throw new TRPCError({code:"BAD_REQUEST",message:"Informe o motivo do cancelamento. Os valores e as parcelas serão preservados."});
+      return closeLoanAdminEntity(db, input.id, ctx.user?.name || "admin", input.closeReason, false);
+    }
     return withLoanProtectedContractMutation(db, input.id, async (db) => {
       const loans = await qRows(db, drizzleSql`SELECT * FROM loans WHERE id=${input.id}`);
       if (!loans.length) throw new TRPCError({ code: "NOT_FOUND", message: "Empréstimo não encontrado" });
@@ -3795,6 +3851,7 @@ export const loanRouter = router({
     amountPaid: z.number().positive(),
     paidAt: z.string(),
     observation: z.string().optional(),
+    externalReceipt: z.object({reference:z.string().trim().min(6).max(128),confirmed:z.literal(true),editPassword:z.string().min(1)}).optional(),
     fileBase64: z.string().optional(),
     fileName: z.string().optional(),
     mimeType: z.string().optional(),
@@ -3802,6 +3859,8 @@ export const loanRouter = router({
   })).mutation(async ({ ctx, input }) => {
     const db = await getDb() as any;
     const paidBy = ctx.user?.name || "admin";
+    if (input.externalReceipt && !isLoanEditPasswordValid(input.externalReceipt.editPassword)) throw new TRPCError({code:"FORBIDDEN",message:"Senha interna inválida."});
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(input.paidAt) || !Number.isFinite(Date.parse(input.paidAt+"T15:00:00Z")) || input.paidAt > getBrazilToday()) throw new TRPCError({code:"BAD_REQUEST",message:"Informe uma data de recebimento válida, não futura."});
     const instRows = await qRows(db, drizzleSql`
       SELECT li.status, li.loanId, l.clientId FROM loanInstallments li
       JOIN loans l ON l.id = li.loanId
@@ -3829,7 +3888,13 @@ export const loanRouter = router({
     }
     await ensureLoanH2ScoreTables(db);
     await ensureLoanPixAttemptStorage(db);
-    const settlement = await withLoanPaymentTransaction(db, input.installmentId, async (db) => {
+    if (input.externalReceipt) await ensureExternalLoanReceiptStorage(db);
+    const bankObservations: ManualBankObservation[] = [];
+    const manualPixEvidence = await collectManualLoanPixEvidence(db, input.installmentId, {
+      getCharge: binding => new ValidraPayClient().getCharge(binding),
+      getChargeByExternalId: binding => new ValidraPayClient().getChargeByExternalId(binding),
+    }, bankObservations);
+    const settlement = await withLoanPaymentTransaction(db, input.installmentId, async (db, {loan}) => {
       const currentRows = await qRows(db, drizzleSql`
         SELECT li.*, l.clientId, lc.name AS clientName, lc.phone AS clientPhone, NULL AS clientEmail FROM loanInstallments li
         JOIN loans l ON l.id = li.loanId
@@ -3840,7 +3905,9 @@ export const loanRouter = router({
       const inst = currentRows[0];
       const wasAlreadyPaid = isSettledLoanInstallment(inst.status);
       if (wasAlreadyPaid) return { alreadyPaid: true as const };
-      await assertNoUnresolvedLoanBankPayment(db, input.installmentId);
+      if (["cancelado","reprovado"].includes(String(loan.status))) throw new TRPCError({code:"CONFLICT",message:"Contrato encerrado. Consulte a conciliação para registrar recebimentos posteriores."});
+      await releaseVerifiedLoanPixForManualSettlement(db, input.installmentId, manualPixEvidence);
+      await assertOrRecordExternalLoanReceipt(db, input.installmentId, Number(inst.loanId), input.amountPaid, paidBy, input.externalReceipt, bankObservations);
       // Se a data selecionada for hoje, usa a hora atual (NOW()). Para datas passadas, usa meio-dia BRT (15:00 UTC = 12:00 BRT)
       const today = getBrazilToday();
       let paidAtDate: Date;
@@ -3849,14 +3916,14 @@ export const loanRouter = router({
       } else {
         paidAtDate = new Date(input.paidAt + 'T15:00:00Z'); // meio-dia BRT para datas passadas
       }
-      await db.execute(drizzleSql`UPDATE loanInstallments SET status='pago', paidAt=${paidAtDate}, paidBy=${paidBy} WHERE id=${input.installmentId}`);
+      await db.execute(drizzleSql`UPDATE loanInstallments SET status='pago', paidAt=${paidAtDate}, paidBy=${paidBy}, paidAmount=${input.amountPaid.toFixed(2)} WHERE id=${input.installmentId}`);
       const h2ScoreApproval = await approveH2ScoreSubmission(db, input.installmentId, paidBy);
       const permanentH2Score = h2ScoreApproval ? await applyH2ScoreEventFromSubmission(db, input.installmentId) : null;
       await db.execute(drizzleSql`
         INSERT INTO installmentProofs
           (installmentId, loanId, clientId, installmentNumber, amountPaid, paidAt, paidBy, observation, originalFileName, fileKey, fileUrl, fileMimeType, fileSizeBytes, hasProof)
         VALUES
-          (${input.installmentId}, ${inst.loanId}, ${inst.clientId}, ${inst.installmentNumber}, ${input.amountPaid}, ${paidAtDate}, ${paidBy}, ${input.observation || null}, ${input.fileName || null}, ${fileKey}, ${fileUrl}, ${input.mimeType || null}, ${input.fileSizeBytes || null}, ${hasProof})
+          (${input.installmentId}, ${inst.loanId}, ${inst.clientId}, ${inst.installmentNumber}, ${input.amountPaid}, ${paidAtDate}, ${paidBy}, ${input.externalReceipt ? ('Recebimento externo conferido pelo ADM | Referência: '+input.externalReceipt.reference+(input.observation?' | '+input.observation:'')) : (input.observation || null)}, ${input.fileName || null}, ${fileKey}, ${fileUrl}, ${input.mimeType || null}, ${input.fileSizeBytes || null}, ${hasProof})
       `);
       if (hasProof) {
         const proofRows = await qRows(db, drizzleSql`SELECT id FROM installmentProofs WHERE installmentId=${input.installmentId} ORDER BY id DESC LIMIT 1`);

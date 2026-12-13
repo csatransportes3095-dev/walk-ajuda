@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { h2AutoReplyImageSchema } from "./h2AutoReplyImage";
+import { findH2AutoGlobalFaq } from "./h2AutoGlobalSearch";
 
 /**
  * H2 AUTO: camada opcional de respostas contextuais, sem IA paga e sem acesso
@@ -42,6 +43,7 @@ export const h2AutoPersonalizationSchema = z.object({
   verifiedName: z.boolean().default(true),
   faq: z.array(h2AutoFaqRuleSchema).max(1000).default([]),
   faqPresetsLoaded: z.boolean().default(false),
+  globalSearchEnabled: z.boolean().optional(),
 }).strict();
 
 export type H2AutoPersonalization = z.infer<typeof h2AutoPersonalizationSchema>;
@@ -60,8 +62,10 @@ export const H2_AUTO_PERSONALIZATION_DEFAULT: H2AutoPersonalization = {
 /** Nenhuma informação do cliente é obtida a partir do nome da notificação. */
 export type H2AutoPersonalizedContext = {
   verified?: boolean;
+  /** Only the ordinary-question handler sets this after checking menu choices. */
+  publicQuestionAfterNavigation?: boolean;
   verifiedFirstName?: string;
-  stage?: "choice" | "customer_phone" | "authorized";
+  stage?: "choice" | "customer_phone" | "referrals_phone" | "referral_phone" | "referral_choice" | "authorized";
 };
 
 export type H2AutoPersonalizedAnswer = {
@@ -173,16 +177,25 @@ export function getH2AutoPersonalizedReply(
   if (typeof input !== "string" || input.length > 280 || !input.trim() ||
       /\d{5,}/.test(input) || /^(?:menu|in[ií]cio|0|[1-9]|10|\/h2|\/h3)$/i.test(input.trim()) ||
       /@|https?:\/\/|www\./i.test(input)) return null;
-  const rule = findCustomFaq(input,(config.faq ?? []));
+  const exactRule = findCustomFaq(input,(config.faq ?? []));
+  // Existing exact/variation matching always wins. The new lookup is used
+  // exclusively in an already authorized ordinary conversation; it cannot
+  // answer during choice, phone, referral verification or code stages.
+  const rule = exactRule ?? ((context.stage === "authorized" || (context.stage === "choice" && context.publicQuestionAfterNavigation === true)) && config.globalSearchEnabled === true
+    ? findH2AutoGlobalFaq(input,config.faq ?? []) : null);
   if (!rule || rule.answer.trim().length < 3) return null; // Sem texto, não responde nem tenta enviar imagem.
   const name = config.verifiedName && context.verified
     ? safeVerifiedFirstName(context.verifiedFirstName) : "";
   const greeting = config.tone === "acolhedor" ? (name ? "Oi, " + name + "! 😊" : "Entendi! 😊")
     : config.tone === "profissional" ? (name ? name + ", posso orientar você." : "Posso orientar você.")
       : name ? name + ", vamos lá." : "Certo.";
-  const reminder = context.stage === "customer_phone"
-    ? "\n\n📱 Para continuar a confirmação, informe seu telefone com DDD."
-    : "";
+  const reminder = context.stage === "referral_phone"
+    ? "\n\n📱 Para continuar, informe o telefone com DDD do seu indicador."
+    : context.stage === "customer_phone" || context.stage === "referrals_phone"
+      ? "\n\n📱 Para continuar a confirmação, informe seu próprio telefone cadastrado com DDD."
+      : context.stage === "referral_choice"
+        ? "\n\n🤝 Você possui indicador? Responda SIM ou NÃO."
+        : "";
   return {
     topic: "personalizada",
     faqId: rule.id,

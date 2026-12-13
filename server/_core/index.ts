@@ -31,7 +31,7 @@ import { startLoanAdminEmailWorker } from "../loans/adminEmailOutbox";
 import { createContext } from "./context";
 import { isAdminJwtValid } from "./trpc";
 import { serveStatic, setupVite } from "./vite";
-import { isIpBlocked, getSetting, getDb, getRaffleById, releaseRaffleEntry, getAppointmentById, reopenAppointment } from "../db";
+import { isIpBlocked, getSetting, getDb, getRaffleById, getAppointmentById, reopenAppointment } from "../db";
 import { broadcastEmailHandler } from "../broadcastEmailHandler";
 import { registerPingRoute } from "./pingRoute";
 import { registerRaffleIntegrityRoutes } from "../raffleIntegrityRoutes";
@@ -207,7 +207,8 @@ async function getPublicPreviewMeta(profileId: SharePreviewProfileId, canonicalU
 function renderPublicPreviewTags(meta: Awaited<ReturnType<typeof getPublicPreviewMeta>>, titleOverride?: string) {
   const title = escapeHtml(titleOverride || meta.profile.title);
   const description = escapeHtml(meta.profile.summary);
-  const image = meta.imageUrl ? `<meta property="og:image" content="${escapeHtml(meta.imageUrl)}"><meta property="og:image:type" content="${escapeHtml(meta.profile.imageType || 'image/jpeg')}"><meta property="og:image:width" content="1200"><meta property="og:image:height" content="630"><meta name="twitter:image" content="${escapeHtml(meta.imageUrl)}">` : '';
+  const dimensions = meta.profile.imageWidth && meta.profile.imageHeight ? `<meta property="og:image:width" content="${meta.profile.imageWidth}"><meta property="og:image:height" content="${meta.profile.imageHeight}">` : '';
+  const image = meta.imageUrl ? `<meta property="og:image" content="${escapeHtml(meta.imageUrl)}"><meta property="og:image:type" content="${escapeHtml(meta.profile.imageType || 'image/jpeg')}">${dimensions}<meta name="twitter:image" content="${escapeHtml(meta.imageUrl)}">` : '';
   return `<meta property="og:title" content="${title}"><meta property="og:description" content="${description}"><meta property="og:type" content="website"><meta property="og:url" content="${escapeHtml(meta.canonicalUrl)}"><meta property="og:site_name" content="H2 COLOMBIANO">${image}<meta name="twitter:card" content="summary_large_image"><meta name="twitter:title" content="${title}"><meta name="twitter:description" content="${description}">`;
 }
 
@@ -408,18 +409,19 @@ async function startServer() {
         return;
       }
       const raffle = await getRaffleById(raffleId);
-      if (!raffle?.winnerPhone) {
-        res.status(404).end();
-        return;
-      }
+      const rank = Number(req.query.rank ?? 1);
+      if (!Number.isInteger(rank) || rank < 1 || rank > 100) { res.status(400).end(); return; }
+      const { readPrizeWinners } = await import("../../shared/rafflePrizes");
+      const winner = raffle?.status === "drawn" ? readPrizeWinners(raffle).find(item => item.rank === rank) : undefined;
+      if (!raffle || !winner?.phone) { res.status(404).end(); return; }
       const { getCustomerByPhoneNormalized, updateRaffle } = await import("../db");
-      const customer = await getCustomerByPhoneNormalized(String(raffle.winnerPhone));
-      const photoUrl = String(raffle.winnerProfilePhotoUrl || customer?.profilePhotoUrl || "").trim();
+      const customer = await getCustomerByPhoneNormalized(winner.phone);
+      const photoUrl = String(winner.photoUrl || customer?.profilePhotoUrl || "").trim();
       if (!photoUrl) {
         res.status(404).end();
         return;
       }
-      if (!raffle.winnerProfilePhotoUrl && customer?.profilePhotoUrl) {
+      if (rank === 1 && !raffle.winnerProfilePhotoUrl && customer?.profilePhotoUrl) {
         await updateRaffle(raffleId, { winnerProfilePhotoUrl: customer.profilePhotoUrl });
       }
       const absoluteUrl = photoUrl.startsWith("http")
@@ -453,7 +455,13 @@ async function startServer() {
         res.status(400).json({ success: false, error: "Dados inválidos para liberar o número." });
         return;
       }
-      const result = await releaseRaffleEntry(raffleId, entryId);
+      const manualGroupId = req.body?.manualGroupId;
+      if (manualGroupId !== undefined && (typeof manualGroupId !== "string" || !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(manualGroupId))) {
+        res.status(400).json({ success: false, error: "Identificador de conjunto inválido." });
+        return;
+      }
+      const { releaseRaffleEntrySafely } = await import("../rafflePayments");
+      const result = await releaseRaffleEntrySafely(raffleId, entryId, manualGroupId);
       if (result.status === "raffle_not_found") {
         res.status(404).json({ success: false, error: "Sorteio não encontrado." });
         return;
@@ -474,8 +482,12 @@ async function startServer() {
         res.status(409).json({ success: false, error: "A cobrança ValidraPay já foi iniciada. Não libere este número enquanto o pagamento é conciliado." });
         return;
       }
+      if (result.status !== "released") {
+        res.status(409).json({ success: false, error: "Reserva protegida por comprovante ou conjunto. Atualize e confira antes de liberar." });
+        return;
+      }
       res.setHeader("Cache-Control", "no-store");
-      res.status(200).json({ success: true, number: result.number });
+      res.status(200).json({ success: true, number: result.number, numbers: result.numbers ?? [result.number] });
     } catch (error) {
       console.error("[Raffle] falha ao liberar número:", error);
       res.status(500).json({ success: false, error: "Não foi possível liberar o número." });

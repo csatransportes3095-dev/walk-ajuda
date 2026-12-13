@@ -1,3 +1,6 @@
+import { validateShareImageUpload } from "./shareImageUpload";
+import { getH2BrowserIdentity, publishH2BrowserIcon, restoreH2BrowserIcon } from "./h2BrowserIdentity";
+import { H2_BROWSER_ICON_KINDS } from "../shared/h2BrowserIdentity";
 import { reserveValidraRecovery,loadOwnedValidraRecovery,completeValidraRecovery,type ValidraRecoverySnapshot,type ValidraPricing } from "./validraPaymentRecovery";
 import { getStatusVisibilityRule, listStatusVisibilityRules, saveStatusVisibilityRule, getOrderStatusVisibilityForClient } from "./orderStatusVisibility";
 import { siteSecurityRouter } from "./siteSecurityRouter";
@@ -55,7 +58,6 @@ import { vipInstallmentsRouter } from "./routers/vipInstallments";
 import { bindVipInstallmentCheckoutOrder } from "./vipInstallmentContracts";
 import { publicProcedure, router, adminProcedure } from "./_core/trpc";
 import { TRPCError } from "@trpc/server";
-import { canManuallyUpdateRafflePayment } from "./rafflePaymentPolicy";
 import { isValidCPF, normalizeCpf } from "@shared/cpf";
 import { z } from "zod";
 import { chatRouter } from "./routers/chat";
@@ -90,7 +92,6 @@ import { ensureAutomaticScheduleForOrder, regenerateAutomaticScheduleForOrder } 
 import { resolveLegacyCommissionValue, type CommissionCandidate } from "./commissionResolver";
 import { resolveReferralCommissionState } from "../shared/referralCommissionPolicy";
 import { backupRouter } from "./routers/backup";
-import { adminPlacaRouter } from "./routers/adminPlaca";
 import { MAINTENANCE_ROUTE_OPTIONS, parseMaintenanceManifest } from "../shared/maintenanceManifest";
 import { getConfiguredGlobalProgressKeys, sanitizeGlobalProgressKeys } from "../shared/orderProgressSequence";
 import { isRecoveredCustomerName } from "../shared/customerProfile";
@@ -178,7 +179,7 @@ import {
   listOptionDocuments, createOptionDocument, updateOptionDocument, deleteOptionDocument, deleteOptionDocumentsByOptionId,
   getAllSettings, upsertSettings, upsertSetting, getSetting, getSettings,
   getCustomerByPhone, getCustomerByPhoneNormalized, getCustomerByCpf, createCustomer, listCustomers, updateCustomer, deleteCustomer, updateCustomerLastAccess, validateMainCustomerProfile,
-  createRaffle, getAllRaffles, getRaffleById, updateRaffle, deleteRaffle, getRaffleEntryById, updateRaffleEntryPayment,
+  createRaffle, getAllRaffles, getRaffleById, updateRaffle, deleteRaffle,
   getRaffleEntries, createRaffleEntry, checkNumberTaken, getActiveRaffle, getLatestDrawnRaffle,
   getAdminCredential, updateAdminPassword,
   addOrderStatus, getOrderStatusHistory, getLatestOrderStatus, getOrderStatusHistoryByPhone,
@@ -229,6 +230,7 @@ import { storagePut } from "./storage";
 import { r2DeleteObjects, r2GetObjectBuffer } from "./r2Storage";
 import { getAdminJwtSecret } from "./adminJwt";
 import { configureRaffleAutomation, performRaffleDraw, updateRafflePrizeStatus } from "./raffleAutomation";
+import { MAX_RAFFLE_PRIZES, MAX_PRIZE_DESCRIPTION_LENGTH, readPrizeDescriptions, readPrizeWinners, publicPrizeWinners } from "../shared/rafflePrizes";
 import { requireCustomerSession } from "./customerSession";
 import { authorizeValidraCart,validraCartPrepareInput,validraCartSubmitInput,validraCartDocumentInput,validraCartAudioInput } from "./validraCartApi";
 import { clientReferralsRouter } from "./clientReferralsRouter";
@@ -3790,10 +3792,21 @@ export const appRouter = router({
         return { success: true };
       }),
 
+    // Admin: change payment independently of draw scheduling.
+    setPaymentMethod: adminProcedure
+      .input(z.object({ id: z.number().int().positive(), paymentMethod: z.enum(["manual", "automatic"]) }))
+      .mutation(async ({ input }) => {
+        const { setRafflePaymentMethod } = await import("./rafflePayments");
+        return setRafflePaymentMethod(input.id, input.paymentMethod);
+      }),
+
     // Admin: listar todos os sorteios
     list: adminProcedure.query(async () => {
       const items = await getAllRaffles();
-      return Promise.all(items.map(item => withResolvedRaffleWinnerPhoto(item)));
+      return Promise.all(items.map(async item => {
+        const raffle = await withResolvedRaffleWinnerPhoto(item);
+        return { ...raffle, prizes: readPrizeDescriptions(raffle), prizeWinners: readPrizeWinners(raffle), prizesLocked: Number(raffle.prizeConfigLocked) === 1 };
+      }));
     }),
 
     // Admin: obter sorteio por ID com entradas
@@ -3804,9 +3817,9 @@ export const appRouter = router({
         if (!raffleRaw) return null;
         const raffle = await withResolvedRaffleWinnerPhoto(raffleRaw);
         const entries = await getRaffleEntries(input.id);
-        const { listRaffleUnpaidChargeHistory } = await import("./rafflePayments");
-        const unpaidChargeHistory = await listRaffleUnpaidChargeHistory(input.id);
-        return { ...raffle, entries, unpaidChargeHistory };
+        const { listRaffleUnpaidChargeHistory, listManualRaffleProofReviews } = await import("./rafflePayments");
+        const [unpaidChargeHistory, manualProofReviews] = await Promise.all([listRaffleUnpaidChargeHistory(input.id), listManualRaffleProofReviews(input.id)]);
+        return { ...raffle, entries, unpaidChargeHistory, manualProofReviews, prizes: readPrizeDescriptions(raffle), prizeWinners: readPrizeWinners(raffle), prizesLocked: Number(raffle.prizeConfigLocked) === 1 || entries.length > 0 };
       }),
 
     // Admin: criar sorteio
@@ -3821,6 +3834,7 @@ export const appRouter = router({
         drawMode: z.enum(["manual", "automatic"]).default("manual"),
         scheduledDrawAt: z.coerce.date().nullable().optional(),
         drawEligibility: z.enum(["all", "paid"]).default("paid"),
+        prizes: z.array(z.string().trim().min(1).max(MAX_PRIZE_DESCRIPTION_LENGTH)).min(1).max(MAX_RAFFLE_PRIZES).optional(),
       }))
       .mutation(async ({ input }) => {
         if (input.paymentMethod === "automatic") {
@@ -3845,6 +3859,7 @@ export const appRouter = router({
           pricePerNumberCents: input.pricePerNumberCents,
           paymentMethod: input.paymentMethod,
           automaticPaymentAuthorized: input.automaticPaymentAuthorized,
+          prizes: input.prizes,
         });
         if (!raffle) throw new TRPCError({ code: "INTERNAL_SERVER_ERROR", message: "Não foi possível criar o sorteio." });
         await configureRaffleAutomation(raffle.id, {
@@ -3866,6 +3881,7 @@ export const appRouter = router({
         drawMode: z.enum(["manual", "automatic"]).optional(),
         scheduledDrawAt: z.coerce.date().nullable().optional(),
         drawEligibility: z.enum(["all", "paid"]).optional(),
+        prizes: z.array(z.string().trim().min(1).max(MAX_PRIZE_DESCRIPTION_LENGTH)).min(1).max(MAX_RAFFLE_PRIZES).optional(),
       }))
       .mutation(async ({ input }) => {
         const { id, drawMode, scheduledDrawAt, drawEligibility, ...data } = input;
@@ -3890,25 +3906,45 @@ export const appRouter = router({
 
     // Admin: atualizar status de pagamento de uma entrada
     updateEntryPayment: adminProcedure
-      .input(z.object({ entryId: z.number(), paymentStatus: z.enum(['pending', 'paid']) }))
+      .input(z.object({ entryId: z.number(), paymentStatus: z.enum(['pending', 'paid']), manualGroupId: z.string().uuid().optional() }))
       .mutation(async ({ input }) => {
-        const entry = await getRaffleEntryById(input.entryId);
-        if (!entry) throw new TRPCError({ code: "NOT_FOUND", message: "Número não encontrado." });
-        const raffle = await getRaffleById(entry.raffleId);
-        if (!raffle) throw new TRPCError({ code: "NOT_FOUND", message: "Sorteio não encontrado." });
-        if (!canManuallyUpdateRafflePayment(raffle.paymentMethod)) {
-          throw new TRPCError({ code: "BAD_REQUEST", message: "Pagamentos automáticos só podem ser confirmados pela ValidraPay." });
-        }
-        await updateRaffleEntryPayment(input.entryId, input.paymentStatus);
+        const { updateManualRaffleEntryPayment } = await import("./rafflePayments");
+        await updateManualRaffleEntryPayment(input.entryId, input.paymentStatus, input.manualGroupId);
         return { success: true };
+      }),
+
+    reviewManualProof: adminProcedure
+      .input(z.object({
+        raffleId: z.number().int().positive(), entryId: z.number().int().positive(),
+        entryIds: z.array(z.number().int().positive()).min(1).max(10),
+        manualGroupId: z.string().uuid().optional(),
+        expectedProofUrl: z.string().min(1).max(4096),
+        expectedProofMimeType: z.string().max(128).nullable().optional(),
+        action: z.enum(["request_new", "release"]),
+        reason: z.string().trim().min(1).max(500), bankChecked: z.literal(true),
+      }))
+      .mutation(async ({ input, ctx }) => {
+        const token = parseCookieHeader(ctx.req.headers.cookie || "").admin_token;
+        const secret = getAdminJwtSecret();
+        if (!token || !secret) throw new TRPCError({ code: "FORBIDDEN" });
+        let reviewedBy: string;
+        try {
+          const payload = jwt.verify(token, secret) as { sub?: string; role?: string };
+          if (payload.role !== "admin" || typeof payload.sub !== "string" || !payload.sub) throw new Error("admin required");
+          reviewedBy = payload.sub;
+        } catch {
+          throw new TRPCError({ code: "FORBIDDEN", message: "Sessão administrativa inválida." });
+        }
+        const { reviewManualRaffleProof } = await import("./rafflePayments");
+        return reviewManualRaffleProof(input, reviewedBy);
       }),
 
     // Admin: liberar número não pago (remover entrada)
     removeEntry: adminProcedure
-      .input(z.object({ entryId: z.number(), raffleId: z.number() }))
+      .input(z.object({ entryId: z.number(), raffleId: z.number(), manualGroupId: z.string().uuid().optional() }))
       .mutation(async ({ input }) => {
         const { releaseRaffleEntrySafely } = await import("./rafflePayments");
-        const result = await releaseRaffleEntrySafely(input.raffleId, input.entryId);
+        const result = await releaseRaffleEntrySafely(input.raffleId, input.entryId, input.manualGroupId);
         if (result.status === "raffle_not_found") throw new TRPCError({ code: "NOT_FOUND", message: "Sorteio não encontrado." });
         if (result.status === "raffle_not_open") {
           throw new TRPCError({ code: "BAD_REQUEST", message: "Só é possível liberar números enquanto o sorteio estiver aberto." });
@@ -3931,7 +3967,7 @@ export const appRouter = router({
         if (result.status === "release_failed") {
           throw new TRPCError({ code: "CONFLICT", message: "A reserva mudou durante a liberação. Atualize os dados e tente novamente." });
         }
-        return { success: true, number: result.number };
+        return { success: true, number: result.number, numbers: result.numbers ?? [result.number] };
       }),
 
     // Admin: realizar sorteio (sortear um número entre os participantes)
@@ -3945,9 +3981,10 @@ export const appRouter = router({
       .input(z.object({
         id: z.number(),
         status: z.enum(["awaiting_contact", "pix_requested", "pix_received", "paid"]),
+        rank: z.number().int().min(1).max(MAX_RAFFLE_PRIZES).default(1),
       }))
       .mutation(async ({ input }) => {
-        await updateRafflePrizeStatus(input.id, input.status);
+        await updateRafflePrizeStatus(input.id, input.status, input.rank);
         return { success: true };
       }),
 
@@ -3961,6 +3998,7 @@ export const appRouter = router({
         id: raffle.id,
         title: raffle.title,
         description: raffle.description,
+        prizes: readPrizeDescriptions(raffle),
         takenNumbers,
         maxNumbersPerPerson: raffle.maxNumbersPerPerson ?? 1,
         pricePerNumberCents: raffle.pricePerNumberCents ?? null,
@@ -3977,7 +4015,7 @@ export const appRouter = router({
       const raffleRaw = await getLatestDrawnRaffle();
       if (!raffleRaw) return null;
       const raffle = await withResolvedRaffleWinnerPhoto(raffleRaw);
-      return { id: raffle.id, title: raffle.title, winnerNumber: raffle.winnerNumber, winnerName: raffle.winnerName, winnerPhone: raffle.winnerPhone, winnerProfilePhotoUrl: raffle.winnerProfilePhotoUrl, drawnAt: raffle.drawnAt };
+      return { id: raffle.id, title: raffle.title, winnerNumber: raffle.winnerNumber, winnerName: raffle.winnerName, winnerPhone: raffle.winnerPhone, winnerProfilePhotoUrl: raffle.winnerProfilePhotoUrl, drawnAt: raffle.drawnAt, winners: publicPrizeWinners(raffle) };
     }),
 
     // Público: galeria com todos os ganhadores já sorteados.
@@ -3993,14 +4031,9 @@ export const appRouter = router({
       const resolved = await Promise.all(drawn.map((item: any) => withResolvedRaffleWinnerPhoto(item)));
       return resolved
         .sort((a: any, b: any) => new Date(b.drawnAt || b.createdAt || 0).getTime() - new Date(a.drawnAt || a.createdAt || 0).getTime())
-        .map((raffle: any) => ({
-          id: raffle.id,
-          title: raffle.title,
-          winnerNumber: raffle.winnerNumber,
-          winnerName: raffle.winnerName,
-          winnerProfilePhotoUrl: raffle.winnerProfilePhotoUrl,
-          drawnAt: raffle.drawnAt,
-        }));
+        .flatMap((raffle: any) => publicPrizeWinners(raffle).map(winner => ({
+          id: raffle.id, title: raffle.title, drawnAt: raffle.drawnAt, ...winner,
+        })));
     }),
 
     // Público: escolher um número no sorteio ativo
@@ -4088,15 +4121,19 @@ export const appRouter = router({
         const normalizeRafflePhone = (value: unknown) => String(value || "").replace(/\D/g, "").slice(-11);
         const inputPhone = normalizeRafflePhone(lookupPhone);
         const myEntries = entries.filter((e: any) => normalizeRafflePhone(e.customerPhone) === inputPhone);
+        const replacementIds = hasPayment && myEntries.length
+          ? await (await import("./rafflePayments")).listRaffleProofReplacementIds(input.raffleId, myEntries.map((entry: any) => Number(entry.id))) : [];
         const paymentEntries = hasPayment ? myEntries.map((entry: any) => ({
           id: Number(entry.id),
           number: Number(entry.number),
           paymentStatus: entry.paymentStatus,
           paymentAmountCents: entry.paymentAmountCents,
-          paymentStarted: Boolean(entry.paymentExternalId),
+          paymentStarted: Boolean(entry.paymentExternalId || entry.paymentChargeId),
+          manualPaymentGroupId: entry.manualPaymentGroupId ?? null,
           paymentGroupId: typeof entry.paymentExternalId === "string" && entry.paymentExternalId.startsWith("raffle_batch_") ? entry.paymentExternalId : null,
           paymentProofUrl: entry.paymentProofUrl,
           paymentProofMimeType: entry.paymentProofMimeType,
+          proofReplacementRequested: entry.paymentStatus === "pending" && !entry.paymentProofUrl && replacementIds.includes(Number(entry.id)),
         })) : [];
         if (myEntries.length === 0) return { hasEntry: false, number: null, numbers: [] as number[], count: 0, paymentEntries };
         return { hasEntry: true, number: myEntries[0].number, numbers: myEntries.map((e: any) => e.number), count: myEntries.length, paymentEntries };
@@ -4151,6 +4188,7 @@ export const appRouter = router({
 
     submitManualPaymentProof: publicProcedure
       .input(z.object({
+        manualGroupId: z.string().uuid().optional(),
         entryId: z.number().int().positive(),
         cpToken: z.string().min(32).max(256),
         phone: z.string().min(8).max(32),
@@ -4330,7 +4368,6 @@ export const appRouter = router({
   h2bicoReview: h2bicoReviewRouter,
   h2bicoIntelligence: h2bicoIntelligenceRouter,
   backup: backupRouter,
-  adminPlaca: adminPlacaRouter,
 
   orderStatus: router({
     // Buscar nome do cliente pelo telefone (para exibir na página de acompanhamento)
@@ -8572,6 +8609,17 @@ export const appRouter = router({
       }),
   }),
 
+  // === IDENTIDADE DO NAVEGADOR E PWA DO H2 COLOMBIANO ===
+  browserIdentity: router({
+    get: publicProcedure.query(() => getH2BrowserIdentity()),
+    upload: adminProcedure.input(z.object({
+      kind: z.enum(H2_BROWSER_ICON_KINDS),
+      imageBase64: z.string().min(1).max(Math.ceil(5*1024*1024/3)*4),
+    })).mutation(({input})=>publishH2BrowserIcon(input.kind,input.imageBase64)),
+    restore: adminProcedure.input(z.object({kind:z.enum(H2_BROWSER_ICON_KINDS)}))
+      .mutation(({input})=>restoreH2BrowserIcon(input.kind)),
+  }),
+
   // === MINIATURAS DE COMPARTILHAMENTO POR TIPO DE LINK ===
   sharePreview: router({
     list: publicProcedure.query(async () => {
@@ -8642,23 +8690,21 @@ export const appRouter = router({
     uploadImage: adminProcedure
       .input(z.object({
         profileId: z.enum(SHARE_PREVIEW_PROFILE_IDS),
-        imageBase64: z.string().min(1),
+        imageBase64: z.string().min(1).max(Math.ceil(5 * 1024 * 1024 / 3) * 4),
         mimeType: z.enum(["image/jpeg", "image/png", "image/webp"]),
       }))
       .mutation(async ({ input }) => {
-        const buffer = Buffer.from(input.imageBase64, "base64");
-        const maxBytes = 5 * 1024 * 1024;
-        if (!buffer.length || buffer.length > maxBytes) {
-          throw new TRPCError({ code: "BAD_REQUEST", message: "A miniatura deve ter no máximo 5 MB." });
-        }
+        const {buffer,width,height} = await validateShareImageUpload(input.imageBase64,input.mimeType);
         const ext = input.mimeType === "image/png" ? "png" : input.mimeType === "image/webp" ? "webp" : "jpg";
-        const fileName = `share-preview/${input.profileId}-${Date.now()}.${ext}`;
+        const version = randomUUID().replace(/-/g,"");
+        const fileName = `share-preview/${input.profileId}-${version}.${ext}`;
         const { url } = await storagePut(fileName, buffer, input.mimeType);
-        const [, , imageKey, typeKey, versionKey] = getSharePreviewProfileSettingKeys(input.profileId);
+        const [, , imageKey, typeKey, versionKey, dimensionsKey] = getSharePreviewProfileSettingKeys(input.profileId);
         await upsertSettings({
           [imageKey]: url,
           [typeKey]: input.mimeType,
-          [versionKey]: String(Date.now()),
+          [dimensionsKey]: JSON.stringify({url,version,width,height}),
+          [versionKey]: version,
         });
         return await getSharePreviewProfile(input.profileId);
       }),

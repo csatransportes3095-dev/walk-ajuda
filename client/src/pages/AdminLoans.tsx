@@ -484,7 +484,7 @@ function ClientInfoCard({
 // ─── Empréstimos ─────────────────────────────────────────────────────────────
 function LoansTab() {
   const [search, setSearch] = useState("");
-  const [loanTab, setLoanTab] = useState<"ativos" | "finalizados" | "aguardando_pagamento" | "atrasado" | "em_analise" | "pago_hoje" | "todos" | "pendente" | "aprovado" | "solicitacoes_novas">("ativos");
+  const [loanTab, setLoanTab] = useState<"ativos" | "finalizados" | "aguardando_pagamento" | "atrasado" | "em_analise" | "pago_hoje" | "todos" | "pendente" | "aprovado" | "solicitacoes_novas" | "arquivados">("ativos");
   const [statusFilter, setStatusFilter] = useState("todos");
   const [showCreate, setShowCreate] = useState(false);
   const [expandedLoan, setExpandedLoan] = useState<number | null>(null);
@@ -540,6 +540,18 @@ function LoansTab() {
   const todayBRT = todayBRTDate;
   const [pmPaidAt, setPmPaidAt] = useState(todayBRT);
   const [pmObservation, setPmObservation] = useState("");
+  const [pmExternal, setPmExternal] = useState(false);
+  const [pmReference, setPmReference] = useState("");
+  const [pmConfirmed, setPmConfirmed] = useState(false);
+  const [pmPassword, setPmPassword] = useState("");
+  const [closure, setClosure] = useState<{id:number; name:string; archive:boolean} | null>(null);
+  const [closureReason, setClosureReason] = useState("");
+  const [closurePassword, setClosurePassword] = useState("");
+  const [closureConfirmed, setClosureConfirmed] = useState(false);
+  const openClosure = (loan:any, archive:boolean) => {
+    setClosure({id:loan.id,name:loan.clientName,archive}); setClosureReason(""); setClosurePassword(""); setClosureConfirmed(false);
+  };
+  const resetExternalReceipt = () => { setPmExternal(false); setPmReference(""); setPmConfirmed(false); setPmPassword(""); };
   const [pmFile, setPmFile] = useState<File | null>(null);
   const [pmFilePreview, setPmFilePreview] = useState<string | null>(null);
   const [pmUploading, setPmUploading] = useState(false);
@@ -653,7 +665,7 @@ function LoansTab() {
     onError: (e) => toast.error(e.message),
   });
   const cancelLoan = trpc.loans.cancelLoan.useMutation({
-    onSuccess: () => { toast.success("Empréstimo cancelado."); utils.loans.listLoans.invalidate(); },
+    onSuccess: (data) => { toast.success(data.bankPending ? "Encerrado. PIX anterior permanece em conciliação." : "Empréstimo encerrado."); setClosure(null); setClosurePassword(""); setExpandedLoan(null); utils.loans.listLoans.invalidate(); utils.loans.getLoan.invalidate(); utils.loans.getDashboard.invalidate(); utils.loans.listClients.invalidate(); },
     onError: (e) => toast.error(e.message),
   });
   const confirmPayment = trpc.loans.confirmInstallmentPayment.useMutation({
@@ -663,7 +675,7 @@ function LoansTab() {
   const confirmPaymentWithProof = trpc.loans.confirmInstallmentPaymentWithProof.useMutation({
     onSuccess: (data) => {
       toast.success(data.alreadyPaid ? "Parcela ja estava paga. Nenhuma nova baixa foi feita." : (data.hasProof ? "Pagamento confirmado com comprovante!" : "Pagamento confirmado sem comprovante."));
-      setPaymentModal(null); setPmAmountPaid(""); setPmObservation(""); setPmFile(null); setPmFilePreview(null);
+      setPaymentModal(null); setPmAmountPaid(""); setPmObservation(""); resetExternalReceipt(); setPmFile(null); setPmFilePreview(null);
       utils.loans.listLoans.invalidate(); utils.loans.getDashboard.invalidate();
       utils.loans.getLoan.invalidate({ id: expandedLoan! });
       utils.loans.getProofsByLoan.invalidate({ loanId: expandedLoan! });
@@ -709,8 +721,12 @@ function LoansTab() {
     onSuccess: () => { toast.success("Cobrança de juros desfeita! Parcela voltou para Pendente."); utils.loans.listLoans.invalidate(); utils.loans.getDashboard.invalidate(); utils.loans.getLoan.invalidate({ id: expandedLoan! }); },
     onError: (e) => toast.error(e.message),
   });
+  const restoreArchivedLoan = trpc.loans.restoreArchivedLoan.useMutation({
+    onSuccess: () => { toast.success("Empréstimo restaurado."); utils.loans.listLoans.invalidate(); },
+    onError: (e) => toast.error(e.message),
+  });
   const deleteLoan = trpc.loans.deleteLoan.useMutation({
-    onSuccess: () => { toast.success("Empréstimo excluído."); utils.loans.listLoans.invalidate(); utils.loans.getDashboard.invalidate(); },
+    onSuccess: (data) => { toast.success(data.bankPending ? "Arquivado. PIX anterior permanece em conciliação." : "Empréstimo arquivado. Histórico preservado."); setClosure(null); setClosurePassword(""); setExpandedLoan(null); utils.loans.listLoans.invalidate(); utils.loans.getLoan.invalidate(); utils.loans.listClients.invalidate(); utils.loans.getDashboard.invalidate(); },
     onError: (e) => toast.error(e.message),
   });
 
@@ -839,6 +855,7 @@ function LoansTab() {
     if (!paymentModal) return;
     const amountNum = parseFloat(pmAmountPaid);
     if (!pmAmountPaid || isNaN(amountNum) || amountNum <= 0) { toast.error("Informe o valor pago."); return; }
+    if (pmExternal && (!pmConfirmed || pmReference.trim().length < 6 || !pmPassword)) { toast.error("Confirme a conferência do recebimento, referência real e senha interna."); return; }
     setPmUploading(true);
     try {
       let fileBase64: string | undefined;
@@ -856,6 +873,7 @@ function LoansTab() {
         amountPaid: amountNum,
         paidAt: pmPaidAt,
         observation: pmObservation || undefined,
+        externalReceipt: pmExternal ? {reference:pmReference.trim(),confirmed:true as const,editPassword:pmPassword} : undefined,
         fileBase64,
         fileName,
         mimeType,
@@ -864,6 +882,7 @@ function LoansTab() {
     } catch (e: any) {
       toast.error(e.message || "Erro ao confirmar pagamento");
     } finally {
+      setPmPassword("");
       setPmUploading(false);
     }
   };
@@ -920,6 +939,7 @@ function LoansTab() {
             { id: "em_analise",         emoji: "🔍", label: "Em Análise",        color: "border-purple-500/50 bg-purple-500/10 text-purple-300", active: "border-purple-500 bg-purple-600 text-white shadow-lg" },
             { id: "finalizados",        emoji: "✅", label: "Finalizados",        color: "border-emerald-500/50 bg-emerald-500/10 text-emerald-300", active: "border-emerald-500 bg-emerald-600 text-white shadow-lg" },
             { id: "pago_hoje",         emoji: "💰", label: "Pago Hoje",        color: "border-green-600/50 bg-green-600/10 text-green-400",    active: "border-green-600 bg-green-700 text-white shadow-lg" },
+            { id: "arquivados", emoji: "📦", label: "Arquivados", color: "border-border/50 bg-muted/20 text-muted-foreground", active: "border-border bg-muted text-foreground shadow-lg" },
             { id: "todos",              emoji: "📄", label: "Todos",             color: "border-border/50 bg-muted/20 text-muted-foreground",    active: "border-border bg-muted text-foreground shadow-lg" },
           ] as const).map(({ id, emoji, label, color, active }) => (
             <button
@@ -949,6 +969,16 @@ function LoansTab() {
 
       <div className="space-y-3">
         {(loans as any[]).map((loan) => {
+          if (loanTab === "arquivados") return (
+            <Card key={loan.id} className="p-3 space-y-2">
+              <div className="font-semibold">{loan.clientName} — #{loan.id}</div>
+              <div className="text-xs text-muted-foreground">Arquivado · {LOAN_STATUS_LABELS[loan.status] || loan.status} · {fmt(loan.totalAmount)}</div>
+              <div className="flex flex-wrap gap-2">
+                <Button size="sm" variant="outline" onClick={() => handleOpenStatement(loan)}>Extrato</Button>
+                <Button size="sm" variant="outline" disabled={restoreArchivedLoan.isPending} onClick={() => restoreArchivedLoan.mutate({ id: loan.id })}>Restaurar</Button>
+              </div>
+            </Card>
+          );
           const effectiveStatus = Number(loan.pendingProofs) > 0 && loan.status !== 'pago' && loan.status !== 'cancelado' && loan.status !== 'reprovado'
             ? 'em_analise'
             : loan.hasInstallmentDueToday && loan.status === 'aprovado'
@@ -1356,7 +1386,7 @@ function LoansTab() {
                             setPaymentModal({ inst: focusInst, loanId: loan.id });
                             setPmAmountPaid(String(parseFloat(focusInst.amount) || ""));
                             setPmPaidAt(todayBRT());
-                            setPmObservation("");
+                            setPmObservation(""); resetExternalReceipt();
                             setPmFile(null);
                             setPmFilePreview(null);
                           }}
@@ -1503,7 +1533,7 @@ function LoansTab() {
                       {/* Cancelar (ativo/aprovado) */}
                       {!['pago','cancelado','reprovado','pendente'].includes(loan.status) && (
                         <button
-                          onClick={() => { if (confirm('Cancelar este empréstimo?')) cancelLoan.mutate({ id: loan.id }); }}
+                          onClick={() => openClosure(loan,false)} disabled={cancelLoan.isPending}
                           className="flex flex-col items-center gap-1 rounded-xl border border-orange-500/40 bg-orange-500/10 text-orange-300 hover:bg-orange-500/20 py-3 px-2 text-center transition-all active:scale-95"
                         >
                           <span className="text-xl">🚫</span>
@@ -1513,12 +1543,12 @@ function LoansTab() {
 
                       {/* Excluir - sempre visível */}
                       <button
-                        onClick={() => { if (confirm(`Excluir permanentemente o empréstimo de ${loan.clientName}? Esta ação não pode ser desfeita.`)) deleteLoan.mutate({ id: loan.id }); }}
+                        onClick={() => openClosure(loan,true)}
                         disabled={deleteLoan.isPending}
                         className="flex flex-col items-center gap-1 rounded-xl border border-red-700/40 bg-red-700/10 text-red-400 hover:bg-red-700/20 py-3 px-2 text-center transition-all active:scale-95 disabled:opacity-50"
                       >
                         <span className="text-xl">🗑️</span>
-                        <span className="text-xs font-semibold">Excluir</span>
+                        <span className="text-xs font-semibold">Arquivar / excluir da lista</span>
                       </button>
                     </div>
                 </div>
@@ -1633,7 +1663,7 @@ function LoansTab() {
                                   setPaymentModal({ inst, loanId: loan.id });
                                   setPmAmountPaid(String(parseFloat(inst.amount) || ""));
                                   setPmPaidAt(todayBRT());
-                                  setPmObservation(""); setPmFile(null); setPmFilePreview(null);
+                                  setPmObservation(""); resetExternalReceipt(); setPmFile(null); setPmFilePreview(null);
                                 }}>
                                 <CheckCircle className="w-4 h-4" />
                                 Pago Manual
@@ -1675,7 +1705,7 @@ function LoansTab() {
                                   setPaymentModal({ inst, loanId: loan.id });
                                   setPmAmountPaid(String(parseFloat(inst.amount) || ""));
                                   setPmPaidAt(todayBRT());
-                                  setPmObservation(""); setPmFile(null); setPmFilePreview(null);
+                                  setPmObservation(""); resetExternalReceipt(); setPmFile(null); setPmFilePreview(null);
                                 }}>
                                 <CheckCircle className="w-4 h-4" />
                                 Confirmar
@@ -1999,9 +2029,32 @@ function LoansTab() {
         </DialogContent>
       </Dialog>
 
+      <Dialog open={!!closure} onOpenChange={open=>{if(!open&&!cancelLoan.isPending&&!deleteLoan.isPending){setClosure(null);setClosurePassword("");}}}>
+        <DialogContent className="max-w-md max-h-[90vh] overflow-y-auto">
+          <DialogHeader><DialogTitle>{closure?.archive?"Encerrar e arquivar empréstimo":"Encerrar empréstimo"}</DialogTitle></DialogHeader>
+          {closure&&<div className="space-y-3">
+            <p className="font-semibold">{closure.name} · Contrato #{closure.id}</p>
+            <p className="text-sm text-amber-300">O encerramento interrompe a cobrança normal do saldo, sem marcar parcelas como pagas. Parcelas, comprovantes e PIX anteriores serão preservados. PIX já emitidos continuam sujeitos à conciliação bancária.</p>
+            <Label htmlFor="closure-reason">Motivo do encerramento</Label>
+            <Textarea id="closure-reason" maxLength={500} value={closureReason} onChange={e=>setClosureReason(e.target.value)} placeholder="Descreva o motivo real do encerramento" />
+            <label className="flex gap-2 items-start text-sm"><input type="checkbox" checked={closureConfirmed} onChange={e=>setClosureConfirmed(e.target.checked)} className="mt-1" />Autorizo encerrar o contrato e manter as pendências bancárias para conferência, sem registrar pagamento fictício.</label>
+            <Label htmlFor="closure-password">Senha interna</Label>
+            <Input id="closure-password" type="password" autoComplete="off" value={closurePassword} onChange={e=>setClosurePassword(e.target.value)} />
+          </div>}
+          <DialogFooter>
+            <Button variant="outline" disabled={cancelLoan.isPending||deleteLoan.isPending} onClick={()=>{setClosure(null);setClosurePassword("");}}>Voltar</Button>
+            <Button variant="destructive" disabled={!closure||!closureConfirmed||closureReason.trim().length<6||!closurePassword||cancelLoan.isPending||deleteLoan.isPending} onClick={()=>{
+              if(!closure)return;
+              if(closure.archive)deleteLoan.mutate({id:closure.id,closeReason:closureReason.trim(),editPassword:closurePassword});
+              else cancelLoan.mutate({id:closure.id,reason:closureReason.trim(),editPassword:closurePassword});
+            }}>{closure?.archive?"Encerrar e arquivar":"Confirmar encerramento"}</Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
       {/* ─── Modal: Pagamento Manual com Comprovante ─── */}
-      <Dialog open={!!paymentModal} onOpenChange={(o) => { if (!o) { setPaymentModal(null); setPmFile(null); setPmFilePreview(null); } }}>
-        <DialogContent className="max-w-md">
+      <Dialog open={!!paymentModal} onOpenChange={(o) => { if (!o && !pmUploading && !confirmPaymentWithProof.isPending) { setPaymentModal(null); setPmFile(null); setPmFilePreview(null); resetExternalReceipt(); } }}>
+        <DialogContent className="max-w-md max-h-[90vh] overflow-y-auto">
           <DialogHeader>
             <DialogTitle className="flex items-center gap-2">
               <CheckCircle className="w-5 h-5 text-emerald-400" />
@@ -2055,6 +2108,17 @@ function LoansTab() {
                   </Button>
                 )}
               </div>
+              <div className="rounded-lg border border-amber-500/30 p-3 space-y-2">
+                <label className="flex items-center gap-2 text-sm font-semibold"><input type="checkbox" checked={pmExternal} onChange={e=>{resetExternalReceipt();setPmExternal(e.target.checked);}}/>Recebimento externo confirmado</label>
+                {pmExternal&&<>
+                  <p className="text-xs text-amber-300">Use somente para valor realmente recebido fora do PIX automático. Confira seu extrato e o ValidraPay para evitar duplicidade. Uma cobrança anterior ainda poderá receber dinheiro e continuará em conciliação.</p>
+                  <Label htmlFor="pm-reference">Referência real do recebimento (E2E ou recibo único)</Label>
+                  <Input id="pm-reference" value={pmReference} maxLength={128} onChange={e=>setPmReference(e.target.value)} placeholder="Referência do comprovante" />
+                  <label className="flex gap-2 items-start text-xs"><input type="checkbox" checked={pmConfirmed} onChange={e=>setPmConfirmed(e.target.checked)} className="mt-1"/>Conferi o recebimento e confirmei que ele não foi contabilizado anteriormente nem corresponde a outro PIX automático pago.</label>
+                  <Label htmlFor="pm-password">Senha interna</Label>
+                  <Input id="pm-password" type="password" autoComplete="off" value={pmPassword} onChange={e=>setPmPassword(e.target.value)} />
+                </>}
+              </div>
               {!pmFile && (
                 <p className="text-xs text-amber-400 bg-amber-500/10 border border-amber-500/20 rounded px-3 py-2">
                   ⚠️ Sem comprovante: o pagamento será registrado, mas a parcela ficará marcada como <strong>sem comprovante</strong>.
@@ -2063,8 +2127,8 @@ function LoansTab() {
             </div>
           )}
           <DialogFooter>
-            <Button variant="outline" onClick={() => { setPaymentModal(null); setPmFile(null); setPmFilePreview(null); }}>Cancelar</Button>
-            <Button className="bg-emerald-600 hover:bg-emerald-500 text-white" onClick={handleConfirmPaymentWithProof} disabled={pmUploading || confirmPaymentWithProof.isPending}>
+            <Button variant="outline" disabled={pmUploading||confirmPaymentWithProof.isPending} onClick={() => { setPaymentModal(null); setPmFile(null); setPmFilePreview(null); resetExternalReceipt(); }}>Cancelar</Button>
+            <Button className="bg-emerald-600 hover:bg-emerald-500 text-white" onClick={handleConfirmPaymentWithProof} disabled={pmUploading || confirmPaymentWithProof.isPending || (pmExternal && (!pmConfirmed || pmReference.trim().length<6 || !pmPassword))}>
               {pmUploading || confirmPaymentWithProof.isPending ? "Confirmando..." : "Confirmar Pagamento"}
             </Button>
           </DialogFooter>
@@ -3183,6 +3247,8 @@ function EditLoanModal({ loan, editPassword, onClose, onSuccess }: { loan: any; 
   const [notes, setNotes] = useState(loan.notes || "");
   const [status, setStatus] = useState<EditableLoanStatus>((loan.status || "pendente") as EditableLoanStatus);
   const [rejectedReason, setRejectedReason] = useState(loan.rejectedReason || "");
+  const [closeReason,setCloseReason] = useState("");
+  const [closeConfirmed,setCloseConfirmed] = useState(false);
 
   const editLoan = trpc.loans.editLoan.useMutation({
     onSuccess,
@@ -3328,6 +3394,14 @@ function EditLoanModal({ loan, editPassword, onClose, onSuccess }: { loan: any; 
             )}
           </div>
 
+          {status === "cancelado" && (
+            <div className="space-y-2 rounded-lg border border-amber-500/30 p-3">
+              <p className="text-xs text-amber-300">O cancelamento preserva valores e parcelas e interrompe a cobrança normal. Alterações nos demais campos não serão aplicadas ao cancelar. PIX pendentes continuam em conciliação.</p>
+              <Label htmlFor="edit-close-reason">Motivo do cancelamento</Label>
+              <Textarea id="edit-close-reason" value={closeReason} maxLength={500} onChange={e=>setCloseReason(e.target.value)}/>
+              <label className="flex gap-2 text-xs"><input type="checkbox" checked={closeConfirmed} onChange={e=>setCloseConfirmed(e.target.checked)}/>Confirmo o encerramento sem baixa fictícia e a preservação do histórico.</label>
+            </div>
+          )}
           {status === "reprovado" && (
             <div className="space-y-2">
               <Label>Motivo da reprovação</Label>
@@ -3338,8 +3412,8 @@ function EditLoanModal({ loan, editPassword, onClose, onSuccess }: { loan: any; 
         <DialogFooter>
           <Button variant="outline" onClick={onClose}>Cancelar</Button>
           <Button
-            onClick={() => editLoan.mutate({ id: loan.id, editPassword, amount: amountNum, interestRate: rateNum, days: daysNum, paymentType, workDays: workDays as "seg_sab" | "seg_dom" | "custom", customInstallments: workDays === "custom" ? (parseInt(customInstallments) || 1) : undefined, releaseDate, notes, status, rejectedReason: status === 'reprovado' ? rejectedReason : undefined })}
-            disabled={!amount || amountNum <= 0 || editLoan.isPending}>
+            onClick={() => editLoan.mutate({ id: loan.id, editPassword, amount: amountNum, interestRate: rateNum, days: daysNum, paymentType, workDays: workDays as "seg_sab" | "seg_dom" | "custom", customInstallments: workDays === "custom" ? (parseInt(customInstallments) || 1) : undefined, releaseDate, notes, status, rejectedReason: status === 'reprovado' ? rejectedReason : undefined, closeReason: status === 'cancelado' ? closeReason.trim() : undefined })}
+            disabled={!amount || amountNum <= 0 || editLoan.isPending || (status === "cancelado" && (!closeConfirmed || closeReason.trim().length<6))}>
             {editLoan.isPending ? "Salvando..." : "Salvar alterações"}
           </Button>
         </DialogFooter>
@@ -3351,12 +3425,12 @@ function EditLoanModal({ loan, editPassword, onClose, onSuccess }: { loan: any; 
 // ─── Clientes ────────────────────────────────────────────────────────────────
 function ClientsTab() {
   const [search, setSearch] = useState("");
-  const [filterMode, setFilterMode] = useState<"all" | "sem_limite" | "desabilitado">("all");
+  const [filterMode, setFilterMode] = useState<"all" | "sem_limite" | "desabilitado" | "arquivados">("all");
   const [editClient, setEditClient] = useState<any | null>(null);
   const [showCreate, setShowCreate] = useState(false);
   const [scoreClient, setScoreClient] = useState<any | null>(null);
   const utils = trpc.useUtils();
-  const { data: clientsRaw = [], isLoading } = trpc.loans.listClients.useQuery({ search });
+  const { data: clientsRaw = [], isLoading } = trpc.loans.listClients.useQuery({ search, archived: filterMode === "arquivados" });
   const clients = (clientsRaw as any[]).filter((c) => {
     if (filterMode === "sem_limite") return parseFloat(c.creditLimit || 0) === 0;
     if (filterMode === "desabilitado") return !c.loanEnabled;
@@ -3368,8 +3442,12 @@ function ClientsTab() {
     onSuccess: () => utils.loans.listClients.invalidate(),
     onError: (e) => toast.error(e.message),
   });
-    const deleteClient = trpc.loans.deleteClient.useMutation({
-    onSuccess: () => { toast.success("Cliente removido."); utils.loans.listClients.invalidate(); },
+  const restoreArchivedClient = trpc.loans.restoreArchivedClient.useMutation({
+    onSuccess: () => { toast.success("Cliente restaurado."); utils.loans.listClients.invalidate(); },
+    onError: (e) => toast.error(e.message),
+  });
+  const deleteClient = trpc.loans.deleteClient.useMutation({
+    onSuccess: () => { toast.success("Cliente arquivado. Histórico preservado."); utils.loans.listClients.invalidate(); },
     onError: (e) => toast.error(e.message),
   });
   const syncFromGastos = trpc.loans.syncFromGastos.useMutation({
@@ -3388,8 +3466,9 @@ function ClientsTab() {
         </div>
         <div className="flex gap-1">
           <Button size="sm" variant={filterMode === "all" ? "default" : "outline"} className={`h-9 text-xs ${filterMode !== "all" ? "bg-transparent border-border text-muted-foreground hover:text-foreground" : ""}`} onClick={() => setFilterMode("all")}>
-            Todos ({(clientsRaw as any[]).length})
+            Todos
           </Button>
+          <Button size="sm" variant={filterMode === "arquivados" ? "default" : "outline"} className="h-9 text-xs" onClick={() => setFilterMode("arquivados")}>Arquivados</Button>
           <Button size="sm" variant={filterMode === "sem_limite" ? "default" : "outline"} className={`h-9 text-xs gap-1 ${filterMode === "sem_limite" ? "bg-amber-600 hover:bg-amber-700 border-amber-600" : "bg-transparent border-amber-500/40 text-amber-400 hover:bg-amber-500/10"}`} onClick={() => setFilterMode(filterMode === "sem_limite" ? "all" : "sem_limite")}>
             💰 Limite R$0 ({(clientsRaw as any[]).filter((c) => parseFloat(c.creditLimit || 0) === 0).length})
           </Button>
@@ -3416,7 +3495,12 @@ function ClientsTab() {
       {isLoading && <div className="text-center py-8"><RefreshCw className="w-5 h-5 animate-spin mx-auto text-muted-foreground" /></div>}
 
       <div className="space-y-2">
-        {(clients as any[]).map((c) => (
+        {(clients as any[]).map((c) => filterMode === "arquivados" ? (
+          <Card key={c.id} className="p-3 flex items-center justify-between gap-2">
+            <span className="font-semibold">{c.name} · Arquivado</span>
+            <Button size="sm" variant="outline" disabled={restoreArchivedClient.isPending} onClick={() => restoreArchivedClient.mutate({ id: c.id })}>Restaurar</Button>
+          </Card>
+        ) : (
           <Card key={c.id} className="p-3 bg-card/60 border-border">
             <div className="flex items-start justify-between gap-3">
               <div className="flex-1 min-w-0">
@@ -3453,7 +3537,7 @@ function ClientsTab() {
                   <Settings className="w-3.5 h-3.5" />
                 </Button>
                 <Button size="icon" variant="ghost" className="h-8 w-8 text-red-400 hover:text-red-300"
-                  onClick={() => { if (confirm(`Remover ${c.name}?`)) deleteClient.mutate({ id: c.id }); }}>
+                  onClick={() => { if (confirm(`Arquivar ${c.name}? O histórico financeiro será preservado.`)) deleteClient.mutate({ id: c.id }); }}>
                   <XCircle className="w-3.5 h-3.5" />
                 </Button>
               </div>

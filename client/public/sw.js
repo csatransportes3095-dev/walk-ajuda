@@ -64,6 +64,10 @@ self.addEventListener('fetch', (event) => {
 
   const url = new URL(event.request.url);
 
+  // O diagnóstico de compartilhamento deve consultar a rede, nunca o cache
+  // offline de uma página ou miniatura antiga. Não muda a navegação normal.
+  if (url.origin === self.location.origin && event.request.cache === 'no-store' && event.request.headers.get('X-H2-Preview-Check') === '1') return;
+
   // Navegação/HTML: sempre rede e nunca cache. Esse é o ponto principal da correção.
   if (event.request.mode === 'navigate' || event.request.destination === 'document') {
     event.respondWith(
@@ -77,7 +81,20 @@ self.addEventListener('fetch', (event) => {
     return;
   }
 
-  // Ícones e manifestos podem continuar em cache, pois não apontam para bundles versionados.
+  // The public H2 manifest has a stable URL for installed PWAs, but its icons
+  // can change in ADM. Always consult the network first, keeping offline fallback.
+  if (url.origin === self.location.origin && url.pathname === '/manifest.json') {
+    event.respondWith(fetch(event.request, {cache: 'no-store'}).then(response => {
+      if (response.ok) {
+        const copy = response.clone();
+        event.waitUntil(caches.open(CACHE_NAME).then(cache=>cache.put(event.request,copy)).catch(()=>{}));
+      }
+      return response;
+    }).catch(()=>caches.match(event.request).then(cached=>cached||new Response('Offline',{status:503}))));
+    return;
+  }
+
+    // Ícones e manifestos podem continuar em cache, pois não apontam para bundles versionados.
   if (
     url.pathname.endsWith('.webmanifest') ||
     url.pathname === '/manifest.json' ||
