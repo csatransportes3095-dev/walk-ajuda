@@ -9,7 +9,8 @@ import { sql } from "drizzle-orm";
 import { getDb } from "./db";
 import { getAdminJwtSecret } from "./adminJwt";
 import { validSiteCode } from "../shared/siteAccessCodePolicy";
-import { decodeH2AutoDiagnostics } from "./h2-auto-diagnostics";
+import { readH2AutoOtpHealth } from "./h2-auto-otp-health";
+import { isH2AutoOtpHealthReady } from "../shared/h2AutoOtpHealth";
 
 const FLAG = "H2_AUTO_OTP_APK_ENABLED";
 const DEVICE = "H2_AUTO_OTP_DEVICE_ID";
@@ -56,15 +57,7 @@ export async function isH2AutoApkOtpReady(): Promise<boolean> {
   try {
     const db: any = await getDb();
     if (!db) return false;
-    const deviceId = process.env[DEVICE]!;
-    const result = await db.execute(sql`SELECT d.token_hash,x.diagnostics_json,x.received_at
-      FROM h2_auto_devices d LEFT JOIN h2_auto_diagnostics x ON x.device_id=d.id
-      WHERE d.id=${deviceId} LIMIT 1`);
-    const row = result[0]?.[0];
-    if (!/^[a-f0-9]{64}$/.test(String(row?.token_hash || ""))) return false;
-    const age = Date.now() - Number(row?.received_at || 0);
-    if (!Number.isFinite(age) || age < 0 || age > 5 * 60_000) return false;
-    return decodeH2AutoDiagnostics(row.diagnostics_json)?.listenerConnected === true;
+    return isH2AutoOtpHealthReady(await readH2AutoOtpHealth(db, process.env[DEVICE]!), Date.now());
   } catch {
     return false;
   }

@@ -1,3 +1,5 @@
+import { randomUUID } from "node:crypto";
+import { normalizePrizeDescriptions, readPrizeDescriptions } from "../shared/rafflePrizes";
 import { emailBelongsToAnotherCustomer, CUSTOMER_EMAIL_IN_USE_MESSAGE } from "./customerEmailOwnership";
 import { couponAppliesToProductIds, couponAppliesToOptionIds } from "../shared/couponProductScope";
 import { couponOwnerAllows, type AutomaticCoupon } from "../shared/automaticCouponPolicy";
@@ -1379,7 +1381,7 @@ export async function permanentlyDeleteCustomer(id: number): Promise<void> {
 
 // ===== SORTEIOS =====
 
-export async function createRaffle(data: { title: string; description?: string; maxNumbersPerPerson?: number; pricePerNumberCents: number; paymentMethod: "manual" | "automatic"; automaticPaymentAuthorized?: boolean }): Promise<Raffle | null> {
+export async function createRaffle(data: { title: string; description?: string; maxNumbersPerPerson?: number; pricePerNumberCents: number; paymentMethod: "manual" | "automatic"; automaticPaymentAuthorized?: boolean; prizes?: string[] }): Promise<Raffle | null> {
   const db = await getDb();
   if (!db) return null;
   const [result] = await db.insert(raffles).values({
@@ -1389,6 +1391,7 @@ export async function createRaffle(data: { title: string; description?: string; 
     pricePerNumberCents: data.pricePerNumberCents,
     paymentMethod: data.paymentMethod,
     automaticPaymentAuthorized: data.paymentMethod === "automatic" && data.automaticPaymentAuthorized ? 1 : 0,
+    prizeDescriptionsJson: data.prizes ? JSON.stringify(normalizePrizeDescriptions(data.prizes)) : null,
   }).$returningId();
   const [raffle] = await db.select().from(raffles).where(eq(raffles.id, result.id));
   return raffle || null;
@@ -1407,10 +1410,29 @@ export async function getRaffleById(id: number): Promise<Raffle | null> {
   return raffle || null;
 }
 
-export async function updateRaffle(id: number, data: { title?: string; description?: string; status?: "open" | "closed" | "drawn"; maxNumbersPerPerson?: number; winnerNumber?: number; winnerName?: string; winnerPhone?: string; winnerProfilePhotoUrl?: string | null; drawnAt?: Date }): Promise<void> {
+export async function updateRaffle(id: number, data: { title?: string; description?: string; status?: "open" | "closed" | "drawn"; maxNumbersPerPerson?: number; winnerNumber?: number; winnerName?: string; winnerPhone?: string; winnerProfilePhotoUrl?: string | null; drawnAt?: Date; prizes?: string[] }): Promise<void> {
   const db = await getDb();
   if (!db) return;
-  await db.update(raffles).set(data).where(eq(raffles.id, id));
+  const { prizes, ...fields } = data;
+  if (prizes === undefined) {
+    await db.update(raffles).set(fields).where(eq(raffles.id, id));
+    return;
+  }
+  const normalized = normalizePrizeDescriptions(prizes);
+  await db.transaction(async tx => {
+    const [rows] = await tx.execute(sql`SELECT status, autoDrawState, prizeConfigLocked, prizeDescriptionsJson FROM raffles WHERE id = ${id} LIMIT 1 FOR UPDATE`);
+    const current = (rows as unknown as Array<{ status: string; autoDrawState: string; prizeConfigLocked: number; prizeDescriptionsJson: string | null }>)[0];
+    if (!current) throw new TRPCError({ code: "NOT_FOUND", message: "Sorteio não encontrado." });
+    if (current.status === "drawn" || current.autoDrawState === "processing") throw new TRPCError({ code: "CONFLICT", message: "A premiação não pode ser alterada após o sorteio começar." });
+    const changed = JSON.stringify(readPrizeDescriptions(current)) !== JSON.stringify(normalized);
+    if (changed) {
+      const [entries] = await tx.execute(sql`SELECT id FROM raffleEntries WHERE raffleId = ${id} LIMIT 1 FOR UPDATE`);
+      if (Number(current.prizeConfigLocked) || (entries as unknown as unknown[]).length) throw new TRPCError({ code: "CONFLICT", message: "A premiação não pode ser alterada depois da primeira reserva de número." });
+      await tx.update(raffles).set({ ...fields, prizeDescriptionsJson: JSON.stringify(normalized) }).where(eq(raffles.id, id));
+    } else if (Object.values(fields).some(value => value !== undefined)) {
+      await tx.update(raffles).set(fields).where(eq(raffles.id, id));
+    }
+  }, { isolationLevel: "read committed" });
 }
 
 export async function deleteRaffle(id: number): Promise<"deleted" | "not_found" | "payment_in_progress"> {
@@ -1463,7 +1485,7 @@ export async function releaseRaffleEntry(raffleId: number, entryId: number): Pro
     if (raffle.status !== "open") return { status: "raffle_not_open" };
 
     const [entryRows] = await tx.execute(sql`
-      SELECT number, paymentStatus, paymentExternalId
+      SELECT number, paymentStatus, paymentExternalId, manualPaymentGroupId, paymentChargeId, paymentProofUrl, paymentProofMimeType
       FROM raffleEntries
       WHERE id = ${entryId} AND raffleId = ${raffleId}
       LIMIT 1 FOR UPDATE
@@ -1472,8 +1494,11 @@ export async function releaseRaffleEntry(raffleId: number, entryId: number): Pro
       number: number | string;
       paymentStatus: "pending" | "paid";
       paymentExternalId: string | null;
+      manualPaymentGroupId: string | null; paymentChargeId: string | null;
+      paymentProofUrl: string | null; paymentProofMimeType: string | null;
     }>)[0];
     if (!entry) return { status: "entry_not_found" };
+    if (entry.manualPaymentGroupId || entry.paymentChargeId || entry.paymentProofUrl || entry.paymentProofMimeType) return { status: "payment_in_progress" };
     const blockReason = getRaffleEntryReleaseBlockReason(entry);
     if (blockReason) return { status: blockReason };
 
@@ -1496,7 +1521,7 @@ export async function deleteRaffleEntry(entryId: number): Promise<void> {
 
 export async function getRaffleEntries(raffleId: number): Promise<Array<Pick<RaffleEntry,
   "id" | "raffleId" | "number" | "customerName" | "customerPhone" | "paymentStatus" |
-  "paymentAmountCents" | "paymentExternalId" | "paymentProofUrl" | "paymentProofMimeType" | "createdAt"
+  "paymentAmountCents" | "manualPaymentGroupId" | "paymentExternalId" | "paymentChargeId" | "paymentProofUrl" | "paymentProofMimeType" | "createdAt"
 > & {
   profilePhotoUrl: string | null;
 }>> {
@@ -1511,7 +1536,9 @@ export async function getRaffleEntries(raffleId: number): Promise<Array<Pick<Raf
       customerPhone: raffleEntries.customerPhone,
       paymentStatus: raffleEntries.paymentStatus,
       paymentAmountCents: raffleEntries.paymentAmountCents,
+      manualPaymentGroupId: raffleEntries.manualPaymentGroupId,
       paymentExternalId: raffleEntries.paymentExternalId,
+      paymentChargeId: raffleEntries.paymentChargeId,
       paymentProofUrl: raffleEntries.paymentProofUrl,
       paymentProofMimeType: raffleEntries.paymentProofMimeType,
       createdAt: raffleEntries.createdAt,
@@ -1579,6 +1606,7 @@ export async function reserveRaffleEntry(data: { raffleId: number; number: numbe
     }).$returningId();
     const [entry] = await tx.select().from(raffleEntries).where(eq(raffleEntries.id, result.id));
     if (!entry) throw new Error("Raffle entry insert could not be confirmed");
+    await tx.update(raffles).set({ prizeConfigLocked: 1 }).where(and(eq(raffles.id, data.raffleId), eq(raffles.prizeConfigLocked, 0)));
     return { kind: "created", entry };
   }, { isolationLevel: "read committed" });
 }
@@ -1607,7 +1635,7 @@ export async function reserveRaffleEntries(data: { raffleId: number; numbers: nu
       maxNumbersPerPerson: number | string; pricePerNumberCents: number | string | null;
     }>)[0];
     if (!raffle || raffle.status !== "open" || raffle.autoDrawState === "processing" ||
-        raffle.paymentMethod !== "automatic" || raffle.pricePerNumberCents == null) return { kind: "raffle_unavailable" };
+        !["automatic", "manual"].includes(raffle.paymentMethod) || raffle.pricePerNumberCents == null) return { kind: "raffle_unavailable" };
     const cents = Number(raffle.pricePerNumberCents);
     if (!Number.isSafeInteger(cents) || cents <= 0) return { kind: "raffle_unavailable" };
     const [entryRows] = await tx.execute(sql`
@@ -1620,12 +1648,14 @@ export async function reserveRaffleEntries(data: { raffleId: number; numbers: nu
     if (mine.length + numbers.length > Math.min(10, Math.max(1, Number(raffle.maxNumbersPerPerson || 1)))) {
       return { kind: "limit_reached", existingNumbers: mine.map(entry => Number(entry.number)) };
     }
+    const manualPaymentGroupId = raffle.paymentMethod === "manual" ? randomUUID() : null;
     const ids = await tx.insert(raffleEntries).values(numbers.map(number => ({
       raffleId: data.raffleId, number, customerName: data.customerName, customerPhone: data.customerPhone,
-      paymentAmountCents: cents,
+      paymentAmountCents: cents, manualPaymentGroupId,
     }))).$returningId();
     const created = await tx.select().from(raffleEntries).where(inArray(raffleEntries.id, ids.map(row => row.id)));
     if (created.length !== numbers.length) throw new Error("Não foi possível confirmar a reserva completa.");
+    await tx.update(raffles).set({ prizeConfigLocked: 1 }).where(and(eq(raffles.id, data.raffleId), eq(raffles.prizeConfigLocked, 0)));
     return { kind: "created", entries: created };
   }, { isolationLevel: "read committed" });
 }

@@ -21,10 +21,13 @@ import H2AutoValidationBlocks from "@/components/H2AutoValidationBlocks";
 import H2AutoSilencedContacts from "@/components/H2AutoSilencedContacts";
 import H2AutoManualControls from "@/components/H2AutoManualControls";
 import H2AutoWhatsAppPreview from "@/components/H2AutoWhatsAppPreview";
+import { H2AutoLoginEmailNotice } from "@/components/H2AutoLoginEmailNotice";
+import { H2_AUTO_OTP_COMMAND_DEFAULT, H2_AUTO_OTP_COMMAND_MAX_LENGTH, H2_AUTO_OTP_COMMAND_MIN_APK, isH2AutoOtpCommand } from "@shared/h2AutoOtpCommand";
 import { H2_AUTO_CONFIRMATION_DEFAULTS as confirmationDefaults, H2_AUTO_CONFIRMATION_GROUPS as confirmationGroups, type H2AutoConfirmation } from "@shared/h2AutoConfirmation";
 import { H2_AUTO_SHORT_MEDIA, H2_AUTO_SHORT_ORDER_NOT_FOUND } from "@shared/h2AutoShortReplies";
 import { H2_AUTO_PERSONALIZATION_DEFAULT, H2_AUTO_FAQ_MAX_VARIATION_CHARS, H2_AUTO_FAQ_MAX_VARIATION_LINES, h2AutoFaqVariationLineCount, type H2AutoPersonalization } from "@shared/h2AutoPersonalization";
-import { H2_AUTO_UNKNOWN_REPLY_DEFAULT } from "@shared/h2AutoUnknownReply";
+import { configuredH2AutoUnknownReply } from "@shared/h2AutoUnknownReply";
+import { H2_AUTO_LOGIN_EMAIL_NOTICE_DEFAULT, H2_AUTO_LOGIN_EMAIL_NOTICE_MAX_LENGTH, h2AutoLoginEmailNoticeText } from "@shared/h2AutoLoginEmailNotice";
 import { prepareH2AutoCommonFaq, H2_AUTO_FAQ_SUGGESTIONS, H2_AUTO_BOT_LINK_FAQ, H2_AUTO_BOT_DIRECT_LINK } from "@shared/h2AutoFaqPresets";
 import { displayH2AutoFaqWithDraftFirst } from "@/lib/h2AutoFaqEditorOrder";
 
@@ -37,6 +40,7 @@ const Box = ({ children }: { children: React.ReactNode }) => (
 const mediaDefaults = {
   enabled: false,
   transcribeAudio: true,
+  globalSearchEnabled: false,
   audioFallback:
     H2_AUTO_SHORT_MEDIA.audioFallback,
   photoReply:
@@ -194,6 +198,97 @@ function H2AutoLearningPanel({deviceId, enabled, revision, appliedRevision, apkV
         </div>)}
       </div>}
   </section>;
+}
+
+function H2AutoLoginWhatsappCommandEditor() {
+  const utils = trpc.useUtils();
+  const query = trpc.h2AutoAdmin.loginWhatsappCommand.useQuery(undefined, { refetchInterval: 5000 });
+  const [draft, setDraft] = useState<string | null>(null);
+  const [editRevision, setEditRevision] = useState<string | null>(null);
+  const value = draft ?? query.data?.message ?? H2_AUTO_OTP_COMMAND_DEFAULT;
+  const valid = isH2AutoOtpCommand(value.trim());
+  const change = (message: string) => {
+    if (draft === null) setEditRevision(query.data?.revision ?? null);
+    setDraft(message);
+  };
+  const save = trpc.h2AutoAdmin.saveLoginWhatsappCommand.useMutation({
+    onSuccess: result => {
+      utils.h2AutoAdmin.loginWhatsappCommand.setData(undefined, result);
+      setDraft(null); setEditRevision(null);
+      toast.success(result.synchronized ? "Frase sincronizada." : "Frase salva. Aguardando confirmação do APK.");
+    },
+    onError: error => toast.error(error.message || "Falha ao salvar a frase."),
+  });
+  const data = query.data;
+  const stale = !!editRevision && editRevision !== data?.revision;
+  return (
+    <section data-testid="h2-auto-login-whatsapp-command-editor" className="rounded-2xl border border-emerald-400/40 bg-emerald-950/25 p-4 sm:p-5 space-y-3">
+      <h3 className="text-base font-black text-emerald-200">💬 FRASE QUE O SITE ENVIA AO WHATSAPP — CÓDIGO DE LOGIN</h3>
+      <p className="text-xs leading-relaxed text-slate-300">Edita somente a mensagem pronta que o cliente envia ao H2 AUTO. O site usa a nova frase apenas após confirmação do aparelho responsável pelo login. A frase original continua reconhecida; o aviso gamer e os códigos permanecem inalterados.</p>
+      <label htmlFor="h2-auto-login-whatsapp-command" className="block text-xs font-bold text-white">Mensagem pronta do WhatsApp</label>
+      <textarea id="h2-auto-login-whatsapp-command" value={value} rows={2}
+        maxLength={H2_AUTO_OTP_COMMAND_MAX_LENGTH} disabled={!data || query.isError || save.isPending}
+        onChange={event => change(event.target.value)}
+        className="w-full rounded-xl border border-emerald-400/30 bg-slate-950 p-3 text-sm text-white outline-none focus:border-emerald-400" />
+      <p className="text-xs text-slate-300">Até 80 caracteres, uma frase de solicitação de código com pelo menos 3 palavras, sem números ou links.</p>
+      {!valid && <p className="text-xs text-amber-300">Use uma frase válida, por exemplo: Preciso receber meu código.</p>}
+      <div className="rounded-xl border border-emerald-400/30 bg-slate-950 p-3 text-sm">
+        <p className="text-xs font-bold text-slate-400">FRASE ATIVA NO SITE</p>
+        <p className="mt-1 break-words font-bold text-white">{data?.activeMessage ?? H2_AUTO_OTP_COMMAND_DEFAULT}</p>
+        <p className="mt-2 text-xs font-bold text-emerald-200">{query.isError ? "CONSULTA INDISPONÍVEL" : !data ? "CONSULTANDO..." : data.synchronized ? "✅ SINCRONIZADO COM O APK" : data.message === H2_AUTO_OTP_COMMAND_DEFAULT ? "FRASE ORIGINAL ATIVA" : !data.configured ? "APARELHO DE LOGIN NÃO CONFIGURADO — FRASE ORIGINAL ATIVA" : (data.apkVersionCode ?? 0) < H2_AUTO_OTP_COMMAND_MIN_APK ? "AGUARDANDO APK 2.28 OU SUPERIOR" : "AGUARDANDO CONFIRMAÇÃO DO APK — FRASE ORIGINAL ATIVA"}</p>
+      </div>
+      {stale && <button type="button" onClick={() => { setDraft(null); setEditRevision(null); }} className="text-xs font-bold text-amber-300 underline">A frase mudou em outra sessão. Recarregar texto salvo.</button>}
+      <div className="flex flex-wrap gap-2">
+        <button type="button" disabled={!data || query.isError || save.isPending} onClick={() => change(H2_AUTO_OTP_COMMAND_DEFAULT)} className="rounded-lg border border-slate-500/40 px-3 py-2 text-xs font-bold text-slate-200 disabled:opacity-50">Restaurar original</button>
+        <button type="button" disabled={!data || query.isError || save.isPending || stale || !valid || value.trim() === data.message}
+          onClick={() => data && save.mutate({ message: value.trim(), expectedRevision: editRevision ?? data.revision })}
+          className="rounded-lg bg-emerald-400 px-4 py-2 text-xs font-black text-slate-950 disabled:opacity-50">{save.isPending ? "SALVANDO..." : "SALVAR E SINCRONIZAR FRASE"}</button>
+        <button type="button" onClick={() => void query.refetch()} className="rounded-lg border border-emerald-400/40 px-3 py-2 text-xs font-bold text-emerald-200">Atualizar status</button>
+      </div>
+    </section>
+  );
+}
+
+function H2AutoLoginEmailNoticeEditor() {
+  const utils = trpc.useUtils();
+  const query = trpc.h2AutoAdmin.loginEmailNotice.useQuery();
+  const [draft, setDraft] = useState<string | null>(null);
+  const value = draft ?? query.data?.message ?? H2_AUTO_LOGIN_EMAIL_NOTICE_DEFAULT;
+  const save = trpc.h2AutoAdmin.saveLoginEmailNotice.useMutation({
+    onSuccess: result => {
+      utils.h2AutoAdmin.loginEmailNotice.setData(undefined, result);
+      setDraft(null);
+      void utils.settings.getAll.invalidate();
+      toast.success("Aviso do login salvo.");
+    },
+    onError: error => toast.error(error.message || "Falha ao salvar o aviso."),
+  });
+  return (
+    <section data-testid="h2-auto-login-email-notice-editor" className="rounded-2xl border border-amber-400/40 bg-amber-950/25 p-4 sm:p-5 space-y-3">
+      <h3 className="text-base font-black text-amber-200">⚠️ AVISO DO LOGIN — CÓDIGO TAMBÉM NO E-MAIL</h3>
+      <p className="text-xs leading-relaxed text-slate-300">Aviso visual na página de código, 20 segundos após uma solicitação pelos dois canais. Não envia mensagens, não altera a IA, o APK, a frase de solicitação ou a autenticação. Esta configuração é geral do site, não depende do aparelho selecionado.</p>
+      <label htmlFor="h2-auto-login-email-notice-text" className="block text-xs font-bold text-white">Texto central do aviso (mantém os efeitos, títulos e alerta de spam do gabarito)</label>
+      <textarea id="h2-auto-login-email-notice-text" value={value} rows={3}
+        maxLength={H2_AUTO_LOGIN_EMAIL_NOTICE_MAX_LENGTH}
+        disabled={query.isLoading || query.isError || save.isPending}
+        onChange={event => setDraft(event.target.value)}
+        className="w-full rounded-xl border border-amber-400/30 bg-slate-950 p-3 text-sm text-white outline-none focus:border-amber-400" />
+      <div className="text-right text-xs text-slate-400">{value.length}/{H2_AUTO_LOGIN_EMAIL_NOTICE_MAX_LENGTH} caracteres</div>
+      <div className="mx-auto w-full max-w-[331px]">
+        <p className="mb-2 text-[10px] font-bold tracking-widest text-cyan-300">PRÉVIA NO LOGIN</p>
+        <H2AutoLoginEmailNotice message={h2AutoLoginEmailNoticeText(value)} />
+      </div>
+      {query.isError && <button type="button" onClick={() => void query.refetch()} className="text-xs font-bold text-amber-200 underline">Não foi possível consultar. Tentar novamente.</button>}
+      <div className="flex flex-wrap gap-2">
+        <button type="button" disabled={query.isLoading || query.isError || save.isPending}
+          onClick={() => setDraft(H2_AUTO_LOGIN_EMAIL_NOTICE_DEFAULT)}
+          className="rounded-lg border border-slate-500/40 px-3 py-2 text-xs font-bold text-slate-200 disabled:opacity-50">Restaurar padrão</button>
+        <button type="button" disabled={!query.data || query.isError || save.isPending || !value.trim() || value.trim().length > H2_AUTO_LOGIN_EMAIL_NOTICE_MAX_LENGTH || value.trim() === query.data.message}
+          onClick={() => save.mutate({ message: value.trim() })}
+          className="rounded-lg bg-amber-300 px-4 py-2 text-xs font-black text-slate-950 disabled:opacity-50">{save.isPending ? "SALVANDO..." : "SALVAR AVISO DO LOGIN"}</button>
+      </div>
+    </section>
+  );
 }
 
 export default function AdminH2Auto() {
@@ -465,6 +560,8 @@ export default function AdminH2Auto() {
             {name}
           </button>)}
         </nav>
+        {section === "fixed" && <H2AutoLoginWhatsappCommandEditor />}
+        {section === "fixed" && <H2AutoLoginEmailNoticeEditor />}
         {data.length>0 && (
           <button type="button" onClick={() => setSection("operations")}
             className="flex w-full flex-wrap items-center justify-between gap-3 rounded-2xl border border-cyan-400/40 bg-cyan-950/30 p-4 text-left transition hover:bg-cyan-900/35">
@@ -936,13 +1033,14 @@ export default function AdminH2Auto() {
                 <div>
                   <h4 className="font-black text-cyan-200">🤖 MENSAGEM AUTOMÁTICA — SEM RESPOSTA CADASTRADA</h4>
                   <p className="text-xs text-slate-300">
-                    Texto editável no ADM, usado somente quando nenhuma pergunta aprovada ou regra local corresponde.
+                    Resposta exclusiva de texto, somente quando configurada e nenhuma pergunta aprovada ou regra local corresponde. Deixe em branco para não responder automaticamente. Áudios usam a alternativa da Central de Mídias.
                     Não altera identificação, códigos, bloqueios, pausas ou respostas existentes.
                   </p>
                 </div>
                 <textarea className={field+" min-h-40 resize-y"} rows={6} maxLength={1200}
                   aria-label="Editar mensagem automática sem resposta cadastrada"
-                  value={unknownReplyDrafts[d.id]??d.config.unknownReplyText??H2_AUTO_UNKNOWN_REPLY_DEFAULT}
+                  value={unknownReplyDrafts[d.id]??configuredH2AutoUnknownReply(d.config.unknownReplyText,d.config.unknownReplyExplicit)}
+                  placeholder="Sem mensagem automática configurada"
                   onChange={e=>setUnknownReplyDrafts(old=>({...old,[d.id]:e.target.value}))}/>
                 <p className="text-xs text-amber-200">
                   A linha “Sua pergunta foi registrada para análise” será mostrada somente se a coleta estiver
@@ -950,13 +1048,13 @@ export default function AdminH2Auto() {
                 </p>
                 <button type="button" className="rounded-xl bg-cyan-500 px-5 py-3 font-black text-slate-950 disabled:opacity-40"
                   disabled={saveUnknownReply.isPending ||
-                    !(unknownReplyDrafts[d.id]??"").trim() ||
-                    (unknownReplyDrafts[d.id]??"").trim().length<3 ||
+                    unknownReplyDrafts[d.id]===undefined ||
+                    ((unknownReplyDrafts[d.id]??"").trim().length>0 && (unknownReplyDrafts[d.id]??"").trim().length<3) ||
                     (unknownReplyDrafts[d.id]??"").length>1200 ||
-                    (unknownReplyDrafts[d.id]??d.config.unknownReplyText??H2_AUTO_UNKNOWN_REPLY_DEFAULT)===(d.config.unknownReplyText??H2_AUTO_UNKNOWN_REPLY_DEFAULT)}
+                    (unknownReplyDrafts[d.id]??"").trim()===configuredH2AutoUnknownReply(d.config.unknownReplyText,d.config.unknownReplyExplicit)}
                   onClick={()=>saveUnknownReply.mutate({
                     id:d.id,expectedRevision:d.revision,
-                    text:(unknownReplyDrafts[d.id]??H2_AUTO_UNKNOWN_REPLY_DEFAULT).trim()
+                    text:(unknownReplyDrafts[d.id]??"").trim()
                   })}>
                   {saveUnknownReply.isPending?"SALVANDO...":"SALVAR MENSAGEM AUTOMÁTICA"}
                 </button>
@@ -1257,14 +1355,15 @@ export default function AdminH2Auto() {
                         🔐 MENSAGENS FIXAS DO ATENDIMENTO — H2 AUTO
                       </h4>
                       <p className="mt-1 text-xs text-slate-300">
-                        Edite apenas os textos de início, opções 1, 2 e 3, telefone, código e avisos.
-                        Chaves, validação por e-mail, tentativas e bloqueios continuam obrigatórios. Os números e as frases são atalhos de autenticação, não a árvore antiga.
+                        Gabarito aprovado: SIM/NÃO conforme a pergunta atual, telefone, código e atendimento humano.
+                        O contador de tentativas é automático. ATENDENTE aciona a pausa existente; REENVIAR respeita o intervalo de segurança. Chaves, bloqueios e permissões permanecem obrigatórios.
                       </p>
                     </div>
                     <span className="rounded-lg border border-violet-400/30 px-3 py-2 text-xs font-bold text-violet-200">
-                      {confirmationGroups.reduce((total, group) => total + group.fields.length, 0)} campos editáveis
+                      {confirmationGroups.reduce((total, group) => total + group.fields.length, 0)} campos + resposta sem regra
                     </span>
                   </div>
+                  <button type="button" onClick={() => setSection("intelligence")} className="rounded-lg border border-cyan-400/30 px-3 py-2 text-xs font-bold text-cyan-200">Editar pergunta não reconhecida na Inteligência</button>
                   {confirmationGroups.map((group, groupIndex) => (
                     <details key={group.id} open={groupIndex === 0} className="rounded-xl border border-violet-400/20 bg-slate-950/60 p-3 sm:p-4">
                       <summary className="cursor-pointer select-none text-sm font-black text-violet-200">
@@ -1423,9 +1522,7 @@ export default function AdminH2Auto() {
                   <Mic className="h-5 w-5" /> CENTRAL DE ÁUDIOS E MÍDIAS
                 </h4>
                 <p className="text-xs text-slate-300">
-                  Esta área tem salvamento próprio e não altera menu, pedidos ou
-                  regras. O fallback vazio continua independente de corrigir ou
-                  não a transcrição do APK.
+                  Salvamento independente. A transcrição do áudio tem prioridade; a mensagem alternativa só é usada quando não houver resposta aplicável. Códigos, OTP, autenticação, menus e pedidos permanecem no fluxo original.
                 </p>
                 <label className="flex gap-2 items-center text-sm">
                   <input
@@ -1443,7 +1540,11 @@ export default function AdminH2Auto() {
                       updateMedia("transcribeAudio", e.target.checked)
                     }
                   />
-                  Tentar transcrever áudio localmente quando acessível
+                  Transcrever áudio localmente com prioridade, quando acessível
+                </label>
+                <label className="flex gap-2 items-start rounded-lg border border-sky-500/30 bg-black/20 p-3 text-sm">
+                  <input type="checkbox" checked={media.globalSearchEnabled === true} onChange={e => updateMedia("globalSearchEnabled",e.target.checked)} />
+                  <span><strong>Busca global inteligente (texto e áudio transcrito)</strong><span className="block mt-1 text-xs text-slate-300">Opcional. Somente quando não houver resposta normal, em atendimento autorizado ou pergunta pública na escolha inicial. Não avança etapas de identificação. Consulta FAQs/regras aprovadas, com sinônimos e rejeição de correspondências ambíguas. Nunca interpreta códigos, credenciais ou consultas protegidas.</span></span>
                 </label>
                 <div className="grid grid-cols-2 gap-3">
                   <label className="text-xs">
@@ -1475,11 +1576,14 @@ export default function AdminH2Auto() {
                 </div>
                 {(
                   [
-                    ["audioFallback", "ÁUDIO NÃO TRANSCRITO"],
+                    ["audioFallback", "ÁUDIO — ALTERNATIVA APÓS TENTATIVA DE TRANSCRIÇÃO"],
                     ["photoReply", "FOTO"],
                     ["videoReply", "VÍDEO"],
                     ["documentReply", "DOCUMENTO"],
                     ["stickerReply", "FIGURINHA"],
+                    ["gifReply", "GIF"],
+                    ["locationReply", "LOCALIZAÇÃO"],
+                    ["contactReply", "CONTATO COMPARTILHADO"],
                     ["unknownReply", "MÍDIA DESCONHECIDA"],
                   ] as const
                 ).map(([key, label]) => (
@@ -1492,7 +1596,7 @@ export default function AdminH2Auto() {
                       className={field}
                       rows={2}
                       maxLength={3000}
-                      value={media[key]}
+                      value={media[key] ?? media.unknownReply}
                       onChange={e => updateMedia(key, e.target.value)}
                     />
                   </label>
@@ -1505,6 +1609,20 @@ export default function AdminH2Auto() {
                   <Save className="inline h-4 w-4 mr-1" />
                   SALVAR SOMENTE ÁUDIOS E MÍDIAS
                 </button>
+                <p className="text-xs text-slate-400">As novas categorias herdam a resposta de mídia desconhecida até serem configuradas; um campo vazio desativa a resposta daquela categoria. O reconhecimento depende dos dados da notificação do WhatsApp e da versão do APK.</p>
+                <div className="rounded-xl border border-sky-500/25 bg-slate-950/40 p-3 space-y-2">
+                  <h5 className="font-bold text-sky-200 text-sm">Diagnóstico por tipo de mídia</h5>
+                  <p className="text-xs text-slate-400">Contadores do APK. Envio aceito pelo Android não confirma entrega ou leitura no WhatsApp.</p>
+                  {diagnostic?.mediaRecognition?.length ? <div className="space-y-2">{diagnostic.mediaRecognition.map(row => {
+                    const names:Record<string,string>={audio:"Áudio",photo:"Foto",video:"Vídeo",document:"Documento",sticker:"Figurinha",gif:"GIF",location:"Localização",contact:"Contato",unknown:"Desconhecida"};
+                    const results:Record<string,string>={DETECTED:"Identificada",SEND_ACCEPTED:"Envio aceito",FALLBACK_ACCEPTED:"Alternativa aceita",RULE_ACCEPTED:"Resposta reconhecida aceita",SKIPPED:"Ignorada",FAILED:"Falha"};
+                    return <div key={row.kind} className="rounded-lg border border-white/10 p-3">
+                      <div className="flex flex-wrap items-center justify-between gap-2"><span className="font-bold text-sm text-sky-100">{names[row.kind]}</span><span className="text-xs text-slate-300">{results[row.lastResult]}</span></div>
+                      <div className="mt-2 grid grid-cols-2 gap-2 text-xs sm:grid-cols-4"><span>Identificadas: {row.detected}</span><span>Envios aceitos: {row.accepted}</span><span>Ignoradas: {row.skipped}</span><span>Falhas: {row.failed}</span></div>
+                      <p className="mt-1 text-[11px] text-slate-400">Último evento: {row.lastAt ? new Date(row.lastAt).toLocaleString("pt-BR") : "—"}</p>
+                    </div>;
+                  })}</div> : <p className="text-xs text-slate-400">Sem relatório por tipo deste aparelho. Necessário APK compatível e recebimento de mídias.</p>}
+                </div>
               </section>
               </div>
               <div className={section==="operations"?"space-y-4":"hidden"}>

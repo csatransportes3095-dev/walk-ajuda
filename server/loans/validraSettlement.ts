@@ -2,6 +2,7 @@ import { sql } from "drizzle-orm";
 import type { ValidraCharge, ValidraPayClient } from "../validraPay";
 import { validraAmount } from "../validraPay";
 import { withLoanPaymentTransaction } from "./paymentSettlement";
+import { claimLoanPaymentReference, ensureExternalLoanReceiptStorage } from "./adminLoanOperations";
 import { isSettledLoanInstallment } from "./paymentQuote";
 import {
   assessLoanPixCharge, quoteLoanPix, readLoanPixAttempt, sameLoanPixQuote,
@@ -53,6 +54,7 @@ export async function reconcileLoanPixPayment(db: any, externalId: string, provi
     ? await provider.getCharge({ ...binding, chargeId: before.chargeId })
     : await provider.getChargeByExternalId(binding);
   const checkedAt = new Date(Math.max(now.getTime(), Date.now()));
+  await ensureExternalLoanReceiptStorage(db);
   const assessment = assessLoanPixCharge(before, charge, checkedAt);
   return withLoanPaymentTransaction(db, before.quote.installmentId, async (tx, { loan, installment }) => {
     // Keep the lock order identical to all existing manual settlements.
@@ -91,6 +93,8 @@ export async function reconcileLoanPixPayment(db: any, externalId: string, provi
     await tx.execute(sql`UPDATE loan_pix_attempts SET charge_id=${charge.id},
       paid_end_to_end_id=${payment.end_to_end_id}, provider_paid_at=${payment.paid_at},
       state='awaiting_settlement' WHERE external_id=${externalId}`);
+    if (!await claimLoanPaymentReference(tx, payment.end_to_end_id, "bank", externalId)) return review(tx, externalId, "bank_identifier_already_used");
+    if (["cancelado","reprovado"].includes(String(loan.status))) return review(tx, externalId, "contract_closed_before_bank_settlement");
     if (Number(loan.id) !== q.loanId || Number(installment.id) !== q.installmentId ||
         Number(installment.loanId) !== q.loanId || isSettledLoanInstallment(installment.status)) {
       return review(tx, externalId, "installment_already_settled_or_changed");

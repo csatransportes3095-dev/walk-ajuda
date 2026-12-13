@@ -1,4 +1,5 @@
 import { getSettings } from "./db";
+import { isShareImageSize } from "../shared/shareImageComposition";
 
 export const SHARE_PREVIEW_PROFILE_IDS = [
   "institutional",
@@ -22,6 +23,8 @@ export type SharePreviewProfile = {
   imageUrl: string | null;
   imageType: string | null;
   imageVersion: string;
+  imageWidth?: number;
+  imageHeight?: number;
 };
 
 type SharePreviewDefaults = Omit<SharePreviewProfile, "imageVersion">;
@@ -103,7 +106,7 @@ const PROFILE_DEFAULTS: Record<SharePreviewProfileId, SharePreviewDefaults> = {
   },
 };
 
-function settingKey(profileId: SharePreviewProfileId, field: "title" | "summary" | "image_url" | "image_type" | "image_version") {
+function settingKey(profileId: SharePreviewProfileId, field: "title" | "summary" | "image_url" | "image_type" | "image_version" | "image_dimensions") {
   return `share_preview_${profileId}_${field}`;
 }
 
@@ -118,6 +121,7 @@ export function getSharePreviewProfileSettingKeys(profileId: SharePreviewProfile
     settingKey(profileId, "image_url"),
     settingKey(profileId, "image_type"),
     settingKey(profileId, "image_version"),
+    settingKey(profileId, "image_dimensions"),
   ];
 }
 
@@ -126,7 +130,7 @@ export function getAllSharePreviewSettingKeys() {
 }
 
 export function defaultSharePreviewProfile(profileId: SharePreviewProfileId): SharePreviewProfile {
-  return { ...PROFILE_DEFAULTS[profileId], imageVersion: "1" };
+  return { ...PROFILE_DEFAULTS[profileId], imageVersion: "1", imageWidth: 512, imageHeight: 512 };
 }
 
 export function resolveSharePreviewProfileFromSettings(
@@ -137,6 +141,18 @@ export function resolveSharePreviewProfileFromSettings(
   const configuredImage = settings[settingKey(profileId, "image_url")];
   const imageUrl = configuredImage === undefined ? fallback.imageUrl : (configuredImage || null);
   const configuredType = settings[settingKey(profileId, "image_type")];
+  const imageVersion = settings[settingKey(profileId, "image_version")] || fallback.imageVersion;
+  let imageWidth: number | undefined, imageHeight: number | undefined;
+  if (imageUrl === H2_SHIELD_IMAGE) { imageWidth = 512; imageHeight = 512; }
+  else if (imageUrl) {
+    try {
+      const saved = JSON.parse(settings[settingKey(profileId, "image_dimensions")] || "null");
+      // Do not declare a size for legacy/external images or a different version.
+      if (saved?.url === imageUrl && saved.version === imageVersion && isShareImageSize(saved.width, saved.height)) {
+        imageWidth = saved.width; imageHeight = saved.height;
+      }
+    } catch { /* Unknown legacy dimensions are intentionally omitted. */ }
+  }
 
   return {
     ...fallback,
@@ -144,7 +160,7 @@ export function resolveSharePreviewProfileFromSettings(
     summary: settings[settingKey(profileId, "summary")] || fallback.summary,
     imageUrl,
     imageType: imageUrl ? (configuredType || inferImageType(imageUrl)) : null,
-    imageVersion: settings[settingKey(profileId, "image_version")] || fallback.imageVersion,
+    imageVersion, imageWidth, imageHeight,
   };
 }
 

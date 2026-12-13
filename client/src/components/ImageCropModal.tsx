@@ -3,7 +3,10 @@ import ReactCrop, { type Crop, type PixelCrop, centerCrop, makeAspectCrop } from
 import "react-image-crop/dist/ReactCrop.css";
 import { X, Crop as CropIcon, Check } from "lucide-react";
 
+import { SharePreviewImageEditor } from "./SharePreviewImageEditor";
+
 interface ImageCropModalProps {
+  profileName?: string;
   imageSrc: string;
   mimeType: string;
   onConfirm: (base64: string, mimeType: string) => void;
@@ -41,7 +44,13 @@ function getCroppedCanvas(image: HTMLImageElement, pixelCrop: PixelCrop): HTMLCa
   return canvas;
 }
 
-export function ImageCropModal({ imageSrc, mimeType, onConfirm, onCancel }: ImageCropModalProps) {
+export function ImageCropModal(props: ImageCropModalProps) {
+  // Only the eight public H2 sharing profiles opt into the new editor.
+  if (props.profileName) return <SharePreviewImageEditor {...props} profileName={props.profileName} />;
+  return <LegacyImageCropModal {...props} />;
+}
+
+function LegacyImageCropModal({ imageSrc, mimeType, onConfirm, onCancel }: ImageCropModalProps) {
   const imgRef = useRef<HTMLImageElement>(null);
   const [crop, setCrop] = useState<Crop>();
   const [completedCrop, setCompletedCrop] = useState<PixelCrop>();
