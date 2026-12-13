@@ -14,7 +14,7 @@ import { h2AutoConfirmationSchema } from "../shared/h2AutoConfirmation";
 import { h2AutoPersonalizationSchema, H2_AUTO_PERSONALIZATION_DEFAULT, getH2AutoPersonalizedReply } from "../shared/h2AutoPersonalization";
 import { h2AutoCustomerNeedsProfileUpdate, selectH2AutoCustomerByPhone } from "./h2-auto-customer-profile-guidance";
 import { recordH2AutoUnknownQuestion, safeH2AutoUnknownQuestion } from "./h2-auto-learning";
-import { H2_AUTO_UNKNOWN_REPLY_DEFAULT, renderH2AutoUnknownReply, isH2AutoUnknownTextEligible, matchesH2AutoLocalReply, type H2AutoLocalTextRule } from "../shared/h2AutoUnknownReply";
+import { configuredH2AutoUnknownReply, renderH2AutoUnknownReply, isH2AutoUnknownTextEligible, matchesH2AutoLocalReply, type H2AutoLocalTextRule } from "../shared/h2AutoUnknownReply";
 import { enqueueH2AutoCodeJob } from "./h2-auto-code-jobs";
 import { applyH2AutoFixedCopyForDevice } from "./h2-auto-fixed-copy";
 import { h2AutoFixedInitialChoice, h2AutoIndicatorAnswer, h2AutoFixedHumanRequest, h2AutoFixedResend, h2AutoFixedCodeHelp, h2AutoFixedPhoneAttempt, h2AutoFixedCodeAttempt, h2AutoFixedBack, type H2AutoFixedChoiceStage } from "./h2-auto-fixed-policy";
@@ -185,7 +185,7 @@ export function registerH2AutoAccessRoutes(app: Express): void {
       // A árvore foi desativada definitivamente nesta reformulação.
       const treeEnabled = false;
       let questionCollectionEnabled = false;
-      let unknownReplyText = H2_AUTO_UNKNOWN_REPLY_DEFAULT;
+      let unknownReplyText = "";
       let configuredLocalRules: H2AutoLocalTextRule[] = [];
       let confirmation = h2AutoConfirmationSchema.parse({});
       let personalization = { ...H2_AUTO_PERSONALIZATION_DEFAULT };
@@ -201,6 +201,7 @@ export function registerH2AutoAccessRoutes(app: Express): void {
           JSON_UNQUOTE(JSON_EXTRACT(config_json,'$.identificationEnabled')) AS identity_on,
           JSON_UNQUOTE(JSON_EXTRACT(config_json,'$.blocked')) AS blocked_phones,
            JSON_UNQUOTE(JSON_EXTRACT(config_json,'$.unknownReplyText')) AS unknown_reply,
+           JSON_UNQUOTE(JSON_EXTRACT(config_json,'$.unknownReplyExplicit')) AS unknown_reply_explicit,
            JSON_EXTRACT(config_json,'$.rules') AS local_rules
           FROM h2_auto_devices WHERE id=${deviceId} LIMIT 1`);
         liveConfig = live[0] as any;
@@ -215,10 +216,9 @@ export function registerH2AutoAccessRoutes(app: Express): void {
           personalization = h2AutoPersonalizationSchema.parse(typeof rawPersonalization === "string" ? JSON.parse(rawPersonalization) : rawPersonalization || {});
         } catch { personalization = { ...H2_AUTO_PERSONALIZATION_DEFAULT }; }
         questionCollectionEnabled = liveConfig?.collection_on === "true";
-        if (typeof liveConfig?.unknown_reply === "string" &&
-            liveConfig.unknown_reply.trim().length >= 3 &&
-            liveConfig.unknown_reply.length <= 1200)
-          unknownReplyText = liveConfig.unknown_reply;
+        unknownReplyText = configuredH2AutoUnknownReply(liveConfig?.unknown_reply,
+          liveConfig?.unknown_reply_explicit === "true" ? true :
+          liveConfig?.unknown_reply_explicit === "false" ? false : undefined);
         try {
           const parsedRules = typeof liveConfig?.local_rules === "string"
             ? JSON.parse(liveConfig.local_rules) : liveConfig?.local_rules;
@@ -251,11 +251,19 @@ export function registerH2AutoAccessRoutes(app: Express): void {
       const normalized = input.trim().toLowerCase();
       const sessionId = digest(deviceId + "|" + conversation);
       const now = Date.now();
-      const unansweredResponse = async () => {
+      const unansweredResponse = async (publicChoice = false) => {
         // Never steal a locally configured answer or a protected command.
         // The existing Android response engine still owns these messages.
         if (!isH2AutoUnknownTextEligible(input) ||
             matchesH2AutoLocalReply(input, configuredLocalRules)) return null;
+        // The initial choice already accepts public FAQs. Only after all
+        // existing navigation/choice handlers have declined this question,
+        // use the opt-in complementary search; never grant authorization.
+        if (publicChoice) {
+          const approved = getH2AutoPersonalizedReply(input, personalization,
+            {stage:"choice",publicQuestionAfterNavigation:true});
+          if (approved) return {state:"choice",message:approved.message,topic:approved.topic};
+        }
         // A pergunta só é registrada quando a coleta aprovada está ativa,
         // o conteúdo é seguro e o banco confirma a gravação.
         let captured = false;
@@ -263,6 +271,10 @@ export function registerH2AutoAccessRoutes(app: Express): void {
           try { captured = await recordH2AutoUnknownQuestion(deviceId, input); }
           catch (error) { console.error("[H2Auto] coleta de pergunta indisponível", error); }
         }
+        // A transcribed voice note belongs to the audio pipeline. No text
+        // fallback may steal the response from local speech rules or the
+        // configured audio alternative. Empty/unapproved text means silence.
+        if (req.body?.inputKind === "audio_transcribed" || !unknownReplyText) return null;
         return {
           state: "choice",
           message: renderH2AutoUnknownReply(unknownReplyText, captured),
@@ -349,7 +361,7 @@ export function registerH2AutoAccessRoutes(app: Express): void {
         if (h2AutoNavigationCommand(input) || /^[0-9]{1,2}$/.test(normalized))
           return respond(res, 200, {state:"choice",message:initialMessage});
         if (!treeEnabled) {
-          const fallback = await unansweredResponse();
+          const fallback = await unansweredResponse(true);
           if (fallback) return respond(res, 200, fallback);
           return respond(res, 200, {state:"tree_disabled",audience:"new_open",message:""});
         }
@@ -477,7 +489,7 @@ export function registerH2AutoAccessRoutes(app: Express): void {
         if (h2AutoNavigationCommand(input) || /^[0-9]{1,2}$/.test(normalized))
           return respond(res, 200, {state:"choice",message:initialMessage});
         if (!treeEnabled) {
-          const fallback = await unansweredResponse();
+          const fallback = await unansweredResponse(true);
           if (fallback) return respond(res, 200, fallback);
           return respond(res, 200, {state:"tree_disabled",audience:"new_open",message:""});
         }
