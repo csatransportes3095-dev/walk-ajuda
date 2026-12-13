@@ -74,9 +74,10 @@ if (source.includes(legacyObserverBlock)) {
 // Protecao extra: os cards devem sempre esticar dentro da celula do grid.
 const legacyCardStart = 'return <article className="min-w-0 rounded-2xl border p-4 xl:p-4"';
 const blackFrameCardStart = 'return <article className="min-w-0 rounded-[22px] border-2 border-black';
+const anchoredBlackFrameCard = source.includes('id={`h2ads-instance-${instance.id}`}') && source.includes('rounded-[22px] border-2 border-black');
 if (source.includes(legacyCardStart)) {
   source = source.replace(legacyCardStart, 'return <article className="w-full min-w-0 rounded-2xl border p-4 xl:p-4"');
-} else if (source.includes(blackFrameCardStart)) {
+} else if (source.includes(blackFrameCardStart) || anchoredBlackFrameCard) {
   console.log('[h2ads-desktop-layout] largura dos cards ja esta coberta pela moldura preta atual; etapa ignorada.');
 } else {
   throw new Error('[h2ads-desktop-layout] largura dos cards de instancia: bloco desconhecido; abortando para evitar alteracao incorreta.');
