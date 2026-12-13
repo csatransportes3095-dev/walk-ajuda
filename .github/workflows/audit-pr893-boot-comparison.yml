@@ -1,0 +1,136 @@
+name: PR893 - comparativo de inicializacao isolada
+on:
+  push:
+    branches: [audit/pr893-isolated-validation-20261213]
+    paths: ['.github/workflows/audit-pr893-boot-comparison.yml']
+permissions:
+  contents: read
+jobs:
+  boot:
+    name: Boot LIVE e candidato (${{ matrix.engine }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - engine: mysql84
+            image: 'mysql:8.4'
+          - engine: mariadb114
+            image: 'mariadb:11.4'
+    env:
+      LIVE_SHA: 6ccbfb29dd1a964152ace18d7de9291df39f799d
+      CANDIDATE_SHA: f92439ca357fa80a455f3f9126b273029a196f7a
+      DB_IMAGE: ${{ matrix.image }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: f92439ca357fa80a455f3f9126b273029a196f7a
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Build dos dois commits sem alterar fontes
+        shell: bash
+        run: |
+          set -euo pipefail
+          for variant in live candidate; do
+            if [ "$variant" = live ]; then sha="$LIVE_SHA"; else sha="$CANDIDATE_SHA"; fi
+            mkdir -p "$RUNNER_TEMP/$variant"
+            git archive "$sha" | tar -x -C "$RUNNER_TEMP/$variant"
+            docker build --progress=plain -t "pr893-boot-$variant:local" "$RUNNER_TEMP/$variant"
+          done
+      - name: Gerar fixture SQL do schema LIVE (sem modificar codigo)
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/boot-reports"
+          docker run --rm --network none --entrypoint sh pr893-boot-live:local \
+            -ec 'pnpm exec drizzle-kit export --dialect=mysql --schema=./drizzle/schema.ts' \
+            > "$RUNNER_TEMP/schema-original.sql"
+          # Shorten only overlong FK constraint identifiers in generated fixture DDL.
+          # Preserve every table, column, reference and ON DELETE/UPDATE action.
+          node --input-type=module - "$RUNNER_TEMP/schema-original.sql" "$RUNNER_TEMP/schema-fixture.sql" <<'JS'
+          import fs from "node:fs";
+          import crypto from "node:crypto";
+          const [source,dest] = process.argv.slice(2);
+          const ddl=fs.readFileSync(source,"utf8");
+          if(!/CREATE TABLE/i.test(ddl))throw Error("No schema DDL exported");
+          const names=new Map();
+          const fixed=ddl.replace(/(\bCONSTRAINT\s+)\x60([^\x60]+)\x60(\s+FOREIGN KEY\b)/gi,(m,p,n,s)=>{
+            if(n.length<=64)return m;
+            const short=n.slice(0,37)+"_"+crypto.createHash("sha256").update(n).digest("hex").slice(0,20);
+            names.set(n,short);
+            return p+"\x60"+short+"\x60"+s;
+          });
+          console.log("Fixture-only FK aliases:",JSON.stringify([...names]));
+          fs.writeFileSync(dest,fixed);
+          JS
+      - name: Inicializar bancos identicos e testar os boots originais
+        shell: bash
+        run: |
+          set -euo pipefail
+          docker pull "$DB_IMAGE"
+          trap 'docker rm -f pr893-live-app pr893-candidate-app pr893-live-db pr893-candidate-db >/dev/null 2>&1 || true' EXIT
+          for variant in live candidate; do
+            db="pr893-$variant-db"
+            app="pr893-$variant-app"
+            report="$RUNNER_TEMP/boot-reports/$variant"
+            docker run -d --name "$db" --network none \
+              -e MYSQL_ROOT_PASSWORD=audit_root_only -e MYSQL_DATABASE=boot_ci \
+              -e MYSQL_USER=boot_ci -e MYSQL_PASSWORD=boot_fixture_only \
+              "$DB_IMAGE"
+            cli=$(docker exec "$db" sh -ec 'command -v mysql || command -v mariadb')
+            ready=0
+            for n in $(seq 1 90); do
+              if docker exec "$db" "$cli" --protocol=TCP -h127.0.0.1 -uboot_ci -pboot_fixture_only -Dboot_ci -Nse 'SELECT 1' >/dev/null 2>&1; then ready=1; break; fi
+              sleep 2
+            done
+            test "$ready" = 1
+            # Fail immediately if the full fixture schema cannot be created.
+            docker exec -i "$db" "$cli" --protocol=TCP -h127.0.0.1 -uboot_ci -pboot_fixture_only -Dboot_ci < "$RUNNER_TEMP/schema-fixture.sql"
+            docker exec "$db" "$cli" --protocol=TCP -h127.0.0.1 -uboot_ci -pboot_fixture_only -Dboot_ci -Nse "SELECT COUNT(*) FROM INFORMATION_SCHEMA.TABLES WHERE TABLE_SCHEMA=DATABASE(); SELECT COUNT(*) FROM INFORMATION_SCHEMA.KEY_COLUMN_USAGE WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='spreadsheetReferralDeclarations' AND COLUMN_NAME='clientId' AND REFERENCED_TABLE_NAME='spreadsheetClients';" > "$report.fixture"
+            cat "$report.fixture"
+            test "$(tail -1 "$report.fixture")" = 1
+            docker run -d --name "$app" --network "container:$db" \
+              -e DATABASE_URL=mysql://boot_ci:boot_fixture_only@127.0.0.1:3306/boot_ci \
+              -e JWT_SECRET=audit_fixture_secret_not_production \
+              -e PORT=3000 -e SMTP_PASS= -e ZOHO_EMAIL_PASSWORD= -e GMAIL_APP_PASSWORD= \
+              "pr893-boot-$variant:local"
+            healthy=0
+            for n in $(seq 1 150); do
+              if [ "$(docker inspect --format='{{.State.Running}}' "$app")" != true ]; then break; fi
+              if docker exec "$app" node -e 'fetch("http://127.0.0.1:3000/api/ping",{signal:AbortSignal.timeout(2000)}).then(r=>{if(!r.ok)process.exit(1)}).catch(()=>process.exit(1))'; then healthy=1; break; fi
+              sleep 3
+            done
+            docker logs "$app" 2>&1 | grep -E 'BOOT-DIAG|loans-compat|Error:|Falha:' > "$report.log" || true
+            tail -40 "$report.log"
+            echo "$healthy" > "$report.health"
+            if [ "$healthy" = 1 ]; then
+              set +e
+              docker exec "$app" node -e 'Promise.all(["/h2ads","/login","/sorteio","/admin/codes"].map(async p=>{const r=await fetch("http://127.0.0.1:3000"+p,{redirect:"manual"});console.log(p,r.status);if(r.status<200||r.status>=400)throw Error(p+" "+r.status)})).catch(e=>{console.error(e);process.exit(1)})' > "$report.routes" 2>&1
+              route_status=$?
+              set -e
+              cat "$report.routes"
+              echo "$route_status" > "$report.route-status"
+            else
+              echo 1 > "$report.route-status"
+            fi
+            docker rm -f "$app" "$db" >/dev/null
+          done
+          for variant in live candidate; do
+            echo "$variant health=$(cat "$RUNNER_TEMP/boot-reports/$variant.health") routes_exit=$(cat "$RUNNER_TEMP/boot-reports/$variant.route-status")"
+            grep 'BOOT-DIAG.*FAILED' "$RUNNER_TEMP/boot-reports/$variant.log" || true
+          done
+          # Do not mark a shared baseline failure as a pass.
+          test "$(cat "$RUNNER_TEMP/boot-reports/live.health")" = 1
+          test "$(cat "$RUNNER_TEMP/boot-reports/candidate.health")" = 1
+          test "$(cat "$RUNNER_TEMP/boot-reports/live.route-status")" = 0
+          test "$(cat "$RUNNER_TEMP/boot-reports/candidate.route-status")" = 0
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: boot-comparison-${{ matrix.engine }}
+          path: ${{ runner.temp }}/boot-reports/
+          retention-days: 7
