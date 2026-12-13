@@ -36,3 +36,13 @@ test("curl command echo is not evidence of a local relay failure", () => {
   assert.equal(sessionContext.classify({ message: command, stderr: "curl: (7) Failed to connect to 127.0.0.1 port 9000: Connection refused" }), "local_relay_down");
   assert.equal(sessionContext.classify({ message: command, stderr: "curl: (56) CONNECT tunnel failed, response 407" }), "proxy_auth_407");
 });
+
+test("preparation distinguishes verifier failures from actual relay and authentication errors", () => {
+  const command = 'Command failed: curl.exe --proxy http://127.0.0.1:9000 https://example.invalid/ip';
+  assert.equal(runnerContext.classify({ message: command + "\n", stderr: "curl: (28) Operation timed out" }).category, "verifier_unavailable");
+  assert.equal(runnerContext.classify({ message: command + "\ncurl: (28) Operation timed out" }).category, "verifier_unavailable");
+  assert.equal(runnerContext.classify({ message: command + "\r\ncurl: (22) HTTP error 403" }).category, "verifier_unavailable");
+  assert.equal(runnerContext.classify({ message: command, stderr: "curl: (7) Failed to connect to 127.0.0.1 port 9000: Connection refused" }).category, "local_relay_down");
+  assert.equal(runnerContext.classify({ message: command, stderr: "curl: (56) CONNECT tunnel failed, response 407" }).category, "proxy_auth_407");
+  assert.equal(runnerContext.classify({ message: "local_relay_down", category: "local_relay_down", stage: "relay" }).category, "local_relay_down");
+});

@@ -109,7 +109,10 @@ async function verifyProxyTcp(host, port) {
 function classifyRelayError(error) {
   const explicit = explicitErrorCategory(error);
   if (explicit) return { category: explicit, stage: error?.stage || "verifier" };
-  const message = `${error?.message || ""}\n${error?.stderr || ""}`.toLowerCase();
+  // The echoed curl command contains the local proxy address even when only
+  // the external verifier failed. Classify the actual diagnostic, not argv.
+  const diagnostic = String(error?.message || "").replace(/^Command failed:[^\r\n]*(?:\r?\n|$)/i, "");
+  const message = `${diagnostic}\n${error?.stderr || ""}`.toLowerCase();
   if (message.includes("google.com/sorry") || message.includes("unusual traffic") || message.includes("google challenge")) return { category: "proxy_google_challenge", stage: "verifier" };
   if (message.includes("407") || message.includes("proxy authentication") || message.includes("authentication required")) return { category: "proxy_auth_407", stage: "auth" };
   if (message.includes("tunnel connection failed") || message.includes("connect tunnel failed") || message.includes("proxy connect aborted")) return { category: "proxy_connect_denied", stage: "connect" };
