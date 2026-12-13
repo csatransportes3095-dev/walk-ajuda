@@ -26,7 +26,7 @@ import { H2_AUTO_OTP_COMMAND_DEFAULT, H2_AUTO_OTP_COMMAND_MAX_LENGTH, H2_AUTO_OT
 import { H2_AUTO_CONFIRMATION_DEFAULTS as confirmationDefaults, H2_AUTO_CONFIRMATION_GROUPS as confirmationGroups, type H2AutoConfirmation } from "@shared/h2AutoConfirmation";
 import { H2_AUTO_SHORT_MEDIA, H2_AUTO_SHORT_ORDER_NOT_FOUND } from "@shared/h2AutoShortReplies";
 import { H2_AUTO_PERSONALIZATION_DEFAULT, H2_AUTO_FAQ_MAX_VARIATION_CHARS, H2_AUTO_FAQ_MAX_VARIATION_LINES, h2AutoFaqVariationLineCount, type H2AutoPersonalization } from "@shared/h2AutoPersonalization";
-import { H2_AUTO_UNKNOWN_REPLY_DEFAULT } from "@shared/h2AutoUnknownReply";
+import { configuredH2AutoUnknownReply } from "@shared/h2AutoUnknownReply";
 import { H2_AUTO_LOGIN_EMAIL_NOTICE_DEFAULT, H2_AUTO_LOGIN_EMAIL_NOTICE_MAX_LENGTH, h2AutoLoginEmailNoticeText } from "@shared/h2AutoLoginEmailNotice";
 import { prepareH2AutoCommonFaq, H2_AUTO_FAQ_SUGGESTIONS, H2_AUTO_BOT_LINK_FAQ, H2_AUTO_BOT_DIRECT_LINK } from "@shared/h2AutoFaqPresets";
 import { displayH2AutoFaqWithDraftFirst } from "@/lib/h2AutoFaqEditorOrder";
@@ -1033,13 +1033,14 @@ export default function AdminH2Auto() {
                 <div>
                   <h4 className="font-black text-cyan-200">🤖 MENSAGEM AUTOMÁTICA — SEM RESPOSTA CADASTRADA</h4>
                   <p className="text-xs text-slate-300">
-                    Texto editável no ADM, usado somente quando nenhuma pergunta aprovada ou regra local corresponde.
+                    Resposta exclusiva de texto, somente quando configurada e nenhuma pergunta aprovada ou regra local corresponde. Deixe em branco para não responder automaticamente. Áudios usam a alternativa da Central de Mídias.
                     Não altera identificação, códigos, bloqueios, pausas ou respostas existentes.
                   </p>
                 </div>
                 <textarea className={field+" min-h-40 resize-y"} rows={6} maxLength={1200}
                   aria-label="Editar mensagem automática sem resposta cadastrada"
-                  value={unknownReplyDrafts[d.id]??d.config.unknownReplyText??H2_AUTO_UNKNOWN_REPLY_DEFAULT}
+                  value={unknownReplyDrafts[d.id]??configuredH2AutoUnknownReply(d.config.unknownReplyText,d.config.unknownReplyExplicit)}
+                  placeholder="Sem mensagem automática configurada"
                   onChange={e=>setUnknownReplyDrafts(old=>({...old,[d.id]:e.target.value}))}/>
                 <p className="text-xs text-amber-200">
                   A linha “Sua pergunta foi registrada para análise” será mostrada somente se a coleta estiver
@@ -1047,13 +1048,13 @@ export default function AdminH2Auto() {
                 </p>
                 <button type="button" className="rounded-xl bg-cyan-500 px-5 py-3 font-black text-slate-950 disabled:opacity-40"
                   disabled={saveUnknownReply.isPending ||
-                    !(unknownReplyDrafts[d.id]??"").trim() ||
-                    (unknownReplyDrafts[d.id]??"").trim().length<3 ||
+                    unknownReplyDrafts[d.id]===undefined ||
+                    ((unknownReplyDrafts[d.id]??"").trim().length>0 && (unknownReplyDrafts[d.id]??"").trim().length<3) ||
                     (unknownReplyDrafts[d.id]??"").length>1200 ||
-                    (unknownReplyDrafts[d.id]??d.config.unknownReplyText??H2_AUTO_UNKNOWN_REPLY_DEFAULT)===(d.config.unknownReplyText??H2_AUTO_UNKNOWN_REPLY_DEFAULT)}
+                    (unknownReplyDrafts[d.id]??"").trim()===configuredH2AutoUnknownReply(d.config.unknownReplyText,d.config.unknownReplyExplicit)}
                   onClick={()=>saveUnknownReply.mutate({
                     id:d.id,expectedRevision:d.revision,
-                    text:(unknownReplyDrafts[d.id]??H2_AUTO_UNKNOWN_REPLY_DEFAULT).trim()
+                    text:(unknownReplyDrafts[d.id]??"").trim()
                   })}>
                   {saveUnknownReply.isPending?"SALVANDO...":"SALVAR MENSAGEM AUTOMÁTICA"}
                 </button>
@@ -1543,7 +1544,7 @@ export default function AdminH2Auto() {
                 </label>
                 <label className="flex gap-2 items-start rounded-lg border border-sky-500/30 bg-black/20 p-3 text-sm">
                   <input type="checkbox" checked={media.globalSearchEnabled === true} onChange={e => updateMedia("globalSearchEnabled",e.target.checked)} />
-                  <span><strong>Busca global inteligente (texto e áudio transcrito)</strong><span className="block mt-1 text-xs text-slate-300">Opcional. Somente quando não houver resposta normal e no atendimento autorizado. Consulta FAQs/regras aprovadas, com sinônimos e rejeição de correspondências ambíguas. Nunca interpreta códigos, credenciais ou consultas protegidas.</span></span>
+                  <span><strong>Busca global inteligente (texto e áudio transcrito)</strong><span className="block mt-1 text-xs text-slate-300">Opcional. Somente quando não houver resposta normal, em atendimento autorizado ou pergunta pública na escolha inicial. Não avança etapas de identificação. Consulta FAQs/regras aprovadas, com sinônimos e rejeição de correspondências ambíguas. Nunca interpreta códigos, credenciais ou consultas protegidas.</span></span>
                 </label>
                 <div className="grid grid-cols-2 gap-3">
                   <label className="text-xs">
