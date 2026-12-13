@@ -294,8 +294,16 @@ describe("endpoints do Browser Worker H2 Ads", () => {
     expect(syntax.status, syntax.stderr).toBe(0);
     const source = fs.readFileSync(sessionPath, "utf8");
     expect(source).toContain("instanceWindowTitle");
-    expect(source).toContain("h2ads-instance-label.html");
-    expect(source).toContain("pathToFileURL");
+    expect(source).toContain("instanceId");
+    expect(source).toContain("let startupSites = [];");
+    expect(source).toContain('startupSites.length ? startupSites : ["about:blank"]');
+    expect(source).not.toContain("h2ads-instance-label.html");
+    expect(source).not.toContain("pathToFileURL");
+    expect(source).toContain('"--user-data-dir=" + profileDirectory');
+    expect(source).toContain('"--proxy-server=http://127.0.0.1:" + relayPort');
+    expect(source).toContain("--disable-quic");
+    expect(source).toContain("--dns-prefetch-disable");
+    expect(source).toContain("--force-webrtc-ip-handling-policy=disable_non_proxied_udp");
     expect(source).not.toContain("MutationObserver");
     expect(source).not.toContain("Page.addScriptToEvaluateOnNewDocument");
     expect(source).not.toContain("--remote-debugging-port");
