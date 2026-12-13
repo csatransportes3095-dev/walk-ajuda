@@ -4,7 +4,6 @@ import { createReadStream, existsSync, mkdirSync, mkdtempSync, readFileSync, rmS
 import { createConnection, isIP } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { pathToFileURL } from "node:url";
 import { promisify } from "node:util";
 import { Server } from "proxy-chain";
 import { readJsonWithRecovery, writeJsonWithRecovery } from "./session-json-io.mjs";
@@ -63,7 +62,6 @@ let refreshPolicyBusy = false;
 let refreshPolicyTimer;
 const runnerLockPath = join(profileDirectory, "h2ads-session-runner.lock");
 const snapshotQueueDirectory = join(profileDirectory, "..", "..", "snapshot-queue");
-const labelPagePath = join(profileDirectory, "h2ads-instance-label.html");
 const privacyExtensionDirectory = join(profileDirectory, "h2ads-privacy-extension");
 const instanceName = String(proxy.instanceName || `Instancia ${instanceId}`).trim().slice(0, 128);
 const instanceWindowTitle = `H2ADS | ${instanceName}`;
@@ -915,14 +913,6 @@ function clearPreviousBrowserTabs() {
   }
 }
 
-function createInstanceLabelPage() {
-  const safeTitle = escapeHtml(instanceWindowTitle);
-  const safeName = escapeHtml(instanceName);
-  const html = `<!doctype html><html lang="pt-BR"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${safeTitle}</title><style>html,body{margin:0;min-height:100%;font-family:Arial,sans-serif;background:#0b1220;color:#e5eefc}main{min-height:100vh;display:grid;place-items:center;padding:32px;box-sizing:border-box}section{max-width:720px;text-align:center;border:1px solid #23324d;border-radius:20px;padding:32px;background:#101b2e}small{color:#7dd3fc;font-weight:700;letter-spacing:.14em}h1{font-size:32px;margin:12px 0}p{color:#a9bad3;margin:0}</style></head><body><main><section><small>H2 ADS · INSTANCIA LOCAL</small><h1>${safeName}</h1><p>Privacy Guard ativo. Esta aba serve somente para identificar esta janela.</p></section></main></body></html>`;
-  writeFileSync(labelPagePath, html, { encoding: "utf8", mode: 0o600 });
-  return pathToFileURL(labelPagePath).href;
-}
-
 function createGoogleSorryPrivacyGuard() {
   mkdirSync(privacyExtensionDirectory, { recursive: true });
   const challengeDomains = ["*://*/*"];
@@ -1212,13 +1202,12 @@ async function run() {
     clearPreviousBrowserTabs();
     const privacyGuardExtensionPath = createGoogleSorryPrivacyGuard();
     const chromeExtensionPaths = [...globalExtensionPaths, privacyGuardExtensionPath].filter(Boolean);
-    const labelPageUrl = createInstanceLabelPage();
     browser = spawn(executable, [
       // Um pipe local entre Node e Chrome: nenhuma porta TCP de depuracao e aberta.
       ...(mobileRemoteRequested ? ["--remote-debugging-pipe"] : []),
       "--user-data-dir=" + profileDirectory, "--proxy-server=http://127.0.0.1:" + relayPort, "--proxy-bypass-list=<-loopback>",
       "--disable-quic", "--dns-prefetch-disable", "--force-webrtc-ip-handling-policy=disable_non_proxied_udp",
-      ...(chromeExtensionPaths.length ? ["--load-extension=" + chromeExtensionPaths.join(",")] : []), "--no-first-run", "--no-default-browser-check", labelPageUrl, ...startupSites,
+      ...(chromeExtensionPaths.length ? ["--load-extension=" + chromeExtensionPaths.join(",")] : []), "--no-first-run", "--no-default-browser-check", ...(startupSites.length ? startupSites : ["about:blank"]),
     ], { detached: false, stdio: mobileRemoteRequested ? ["ignore", "ignore", "ignore", "pipe", "pipe"] : "ignore", windowsHide: false });
 
     // Register before any network request to the panel: early exit is never lost.
