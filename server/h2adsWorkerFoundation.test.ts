@@ -37,7 +37,7 @@ describe("fundação multi-Worker H2 Ads", () => {
     const script = read("workers/windows/H2AdsWorker.ps1");
     const runner = read("workers/windows/browser-runner.mjs");
     const session = read("workers/windows/browser-session.mjs");
-    expect(script).toContain('$AgentVersion = "1.4.11"');
+    expect(script).toContain('$AgentVersion = "1.4.12"');
     expect(script).toContain('$TestingRelease = "156.0.8078.80"');
     expect(script).toContain("ConvertFrom-SecureString");
     expect(script).toContain("ConvertTo-SecureString");
@@ -45,6 +45,14 @@ describe("fundação multi-Worker H2 Ads", () => {
     expect(script).toContain("AsSecureString");
     expect(script).toContain("Código de pareamento inválido");
     expect(script).toContain("Register-ScheduledTask");
+    expect(script).toContain("-LogonType Interactive -RunLevel Limited");
+    const startWorker = script.slice(script.indexOf("function Start-InstalledWorker"), script.indexOf("function Ensure-DesktopShortcut"));
+    expect(startWorker).not.toContain("Start-Process");
+    expect(startWorker).toContain("Start-ScheduledTask");
+    const runtime = script.slice(script.indexOf("if ($Run) {"));
+    expect(runtime.indexOf("Assert-H2AdsStandardRuntime")).toBeGreaterThanOrEqual(0);
+    expect(runtime.indexOf("Assert-H2AdsStandardRuntime")).toBeLessThan(runtime.indexOf("Ensure-BrowserPreparationComponent"));
+    expect(runtime).not.toContain("Ensure-WorkerScheduledTask");
     expect(script).toContain("if (Test-H2AdsTestingFirewall) { return }");
     expect(script).toContain('Execute -EnableExtensionBrowser como Administrador.');
     expect(script).toContain("New-ScheduledTaskSettingsSet");

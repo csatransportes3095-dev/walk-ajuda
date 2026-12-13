@@ -3,7 +3,7 @@ $tokens = $null
 $errors = $null
 $ast = [System.Management.Automation.Language.Parser]::ParseFile((Join-Path $PSScriptRoot 'H2AdsWorker.ps1'), [ref]$tokens, [ref]$errors)
 if ($errors.Count) { throw ($errors | Out-String) }
-foreach ($name in @('Test-H2AdsRecordedProcessGone','Repair-H2AdsOrphanSession','Get-H2AdsOwnedCloseProcess','Invoke-H2AdsSessionReconciliation','Test-H2AdsProfileHasBrowserData','Install-H2AdsRestoredProfile')) {
+foreach ($name in @('Test-H2AdsRecordedProcessGone','Repair-H2AdsOrphanSession','Get-H2AdsOwnedCloseProcess','Invoke-H2AdsSessionReconciliation','Test-H2AdsProfileHasBrowserData','Install-H2AdsRestoredProfile','New-H2AdsWorkerTaskPrincipal','Assert-H2AdsStandardRuntime','Start-InstalledWorker')) {
   $definition = $ast.Find({ param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq $name }, $true)
   if (!$definition) { throw "Missing function $name" }
   . ([scriptblock]::Create($definition.Extent.Text))
@@ -83,3 +83,31 @@ try {
   Assert-True ((Get-Content (Join-Path $other 'sentinel')) -eq 'preserve') 'Failed restore must preserve original directory'
 } finally { Remove-Item -LiteralPath $ProfilesDirectory -Recurse -Force }
 Write-Host 'Profile preservation tests passed'
+
+# The real Windows cmdlet constructs a limited interactive principal without
+# registering or starting any production task.
+$principal = New-H2AdsWorkerTaskPrincipal
+Assert-True ([string]$principal.LogonType -eq 'Interactive') 'Worker task must require an interactive user'
+Assert-True ([string]$principal.RunLevel -eq 'Limited') 'Worker task must not elevate'
+$script:elevated = $true
+function Test-IsAdministrator { return $script:elevated }
+$rejected = $false
+try { Assert-H2AdsStandardRuntime } catch { $rejected = $true }
+Assert-True $rejected 'Elevated runtime must be rejected before profile work'
+$script:elevated = $false
+Assert-H2AdsStandardRuntime
+$TaskName = 'mock H2ADS task'
+$script:scheduledCalls = 0
+$script:directCalls = 0
+function Start-ScheduledTask {
+  param($TaskName,$ErrorAction)
+  $script:scheduledCalls++
+  throw 'mock scheduler failure'
+}
+function Start-Process { $script:directCalls++; throw 'unexpected direct launch' }
+$rejected = $false
+try { Start-InstalledWorker } catch { $rejected = $true }
+Assert-True $rejected 'Scheduler errors must remain visible'
+Assert-True ($script:scheduledCalls -eq 1) 'One scheduler attempt expected'
+Assert-True ($script:directCalls -eq 0) 'No privileged direct-launch fallback'
+Write-Host 'Worker least privilege tests passed'

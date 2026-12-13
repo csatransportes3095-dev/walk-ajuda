@@ -10,7 +10,7 @@ param(
 
 $ErrorActionPreference = "Stop"
 $ProgressPreference = "SilentlyContinue"
-$AgentVersion = "1.4.11"
+$AgentVersion = "1.4.12"
 $WorkerDirectory = Join-Path $env:LOCALAPPDATA "H2AdsWorker"
 $ConfigPath = Join-Path $WorkerDirectory "worker.json"
 $InstalledScriptPath = Join-Path $WorkerDirectory "H2AdsWorker.ps1"
@@ -1161,11 +1161,23 @@ function Stop-ExistingWorkerProcesses {
   } catch { }
 }
 
+# Administrative installation and ordinary interactive runtime are separate.
+function New-H2AdsWorkerTaskPrincipal {
+  New-ScheduledTaskPrincipal -UserId "$env:USERDOMAIN\$env:USERNAME" -LogonType Interactive -RunLevel Limited
+}
+
+function Assert-H2AdsStandardRuntime {
+  if (Test-IsAdministrator) {
+    throw "O Worker de navegacao deve executar com os privilegios normais do usuario. Inicie pelo atalho H2Ads Worker."
+  }
+}
+
 function Ensure-WorkerScheduledTask {
   $action = New-ScheduledTaskAction -Execute "powershell.exe" -Argument "-NoProfile -NonInteractive -ExecutionPolicy Bypass -WindowStyle Hidden -File `"$InstalledScriptPath`" -Run"
   $trigger = New-ScheduledTaskTrigger -AtLogOn -User "$env:USERDOMAIN\$env:USERNAME"
   $settings = New-ScheduledTaskSettingsSet -StartWhenAvailable -RestartCount 999 -RestartInterval (New-TimeSpan -Minutes 1) -ExecutionTimeLimit ([TimeSpan]::Zero) -MultipleInstances IgnoreNew -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries
-  Register-ScheduledTask -TaskName $TaskName -Action $action -Trigger $trigger -Settings $settings -Description "Presença autenticada e controle local do H2 Ads Browser Worker" -Force | Out-Null
+  $principal = New-H2AdsWorkerTaskPrincipal
+  Register-ScheduledTask -TaskName $TaskName -Action $action -Trigger $trigger -Settings $settings -Principal $principal -Description "Presença autenticada e controle local do H2 Ads Browser Worker" -Force | Out-Null
 }
 
 function Ensure-BackgroundLauncher {
@@ -1179,11 +1191,8 @@ Set shell = Nothing
 }
 
 function Start-InstalledWorker {
-  try {
-    Start-ScheduledTask -TaskName $TaskName -ErrorAction Stop
-    return
-  } catch { }
-  Start-Process -FilePath "powershell.exe" -ArgumentList "-NoProfile -NonInteractive -ExecutionPolicy Bypass -WindowStyle Hidden -File `"$InstalledScriptPath`" -Run" -WindowStyle Hidden
+  # Never inherit an elevated installer token through a direct child fallback.
+  Start-ScheduledTask -TaskName $TaskName -ErrorAction Stop
 }
 
 function Ensure-DesktopShortcut {
@@ -1296,6 +1305,11 @@ if ($SnapshotQueueWorker) {
 
 if ($EnableExtensionBrowser) {
   Install-H2AdsTestingBrowser
+  # Existing installers invoke this entry point on the newly downloaded script
+  # during update. Migrate only the task registration for an existing pairing.
+  if ((Test-IsAdministrator) -and (Test-Path -LiteralPath $ConfigPath)) {
+    Ensure-WorkerScheduledTask
+  }
   Write-Output "Chrome for Testing H2ADS instalado e firewall isolado validado. Chrome original preservado."
   exit 0
 }
@@ -1339,8 +1353,8 @@ if ($Update) {
     if ($LASTEXITCODE -ne 0) { throw "A atualização do Chrome for Testing terminou com código $LASTEXITCODE." }
     Ensure-DedicatedBrowser
     Ensure-H2AdsBrowserFirewall
-    Remove-Item -Force $previousScriptPath -ErrorAction SilentlyContinue
     Start-InstalledWorker
+    Remove-Item -Force $previousScriptPath -ErrorAction SilentlyContinue
     Write-Output "Agente H2 Ads e Chrome for Testing atualizados com rollback disponível."
     exit 0
   } catch {
@@ -1352,9 +1366,10 @@ if ($Update) {
 }
 
 if ($Run) {
+  Assert-H2AdsStandardRuntime
   if (!(Test-Path $ConfigPath)) { throw "Configuração do Worker não encontrada. Faça o pareamento primeiro." }
   $config = Get-Content -Raw -Path $ConfigPath | ConvertFrom-Json
-  try { Ensure-WorkerScheduledTask } catch { }
+  # Task registration is performed during installation/update, not at runtime.
   try { Ensure-BackgroundLauncher } catch { }
   try { Ensure-DesktopShortcut } catch { }
   Stop-ExistingWorkerProcesses
