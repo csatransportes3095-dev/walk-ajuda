@@ -943,23 +943,7 @@ function escapeHtml(value) {
   return String(value).replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;").replaceAll('"', "&quot;").replaceAll("'", "&#39;");
 }
 
-function clearPreviousBrowserTabs() {
-  const targets = [
-    join(profileDirectory, "Default", "Sessions"),
-    join(profileDirectory, "Default", "Current Session"),
-    join(profileDirectory, "Default", "Current Tabs"),
-    join(profileDirectory, "Default", "Last Session"),
-    join(profileDirectory, "Default", "Last Tabs"),
-  ];
-  for (const target of targets) {
-    try {
-      if (!existsSync(target)) continue;
-      const stat = statSync(target);
-      if (stat.isDirectory()) rmSync(target, { recursive: true, force: true });
-      else unlinkSync(target);
-    } catch { }
-  }
-}
+
 
 function createInstanceLabelPage() {
   const safeTitle = escapeHtml(instanceWindowTitle);
@@ -1182,6 +1166,34 @@ async function startNativePhoneVisual(pid) {
   }
 }
 
+// Confirm the operating-system spawn event and a short survival window before
+// the server is told that the browser is open. This checks process lifecycle
+// only; it does not replace any connection or authorization checks.
+function waitForBrowserStartup(child, graceMs = 750) {
+  return new Promise((resolve, reject) => {
+    let timer;
+    const cleanup = () => {
+      clearTimeout(timer);
+      child.removeListener("spawn", onSpawn);
+      child.removeListener("error", onError);
+      child.removeListener("exit", onExit);
+    };
+    const onError = () => { cleanup(); reject(new Error("browser_spawn_failed")); };
+    const onExit = () => { cleanup(); reject(new Error("browser_exited_during_startup")); };
+    const onSpawn = () => {
+      timer = setTimeout(() => {
+        if (!child.pid || child.exitCode != null || child.signalCode != null) { onExit(); return; }
+        cleanup();
+        resolve();
+      }, graceMs);
+    };
+    child.once("spawn", onSpawn);
+    child.once("error", onError);
+    child.once("exit", onExit);
+    if (child.exitCode != null || child.signalCode != null) onExit();
+  });
+}
+
 async function run() {
   if (!acquireRunnerLock()) return; // A delayed duplicate command cannot open the same profile twice.
   try {
@@ -1224,7 +1236,7 @@ async function run() {
     } catch (error) {
       console.error("[H2ADS] sites iniciais indisponiveis:", String(error?.message || error));
     }
-    clearPreviousBrowserTabs();
+    // Preserve existing browser session/tab files; do not clear profile data on launch.
     const privacyGuardExtensionPath = createGoogleSorryPrivacyGuard();
     const chromeExtensionPaths = [...globalExtensionPaths, privacyGuardExtensionPath].filter(Boolean);
     const labelPageUrl = createInstanceLabelPage();
@@ -1239,9 +1251,13 @@ async function run() {
       ...(chromeExtensionPaths.length ? ["--load-extension=" + chromeExtensionPaths.join(",")] : []), "--no-first-run", "--no-default-browser-check", labelPageUrl, ...startupSites,
     ], { detached: false, stdio: mobileRemoteRequested ? ["ignore", "ignore", "ignore", "pipe", "pipe"] : "ignore", windowsHide: false });
 
-    // Register before any network request to the panel: early exit is never lost.
-    browser.once("error", (error) => { void finalizeBrowserExit("spawn_error", null, error?.code || null); });
-    browser.once("exit", (code, signal) => { void finalizeBrowserExit("browser_exit", code, signal); });
+    // Early startup failures are handled by the launch catch, not reported as
+    // a successful open followed by a normal close.
+    let startupConfirmed = false;
+    browser.once("error", (error) => { if (startupConfirmed) void finalizeBrowserExit("spawn_error", null, error?.code || null); });
+    browser.once("exit", (code, signal) => { if (startupConfirmed) void finalizeBrowserExit("browser_exit", code, signal); });
+    await waitForBrowserStartup(browser);
+    startupConfirmed = true;
     // The same local launch runs for the ADM and for orders.
     // Never wait for the decorative companion before opening the real browser.
     void syncRefreshPolicy();
@@ -1307,12 +1323,12 @@ async function run() {
     await syncPanelOpening(initial.observedIp);
   } catch (error) {
     const reason = error instanceof Error ? error.message : "browser_launch_failed";
-    if (browser && browser.pid && !browserExitHandled) {
+    if (browser && browser.pid && browser.exitCode == null && browser.signalCode == null && !browserExitHandled) {
       await suspendProxyTraffic("browser_session_setup_failed");
       return;
     }
     try { writeSession({ privacyGuard: "blocked", killSwitch: "triggered", killSwitchReason: classifyNetworkError({ message: reason }), privacyGuardFailureAt: new Date().toISOString() }); } catch { }
-    const category = reason === "browser_not_found" ? "browser_not_found"
+    const category = ["browser_not_found", "browser_spawn_failed", "browser_exited_during_startup"].includes(reason) ? reason
       : ["ip_exclusivity_conflict","ip_exclusivity_unavailable","ip_origin_conflict","invalid_exit_ip"].includes(reason) ? reason
       : reason === "exit_ip_mismatch" ? "exit_ip_mismatch"
         : reason === "browser_probe_invalid_response" || reason === "browser_proxy_probe_failed" ? "browser_proxy_unverified"

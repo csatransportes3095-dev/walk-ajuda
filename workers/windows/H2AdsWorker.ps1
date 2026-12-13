@@ -10,7 +10,7 @@ param(
 
 $ErrorActionPreference = "Stop"
 $ProgressPreference = "SilentlyContinue"
-$AgentVersion = "1.4.10"
+$AgentVersion = "1.4.11"
 $WorkerDirectory = Join-Path $env:LOCALAPPDATA "H2AdsWorker"
 $ConfigPath = Join-Path $WorkerDirectory "worker.json"
 $InstalledScriptPath = Join-Path $WorkerDirectory "H2AdsWorker.ps1"
@@ -428,12 +428,12 @@ function Ensure-BrowserPreparationComponent([object]$Config, [hashtable]$Verifie
       }
     }
   } else {
-    Invoke-WebRequest -UseBasicParsing -Uri "$($Config.panelUrl)/api/h2ads/worker/windows-browser-runner.mjs" -OutFile $RunnerPath
-    Invoke-WebRequest -UseBasicParsing -Uri "$($Config.panelUrl)/api/h2ads/worker/windows-browser-session.mjs" -OutFile $SessionRunnerPath
-    Invoke-WebRequest -UseBasicParsing -Uri "$($Config.panelUrl)/api/h2ads/worker/windows-session-json-io.mjs" -OutFile $SessionJsonIoPath
+    Invoke-WebRequest -UseBasicParsing -Uri "$($Config.panelUrl)/api/h2ads/worker/windows-browser-runner.mjs" -OutFile $RunnerPath -TimeoutSec 20
+    Invoke-WebRequest -UseBasicParsing -Uri "$($Config.panelUrl)/api/h2ads/worker/windows-browser-session.mjs" -OutFile $SessionRunnerPath -TimeoutSec 20
+    Invoke-WebRequest -UseBasicParsing -Uri "$($Config.panelUrl)/api/h2ads/worker/windows-session-json-io.mjs" -OutFile $SessionJsonIoPath -TimeoutSec 20
   }
-  Invoke-WebRequest -UseBasicParsing -Uri "$($Config.panelUrl)/api/h2ads/worker/windows-extension-sync.mjs" -OutFile (Join-Path $WorkerDirectory "h2ads-extension-sync.mjs")
-  Invoke-WebRequest -UseBasicParsing -Uri "$($Config.panelUrl)/api/h2ads/worker/windows-mobile-remote.mjs" -OutFile $MobileRemotePath
+  Invoke-WebRequest -UseBasicParsing -Uri "$($Config.panelUrl)/api/h2ads/worker/windows-extension-sync.mjs" -OutFile (Join-Path $WorkerDirectory "h2ads-extension-sync.mjs") -TimeoutSec 20
+  Invoke-WebRequest -UseBasicParsing -Uri "$($Config.panelUrl)/api/h2ads/worker/windows-mobile-remote.mjs" -OutFile $MobileRemotePath -TimeoutSec 20
   # Cosmetic companion only: failure to download never blocks preparation or Chrome.
   try {
     Invoke-WebRequest -UseBasicParsing -Uri "$($Config.panelUrl)/api/h2ads/worker/windows-phone-window.ps1" -OutFile $PhoneWindowPath -TimeoutSec 12
@@ -608,16 +608,44 @@ function Queue-H2AdsProfileSnapshot([int]$InstanceId) {
   Start-H2AdsSnapshotQueueWorker
 }
 
+# A restore must never delete an existing local profile. Move it aside on the
+# same volume, and roll back the directory rename if installation fails.
+function Install-H2AdsRestoredProfile([string]$ProfileDirectory, [string]$StagingDirectory) {
+  if (Test-H2AdsProfileBusy $ProfileDirectory) { throw "Perfil local ocupado; restauração cancelada." }
+  if (Test-H2AdsProfileHasBrowserData $ProfileDirectory) { return $false }
+  if (!(Test-Path -LiteralPath $StagingDirectory -PathType Container)) { throw "Snapshot H2ADS sem pasta restaurada." }
+  $backup = Join-Path (Split-Path -Parent $ProfileDirectory) (".h2ads-preserved-" + (Split-Path -Leaf $ProfileDirectory) + "-" + [guid]::NewGuid().ToString("N"))
+  $preserved = $false
+  try {
+    if (Test-Path -LiteralPath $ProfileDirectory) {
+      [System.IO.Directory]::Move($ProfileDirectory, $backup)
+      $preserved = $true
+    }
+    [System.IO.Directory]::Move($StagingDirectory, $ProfileDirectory)
+  } catch {
+    if ($preserved -and !(Test-Path -LiteralPath $ProfileDirectory)) {
+      try { [System.IO.Directory]::Move($backup, $ProfileDirectory) } catch {
+        # Both copies are preserved. Never delete a profile to force a rollback.
+        throw "Snapshot H2ADS: restauração interrompida; pasta original preservada para recuperação."
+      }
+    }
+    throw
+  }
+  return $true
+}
+
 function Restore-H2AdsProfileSnapshot([object]$Config, [int]$InstanceId) {
   $profileDirectory = Join-Path $ProfilesDirectory "instance-$InstanceId"
   if (Test-H2AdsProfileHasBrowserData $profileDirectory) { return $false }
   if (!(Get-Command tar.exe -ErrorAction SilentlyContinue)) { throw "tar.exe não está disponível para restaurar o snapshot H2ADS." }
   $archivePath = Join-Path $env:TEMP "h2ads-restore-$InstanceId-$([guid]::NewGuid().ToString('N')).tar.gz"
-  $stagingDirectory = Join-Path $env:TEMP "h2ads-restore-$InstanceId-$([guid]::NewGuid().ToString('N'))"
+  New-Item -ItemType Directory -Force -Path $ProfilesDirectory | Out-Null
+  $stagingDirectory = Join-Path $ProfilesDirectory ".h2ads-restore-$InstanceId-$([guid]::NewGuid().ToString('N'))"
   $headers = Get-WorkerHeaders $Config
+  $restoreInstalled = $false
   try {
     try {
-      $response = Invoke-WebRequest -UseBasicParsing -Method Get -Uri "$($Config.panelUrl)/api/h2ads/worker/profiles/$InstanceId/snapshot" -Headers $headers -OutFile $archivePath -PassThru
+      $response = Invoke-WebRequest -UseBasicParsing -Method Get -Uri "$($Config.panelUrl)/api/h2ads/worker/profiles/$InstanceId/snapshot" -Headers $headers -OutFile $archivePath -PassThru -TimeoutSec 300
     } catch {
       $statusCode = $null
       try { $statusCode = [int]$_.Exception.Response.StatusCode } catch { }
@@ -632,16 +660,18 @@ function Restore-H2AdsProfileSnapshot([object]$Config, [int]$InstanceId) {
     & tar.exe -xzf $archivePath -C $stagingDirectory
     if ($LASTEXITCODE -ne 0) { throw "Não foi possível extrair o snapshot H2ADS." }
     if (!(Test-H2AdsProfileHasBrowserData $stagingDirectory)) { throw "O snapshot H2ADS não contém dados de navegador válidos." }
-    if (Test-Path $profileDirectory) { Remove-Item -Recurse -Force $profileDirectory }
-    Move-Item -Path $stagingDirectory -Destination $profileDirectory
+    $restoreInstalled = Install-H2AdsRestoredProfile $profileDirectory $stagingDirectory
+    if (!$restoreInstalled) { return $false }
     $body = @{ state = "restored" } | ConvertTo-Json -Compress
-    Invoke-WebRequest -UseBasicParsing -Method Post -Uri "$($Config.panelUrl)/api/h2ads/worker/profiles/$InstanceId/restore-result" -Headers $headers -ContentType "application/json" -Body $body | Out-Null
+    Invoke-WebRequest -UseBasicParsing -Method Post -Uri "$($Config.panelUrl)/api/h2ads/worker/profiles/$InstanceId/restore-result" -Headers $headers -ContentType "application/json" -Body $body -TimeoutSec 12 | Out-Null
     return $true
   } catch {
-    try {
-      $body = @{ state = "failed" } | ConvertTo-Json -Compress
-      Invoke-WebRequest -UseBasicParsing -Method Post -Uri "$($Config.panelUrl)/api/h2ads/worker/profiles/$InstanceId/restore-result" -Headers $headers -ContentType "application/json" -Body $body | Out-Null
-    } catch { }
+    if (!$restoreInstalled) {
+      try {
+        $body = @{ state = "failed" } | ConvertTo-Json -Compress
+        Invoke-WebRequest -UseBasicParsing -Method Post -Uri "$($Config.panelUrl)/api/h2ads/worker/profiles/$InstanceId/restore-result" -Headers $headers -ContentType "application/json" -Body $body -TimeoutSec 12 | Out-Null
+      } catch { }
+    }
     throw
   } finally {
     Remove-Item -Force $archivePath -ErrorAction SilentlyContinue
@@ -977,7 +1007,7 @@ function Complete-LocalCommandFailure([object]$Config, [object]$Payload, [string
   if ($commandName -notin @("prepare_browser", "launch_browser", "close_browser")) { return }
   $body = @{ command = $commandName; state = "blocked"; errorCategory = $ErrorCategory } | ConvertTo-Json -Compress
   try {
-    Invoke-WebRequest -UseBasicParsing -Method Post -Uri "$($Config.panelUrl)/api/h2ads/worker/commands/$($Payload.command.id)/result" -Headers (Get-WorkerHeaders $Config) -ContentType "application/json" -Body $body | Out-Null
+    Invoke-WebRequest -UseBasicParsing -Method Post -Uri "$($Config.panelUrl)/api/h2ads/worker/commands/$($Payload.command.id)/result" -Headers (Get-WorkerHeaders $Config) -ContentType "application/json" -Body $body -TimeoutSec 12 | Out-Null
   } catch { }
 }
 
@@ -1078,7 +1108,7 @@ function Invoke-PendingBrowserCommand([object]$Config) {
   $headers = Get-WorkerHeaders $Config
   $payload = $null
   try {
-    $response = Invoke-WebRequest -UseBasicParsing -Method Post -Uri "$($Config.panelUrl)/api/h2ads/worker/commands/next" -Headers $headers
+    $response = Invoke-WebRequest -UseBasicParsing -Method Post -Uri "$($Config.panelUrl)/api/h2ads/worker/commands/next" -Headers $headers -TimeoutSec 12
     if ($response.StatusCode -eq 204 -or [string]::IsNullOrWhiteSpace($response.Content)) { return }
     $payload = $response.Content | ConvertFrom-Json
     if ($payload.command.command -eq "prepare_browser") {
@@ -1101,7 +1131,7 @@ function Invoke-PendingBrowserCommand([object]$Config) {
         if ([string]::IsNullOrWhiteSpace($runnerError)) { $runnerError = "proxy_unavailable" }
         $resultBody = @{ command = "prepare_browser"; state = "blocked"; errorCategory = $runnerError } | ConvertTo-Json -Compress
       }
-      Invoke-WebRequest -UseBasicParsing -Method Post -Uri "$($Config.panelUrl)/api/h2ads/worker/commands/$($payload.command.id)/result" -Headers $headers -ContentType "application/json" -Body $resultBody | Out-Null
+      Invoke-WebRequest -UseBasicParsing -Method Post -Uri "$($Config.panelUrl)/api/h2ads/worker/commands/$($payload.command.id)/result" -Headers $headers -ContentType "application/json" -Body $resultBody -TimeoutSec 12 | Out-Null
       return
     }
     if ($payload.command.command -eq "launch_browser") {
@@ -1296,7 +1326,7 @@ if ($Update) {
   if (!(Test-Path $ConfigPath)) { throw "Configuração do Worker não encontrada. Faça o pareamento primeiro." }
   $config = Get-Content -Raw -Path $ConfigPath | ConvertFrom-Json
   $downloadPath = Join-Path $WorkerDirectory "H2AdsWorker.ps1.download"
-  Invoke-WebRequest -UseBasicParsing -Uri "$($config.panelUrl)/api/h2ads/worker/windows-agent.ps1" -OutFile $downloadPath
+  Invoke-WebRequest -UseBasicParsing -Uri "$($config.panelUrl)/api/h2ads/worker/windows-agent.ps1" -OutFile $downloadPath -TimeoutSec 30
   if (!(Test-Path $downloadPath) -or (Get-Item $downloadPath).Length -lt 1000) { throw "O agente atualizado não foi baixado corretamente." }
   $previousScriptPath = "$InstalledScriptPath.previous"
   Copy-Item -Path $InstalledScriptPath -Destination $previousScriptPath -Force
