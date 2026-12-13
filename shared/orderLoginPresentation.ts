@@ -1,7 +1,12 @@
 import { z } from 'zod';
 
 // A manual string, never an integer or an automatically generated OTP.
-export const cnhCodeSchema = z.string().regex(/^(?:[0-9]{6})?$/, 'Informe os 6 números do código CNH ou deixe vazio.');
+export const cnhCodeSchema = z.string().regex(/^(?:[0-9]{6}|[0-9]{11})?$/, 'Informe 11 números da CNH, 6 do código anterior ou deixe vazio.');
+// Public responses and delivery emails must never contain the complete CNH.
+export function clientCnhCode(value: string | null | undefined): string | null {
+  return value && cnhCodeSchema.safeParse(value).success ? value.slice(-6) : null;
+}
+
 export function cleanLoginText(value: string | null | undefined): string | null {
   return value && value !== 'NULL' && value.trim() ? value : null;
 }

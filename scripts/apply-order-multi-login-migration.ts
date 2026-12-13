@@ -4,6 +4,7 @@
  */
 import 'dotenv/config';
 import mysql from 'mysql2/promise';
+import { ensureOrderCnhColumn } from './apply-order-login-improvements-migration';
 
 async function main() {
   if (!process.env.DATABASE_URL) throw new Error('DATABASE_URL is required');
@@ -21,7 +22,7 @@ async function main() {
         loginPassword VARCHAR(256) NULL,
         authCode VARCHAR(512) NULL,
         emailLink VARCHAR(512) NULL,
-        cnhCode VARCHAR(6) NULL,
+        cnhCode VARCHAR(11) NULL,
         loginNotes TEXT NULL,
         loginGroupLink VARCHAR(1024) NULL,
         authenticatorQrStorageKey VARCHAR(512) NULL,
@@ -41,6 +42,7 @@ async function main() {
         updatedAt TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP
       ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4
     `);
+    await ensureOrderCnhColumn(connection, 'orderAdditionalLogins');
     console.log('Multi-login tables ready; legacy logins unchanged.');
   } finally {
     await connection.end();

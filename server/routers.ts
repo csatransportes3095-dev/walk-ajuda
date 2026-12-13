@@ -12,7 +12,7 @@ import { getCpfVaultOrderMetadata } from "./cpfVault";
 import { vehicleVaultRouter } from "./routers/vehicleVault";
 import { sql } from "drizzle-orm";
 import { hasRegisteredCpf } from "../shared/broadcastCpfFilter";
-import { cnhCodeSchema, globalOrderGroupSchema, resolveOrderGroupLink, loginOptionalFields, cleanLoginText, escapeLoginHtml } from '../shared/orderLoginPresentation';
+import { cnhCodeSchema, clientCnhCode, globalOrderGroupSchema, resolveOrderGroupLink, loginOptionalFields, cleanLoginText, escapeLoginHtml } from '../shared/orderLoginPresentation';
 import { readOrderLoginDefaults, saveOrderGroupDefault, canReadOrderLoginExtras } from './orderLoginDefaults';
 import { isAdminJwtValid } from './_core/trpc';
 import {
@@ -5616,7 +5616,7 @@ export const appRouter = router({
                       ['Telefone', login.loginPhone],
                       ['Login / E-mail', login.loginEmail],
                       ['Senha', login.loginPassword],
-                      ['Código de Habilitação CNH', login.cnhCode],
+                      ['Código de Habilitação CNH', clientCnhCode(login.cnhCode)],
                       ['Chave do Autenticador', login.authCode],
                     ];
                     const rows = fields.filter(([, value]) => Boolean(value?.trim())).map(([label, value]) =>
@@ -8261,7 +8261,7 @@ export const appRouter = router({
           authCode: cleanLoginText(row.authCode),
           emailLink: cleanLoginText(row.emailLink),
           loginNotes: cleanLoginText(row.loginNotes),
-          cnhCode: cleanLoginText(row.cnhCode),
+          cnhCode: clientCnhCode(row.cnhCode),
           loginGroupLink: resolveOrderGroupLink(defaults, row.loginGroupLink),
         };
       }),
@@ -8295,7 +8295,7 @@ export const appRouter = router({
             loginPassword: cleanLoginText(row.loginPassword),
             authCode: cleanLoginText(row.authCode),
             emailLink: cleanLoginText(row.emailLink),
-            cnhCode: cleanLoginText(row.cnhCode),
+            cnhCode: clientCnhCode(row.cnhCode),
             loginNotes: cleanLoginText(row.loginNotes),
             loginGroupLink: resolveOrderGroupLink(defaults, row.loginGroupLink),
             hasAuthenticatorQr: Boolean(row.authenticatorQrStorageKey),
