@@ -1,4 +1,6 @@
 import { getH2AdsAutoRefreshPolicy } from "./h2adsAutoRefreshPolicy";
+import { getH2AdsCustomerCard } from "./h2adsCustomerCard";
+import { addSavedLink, consumeSavedLinkGrant, listSavedLinks, savedLinkInput } from "./h2adsSavedLinks";
 import { listH2AdsStartupSites } from "./h2adsGlobalStartupSites";
 import type { Express, Request, Response } from "express";
 import { safeH2AdsWorkerRoute } from "./h2adsWorkerErrorGuard";
@@ -123,6 +125,52 @@ async function requeueStaleWorkerCommands(workerId: number): Promise<void> {
 }
 
 export function registerH2AdsWorkerRoute(app: Express): void {
+  // Read-only decoration. Existing Worker authentication and ownership are mandatory.
+  app.get("/api/h2ads/worker/customer-card/:instanceId", safeH2AdsWorkerRoute(async (req: Request, res: Response) => {
+    noStore(res);
+    const worker = await authenticateRequest(req, res);
+    if (!worker) return;
+    const instanceId = Number(req.params.instanceId);
+    if (!Number.isSafeInteger(instanceId) || instanceId < 1) { res.status(400).end(); return; }
+    if (isSystemRestoreLocked() || await h2AdsRemoteOwnerForOpenInstance(instanceId) !== worker.id) {
+      res.status(403).end(); return;
+    }
+    const known = typeof req.query?.known === "string" && /^[a-f0-9]{64}$/.test(req.query.known) ? req.query.known : null;
+    const data = await getH2AdsCustomerCard(instanceId, known);
+    // Recheck after the optional storage request; no information if reassigned/closed.
+    if (isSystemRestoreLocked() || await h2AdsRemoteOwnerForOpenInstance(instanceId) !== worker.id) {
+      res.status(403).end(); return;
+    }
+    res.status(200).json(data);
+  }));
+
+  // Isolated management traffic. No access to profiles, proxy or browser commands.
+  app.get("/api/h2ads/worker/saved-links", safeH2AdsWorkerRoute(async (req: Request, res: Response) => {
+    noStore(res);
+    const worker = await authenticateRequest(req, res);
+    if (!worker) return;
+    res.status(200).json((await listSavedLinks()).filter(item => item.enabled));
+  }));
+  app.post("/api/h2ads/worker/saved-links", safeH2AdsWorkerRoute(async (req: Request, res: Response) => {
+    noStore(res);
+    const worker = await authenticateRequest(req, res);
+    if (!worker) return;
+    if (isSystemRestoreLocked()) { res.status(409).json({ error: "Sistema em restauração." }); return; }
+    const parsed = savedLinkInput.safeParse(req.body);
+    if (!parsed.success) { res.status(400).json({ error: "Nome, grupo ou endereço inválido." }); return; }
+    if (!consumeSavedLinkGrant(worker.id, req.header("x-h2ads-links-grant"))) {
+      res.status(403).json({ error: "Autorize o cadastro no painel administrativo." }); return;
+    }
+    try {
+      res.status(201).json((await addSavedLink(parsed.data)).filter(item => item.enabled));
+    } catch (error) {
+      if (error instanceof Error && ["Link já cadastrado.", "Limite de 100 links atingido.", "Catálogo atingiu o limite de armazenamento."].includes(error.message)) {
+        res.status(409).json({ error: error.message }); return;
+      }
+      throw error;
+    }
+  }));
+
   // Read-only optional timer policy for the ONE worker that owns this browser.
   // Independent of proxy routes, mobile remote leases and browser commands.
   app.get("/api/h2ads/worker/auto-refresh/:instanceId", safeH2AdsWorkerRoute(async (req: Request, res: Response) => {
