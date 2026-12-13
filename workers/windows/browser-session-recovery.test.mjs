@@ -350,3 +350,43 @@ test("watchdog still suspends traffic when the route cannot be verified", async 
   assert.equal(state.networkSuspended, true);
   assert.deepEqual(events, ["proxy_tcp_timeout"]);
 });
+
+test("ERR_TUNNEL_CONNECTION_FAILED is classified as an upstream proxy failure", () => {
+  const classifySource = source.slice(source.indexOf("function explicitNetworkErrorCategory"), source.indexOf("async function verifyLocalRelay"));
+  const state = {
+    H2ADS_ERROR_CATEGORIES: new Set(["proxy_connect_denied", "proxy_path_unverified"]),
+  };
+  vm.createContext(state);
+  vm.runInContext(classifySource + "\nthis.classify = classifyNetworkError;", state);
+  assert.equal(state.classify(new Error("net::ERR_TUNNEL_CONNECTION_FAILED")), "proxy_connect_denied");
+});
+
+test("browser tunnel health failure requests failover without closing Chrome", async () => {
+  const healthSource = source.slice(source.indexOf("async function probeBrowserProxyHealth"), source.indexOf("// Optional display-only timer policy"));
+  const records = [];
+  const events = [];
+  const state = {
+    Error,
+    browser: { pid: 12345, exitCode: null },
+    relayPort: 9000,
+    browserExitHandled: false,
+    rotationInProgress: false,
+    networkSuspended: false,
+    browserProbeInProgress: false,
+    killSwitchCheckInProgress: false,
+    ipCheckInProgress: false,
+    chromeExecutable: () => "chrome.exe",
+    verifyChromeProxyPath: async () => { throw new Error("net::ERR_TUNNEL_CONNECTION_FAILED"); },
+    classifyNetworkError: (error) => String(error.message).includes("TUNNEL") ? "proxy_connect_denied" : "verifier_unavailable",
+    writeSession: (row) => records.push(row),
+    suspendProxyTraffic: async (reason) => { state.networkSuspended = true; events.push(reason.category); },
+    requestAutomaticFailover: async (category) => events.push(`failover:${category}`),
+  };
+  vm.createContext(state);
+  vm.runInContext(healthSource + "\nthis.probe = probeBrowserProxyHealth;", state);
+  await state.probe();
+  assert.equal(state.browser.exitCode, null);
+  assert.equal(state.networkSuspended, true);
+  assert.deepEqual(events, ["proxy_connect_denied", "failover:proxy_connect_denied"]);
+  assert.equal(records.at(-1).browserHealthFailureCategory, "proxy_connect_denied");
+});

@@ -12,6 +12,7 @@ import { readJsonWithRecovery, writeJsonWithRecovery } from "./session-json-io.m
 const execFileAsync = promisify(execFile);
 const IP_CHECK_INTERVAL_MS = 15_000;
 const KILL_SWITCH_CHECK_INTERVAL_MS = 5_000;
+const BROWSER_HEALTH_CHECK_INTERVAL_MS = 30_000;
 const ROTATION_DRAIN_MS = 500;
 const CHROME_PROBE_TIMEOUT_MS = 35_000;
 const H2ADS_ERROR_CATEGORIES = new Set([
@@ -77,6 +78,7 @@ let phoneWindowProcess = null; // cosmetic WinForms process, never part of the C
 let rotationTimer;
 let ipTimer;
 let killSwitchTimer;
+let browserHealthTimer;
 let rotationInProgress = false;
 let lastReportedIp = null;
 let ipCheckInProgress = false;
@@ -229,7 +231,8 @@ function classifyNetworkError(error, fallback = "proxy_path_unverified") {
   if (message.includes("could not resolve proxy")) return "proxy_dns_failed";
   if (message.includes("proxy connection refused") || message.includes("proxy econnrefused")) return "proxy_connection_refused";
   if (message.includes("could not connect to proxy") || message.includes("failed to connect to proxy")) return "proxy_unreachable";
-  if (message.includes("tunnel connection failed") || message.includes("connect tunnel failed") || message.includes("proxy connect aborted")) return "proxy_connect_denied";
+  if (message.includes("err_tunnel_connection_failed") || message.includes("tunnel connection failed") ||
+      message.includes("connect tunnel failed") || message.includes("proxy connect aborted")) return "proxy_connect_denied";
   if (message.includes("403")) return "verifier_unavailable";
   if (message.includes("proxy tls") || message.includes("tls handshake with proxy")) return "proxy_tls_failed";
   if (message.includes("127.0.0.1") || message.includes("local relay") || message.includes("backend_relay")) return "local_relay_down";
@@ -377,6 +380,47 @@ async function verifyChromeProxyAfterLaunch(executable) {
   }
 }
 
+// A local relay pode continuar a aceitar ligações enquanto o Chrome recebe
+// ERR_TUNNEL_CONNECTION_FAILED. Esta prova usa um Chrome isolado através do
+// mesmo front relay, sem tocar no processo, perfil ou separadores do utilizador.
+async function probeBrowserProxyHealth() {
+  if (!browser || browser.exitCode !== null || !relayPort || browserExitHandled ||
+      rotationInProgress || networkSuspended || browserProbeInProgress ||
+      killSwitchCheckInProgress || ipCheckInProgress) return;
+  const executable = chromeExecutable();
+  if (!executable) return;
+  try {
+    const browserObservedIp = await verifyChromeProxyPath(executable, relayPort);
+    if (browserExitHandled || !browser || browser.exitCode !== null) return;
+    writeSession({
+      browserObservedIp,
+      browserProxyVerified: true,
+      browserProxyVerification: "verified",
+      browserProxyVerifiedAt: new Date().toISOString(),
+      browserHealthLastCheckedAt: new Date().toISOString(),
+      browserHealthFailureCategory: null,
+      killSwitch: "armed",
+    });
+  } catch (error) {
+    if (browserExitHandled || !browser || browser.exitCode !== null) return;
+    const category = classifyNetworkError(error, "browser_proxy_probe_failed");
+    writeSession({
+      browserProxyVerified: false,
+      browserProxyVerification: "failed",
+      browserProxyFailureAt: new Date().toISOString(),
+      browserHealthLastCheckedAt: new Date().toISOString(),
+      browserHealthFailureCategory: category,
+    });
+    // Uma indisponibilidade temporária do verificador não prova a queda do
+    // proxy. Erros de túnel/socket/authenticação entram em fail-closed e pedem
+    // o próximo proxy autorizado, mantendo o Chrome aberto.
+    if (category !== "verifier_unavailable") {
+      await suspendProxyTraffic(Object.assign(new Error(category), { category, stage: "browser_health_probe" }));
+      if (typeof requestAutomaticFailover === "function") void requestAutomaticFailover(category);
+    }
+  }
+}
+
 // Optional display-only timer policy, synced to this instance's local
 // profile directory. No browser/CDP commands and no proxy state modifications.
 async function syncRefreshPolicy() {
@@ -407,6 +451,7 @@ function stopSessionTimers() {
   if (rotationTimer) clearInterval(rotationTimer);
   if (ipTimer) clearInterval(ipTimer);
   if (killSwitchTimer) clearInterval(killSwitchTimer);
+  if (browserHealthTimer) clearInterval(browserHealthTimer);
   if (panelSyncTimer) clearInterval(panelSyncTimer);
   if (proxySyncTimer) clearInterval(proxySyncTimer);
   if (refreshPolicyTimer) clearInterval(refreshPolicyTimer);
@@ -1190,6 +1235,8 @@ async function run() {
     ipTimer.unref?.();
     killSwitchTimer = setInterval(() => { void enforceKillSwitch(); }, KILL_SWITCH_CHECK_INTERVAL_MS);
     killSwitchTimer.unref?.();
+    browserHealthTimer = setInterval(() => { void probeBrowserProxyHealth(); }, BROWSER_HEALTH_CHECK_INTERVAL_MS);
+    browserHealthTimer.unref?.();
     configureProxyRotationTimer();
     if (mobileRemoteRequested) {
       try {
