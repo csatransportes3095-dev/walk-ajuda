@@ -69,7 +69,37 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p "$RUNNER_TEMP/boot-reports"
-          docker run --rm --network none --entrypoint sh pr893-boot-live:local \
+          # CSV metadata exported from walk_ajuda on TiDB Serverless 8.5.3.
+          # Empty CSV defaults may mean SQL NULL or empty string; fixture assumes
+          # no explicit TEXT defaults, not a claim of exact production DDL.
+          # Mount a temporary schema for export only; boot both original images unchanged.
+          docker run --rm --network none --entrypoint cat pr893-boot-live:local /app/drizzle/schema.ts > "$RUNNER_TEMP/schema-live-original.ts"
+          node --input-type=module - "$RUNNER_TEMP" <<'JS'
+          import fs from "node:fs";
+          const dir=process.argv[2];
+          const metadata={"chatMessages":{"message":"NO","readByPhones":"NO"},"consultaForms":{"fields":"YES","originalFields":"YES"},"consultaRequests":{"adminResponse":"YES","data":"NO"},"productOptions":{"description":"YES"},"protectedPhotos":{"imageUrl":"NO","message":"NO"},"scheduleConfig":{"confirmationMessage":"NO","emailMessage":"NO","introMessage":"NO","noShowWarning":"NO","scheduledWhatsappMessage":"NO","whatsappMessage":"NO"},"scheduleTemplates":{"emailMessage":"YES","instructions":"NO","scheduledWhatsappMessage":"YES","whatsappMessage":"YES"},"trackingQuestionAssignments":{"questionOptions":"NO"},"trackingQuestions":{"options":"NO"}};
+          const expected=new Map(Object.entries(metadata).flatMap(([t,cols])=>Object.entries(cols).map(([c,n])=>[t+"."+c,n])));
+          let table="", seen=new Set(), removed=[];
+          const source=fs.readFileSync(dir+"/schema-live-original.ts","utf8");
+          const fixture=source.split("\n").map(line=>{
+            const t=line.match(/\bmysqlTable\(\s*["']([^"']+)["']/); if(t)table=t[1];
+            const c=line.match(/^\s*\w+\s*:\s*text\(\s*["']([^"']+)["']\s*\)/); if(!c)return line;
+            const key=table+"."+c[1]; if(!expected.has(key))return line;
+            if(seen.has(key))throw Error("Duplicate "+key); seen.add(key);
+            if((/\.notNull\(\)/.test(line)?"NO":"YES")!==expected.get(key))throw Error("Nullable mismatch "+key);
+            const pattern=/\.default\("(?:\\.|[^"\\])*"\)/;
+            if(!/\.default\(/.test(line))return line;
+            if(!pattern.test(line))throw Error("Unexpected default format "+key);
+            const next=line.replace(pattern,""); if(/\.default\(/.test(next))throw Error("Multiple defaults "+key);
+            removed.push(key); return next;
+          }).join("\n");
+          if(seen.size!==21||removed.length!==16)throw Error("Unexpected fixture delta: "+JSON.stringify({seen:[...seen],removed}));
+          fs.writeFileSync(dir+"/schema-fixture.ts",fixture);
+          fs.writeFileSync(dir+"/boot-reports/metadata-assumptions.json",JSON.stringify({metadata,removed,assumption:"CSV blank default treated as no explicit default in fixture only"},null,2));
+          console.log("Verified 21 TEXT fields; removed 16 explicit defaults in fixture only:",removed.join(", "));
+          JS
+          docker run --rm --network none --entrypoint sh \
+            -v "$RUNNER_TEMP/schema-fixture.ts:/app/drizzle/schema.ts:ro" pr893-boot-live:local \
             -ec 'pnpm exec drizzle-kit export --dialect=mysql --schema=./drizzle/schema.ts' \
             > "$RUNNER_TEMP/schema-original.sql"
           # Shorten only overlong FK constraint identifiers in generated fixture DDL.
@@ -134,6 +164,15 @@ jobs:
             sqlfixture -Nse "SELECT COUNT(*) FROM INFORMATION_SCHEMA.TABLES WHERE TABLE_SCHEMA=DATABASE(); SELECT COUNT(*) FROM INFORMATION_SCHEMA.KEY_COLUMN_USAGE WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='spreadsheetReferralDeclarations' AND COLUMN_NAME='clientId' AND REFERENCED_TABLE_NAME='spreadsheetClients';" > "$report.fixture"
             cat "$report.fixture"
             test "$(tail -1 "$report.fixture")" = 1
+            sqlfixture -Nse "SELECT TABLE_NAME,COLUMN_NAME,DATA_TYPE,IS_NULLABLE,CASE WHEN COLUMN_DEFAULT IS NULL THEN 'NULL' WHEN COLUMN_DEFAULT='' THEN 'EMPTY' ELSE 'NONEMPTY' END FROM INFORMATION_SCHEMA.COLUMNS WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME IN ('chatMessages','consultaForms','consultaRequests','productOptions','protectedPhotos','scheduleConfig','scheduleTemplates','trackingQuestionAssignments','trackingQuestions') AND DATA_TYPE IN ('text','mediumtext','longtext','json') ORDER BY TABLE_NAME,COLUMN_NAME;" > "$report.columns.tsv"
+            node --input-type=module - "$RUNNER_TEMP/boot-reports/metadata-assumptions.json" "$report.columns.tsv" <<'JS'
+          import fs from "node:fs";
+          const [meta,rows]=process.argv.slice(2);
+          const expected=Object.entries(JSON.parse(fs.readFileSync(meta,"utf8")).metadata).flatMap(([t,c])=>Object.entries(c).map(([k,n])=>[t+"."+k,n]));
+          const actual=new Map(fs.readFileSync(rows,"utf8").trim().split("\n").map(l=>{const [t,c,typ,n,d]=l.split("\t");return [t+"."+c,[typ,n,d]]}));
+          for(const [k,n] of expected){const a=actual.get(k);if(!a||a[0]!=="text"||a[1]!==n||!["NULL","EMPTY"].includes(a[2]))throw Error("Fixture mismatch "+k+": "+JSON.stringify(a));}
+          console.log("Fixture metadata verified:",expected.length,"TEXT columns");
+          JS
             docker run -d --name "$app" --network "container:$db" \
               -e DATABASE_URL=mysql://boot_ci:boot_fixture_only@127.0.0.1:4000/boot_ci \
               -e JWT_SECRET=audit_fixture_secret_not_production \
