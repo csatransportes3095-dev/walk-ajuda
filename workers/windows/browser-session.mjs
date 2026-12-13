@@ -226,9 +226,12 @@ async function authorizeVerifiedExit(proxyIp, browserIp) {
 }
 
 async function verifyCandidateExit(executable, port) {
-  const proxyIp = await checkIpThroughPort(port);
-  const browserIp = await verifyChromeProxyPath(executable, port);
-  const finalIp = await checkIpThroughPort(port);
+  // Use the verifier that actually responded through this same relay. Keep
+  // independent Chrome observation, a fresh final check and server authorization.
+  let verifierName;
+  const proxyIp = await checkIpThroughPort(port, { onVerifier: (name) => { verifierName = name; } });
+  const browserIp = await verifyChromeProxyPath(executable, port, verifierName);
+  const finalIp = await checkIpThroughPort(port, { preferVerifier: verifierName });
   if (normalizeIp(proxyIp) !== normalizeIp(finalIp))
     throw Object.assign(new Error("exit_ip_mismatch"),{category:"exit_ip_mismatch",stage:"ip_exclusivity"});
   return authorizeVerifiedExit(finalIp,browserIp);
@@ -321,7 +324,7 @@ async function verifyLocalRelay(localPort) {
   });
 }
 
-async function checkIpThroughPort(localPort) {
+async function checkIpThroughPort(localPort, { preferVerifier, onVerifier } = {}) {
   if (!localPort) throw Object.assign(new Error("local_relay_down"), { category: "local_relay_down", stage: "relay" });
   const endpoints = [
     { name: "ipify_json", url: "https://api.ipify.org?format=json", parse: (body) => JSON.parse(body).ip, connectTimeout: "10", maxTime: "20", processTimeout: 25_000 },
@@ -329,6 +332,8 @@ async function checkIpThroughPort(localPort) {
     { name: "ifconfig_text", url: "https://ifconfig.me/ip", parse: (body) => body.trim(), connectTimeout: "2", maxTime: "5", processTimeout: 6_000 },
     { name: "cloudflare_trace", url: "https://www.cloudflare.com/cdn-cgi/trace", parse: (body) => body.match(/(?:^|\n)ip=([^\r\n]+)/)?.[1], connectTimeout: "2", maxTime: "5", processTimeout: 6_000 },
   ];
+  const preferredIndex = endpoints.findIndex((endpoint) => endpoint.name === preferVerifier);
+  if (preferredIndex > 0) endpoints.unshift(...endpoints.splice(preferredIndex, 1));
   await verifyLocalRelay(localPort);
   const failures = [];
   for (const endpoint of endpoints) {
@@ -340,6 +345,7 @@ async function checkIpThroughPort(localPort) {
       ], { windowsHide: true, timeout: endpoint.processTimeout, maxBuffer: 8_192 });
       const ip = String(endpoint.parse(stdout) || "").trim();
       if (!isPublicExitIp(ip)) throw Object.assign(new Error("invalid_verifier_response"), { category: "verifier_unavailable" });
+      if (onVerifier) onVerifier(endpoint.name);
       return ip;
     } catch (error) {
       const classifiedCategory = classifyNetworkError(error, "verifier_unavailable");
@@ -377,7 +383,17 @@ async function checkIp() {
   return checkIpThroughPort(relayPort);
 }
 
-async function verifyChromeProxyPath(executable, localPort) {
+async function verifyChromeProxyPath(executable, localPort, verifierName = "ipify_json") {
+  // Only existing, explicitly listed public IP verifiers are accepted.
+  // This choice cannot change the configured upstream or target website.
+  const verifiers = {
+    ipify_json: { url: "https://api.ipify.org?format=json", format: "json" },
+    ipapi_json: { url: "https://ipapi.co/json/", format: "json" },
+    ifconfig_text: { url: "https://ifconfig.me/ip", format: "text" },
+    cloudflare_trace: { url: "https://www.cloudflare.com/cdn-cgi/trace", format: "trace" },
+  };
+  if (!Object.hasOwn(verifiers, verifierName)) throw new Error("browser_probe_invalid_response");
+  const verifier = verifiers[verifierName];
   if (browserProbeInProgress) throw new Error("browser_probe_busy");
   browserProbeInProgress = true;
   const probeProfile = mkdtempSync(join(tmpdir(), `h2ads-chrome-probe-${instanceId}-`));
@@ -386,11 +402,22 @@ async function verifyChromeProxyPath(executable, localPort) {
       "--headless=new", "--disable-gpu", "--disable-background-networking", "--disable-component-update", "--disable-sync", "--metrics-recording-only",
       `--user-data-dir=${probeProfile}`, `--proxy-server=http://127.0.0.1:${localPort}`, "--proxy-bypass-list=<-loopback>",
       "--disable-quic", "--dns-prefetch-disable", "--force-webrtc-ip-handling-policy=disable_non_proxied_udp", "--no-first-run", "--no-default-browser-check",
-      "--dump-dom", "https://api.ipify.org?format=json",
+      "--dump-dom", verifier.url,
     ], { windowsHide: true, timeout: CHROME_PROBE_TIMEOUT_MS, maxBuffer: 128_000 });
-    const match = stdout.match(/"ip"\s*:\s*"([^"<>]+)"/i);
-    if (!match) throw Object.assign(new Error("verifier_unavailable"), { category: "verifier_unavailable" });
-    const browserIp = match[1].trim();
+    // Chrome wraps JSON/text replies in a <pre> element. Only parse the
+    // actual payload, not scripts or incidental IPs on an error page.
+    const body = stdout.match(/<body\b[^>]*>([\s\S]*?)<\/body>/i)?.[1]?.trim() ?? stdout.trim();
+    const payload = (body.match(/^<pre\b[^>]*>([\s\S]*?)<\/pre>$/i)?.[1] ?? body).trim();
+    let value;
+    if (verifier.format === "json") {
+      try { value = JSON.parse(payload)?.ip; } catch { }
+    } else if (verifier.format === "trace") {
+      value = !/[<>]/.test(payload) ? payload.match(/(?:^|\n)ip=([^\r\n]+)/)?.[1] : undefined;
+    } else {
+      value = !/[<>]/.test(payload) ? payload : undefined;
+    }
+    if (typeof value !== "string" || !value.trim()) throw Object.assign(new Error("verifier_unavailable"), { category: "verifier_unavailable" });
+    const browserIp = value.trim();
     if (!isPublicExitIp(browserIp)) throw Object.assign(new Error("browser_probe_invalid_response"), { category: "browser_probe_invalid_response" });
     return browserIp;
   } catch (error) {
