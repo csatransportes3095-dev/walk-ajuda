@@ -3,11 +3,282 @@ param(
   [int]$InstanceId = 0,
   [string]$InstanceName = "H2ADS",
   [string]$RefreshPolicyPath = "",
-  [switch]$VisualSelfTest
+  [switch]$VisualSelfTest,
+  [switch]$LinksSidebar,
+  [switch]$LinksSidebarSelfTest,
+  [long]$LinksFrameHandle = 0,
+  [int]$LinksFramePid = 0
 )
+# Independent, optional Windows companion. No work in the phone UI thread.
+if ($LinksSidebar -or $LinksSidebarSelfTest) {
+  $ErrorActionPreference = "Stop"
+  Add-Type -AssemblyName System.Windows.Forms,System.Drawing,System.Net.Http,System.Web.Extensions
+  Add-Type -TypeDefinition @'
+using System;
+using System.Collections.Generic;
+using System.Drawing;
+using System.Net;
+using System.Net.Http;
+using System.Net.Http.Headers;
+using System.Runtime.InteropServices;
+using System.Text;
+using System.Web.Script.Serialization;
+using System.Windows.Forms;
+
+public sealed class H2LinksSidebar : Form {
+  [DllImport("user32.dll")] private static extern bool IsWindow(IntPtr h);
+  [DllImport("user32.dll")] private static extern bool IsWindowVisible(IntPtr h);
+  [DllImport("user32.dll")] private static extern bool IsIconic(IntPtr h);
+  [DllImport("user32.dll")] private static extern uint GetWindowThreadProcessId(IntPtr h,out uint pid);
+  [DllImport("user32.dll")] private static extern bool GetWindowRect(IntPtr h,out Rect r);
+  [DllImport("user32.dll")] private static extern IntPtr SetThreadDpiAwarenessContext(IntPtr ctx);
+  [StructLayout(LayoutKind.Sequential)] private struct Rect {public int L,T,R,B;}
+  private sealed class FrameOwner : IWin32Window {
+    private readonly IntPtr h; public FrameOwner(IntPtr handle){h=handle;}
+    public IntPtr Handle {get{return h;}}
+  }
+  public sealed class Entry {
+    public string id {get;set;} public string name {get;set;}
+    public string group {get;set;} public string url {get;set;} public bool enabled {get;set;}
+  }
+  private static readonly Color Gold=Color.FromArgb(245,184,0), Dark=Color.FromArgb(13,16,22),
+    Card=Color.FromArgb(30,43,60), TextColor=Color.FromArgb(239,244,250);
+  private readonly IntPtr owner;
+  private readonly uint ownerPid;
+  private readonly FrameOwner ownerWindow;
+  private readonly HttpClient http;
+  private readonly JavaScriptSerializer json=new JavaScriptSerializer{MaxJsonLength=100000};
+  private readonly Timer timer=new Timer{Interval=250};
+  private readonly Button tab,fold,add;
+  private readonly Panel panel;
+  private readonly Label status;
+  private readonly FlowLayoutPanel list;
+  private readonly ToolTip tips=new ToolTip();
+  private readonly HashSet<string> collapsed=new HashSet<string>();
+  private Entry[] entries=new Entry[0];
+  private string lastPayload="",grant="";
+  private bool expanded,editing,fetching,saving,stopped;
+  private DateTime nextPoll=DateTime.MinValue;
+  private TextBox nameField,urlField,grantField;
+  private ComboBox groupField;
+  private Button saveButton;
+  protected override bool ShowWithoutActivation {get{return true;}}
+  private H2LinksSidebar(IntPtr h,uint pid,Uri endpoint,string key,string token,HttpMessageHandler testTransport=null) {
+    owner=h;ownerPid=pid;ownerWindow=new FrameOwner(h);
+    http=new HttpClient(testTransport??new HttpClientHandler{AllowAutoRedirect=false}){BaseAddress=endpoint,Timeout=TimeSpan.FromSeconds(8)};
+    http.DefaultRequestHeaders.Authorization=new AuthenticationHeaderValue("Bearer",token);
+    http.DefaultRequestHeaders.Add("X-H2ADS-Worker-Key",key);
+    FormBorderStyle=FormBorderStyle.None;ShowInTaskbar=false;TopMost=false;
+    ControlBox=false;ShowIcon=false;AutoSize=false;
+    // Explicit minimum tracking size for the narrow collapsed tab.
+    MinimumSize=new Size(34,80);
+    StartPosition=FormStartPosition.Manual;AutoScaleMode=AutoScaleMode.None;
+    BackColor=Dark;ForeColor=TextColor;Font=new Font("Segoe UI",9);
+    Text="H2ADS - Links globais";
+    tab=ButtonFor("<\nL\nI\nN\nK\nS",Gold,Color.Black);
+    tab.Dock=DockStyle.Fill;tab.Click+=delegate{SetExpanded(true);};
+    tips.SetToolTip(tab,"Links globais - expandir");
+    panel=new Panel{Dock=DockStyle.Fill,BackColor=Dark,Visible=false};
+    fold=ButtonFor("LINKS GLOBAIS   >>",Dark,Gold);
+    fold.Dock=DockStyle.Top;fold.Height=36;fold.Click+=delegate{SetExpanded(false);};
+    add=ButtonFor("+ ADICIONAR LINK",Gold,Color.Black);
+    add.Dock=DockStyle.Top;add.Height=36;add.Click+=delegate{if(!saving&&!editing)ShowEditor();};
+    status=new Label{Dock=DockStyle.Top,Height=40,ForeColor=Color.LightGreen,BackColor=Dark,TextAlign=ContentAlignment.MiddleCenter,Text="Global - ADM"};
+    list=new FlowLayoutPanel{Dock=DockStyle.Fill,FlowDirection=FlowDirection.TopDown,WrapContents=false,AutoScroll=true,Padding=new Padding(7),BackColor=Dark};
+    panel.Controls.Add(list);panel.Controls.Add(status);panel.Controls.Add(add);panel.Controls.Add(fold);
+    Controls.Add(panel);Controls.Add(tab);
+    timer.Tick+=delegate{try{Follow();if(expanded&&Visible&&!editing&&!saving&&!fetching&&DateTime.UtcNow>=nextPoll)RefreshCatalog();}catch{}};
+    SizeChanged+=delegate{if(expanded&&!editing)RenderLinks();};
+    FormClosed+=delegate{StopCompanion();};
+    timer.Start();
+  }
+  private static Button ButtonFor(string text,Color back,Color fore) {
+    var b=new Button{Text=text,BackColor=back,ForeColor=fore,FlatStyle=FlatStyle.Flat,Cursor=Cursors.Hand,UseVisualStyleBackColor=false,Font=new Font("Segoe UI",8,FontStyle.Bold)};
+    b.FlatAppearance.BorderSize=0;return b;
+  }
+  // Geometry applies only to the separate sidebar, never to the phone or Chrome.
+  public static Rectangle SidebarBounds(Rectangle frame,Rectangle area,bool open) {
+    int right=Math.Max(0,area.Right-frame.Right-2),left=Math.Max(0,frame.Left-area.Left-2);
+    int wanted=open?300:34,min=open?220:34;
+    bool useRight=right>=wanted||(left<wanted&&right>=left);
+    int available=useRight?right:left;
+    if(available<min)return Rectangle.Empty;
+    int w=Math.Min(wanted,available),h=Math.Min(open?frame.Height:158,area.Height);
+    if(h<80)return Rectangle.Empty;
+    int y=Math.Max(area.Top,Math.Min(frame.Top+12,area.Bottom-h));
+    return new Rectangle(useRight?frame.Right+2:frame.Left-w-2,y,w,h);
+  }
+  private void Follow() {
+    if(stopped)return;
+    uint pid;
+    if(!IsWindow(owner)||GetWindowThreadProcessId(owner,out pid)==0||pid!=ownerPid){StopCompanion();return;}
+    if(!IsWindowVisible(owner)||IsIconic(owner)){if(Visible)Hide();return;}
+    Rect r;if(!GetWindowRect(owner,out r))return;
+    var frame=Rectangle.FromLTRB(r.L,r.T,r.R,r.B);
+    var area=Screen.FromHandle(owner).WorkingArea;
+    var desired=SidebarBounds(frame,area,expanded);
+    if(desired.IsEmpty&&expanded&&!saving&&!editing){
+      expanded=false;panel.Visible=false;tab.Visible=true;
+      tips.SetToolTip(tab,"Mova a instancia para liberar espaco lateral.");
+      desired=SidebarBounds(frame,area,false);
+    }
+    if(desired.IsEmpty){if(Visible)Hide();return;}
+    // Create the handle before assigning bounds and reapply after first Show.
+    // Windows may adjust a new top-level window during its initial creation.
+    if(!IsHandleCreated){var sidebarHandle=Handle;}
+    if(Bounds!=desired)Bounds=desired;
+    if(!Visible){Show(ownerWindow);if(Bounds!=desired)Bounds=desired;}
+    // Never leave a mis-sized sidebar covering the phone while retrying.
+    if(Bounds.IntersectsWith(frame)||!area.Contains(Bounds))Hide();
+  }
+  private void SetExpanded(bool open) {
+    if(saving||stopped)return;
+    expanded=open;editing=false;tab.Visible=!open;panel.Visible=open;
+    if(open){nextPoll=DateTime.MinValue;status.Text="Sincronizando...";RenderLinks();}
+    else{ClearList();tips.SetToolTip(tab,"Links globais - expandir");}
+    Follow();if(expanded&&Visible)RefreshCatalog();
+  }
+  private void ClearList(){
+    while(list.Controls.Count>0){var c=list.Controls[0];list.Controls.Remove(c);c.Dispose();}
+  }
+  private int RowWidth{get{return Math.Max(156,list.ClientSize.Width-25);}}
+  private void RenderLinks(){
+    if(!expanded||editing||stopped)return;
+    list.SuspendLayout();
+    try{
+      ClearList();
+      var groups=new SortedDictionary<string,List<Entry>>(StringComparer.CurrentCultureIgnoreCase);
+      foreach(var e in entries){
+        if(e==null||!e.enabled||String.IsNullOrEmpty(e.group)||String.IsNullOrEmpty(e.name)||!SafeLink(e.url))continue;
+        if(!groups.ContainsKey(e.group))groups.Add(e.group,new List<Entry>());
+        groups[e.group].Add(e);
+      }
+      foreach(var pair in groups){
+        string group=pair.Key;bool closed=collapsed.Contains(group);
+        var header=ButtonFor((closed?"> ":"v ")+group,Card,Gold);
+        header.Width=RowWidth;header.Height=32;header.TextAlign=ContentAlignment.MiddleLeft;
+        header.Click+=delegate{if(!collapsed.Add(group))collapsed.Remove(group);RenderLinks();};
+        list.Controls.Add(header);
+        if(closed)continue;
+        foreach(var entry in pair.Value){
+          Entry link=entry;
+          var row=new Panel{Width=RowWidth,Height=50,BackColor=Card,Margin=new Padding(0,0,0,5)};
+          var copy=ButtonFor("COPIAR",Gold,Color.Black);copy.Dock=DockStyle.Right;copy.Width=73;
+          var title=new Label{Dock=DockStyle.Fill,Text=link.name,ForeColor=TextColor,TextAlign=ContentAlignment.MiddleLeft,AutoEllipsis=true,Padding=new Padding(5)};
+          tips.SetToolTip(title,link.url);tips.SetToolTip(copy,"Copiar endereco completo");
+          copy.Click+=delegate{
+            try{Clipboard.SetText(link.url);SetExpanded(false);tips.SetToolTip(tab,"Link copiado");}
+            catch{status.Text="Area de transferencia ocupada. Tente novamente.";}
+          };
+          row.Controls.Add(title);row.Controls.Add(copy);list.Controls.Add(row);
+        }
+      }
+      if(groups.Count==0)list.Controls.Add(new Label{Width=RowWidth,Height=44,Text="Nenhum link disponivel.",ForeColor=TextColor});
+    }finally{list.ResumeLayout();}
+  }
+  private static bool SafeLink(string value){
+    Uri u;return !String.IsNullOrEmpty(value)&&value.Length<=500&&Uri.TryCreate(value,UriKind.Absolute,out u)&&u.Scheme=="https"&&String.IsNullOrEmpty(u.UserInfo);
+  }
+  private async void RefreshCatalog(){
+    if(fetching||saving||editing||!expanded||stopped)return;
+    fetching=true;nextPoll=DateTime.UtcNow.AddSeconds(15);
+    try{
+      using(var response=await http.GetAsync("api/h2ads/worker/saved-links")){
+        response.EnsureSuccessStatusCode();
+        string payload=await response.Content.ReadAsStringAsync();
+        if(stopped)return;
+        if(payload.Length>100000)throw new InvalidOperationException();
+        if(payload!=lastPayload){entries=json.Deserialize<Entry[]>(payload)??new Entry[0];lastPayload=payload;RenderLinks();}
+        if(!editing)status.Text="Global - sincronizado";
+      }
+    }catch{
+      if(!stopped){entries=new Entry[0];lastPayload="";if(!editing){status.Text="Catalogo indisponivel";RenderLinks();}}
+    }finally{fetching=false;}
+  }
+  private void FieldLabel(string text){list.Controls.Add(new Label{Width=RowWidth,Height=20,ForeColor=TextColor,Text=text});}
+  private TextBox Field(int max,string initial,bool password){
+    var f=new TextBox{Width=RowWidth,MaxLength=max,Text=initial,UseSystemPasswordChar=password,BackColor=Card,ForeColor=TextColor,BorderStyle=BorderStyle.FixedSingle};
+    list.Controls.Add(f);return f;
+  }
+  private void ShowEditor(){
+    if(fetching)return;
+    editing=true;ClearList();status.Text="Novo link global";
+    FieldLabel("Nome");nameField=Field(90,"",false);
+    FieldLabel("Endereco HTTPS");urlField=Field(500,"",false);
+    FieldLabel("Grupo (digite para criar)");
+    groupField=new ComboBox{Width=RowWidth,MaxLength=60,DropDownStyle=ComboBoxStyle.DropDown,BackColor=Card,ForeColor=TextColor};
+    var groups=new HashSet<string>(StringComparer.CurrentCultureIgnoreCase);groups.Add("GERAL");
+    foreach(var e in entries)if(e!=null&&!String.IsNullOrEmpty(e.group))groups.Add(e.group);
+    foreach(var g in groups)groupField.Items.Add(g);
+    groupField.Text="GERAL";list.Controls.Add(groupField);
+    FieldLabel("Codigo ADM (15 min)");grantField=Field(48,grant,true);
+    list.Controls.Add(new Label{Width=RowWidth,Height=56,ForeColor=TextColor,Text="Gere o codigo em Links Globais no painel H2ADS. Nao salve senhas ou tokens nos links."});
+    saveButton=ButtonFor("SALVAR GLOBAL",Gold,Color.Black);saveButton.Width=RowWidth;saveButton.Height=34;
+    saveButton.Click+=delegate{SaveLink();};list.Controls.Add(saveButton);
+    var cancel=ButtonFor("Cancelar",Card,TextColor);cancel.Width=RowWidth;cancel.Height=28;
+    cancel.Click+=delegate{if(!saving){editing=false;RenderLinks();RefreshCatalog();}};list.Controls.Add(cancel);
+    nameField.Focus();
+  }
+  private async void SaveLink(){
+    if(saving||stopped||!editing)return;
+    string name=nameField.Text.Trim(),url=urlField.Text.Trim(),group=groupField.Text.Trim(),code=grantField.Text.Trim();
+    if(name.Length==0||group.Length==0||!SafeLink(url)||code.Length!=48){status.Text="Confira nome, grupo, URL e codigo ADM.";return;}
+    saving=true;saveButton.Enabled=false;status.Text="Salvando...";
+    try{
+      string payload=json.Serialize(new{name=name,url=url,group=group});
+      using(var request=new HttpRequestMessage(HttpMethod.Post,"api/h2ads/worker/saved-links")){
+        request.Headers.Add("X-H2ADS-Links-Grant",code);
+        request.Content=new StringContent(payload,Encoding.UTF8,"application/json");
+        using(var response=await http.SendAsync(request)){
+          if(stopped)return;
+          if(response.StatusCode==HttpStatusCode.Forbidden){grant="";grantField.Clear();status.Text="Codigo expirado ou Worker nao autorizado.";return;}
+          if(response.StatusCode==HttpStatusCode.Conflict){status.Text="Link duplicado, limite ou sistema bloqueado.";return;}
+          if(response.StatusCode==HttpStatusCode.BadRequest){status.Text="Nome, grupo ou URL invalido.";return;}
+          response.EnsureSuccessStatusCode();
+          string data=await response.Content.ReadAsStringAsync();
+          if(stopped)return;
+          if(data.Length>100000)throw new InvalidOperationException();
+          grant=code;entries=json.Deserialize<Entry[]>(data)??new Entry[0];lastPayload=data;
+          editing=false;collapsed.Remove(group.ToUpperInvariant());RenderLinks();
+          status.Text="Salvo para todas as instancias";nextPoll=DateTime.UtcNow.AddSeconds(15);
+        }
+      }
+    }catch{if(!stopped)status.Text="Nao foi possivel confirmar. Confira antes de repetir.";}
+    finally{saving=false;if(!stopped&&saveButton!=null&&!saveButton.IsDisposed)saveButton.Enabled=true;}
+  }
+  private void StopCompanion(){
+    if(stopped)return;stopped=true;grant="";timer.Stop();timer.Dispose();http.Dispose();tips.Dispose();
+    if(!IsDisposed)Hide();Application.ExitThread();
+  }
+  public static void Run(long handle,int pid){
+    if(handle==0||pid<1)return;
+    string baseUrl=Environment.GetEnvironmentVariable("H2ADS_PANEL_URL");
+    string key=Environment.GetEnvironmentVariable("H2ADS_WORKER_KEY"),token=Environment.GetEnvironmentVariable("H2ADS_WORKER_TOKEN");
+    Uri endpoint;
+    if(String.IsNullOrWhiteSpace(baseUrl)||String.IsNullOrEmpty(key)||String.IsNullOrEmpty(token)||
+      !Uri.TryCreate(baseUrl.TrimEnd('/')+"/",UriKind.Absolute,out endpoint)||endpoint.Scheme!="https"||
+      !String.IsNullOrEmpty(endpoint.UserInfo)||!String.IsNullOrEmpty(endpoint.Query)||!String.IsNullOrEmpty(endpoint.Fragment))return;
+    try{SetThreadDpiAwarenessContext(new IntPtr(-4));}catch{}
+    Application.EnableVisualStyles();Application.SetCompatibleTextRenderingDefault(false);
+    using(var sidebar=new H2LinksSidebar(new IntPtr(handle),(uint)pid,endpoint,key,token)){Application.Run();}
+  }
+  public static void SelfTest(){
+    var area=new Rectangle(0,0,1200,900);var phone=new Rectangle(100,40,430,800);
+    var closed=SidebarBounds(phone,area,false);var open=SidebarBounds(phone,area,true);
+    if(closed.Width!=34||open.Width!=300||open.IntersectsWith(phone)||closed.IntersectsWith(phone))throw new Exception("sidebar_overlap");
+    var edge=new Rectangle(760,40,430,800);var left=SidebarBounds(edge,area,true);
+    if(left.Width!=300||left.Right>=edge.Left||left.IntersectsWith(edge))throw new Exception("sidebar_left_fallback");
+    if(!SidebarBounds(new Rectangle(0,0,1200,900),area,true).IsEmpty)throw new Exception("sidebar_no_space");
+  }
+}
+'@ -ReferencedAssemblies "System.dll","System.Core.dll","System.Windows.Forms.dll","System.Drawing.dll","System.Net.Http.dll","System.Web.Extensions.dll"
+  if ($LinksSidebarSelfTest) { [H2LinksSidebar]::SelfTest(); Write-Output "H2ADS: sidebar geometry validated"; exit 0 }
+  [H2LinksSidebar]::Run($LinksFrameHandle,$LinksFramePid)
+  exit 0
+}
+
 # Native WinForms smartphone appearance around the REAL Chrome window.
-# Keep Chromium top-level for native keyboard focus; phone is an owned overlay.
-# Never inject browser code, traffic, network settings, profile or proxy.
+
 $ErrorActionPreference = "Stop"
 Add-Type -AssemblyName System.Windows.Forms
 Add-Type -AssemblyName System.Drawing
@@ -17,6 +288,12 @@ using System.Collections.Generic;
 using System.Runtime.InteropServices;
 using System.Text;
 using System.Windows.Automation;
+using System.Drawing;
+using System.Drawing.Drawing2D;
+using System.Windows.Forms;
+using System.Net.Http;
+using System.Net.Http.Headers;
+using System.Web.Script.Serialization;
 public static class H2PhoneWindowNative {
   public delegate bool EnumWindowsDelegate(IntPtr hwnd, IntPtr param);
   [DllImport("user32.dll")] public static extern bool EnumWindows(EnumWindowsDelegate callback, IntPtr param);
@@ -197,108 +474,193 @@ public sealed class H2PhoneStatusPanel : System.Windows.Forms.Panel {
 }
 // WinForms native phone chassis. Its screen cutout exposes the real Chrome window.
 public sealed class H2PhoneDisplayForm : System.Windows.Forms.Form {
-  public H2PhoneDisplayForm() {
-    DoubleBuffered=true;
-    SetStyle(System.Windows.Forms.ControlStyles.UserPaint |
-      System.Windows.Forms.ControlStyles.AllPaintingInWmPaint |
-      System.Windows.Forms.ControlStyles.OptimizedDoubleBuffer |
-      System.Windows.Forms.ControlStyles.ResizeRedraw,true);
-  }
-  // This is only a cosmetic overlay. Showing it must not take keyboard focus
-  // from the real top-level Chrome browser.
-  protected override bool ShowWithoutActivation { get { return true; } }
-  protected override System.Windows.Forms.CreateParams CreateParams {
-    get {
-      var props=base.CreateParams;
-      props.ExStyle |= 0x00000080; // TOOLWINDOW only; never WS_EX_NOACTIVATE
-      return props;
-    }
-  }
-  private static System.Drawing.Drawing2D.GraphicsPath Rounded(float x,float y,float w,float h,float radius) {
-    float d=radius*2f;
-    var p=new System.Drawing.Drawing2D.GraphicsPath();
-    p.AddArc(x,y,d,d,180f,90f);
-    p.AddArc(x+w-d,y,d,d,270f,90f);
-    p.AddArc(x+w-d,y+h-d,d,d,0f,90f);
-    p.AddArc(x,y+h-d,d,d,90f,90f);
-    p.CloseFigure();
-    return p;
-  }
-  protected override void OnResize(System.EventArgs e) {
-    base.OnResize(e);
-    if(Width<120 || Height<200)return;
-    using(var outline=Rounded(0,0,Width-1,Height-1,46f)) {
-      // A real Win32 hole, not an invisible control over Chrome. Clicks and
-      // typing in the screen go directly to the top-level Chrome window.
-      outline.FillMode=System.Drawing.Drawing2D.FillMode.Alternate;
-      outline.AddRectangle(new System.Drawing.RectangleF(20f,144f,Width-40f,Height-206f));
-      var old=Region;
-      Region=new System.Drawing.Region(outline);
-      if(old!=null)old.Dispose();
-    }
-    Invalidate();
-  }
-  protected override void OnPaint(System.Windows.Forms.PaintEventArgs e) {
-    base.OnPaint(e);
-    if(Width<120 || Height<200)return;
-    var g=e.Graphics;
-    g.SmoothingMode=System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
-    float w=ClientSize.Width,h=ClientSize.Height;
-    // One continuous phone chassis: coherent corner radii on every layer.
-    // The browser's pixels are never painted over or masked by this form.
-    using(var body=Rounded(0.7f,0.7f,w-1.4f,h-1.4f,45f))
-    using(var metal=new System.Drawing.Drawing2D.LinearGradientBrush(
-      new System.Drawing.RectangleF(0,0,w,h),
-      System.Drawing.Color.FromArgb(28,32,39),
-      System.Drawing.Color.FromArgb(3,4,7),0f)) {
-      g.FillPath(metal,body);
-    }
-    using(var rim=Rounded(2f,2f,w-4f,h-4f,43f))
-    using(var edge=new System.Drawing.Pen(System.Drawing.Color.FromArgb(112,119,132),2.8f)) {
-      g.DrawPath(edge,rim);
-    }
-    // Delicate secondary graphite ring makes the casing visually thicker.
-    using(var lip=Rounded(6f,6f,w-12f,h-12f,40f))
-    using(var lipInk=new System.Drawing.Pen(System.Drawing.Color.FromArgb(17,20,25),3.4f)) {
-      g.DrawPath(lipInk,lip);
-    }
-    using(var glass=Rounded(5f,5f,w-10f,h-10f,41f))
-    using(var dark=new System.Drawing.Drawing2D.LinearGradientBrush(
-      new System.Drawing.RectangleF(5,5,w-10,h-10),
-      System.Drawing.Color.FromArgb(5,6,9),
-      System.Drawing.Color.FromArgb(1,2,4),90f)) {
-      g.FillPath(dark,glass);
-    }
-    using(var inside=Rounded(8f,8f,w-16f,h-16f,38f))
-    using(var shine=new System.Drawing.Pen(System.Drawing.Color.FromArgb(78,82,92),1f)) {
-      g.DrawPath(shine,inside);
-    }
-    // Internal screen recess exactly aligned with the real Chrome HWND.
-    // The status bar and Chrome remain inside this phone-safe rounded area.
-    using(var screen=Rounded(20f,144f,w-40f,h-206f,28f))
-    using(var back=new System.Drawing.SolidBrush(System.Drawing.Color.FromArgb(1,5,12)))
-    using(var outline=new System.Drawing.Pen(System.Drawing.Color.FromArgb(91,97,109),1.8f)) {
-      g.FillPath(back,screen);
-      g.DrawPath(outline,screen);
-    }
-    // Refined satin side edges and simulated volume/power hardware keys.
-    using(var side=new System.Drawing.Pen(System.Drawing.Color.FromArgb(31,34,40),1f)) {
-      g.DrawLine(side,9f,135f,9f,h-141f);
-      g.DrawLine(side,w-9f,141f,w-9f,h-151f);
-    }
-    using(var shadow=new System.Drawing.SolidBrush(System.Drawing.Color.FromArgb(28,37,58)))
-    using(var hardware=new System.Drawing.SolidBrush(System.Drawing.Color.FromArgb(70,74,84))) {
-      g.FillRectangle(shadow,w-9f,173f,5f,82f);
-      g.FillRectangle(hardware,w-7f,178f,2.5f,72f);
-      g.FillRectangle(shadow,w-9f,289f,5f,61f);
-      g.FillRectangle(hardware,w-7f,294f,2.5f,51f);
-    }
-  }
+public int CustomerBand{get;set;}
+public static int CardSpace(int free){return free<40?0:Math.Min(112,free);}
+public H2PhoneDisplayForm() {
+DoubleBuffered=true;
+SetStyle(System.Windows.Forms.ControlStyles.UserPaint |
+System.Windows.Forms.ControlStyles.AllPaintingInWmPaint |
+System.Windows.Forms.ControlStyles.OptimizedDoubleBuffer |
+System.Windows.Forms.ControlStyles.ResizeRedraw,true);
 }
-'@ -ReferencedAssemblies "System.Drawing","System.Windows.Forms","UIAutomationClient","UIAutomationTypes"
+// from the real top-level Chrome browser.
+protected override bool ShowWithoutActivation { get { return true; } }
+protected override System.Windows.Forms.CreateParams CreateParams {
+get {
+var props=base.CreateParams;
+props.ExStyle |= 0x00000080; // TOOLWINDOW only; never WS_EX_NOACTIVATE
+return props;
+}
+}
+private static System.Drawing.Drawing2D.GraphicsPath Rounded(float x,float y,float w,float h,float radius) {
+float d=radius*2f;
+var p=new System.Drawing.Drawing2D.GraphicsPath();
+p.AddArc(x,y,d,d,180f,90f);
+p.AddArc(x+w-d,y,d,d,270f,90f);
+p.AddArc(x+w-d,y+h-d,d,d,0f,90f);
+p.AddArc(x,y+h-d,d,d,90f,90f);
+p.CloseFigure();
+return p;
+}
+protected override void OnResize(System.EventArgs e) {
+base.OnResize(e);
+if(Width<120 || Height<200)return;
+using(var outline=Rounded(0,0,Width-1,Height-1,46f)) {
+// A real Win32 hole, not an invisible control over Chrome. Clicks and
+// typing in the screen go directly to the top-level Chrome window.
+outline.FillMode=System.Drawing.Drawing2D.FillMode.Alternate;
+outline.AddRectangle(new System.Drawing.RectangleF(20f,144f+CustomerBand,Width-40f,Height-206f-CustomerBand));
+var old=Region;
+Region=new System.Drawing.Region(outline);
+if(old!=null)old.Dispose();
+}
+Invalidate();
+}
+protected override void OnPaint(System.Windows.Forms.PaintEventArgs e) {
+base.OnPaint(e);
+if(Width<120 || Height<200)return;
+var g=e.Graphics;
+g.SmoothingMode=System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
+float w=ClientSize.Width,h=ClientSize.Height;
+// The browser's pixels are never painted over or masked by this form.
+using(var body=Rounded(0.7f,0.7f,w-1.4f,h-1.4f,45f))
+using(var metal=new System.Drawing.Drawing2D.LinearGradientBrush(
+new System.Drawing.RectangleF(0,0,w,h),
+System.Drawing.Color.FromArgb(28,32,39),
+System.Drawing.Color.FromArgb(3,4,7),0f)) {
+g.FillPath(metal,body);
+}
+using(var rim=Rounded(2f,2f,w-4f,h-4f,43f))
+using(var edge=new System.Drawing.Pen(System.Drawing.Color.FromArgb(112,119,132),2.8f)) {
+g.DrawPath(edge,rim);
+}
+using(var lip=Rounded(6f,6f,w-12f,h-12f,40f))
+using(var lipInk=new System.Drawing.Pen(System.Drawing.Color.FromArgb(17,20,25),3.4f)) {
+g.DrawPath(lipInk,lip);
+}
+using(var glass=Rounded(5f,5f,w-10f,h-10f,41f))
+using(var dark=new System.Drawing.Drawing2D.LinearGradientBrush(
+new System.Drawing.RectangleF(5,5,w-10,h-10),
+System.Drawing.Color.FromArgb(5,6,9),
+System.Drawing.Color.FromArgb(1,2,4),90f)) {
+g.FillPath(dark,glass);
+}
+using(var inside=Rounded(8f,8f,w-16f,h-16f,38f))
+using(var shine=new System.Drawing.Pen(System.Drawing.Color.FromArgb(78,82,92),1f)) {
+g.DrawPath(shine,inside);
+}
+// Internal screen recess exactly aligned with the real Chrome HWND.
+// The status bar and Chrome remain inside this phone-safe rounded area.
+using(var screen=Rounded(20f,144f+CustomerBand,w-40f,h-206f-CustomerBand,28f))
+using(var back=new System.Drawing.SolidBrush(System.Drawing.Color.FromArgb(1,5,12)))
+using(var outline=new System.Drawing.Pen(System.Drawing.Color.FromArgb(91,97,109),1.8f)) {
+g.FillPath(back,screen);
+g.DrawPath(outline,screen);
+}
+using(var side=new System.Drawing.Pen(System.Drawing.Color.FromArgb(31,34,40),1f)) {
+g.DrawLine(side,9f,135f,9f,h-141f);
+g.DrawLine(side,w-9f,141f,w-9f,h-151f);
+}
+using(var shadow=new System.Drawing.SolidBrush(System.Drawing.Color.FromArgb(28,37,58)))
+using(var hardware=new System.Drawing.SolidBrush(System.Drawing.Color.FromArgb(70,74,84))) {
+g.FillRectangle(shadow,w-9f,173f,5f,82f);
+g.FillRectangle(hardware,w-7f,178f,2.5f,72f);
+g.FillRectangle(shadow,w-9f,289f,5f,61f);
+g.FillRectangle(hardware,w-7f,294f,2.5f,51f);
+}
+}
+}
+public sealed class H2CustomerCard:Panel{
+public sealed class Data{public bool unchanged{get;set;}public string revision{get;set;}public string name{get;set;}public int? code{get;set;}public string photoBase64{get;set;}}
+readonly HttpClient http;
+readonly int instance;
+readonly Timer pulse=new Timer{Interval=1000};
+string client="",revision="";
+int? code;
+Bitmap photo;
+bool busy;
+int epoch;
+DateTime next=DateTime.MinValue;
+public H2CustomerCard(HttpClient h,int id){
+http=h;instance=id;BackColor=Color.FromArgb(0,0,2);DoubleBuffered=true;TabStop=false;
+SetStyle(ControlStyles.Selectable,false);
+pulse.Tick+=delegate{if(Visible&&Parent!=null&&DateTime.UtcNow>=next)RefreshCard();};pulse.Start();
+}
+public static H2CustomerCard Create(int id){
+string u=Environment.GetEnvironmentVariable("H2ADS_PANEL_URL"),k=Environment.GetEnvironmentVariable("H2ADS_WORKER_KEY"),t=Environment.GetEnvironmentVariable("H2ADS_WORKER_TOKEN");
+Uri uri;
+if(id<1||String.IsNullOrWhiteSpace(u)||String.IsNullOrEmpty(k)||String.IsNullOrEmpty(t)||!Uri.TryCreate(u.TrimEnd('/')+"/",UriKind.Absolute,out uri)||uri.Scheme!="https"||uri.UserInfo!=""||uri.Query!=""||uri.Fragment!="")return null;
+var http=new HttpClient(new HttpClientHandler{AllowAutoRedirect=false}){BaseAddress=uri,Timeout=TimeSpan.FromSeconds(8)};
+try{http.DefaultRequestHeaders.Authorization=new AuthenticationHeaderValue("Bearer",t);http.DefaultRequestHeaders.Add("X-H2ADS-Worker-Key",k);return new H2CustomerCard(http,id);}catch{http.Dispose();return null;}
+}
+void Clear(){client="";code=null;revision="";if(photo!=null){photo.Dispose();photo=null;}Invalidate();}
+protected override void OnVisibleChanged(EventArgs e){base.OnVisibleChanged(e);if(!Visible){epoch++;Clear();next=DateTime.MinValue;}}
+public async void RefreshCard(){
+if(busy||IsDisposed||!Visible||Parent==null)return;
+busy=true;int generation=epoch;next=DateTime.UtcNow.AddSeconds(90+instance%30);
+try{
+using(var res=await http.GetAsync("api/h2ads/worker/customer-card/"+instance+"?known="+Uri.EscapeDataString(revision))){
+res.EnsureSuccessStatusCode();var body=await res.Content.ReadAsStringAsync();
+if(IsDisposed||!Visible||generation!=epoch)return;
+if(body.Length>40000)throw new InvalidOperationException();
+var d=new JavaScriptSerializer{MaxJsonLength=40000}.Deserialize<Data>(body);
+if(d!=null&&d.unchanged&&revision.Length==64)return;
+Clear();if(d==null||String.IsNullOrWhiteSpace(d.name)||d.name.Length>128)return;
+client=d.name;code=d.code;revision=d.revision??"";
+if(!String.IsNullOrEmpty(d.photoBase64)){
+using(var stream=new System.IO.MemoryStream(Convert.FromBase64String(d.photoBase64)))
+using(var img=Image.FromStream(stream,true,true)){
+if(img.Width!=128||img.Height!=128)throw new InvalidOperationException();
+photo=new Bitmap(img);
+}}
+Invalidate();
+}
+}catch{if(!IsDisposed&&generation==epoch)Clear();}finally{busy=false;}
+}
+static GraphicsPath Round(Rectangle r,int d){
+var p=new GraphicsPath();d=Math.Min(d,Math.Min(r.Width,r.Height));
+for(int i=0;i<4;i++)p.AddArc(i==0||i==3?r.Left:r.Right-d,i<2?r.Top:r.Bottom-d,d,d,180+90*i,90);
+p.CloseFigure();return p;
+}
+protected override void OnPaint(PaintEventArgs e){
+base.OnPaint(e);var g=e.Graphics;int w=Width,h=Height;if(w<100||h<28)return;
+g.SmoothingMode=SmoothingMode.AntiAlias;bool full=h>=80;
+int d=Math.Min(78,h-12),x=d+24,tw=w-x-12;
+var circle=new Rectangle(10,(h-d)/2,d,d);var blue=Color.FromArgb(75,216,245);
+var f=TextFormatFlags.NoPadding|TextFormatFlags.NoPrefix;
+using(var shape=Round(new Rectangle(1,1,w-3,h-3),22))
+using(var fill=new LinearGradientBrush(ClientRectangle,Color.FromArgb(8,27,42),Color.FromArgb(4,12,23),35f))
+using(var pen=new Pen(blue,1.4f))
+using(var wave=new Pen(Color.FromArgb(65,8,180,230),4f))
+using(var ink=new SolidBrush(Color.FromArgb(22,51,71)))
+using(var tag=new Font("Segoe UI",8,FontStyle.Bold))
+using(var name=new Font("Segoe UI",full?(tw>220?14:12):(h>=54?11:9),FontStyle.Bold))
+using(var num=new Font("Segoe UI",full?12:9,FontStyle.Bold))
+using(var clip=new GraphicsPath()){
+g.FillPath(fill,shape);var old=g.Save();g.SetClip(shape);
+g.DrawArc(wave,-w/4,-h*2,w*2,h*3,15,75);g.DrawArc(pen,-w/5,-h*2,w*2,h*3,18,65);g.Restore(old);g.DrawPath(pen,shape);
+g.FillEllipse(ink,circle);
+if(photo!=null){clip.AddEllipse(circle);old=g.Save();g.SetClip(clip);g.DrawImage(photo,circle);g.Restore(old);}
+else{var a=client.Split(new[]{' '},StringSplitOptions.RemoveEmptyEntries);var s=a.Length==0?"?":a[0].Substring(0,1)+(a.Length>1?a[a.Length-1].Substring(0,1):"");TextRenderer.DrawText(g,s.ToUpperInvariant(),num,circle,blue,f|TextFormatFlags.HorizontalCenter|TextFormatFlags.VerticalCenter);}
+g.DrawEllipse(pen,circle);g.DrawLine(pen,x-7,8,x-7,h-8);
+string title=client.Length==0?"Sem cliente vinculado":client.ToUpperInvariant(),id=code.HasValue?"#"+code.Value:"";
+if(full){
+using(var pill=Round(new Rectangle(x,8,78,18),10))g.FillPath(ink,pill);
+TextRenderer.DrawText(g,"CLIENTE",tag,new Rectangle(x,8,78,18),blue,f|TextFormatFlags.HorizontalCenter|TextFormatFlags.VerticalCenter);
+if(tw>155)TextRenderer.DrawText(g,"H2ADS",tag,new Rectangle(w-65,8,53,18),blue,f|TextFormatFlags.Right);
+TextRenderer.DrawText(g,title,name,new Rectangle(x,29,tw,h-51),Color.White,f|TextFormatFlags.WordBreak|TextFormatFlags.EndEllipsis);
+TextRenderer.DrawText(g,id,num,new Rectangle(x,h-22,tw,20),blue,f);
+}else{
+TextRenderer.DrawText(g,title,name,new Rectangle(x,4,tw,h-22),Color.White,f|TextFormatFlags.EndEllipsis|TextFormatFlags.SingleLine);
+TextRenderer.DrawText(g,id,tag,new Rectangle(x,h-18,tw,15),blue,f);
+}
+}}
+protected override void Dispose(bool d){if(d&&!IsDisposed){pulse.Stop();pulse.Dispose();http.Dispose();if(photo!=null){photo.Dispose();photo=null;}}base.Dispose(d);}
+}
+'@ -ReferencedAssemblies "System.dll","System.Core.dll","System.Drawing","System.Windows.Forms","UIAutomationClient","UIAutomationTypes","System.Net.Http.dll","System.Web.Extensions.dll"
 
-# Phone appearance: no cross-process parent change; Chrome owns the cosmetic frame.
-# Chrome process, cookies, proxy, profiles and browser commands stay intact.
+
+
 function RGB([int]$r,[int]$g,[int]$b) { [System.Drawing.Color]::FromArgb($r,$g,$b) }
 function Set-RoundedPanelRegion($control,[int]$radius) {
   $diameter=$radius*2
@@ -326,6 +688,8 @@ if($VisualSelfTest) {
     $preview.CreateControl()
     $preview.DrawToBitmap($bitmap,(New-Object System.Drawing.Rectangle -ArgumentList 0,0,428,915))
     if($bitmap.Width -ne 428 -or $bitmap.Height -ne 915){throw "Phone geometry invalid"}
+    $preview.CustomerBand=112;$preview.Height=1027
+    if(-not $preview.Region.IsVisible(60,90) -or $preview.Region.IsVisible(60,260)){throw "Customer band overlaps Chrome"}
     Write-Output "H2ADS: smartphone body painted in Windows PowerShell 5.1"
   } finally { $bitmap.Dispose();$preview.Dispose() }
   exit 0
@@ -347,6 +711,11 @@ $topPad=144
 $bottomPad=62
 $width=[Math]::Min(392,[Math]::Max(310,$desktop.Width-2*$bezel-12))
 $height=[Math]::Min(780,[Math]::Max(400,$desktop.Height-$topPad-$bottomPad-12))
+$CustomerBand=[H2PhoneDisplayForm]::CardSpace($desktop.Height-$height-$topPad-$bottomPad-12)
+$customerCard=$null
+if($CustomerBand -gt 0){try{$customerCard=[H2CustomerCard]::Create($InstanceId)}catch{}}
+if($null -eq $customerCard){$CustomerBand=0}
+$topPad+=$CustomerBand
 $targetX=[Math]::Max($desktop.Left+$bezel+6,[Math]::Min($rect.Left,$desktop.Right-$width-$bezel-6))
 $targetY=[Math]::Max($desktop.Top+$topPad+6,[Math]::Min($rect.Top,$desktop.Bottom-$height-$bottomPad-6))
 [H2PhoneWindowNative]::MoveWindow($chrome,$targetX,$targetY,$width,$height,$true)|Out-Null
@@ -355,6 +724,7 @@ $script:roundedW=$width
 $script:roundedH=$height
 
 $frame=New-Object H2PhoneDisplayForm
+$frame.CustomerBand=$CustomerBand
 $frame.FormBorderStyle=[System.Windows.Forms.FormBorderStyle]::None
 $frame.ShowInTaskbar=$false
 $frame.StartPosition=[System.Windows.Forms.FormStartPosition]::Manual
@@ -807,15 +1177,15 @@ function Get-H2AdsWatchLayout([int]$width) {
   $timeX=$autoX+$cardW+$cardGap
   $cyclesX=$timeX+$cardW+$cardGap
   return @{
-    clockY=6; textX=16; textY=46
+    clockY=6; textX=16; textY=(46+$CustomerBand)
     autoX=$autoX; autoW=$cardW
     timeX=$timeX; timeW=$cardW
     cyclesX=$cyclesX; cyclesW=($width-12-$cyclesX)
     startX=$startX; startW=$startW
     pauseX=$pauseX; pauseW=$pauseW
     resetX=$resetX; resetW=$resetW
-    buttonY=43; buttonH=28; hitTop=42; hitBottom=73
-    cardY=77; cardH=52; cardTop=76; cardBottom=131
+    buttonY=(43+$CustomerBand); buttonH=28; hitTop=(42+$CustomerBand); hitBottom=(73+$CustomerBand)
+    cardY=(77+$CustomerBand); cardH=52; cardTop=(76+$CustomerBand); cardBottom=(131+$CustomerBand)
   }
 }
 function New-H2AdsWatchButtonPath([single]$x,[single]$y,[single]$w,[single]$h) {
@@ -834,7 +1204,7 @@ function New-H2AdsWatchButtonPath([single]$x,[single]$y,[single]$w,[single]$h) {
 $script:battery=95
 $script:wifiOn=$true
 $status=New-Object H2PhoneStatusPanel
-$status.Height=136
+$status.Height=136+$CustomerBand
 $status.Width=$frame.Width-44
 $status.Location=New-Object System.Drawing.Point(22,8)
 $status.BackColor=RGB 0 0 2
@@ -1015,6 +1385,10 @@ $status.add_MouseWheel({
   $status.Invalidate()
 })
 $frame.Controls.Add($status)
+if($null -ne $customerCard){
+  $customerCard.Bounds=[System.Drawing.Rectangle]::new(34,49,($frame.Width-68),($CustomerBand-4))
+  $frame.Controls.Add($customerCard);$customerCard.BringToFront()
+}
 
 $footer=New-Object System.Windows.Forms.Panel
 $footer.Height=52
@@ -1084,6 +1458,7 @@ function Set-PhoneChromeSize([int]$requestedWidth,[int]$requestedHeight) {
   $frame.Location=New-Object System.Drawing.Point($newFrameX,$newFrameY)
   $frame.Size=New-Object System.Drawing.Size(($newWidth+2*$bezel),($newHeight+$topPad+$bottomPad))
   $status.Width=$frame.Width-44
+  if($null -ne $customerCard){$customerCard.Width=$frame.Width-68}
   $status.Location=New-Object System.Drawing.Point(22,8)
   Set-RoundedPanelRegion $status 24
   $footer.Width=$frame.Width-44
@@ -1184,5 +1559,22 @@ $frame.add_FormClosed({
   $timer.Stop();$timer.Dispose()
   try { [H2PhoneWindowNative]::DetachChromeVisual($chrome,$frame.Handle) } catch {}
 })
+# Optional sidecar in a separate process. The original phone loop is unchanged.
+try {
+  if ($env:H2ADS_PANEL_URL -and $env:H2ADS_WORKER_KEY -and $env:H2ADS_WORKER_TOKEN -and $PSCommandPath) {
+    $linksStart = New-Object System.Diagnostics.ProcessStartInfo
+    $linksStart.FileName = (Join-Path $PSHOME "powershell.exe")
+    $linksStart.Arguments = ('-NoProfile -NonInteractive -STA -WindowStyle Hidden -File "{0}" -BrowserPid {1} -LinksSidebar -LinksFrameHandle {2} -LinksFramePid {3} -InstanceId {4}' -f $PSCommandPath,$BrowserPid,$frame.Handle.ToInt64(),$PID,$InstanceId)
+    $linksStart.UseShellExecute = $false
+    $linksStart.CreateNoWindow = $true
+    foreach ($key in @($linksStart.EnvironmentVariables.Keys)) {
+      if ($key -like "H2ADS_*" -and $key -notin @("H2ADS_PANEL_URL","H2ADS_WORKER_KEY","H2ADS_WORKER_TOKEN")) {
+        $linksStart.EnvironmentVariables.Remove($key)
+      }
+    }
+    $linksProcess = [System.Diagnostics.Process]::Start($linksStart)
+    if ($linksProcess) { $linksProcess.Dispose() }
+  }
+} catch { }
 $timer.Start()
 [System.Windows.Forms.Application]::Run($frame)

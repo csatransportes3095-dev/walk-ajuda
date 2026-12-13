@@ -7,6 +7,7 @@ import type { H2AdsRuntimeDiagnostic } from "@shared/h2adsRuntimeDiagnostics";
 import H2AdsOrderLinkControl from "@/components/H2AdsOrderLinkControl";
 import H2AdsNewInstanceOrderPicker, { suggestedH2AdsInstanceName, type H2AdsPendingOrderLink } from "@/components/H2AdsNewInstanceOrderPicker";
 import H2AdsSavedLinksSidebar from "@/components/H2AdsSavedLinksSidebar";
+import H2AdsSavedLinks from "@/components/H2AdsSavedLinks";
 import { H2ADS_NAME_MIN_LENGTH, validateH2AdsName } from "@shared/h2adsValidation";
 import { parseH2AdsProxyInput, type H2AdsProxyMode, type H2AdsProxyProtocol } from "@shared/h2adsProxyInput";
 import { buildH2AdsAppointmentByInstance, h2AdsAppointmentSortValue, matchesH2AdsScheduleFilter, type H2AdsAppointmentLike, type H2AdsOrderLinkLike, type H2AdsScheduleFilter } from "@shared/h2adsSchedule";
@@ -749,6 +750,7 @@ Isso encerra somente os browsers abertos. Grupos, clientes vinculados, proxies e
       </section>
 </div>
       </details>
+      <H2AdsSavedLinks workers={browserWorkers} />
       <details className="mt-3 overflow-hidden rounded-2xl border border-white/10 bg-[#0D1016]/90">
         <summary className="flex cursor-pointer list-none items-center justify-between gap-3 px-4 py-3 hover:bg-white/[0.03]">
           <div><p className="text-sm font-black text-white">SITES PARA ABRIR</p><p className="mt-0.5 text-[10px] text-slate-500">Abas automáticas na inicialização</p></div>
