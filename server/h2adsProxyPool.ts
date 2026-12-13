@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { and, asc, eq, inArray, ne, sql } from "drizzle-orm";
+import { and, asc, eq, inArray, isNull, ne, sql } from "drizzle-orm";
 import { h2AdsInstanceProxyCredentials, h2AdsProxyPendingActivations, h2AdsProxyPool, type H2AdsProxyPool } from "../drizzle/schema";
 import { getDb } from "./db";
 import { decryptH2AdsProxy, encryptH2AdsProxy, parseH2AdsProxyInput } from "./h2adsProxySecurity";
@@ -193,6 +193,16 @@ export async function deleteUnusedH2AdsProxyPool(): Promise<{
   });
 }
 
+// An inconsistent inventory entry must never overwrite a previous owner.
+export function assertH2AdsUnownedPoolCandidate(candidate: {
+  assignedInstanceId: number | null;
+  consumedAt: Date | string | null;
+}) {
+  if (candidate.assignedInstanceId !== null || candidate.consumedAt !== null) {
+    throw new Error("Registro inconsistente na fila de proxies. Reserva bloqueada para revisão do administrador.");
+  }
+}
+
 export async function reserveH2AdsProxyForInstance(instanceId: number, retainPrevious = false, stageActivation = false): Promise<H2AdsReservedProxy | null> {
   const db = await requireDb();
 
@@ -231,14 +241,15 @@ export async function reserveH2AdsProxyForInstance(instanceId: number, retainPre
 
       for (let attempt = 0; attempt < 8; attempt += 1) {
         const candidates = await tx.execute(sql`
-          SELECT id, encryptedPayload, protocol FROM h2ads_proxy_pool
+          SELECT id, encryptedPayload, protocol, assignedInstanceId, consumedAt FROM h2ads_proxy_pool
           WHERE status = 'available'
           ORDER BY id
           LIMIT 1
           FOR UPDATE SKIP LOCKED
         `);
-        const candidate = ((candidates[0] ?? []) as unknown as H2AdsReservedProxy[])[0];
+        const candidate = ((candidates[0] ?? []) as unknown as (H2AdsReservedProxy & { assignedInstanceId: number | null; consumedAt: Date | string | null })[])[0];
         if (!candidate) return null;
+        assertH2AdsUnownedPoolCandidate(candidate);
 
         const now = new Date();
         const updated = await tx.update(h2AdsProxyPool)
@@ -249,7 +260,7 @@ export async function reserveH2AdsProxyForInstance(instanceId: number, retainPre
             consumedAt: null,
             lastErrorCategory: null,
           })
-          .where(and(eq(h2AdsProxyPool.id, candidate.id), eq(h2AdsProxyPool.status, "available")));
+          .where(and(eq(h2AdsProxyPool.id, candidate.id), eq(h2AdsProxyPool.status, "available"), isNull(h2AdsProxyPool.assignedInstanceId), isNull(h2AdsProxyPool.consumedAt)));
         if (Number(updated[0].affectedRows) !== 1) continue;
 
         if (!retainPrevious) {
@@ -303,6 +314,8 @@ export async function reserveH2AdsProxyForInstance(instanceId: number, retainPre
         id: h2AdsProxyPool.id,
         encryptedPayload: h2AdsProxyPool.encryptedPayload,
         protocol: h2AdsProxyPool.protocol,
+        assignedInstanceId: h2AdsProxyPool.assignedInstanceId,
+        consumedAt: h2AdsProxyPool.consumedAt,
       })
       .from(h2AdsProxyPool)
       .where(eq(h2AdsProxyPool.status, "available"))
@@ -311,6 +324,7 @@ export async function reserveH2AdsProxyForInstance(instanceId: number, retainPre
 
     const candidate = candidates[0];
     if (!candidate) return null;
+    assertH2AdsUnownedPoolCandidate(candidate);
 
     const now = new Date();
     const updated = await db
@@ -322,7 +336,7 @@ export async function reserveH2AdsProxyForInstance(instanceId: number, retainPre
         consumedAt: null,
         lastErrorCategory: null,
       })
-      .where(and(eq(h2AdsProxyPool.id, candidate.id), eq(h2AdsProxyPool.status, "available")));
+      .where(and(eq(h2AdsProxyPool.id, candidate.id), eq(h2AdsProxyPool.status, "available"), isNull(h2AdsProxyPool.assignedInstanceId), isNull(h2AdsProxyPool.consumedAt)));
 
     if (Number(updated[0].affectedRows) !== 1) continue;
 

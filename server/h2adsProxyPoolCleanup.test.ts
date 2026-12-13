@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { readFileSync } from "node:fs";
-import { isH2AdsProxyUnusedForDeletion } from "./h2adsProxyPool";
+import { assertH2AdsUnownedPoolCandidate, isH2AdsProxyUnusedForDeletion } from "./h2adsProxyPool";
 
 const read=(path:string)=>readFileSync(new URL(path, import.meta.url), "utf8");
 const pool=read("./h2adsProxyPool.ts");
@@ -40,5 +40,24 @@ describe("H2 ADS: exclusão segura de proxies sem uso",()=>{
     expect(ui).toContain("EXCLUIR NÃO USADAS");
     expect(ui).toContain("window.confirm(");
     expect(ui).toContain("As proxies atribuídas ou ainda configuradas em alguma instância serão preservadas");
+  });
+});
+
+
+describe("H2 ADS: integridade da reserva de inventário", () => {
+  it("accepts only a never-consumed unowned inventory entry", () => {
+    expect(() => assertH2AdsUnownedPoolCandidate({ assignedInstanceId: null, consumedAt: null })).not.toThrow();
+    expect(() => assertH2AdsUnownedPoolCandidate({ assignedInstanceId: 42, consumedAt: null })).toThrow(/Reserva bloqueada/);
+    expect(() => assertH2AdsUnownedPoolCandidate({ assignedInstanceId: null, consumedAt: new Date() })).toThrow(/Reserva bloqueada/);
+  });
+  it("keeps the ownership and consumption guards in both atomic updates", () => {
+    const reservation = pool.slice(pool.indexOf("export async function reserveH2AdsProxyForInstance("), pool.indexOf("export async function markH2AdsOtherAssignedProxiesUsed("));
+    expect(reservation.split("assertH2AdsUnownedPoolCandidate(candidate)").length - 1).toBe(2);
+    expect(reservation.split("isNull(h2AdsProxyPool.assignedInstanceId)").length - 1).toBe(2);
+    expect(reservation.split("isNull(h2AdsProxyPool.consumedAt)").length - 1).toBe(2);
+  });
+  it("does not describe a blocked session as an active connection", () => {
+    expect(ui).not.toContain("A rota atual continua ativa até a confirmação do Worker e do Chrome.");
+    expect(ui).toContain("Ativação pendente. Sessão bloqueada; nenhuma rota atual confirmada.");
   });
 });
