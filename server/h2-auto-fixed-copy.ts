@@ -1,6 +1,5 @@
 import { sql } from "drizzle-orm";
 import { H2_AUTO_CONFIRMATION_DEFAULTS } from "../shared/h2AutoConfirmation";
-import { H2_AUTO_UNKNOWN_REPLY_DEFAULT } from "../shared/h2AutoUnknownReply";
 
 /** Explicitly approved campaign, backup + atomic update of message properties. */
 export const H2_AUTO_FIXED_COPY_CAMPAIGN = "fixed-context-approved-20261212-v1";
@@ -31,8 +30,7 @@ export async function applyH2AutoFixedCopyForDevice(db: any, deviceId: string): 
       (device_id,campaign_key,previous_config,previous_revision)
       VALUES (${deviceId},${H2_AUTO_FIXED_COPY_CAMPAIGN},${original},${Number(row.revision)})`);
     const changed = await tx.execute(sql`UPDATE h2_auto_devices
-      SET config_json=JSON_SET(config_json,'$.confirmation',CAST(${JSON.stringify(H2_AUTO_CONFIRMATION_DEFAULTS)} AS JSON),
-        '$.unknownReplyText',CAST(${JSON.stringify(H2_AUTO_UNKNOWN_REPLY_DEFAULT)} AS JSON)),revision=revision+1
+      SET config_json=JSON_SET(config_json,'$.confirmation',CAST(${JSON.stringify(H2_AUTO_CONFIRMATION_DEFAULTS)} AS JSON)),revision=revision+1
       WHERE id=${deviceId} AND revision=${Number(row.revision)}`);
     if (!changed[0]?.affectedRows) throw Error("fixed_copy_revision_conflict");
     return true;
