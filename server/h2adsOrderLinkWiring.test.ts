@@ -19,8 +19,10 @@ describe("H2 Ads order link wiring", () => {
     expect(component).toContain("Status do pedido");
     expect(component).toContain("Produto");
     expect(component).toContain("Opção");
-    expect(component).toContain("Buscar pedido, cliente, telefone ou produto");
-    expect(page).toContain("<H2AdsOrderLinkControl instanceId={instance.id} />");
+    expect(component).toContain("Buscar nome, telefone, pedido ou cadastro");
+    expect(page).toContain("<H2AdsOrderLinkControl instanceId={instance.id}");
+    expect(page).toContain("H2AdsSavedLinksSidebar");
+    expect(page).toContain("h2ads-instance-${instance.id}");
   });
   it("remove o vínculo ao excluir a instância", () => {
     const service = read("server/h2ads.ts");
