@@ -81,7 +81,8 @@ describe("H2 AUTO gabarito aprovado: contexto e proteção",()=>{
     expect(migration).toContain("FOR UPDATE");
     expect(migration).toContain("INSERT INTO h2_auto_short_copy_backups");
     expect(migration).toContain("'$.confirmation'");
-    expect(migration).toContain("'$.unknownReplyText'");
+    expect(migration).not.toContain("'$.unknownReplyText'");
+    expect(migration).not.toContain("H2_AUTO_UNKNOWN_REPLY_DEFAULT");
     expect(migration).not.toContain("h2_auto_access_sessions");
     expect(migration).not.toContain("h2_auto_phone_attempts");
   });
