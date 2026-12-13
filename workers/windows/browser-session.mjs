@@ -14,6 +14,9 @@ const KILL_SWITCH_CHECK_INTERVAL_MS = 5_000;
 const BROWSER_HEALTH_CHECK_INTERVAL_MS = 30_000;
 const ROTATION_DRAIN_MS = 500;
 const CHROME_PROBE_TIMEOUT_MS = 35_000;
+const TRANSIENT_FAILURE_THRESHOLD = 2;
+const RECOVERY_BACKOFF_BASE_MS = 5_000;
+const RECOVERY_BACKOFF_MAX_MS = 60_000;
 const H2ADS_ERROR_CATEGORIES = new Set([
   "proxy_auth_407",
   "proxy_dns_failed",
@@ -95,8 +98,10 @@ let sessionIpChanged = false;
 let runnerLockOwned = false;
 let browserProbeInProgress = false;
 let stopMobileRemote = null;
-let verifierRetryCount = 0;
 let nextVerifierRetryAt = 0;
+let consecutiveNetworkFailures = 0;
+let lastNetworkFailureCategory = null;
+let recoveryAttemptCount = 0;
 let runtimeTelemetryInProgress = false;
 let lastTelemetryErrorCategory = null;
 const mobileRemoteRequested = process.env.H2ADS_REMOTE_DEBUG === "1";
@@ -242,6 +247,26 @@ function classifyNetworkError(error, fallback = "proxy_path_unverified") {
   if (message.includes("certificate") || message.includes("ssl") || message.includes("tls")) return "verifier_unavailable";
   if (message.includes("connection refused") || message.includes("econnrefused")) return "verifier_unavailable";
   return fallback;
+}
+
+function registerNetworkFailure(category) {
+  if (lastNetworkFailureCategory === category) consecutiveNetworkFailures += 1;
+  else {
+    lastNetworkFailureCategory = category;
+    consecutiveNetworkFailures = 1;
+  }
+  return consecutiveNetworkFailures;
+}
+
+function clearNetworkFailures() {
+  consecutiveNetworkFailures = 0;
+  lastNetworkFailureCategory = null;
+  recoveryAttemptCount = 0;
+  nextVerifierRetryAt = 0;
+}
+
+function isImmediateFailClosedCategory(category) {
+  return ["local_relay_down", "invalid_exit_ip", "exit_ip_mismatch", "session_ip_changed"].includes(category);
 }
 
 async function verifyLocalRelay(localPort) {
@@ -399,6 +424,7 @@ async function probeBrowserProxyHealth() {
       browserHealthFailureCategory: null,
       killSwitch: "armed",
     });
+    clearNetworkFailures();
   } catch (error) {
     if (browserExitHandled || !browser || browser.exitCode !== null) return;
     const category = classifyNetworkError(error, "browser_proxy_probe_failed");
@@ -409,10 +435,12 @@ async function probeBrowserProxyHealth() {
       browserHealthLastCheckedAt: new Date().toISOString(),
       browserHealthFailureCategory: category,
     });
-    // Uma indisponibilidade temporária do verificador não prova a queda do
-    // proxy. Erros de túnel/socket/authenticação entram em fail-closed e pedem
-    // o próximo proxy autorizado, mantendo o Chrome aberto.
-    if (category !== "verifier_unavailable") {
+    // Uma falha isolada do túnel pode ser transitória. Só suspende e pede
+    // failover depois de duas provas HTTPS consecutivas, excepto falhas que
+    // comprovem imediatamente a ausência de uma rota segura.
+    const failureCount = category === "verifier_unavailable" ? 0 : registerNetworkFailure(category);
+    if (category !== "verifier_unavailable" &&
+        (isImmediateFailClosedCategory(category) || failureCount >= TRANSIENT_FAILURE_THRESHOLD)) {
       await suspendProxyTraffic(Object.assign(new Error(category), { category, stage: "browser_health_probe" }));
       if (typeof requestAutomaticFailover === "function") void requestAutomaticFailover(category);
     }
@@ -610,10 +638,9 @@ async function resumeProxyTraffic() {
     const previousLockedIp = sessionLockedIp;
     activeBackendPort = backendRelay.port;
     networkSuspended = false;
-    verifierRetryCount = 0;
-    nextVerifierRetryAt = 0;
 
     const frontIp = await checkIp();
+    clearNetworkFailures();
     sessionLockedIp = frontIp;
     sessionIpChanged = false;
     if (browserExitHandled) return;
@@ -656,15 +683,27 @@ async function resumeProxyTraffic() {
     void syncPanelOpening(frontIp);
   } catch (error) {
     const category = classifyNetworkError(error);
-    if (category === "verifier_unavailable") {
-      verifierRetryCount += 1;
-      nextVerifierRetryAt = Date.now() + Math.min(60_000, 5_000 * (2 ** (verifierRetryCount - 1)));
-    } else {
-      verifierRetryCount = 0;
-      nextVerifierRetryAt = 0;
-    }
+    const failureCount = registerNetworkFailure(category);
+    recoveryAttemptCount += 1;
+    nextVerifierRetryAt = Date.now() + Math.min(
+      RECOVERY_BACKOFF_MAX_MS,
+      RECOVERY_BACKOFF_BASE_MS * (2 ** Math.max(0, recoveryAttemptCount - 1)),
+    );
+    try {
+      writeSession({
+        networkState: "suspended",
+        networkFailureCategory: category,
+        networkFailureCount: failureCount,
+        networkRecoveryAttempt: recoveryAttemptCount,
+        networkNextRecoveryAt: new Date(nextVerifierRetryAt).toISOString(),
+      });
+    } catch { }
+    // A tentativa pode ter activado o backend antes da prova final pelo front
+    // relay; nesse caso o tráfego tem de voltar a ficar bloqueado.
     await suspendProxyTraffic(error);
-    void requestAutomaticFailover(category);
+    if (isImmediateFailClosedCategory(category) || failureCount >= TRANSIENT_FAILURE_THRESHOLD) {
+      void requestAutomaticFailover(category);
+    }
   }
 }
 
@@ -817,9 +856,14 @@ async function reportObservedIp() {
   try {
     observedIp = await checkIp();
     writeSession({ observedIp, lastIpCheckedAt: new Date().toISOString(), killSwitch: "armed" });
+    clearNetworkFailures();
   } catch (error) {
-    await suspendProxyTraffic(error);
-    if (typeof requestAutomaticFailover === "function") void requestAutomaticFailover(classifyNetworkError(error));
+    const category = classifyNetworkError(error);
+    const failureCount = registerNetworkFailure(category);
+    if (isImmediateFailClosedCategory(category) || failureCount >= TRANSIENT_FAILURE_THRESHOLD) {
+      await suspendProxyTraffic(error);
+      if (typeof requestAutomaticFailover === "function") void requestAutomaticFailover(category);
+    }
     ipCheckInProgress = false;
     return;
   }
@@ -879,13 +923,17 @@ async function enforceKillSwitch() {
         });
       }
       writeSession({ killSwitch: "armed", killSwitchLastVerifiedAt: new Date().toISOString(), sessionLockedIp });
+      clearNetworkFailures();
     }
   } catch (error) {
     const category = typeof classifyNetworkError === "function"
       ? classifyNetworkError(error)
       : (error?.category || "proxy_path_unverified");
-    await suspendProxyTraffic(error instanceof Error ? error.message : "proxy_path_unverified");
-    if (typeof requestAutomaticFailover === "function") void requestAutomaticFailover(category);
+    const failureCount = registerNetworkFailure(category);
+    if (isImmediateFailClosedCategory(category) || failureCount >= TRANSIENT_FAILURE_THRESHOLD) {
+      await suspendProxyTraffic(error instanceof Error ? error.message : "proxy_path_unverified");
+      if (typeof requestAutomaticFailover === "function") void requestAutomaticFailover(category);
+    }
   } finally {
     killSwitchCheckInProgress = false;
   }

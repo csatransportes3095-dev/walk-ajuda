@@ -181,6 +181,7 @@ describe("fundação multi-Worker H2 Ads", () => {
       getProxyMode: () => "fixed",
       lastReportedIp: "198.51.100.10",
       checkIp: async () => "198.51.100.11",
+      clearNetworkFailures: () => undefined,
       writeSession: () => undefined,
       post: async () => { throw new Error("panel_http_503"); },
       panelFailure: () => { events.push("panel_offline"); },
@@ -205,12 +206,18 @@ describe("fundação multi-Worker H2 Ads", () => {
       browserProbeInProgress: false, networkSuspended: false, browserExitHandled: false,
       sessionLockedIp: "198.51.100.11", normalizeIp: (ip: string) => ip.trim().toLowerCase(),
       getProxyMode: () => "fixed",
+      classifyNetworkError: (error: Error) => error.message,
       checkIp: async () => { throw new Error("proxy_tcp_timeout"); },
+      registerNetworkFailure: (() => { let count = 0; return () => ++count; })(),
+      isImmediateFailClosedCategory: () => false,
+      TRANSIENT_FAILURE_THRESHOLD: 2,
       suspendProxyTraffic: async () => { events.push("proxy_suspended"); },
       post: async () => { events.push("panel_post"); },
       writeSession: () => undefined,
     };
     runInNewContext(session.slice(start, end), sandbox);
+    await sandbox.reportObservedIp();
+    expect(events).toEqual([]);
     await sandbox.reportObservedIp();
     expect(events).toEqual(["proxy_suspended"]);
     expect(sandbox.browser.exitCode).toBeNull();
@@ -256,13 +263,19 @@ describe("fundação multi-Worker H2 Ads", () => {
     const events: string[] = [];
     const sandbox: Record<string, any> = {
       networkSuspended: true, browserExitHandled: false, browserProbeInProgress: false,
-      verifierRetryCount: 0, nextVerifierRetryAt: 0, sessionIpChanged: false, activeBackendPort: undefined,
+      verifierRetryCount: 0, nextVerifierRetryAt: 0, recoveryAttemptCount: 0, sessionIpChanged: false, activeBackendPort: undefined,
       suspendingProxyTraffic: null,
       backendRelay: undefined, frontRelay: { kind: "front_blocked" }, relayPort: 9876,
       getProxyMode: () => "fixed",
       classifyNetworkError: (error: Error) => error.message,
       createBackendRelay: () => ({ port: 6543, listen: async () => undefined }),
       checkIpThroughPort: async () => { throw new Error("proxy_tcp_timeout"); },
+      registerNetworkFailure: (() => { let count = 0; return () => ++count; })(),
+      isImmediateFailClosedCategory: () => false,
+      TRANSIENT_FAILURE_THRESHOLD: 2,
+      RECOVERY_BACKOFF_MAX_MS: 60_000,
+      RECOVERY_BACKOFF_BASE_MS: 5_000,
+      writeSession: () => undefined,
       suspendProxyTraffic: async () => { events.push("keep_blocked"); },
     };
     runInNewContext(session.slice(start, end), sandbox);
