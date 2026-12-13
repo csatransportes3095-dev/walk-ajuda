@@ -3,7 +3,7 @@ $tokens = $null
 $errors = $null
 $ast = [System.Management.Automation.Language.Parser]::ParseFile((Join-Path $PSScriptRoot 'H2AdsWorker.ps1'), [ref]$tokens, [ref]$errors)
 if ($errors.Count) { throw ($errors | Out-String) }
-foreach ($name in @('Test-H2AdsRecordedProcessGone','Repair-H2AdsOrphanSession','Get-H2AdsOwnedCloseProcess','Invoke-H2AdsSessionReconciliation')) {
+foreach ($name in @('Test-H2AdsRecordedProcessGone','Repair-H2AdsOrphanSession','Get-H2AdsOwnedCloseProcess','Invoke-H2AdsSessionReconciliation','Test-H2AdsProfileHasBrowserData','Install-H2AdsRestoredProfile')) {
   $definition = $ast.Find({ param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq $name }, $true)
   if (!$definition) { throw "Missing function $name" }
   . ([scriptblock]::Create($definition.Extent.Text))
@@ -52,3 +52,34 @@ try {
   Assert-True (Test-Path $lock) 'Malformed lock must remain'
 } finally { Remove-Item -LiteralPath $ProfilesDirectory -Recurse -Force }
 Write-Host 'Session reconciliation tests passed'
+
+# Exercise actual directory operations only in a disposable local fixture.
+$ProfilesDirectory = Join-Path ([IO.Path]::GetTempPath()) ([guid]::NewGuid().ToString())
+New-Item -ItemType Directory -Path $ProfilesDirectory -Force | Out-Null
+try {
+  $profile = Join-Path $ProfilesDirectory 'instance-2'
+  $staging = Join-Path $ProfilesDirectory '.restore-test'
+  New-Item -ItemType Directory -Path $profile,$staging -Force | Out-Null
+  'existing data' | Set-Content (Join-Path $profile 'local-sentinel')
+  'snapshot data' | Set-Content (Join-Path $staging 'Local State')
+  $script:busy = $true
+  $blocked = $false
+  try { Install-H2AdsRestoredProfile $profile $staging | Out-Null } catch { $blocked = $true }
+  Assert-True $blocked 'Busy profile must never be replaced'
+  Assert-True (Test-Path (Join-Path $profile 'local-sentinel')) 'Busy profile sentinel must remain'
+  $script:busy = $false
+  Assert-True (Install-H2AdsRestoredProfile $profile $staging) 'Restore should install verified staging directory'
+  $preserved = @(Get-ChildItem -LiteralPath $ProfilesDirectory -Directory -Force | Where-Object { $_.Name -like '.h2ads-preserved-instance-2-*' })
+  Assert-True ($preserved.Count -eq 1) 'Original directory must be retained'
+  Assert-True ((Get-Content (Join-Path $preserved[0].FullName 'local-sentinel')) -eq 'existing data') 'Original contents must survive'
+  Assert-True ((Get-Content (Join-Path $profile 'Local State')) -eq 'snapshot data') 'Restored contents must survive'
+  Assert-True (!(Install-H2AdsRestoredProfile $profile $staging)) 'Existing browser data must veto replacement'
+  $other = Join-Path $ProfilesDirectory 'instance-3'
+  New-Item -ItemType Directory -Path $other | Out-Null
+  'preserve' | Set-Content (Join-Path $other 'sentinel')
+  $rejected = $false
+  try { Install-H2AdsRestoredProfile $other $staging | Out-Null } catch { $rejected = $true }
+  Assert-True $rejected 'Missing staging directory must reject restore'
+  Assert-True ((Get-Content (Join-Path $other 'sentinel')) -eq 'preserve') 'Failed restore must preserve original directory'
+} finally { Remove-Item -LiteralPath $ProfilesDirectory -Recurse -Force }
+Write-Host 'Profile preservation tests passed'
