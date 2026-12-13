@@ -60,7 +60,7 @@ jobs:
 
       - name: Verify packaged worker version
         run: |
-          grep -Fq '$AgentVersion = "1.4.11"' workers/windows/H2AdsWorker.ps1
+          grep -Fq '$AgentVersion = "1.4.12"' workers/windows/H2AdsWorker.ps1
           grep -Fq '$TestingRelease = "156.0.8078.80"' workers/windows/H2AdsWorker.ps1
           grep -Fq 'prodversion: "156.0.8078.80"' workers/windows/h2ads-extension-sync.mjs
-          echo "Packaged worker 1.4.11 and Chrome for Testing 156.0.8078.80 confirmed"
+          echo "Packaged worker 1.4.12 and Chrome for Testing 156.0.8078.80 confirmed"
