@@ -1,0 +1,135 @@
+name: H2 Emprestimos - validacao isolada
+
+on:
+  push:
+    branches:
+      - feat/loan-pix-payment-foundation-20261204
+      - feat/loan-pix-activation-20261205
+      - fix/loan-pix-qr-recovery-20261205
+      - fix/loan-pix-active-status-20261205
+      - feat/loan-installment-highlights-20261205
+    paths:
+      - 'server/loans/**'
+      - 'server/routers/loans.ts'
+      - 'server/dailyLateFeeIntegration.test.ts'
+      - 'server/loansManualPaymentEmailCompat.test.ts'
+      - 'client/src/pages/LoansTab.tsx'
+      - 'client/src/components/LoanPixDialog.tsx'
+      - 'client/src/lib/loanPixView.ts'
+      - 'tests/loan-pix-visual/**'
+      - 'client/src/pages/AdminLoans.tsx'
+      - 'client/src/components/LoanPixReconciliation.tsx'
+      - 'client/src/components/AdminActionPasswordDialog.tsx'
+      - '.github/workflows/loan-pix-payment-validation.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  validate-loans:
+    name: Testes e compilacao isolada de emprestimos
+    # Playwright 1.56.1 supports Ubuntu 24.04; pin the runner for reproducible browser tests.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    services:
+      mysql:
+        image: mysql:8.4
+        env:
+          MYSQL_ROOT_PASSWORD: loan_ci_root_only
+          MYSQL_DATABASE: loan_ci
+          MYSQL_USER: loan_ci
+          MYSQL_PASSWORD: loan_ci_only
+        ports:
+          - 3306:3306
+        options: >-
+          --health-cmd="mysqladmin ping -h 127.0.0.1 --silent"
+          --health-interval=10s
+          --health-timeout=5s
+          --health-retries=15
+    env:
+      CI: 'true'
+      LOAN_SETTLEMENT_TEST: '1'
+    steps:
+      - name: Checkout do commit em validacao
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: pnpm
+      - name: Instalar dependencias sem scripts de instalacao
+        run: pnpm install --frozen-lockfile --ignore-scripts
+      - name: Testes exclusivos de emprestimos
+        run: |
+          pnpm exec vitest run --no-file-parallelism \
+            server/loans/paymentQuote.test.ts \
+            server/loans/paymentSettlement.test.ts \
+            server/loans/paymentHistoryGuard.test.ts \
+            server/loans/manualInterestReversal.test.ts \
+            server/loans/loanPixReadiness.test.ts \
+            server/loans/paymentMode.test.ts \
+            server/loans/validraPayments.test.ts \
+            server/loans/validraPaymentsStorage.test.ts \
+            server/loans/validraSettlement.test.ts \
+            server/loans/validraRecovery.test.ts \
+            server/loans/loanPixView.test.ts \
+            server/loans/loanInstallmentHighlights.test.ts \
+            server/loans/validraAdmin.test.ts \
+            server/loans/lateFee.test.ts \
+            server/loans/parcelado.test.ts \
+            server/loans/dashboardAccounting.test.ts \
+            server/dailyLateFeeIntegration.test.ts \
+            server/loansManualPaymentEmailCompat.test.ts
+      - name: Validar tipos do motor financeiro
+        run: |
+          pnpm exec tsc --noEmit --strict --skipLibCheck \
+            --target ES2022 --module ESNext --moduleResolution bundler \
+            server/loans/paymentQuote.ts server/loans/lateFee.ts \
+            server/loans/parcelado.ts server/loans/dashboardAccounting.ts server/loans/paymentSettlement.ts server/loans/paymentHistoryGuard.ts server/loans/manualInterestReversal.ts server/loans/paymentMode.ts server/loans/validraPayments.ts server/loans/validraSettlement.ts server/loans/validraRecovery.ts server/loans/validraAdmin.ts server/loans/h2Score.ts client/src/lib/loanPixView.ts
+      - name: Compilacao isolada dos arquivos de emprestimos
+        run: |
+          pnpm exec esbuild \
+            server/routers/loans.ts \
+            server/loans/paymentQuote.ts \
+            server/loans/paymentSettlement.ts \
+            server/loans/paymentHistoryGuard.ts \
+            server/loans/manualInterestReversal.ts \
+            server/loans/paymentMode.ts \
+            server/loans/validraPayments.ts \
+            server/loans/validraSettlement.ts \
+            server/loans/validraRecovery.ts \
+            server/validraWebhook.ts \
+            server/_core/index.ts \
+            server/loans/h2Score.ts \
+            server/loans/lateFee.ts \
+            client/src/pages/LoansTab.tsx \
+            client/src/components/LoanPixDialog.tsx \
+            client/src/lib/loanPixView.ts \
+            client/src/components/LoanPixReconciliation.tsx \
+            client/src/components/AdminActionPasswordDialog.tsx \
+            server/loans/validraAdmin.ts \
+            client/src/pages/AdminLoans.tsx \
+            --format=esm --target=es2022 --outbase=. \
+            --outdir="$RUNNER_TEMP/h2-loan-compile"
+      - name: Compilar tela PIX real em ambiente de simulacao
+        run: pnpm exec vite build --config tests/loan-pix-visual/vite.config.ts --outDir "$RUNNER_TEMP/loan-pix-visual-dist"
+      - name: Preparar Chromium para validacao visual
+        run: |
+          npm install --prefix "$RUNNER_TEMP/loan-pix-browser" --ignore-scripts --no-audit --no-fund --save-exact playwright@1.56.1
+          node "$RUNNER_TEMP/loan-pix-browser/node_modules/playwright/cli.js" install --with-deps chromium
+      - name: Validar interfaces PIX do cliente e ADM no navegador com dados ficticios
+        env:
+          LOAN_PIX_BROWSER: ${{ runner.temp }}/loan-pix-browser/node_modules/playwright
+          LOAN_PIX_DIST: ${{ runner.temp }}/loan-pix-visual-dist
+          LOAN_PIX_SCREENSHOTS: ${{ runner.temp }}/loan-pix-screenshots
+        run: node tests/loan-pix-visual/browser.mjs
+      - name: Publicar capturas de tela da simulacao
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: emprestimos-pix-validacao-visual
+          path: ${{ runner.temp }}/loan-pix-screenshots/
+          if-no-files-found: warn
+          retention-days: 7

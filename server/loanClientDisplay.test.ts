@@ -20,6 +20,13 @@ describe("exibição de indicador e PIX na tela pública de empréstimos", () =>
     expect(loansTab).toContain("Quem indicou você");
     expect(loansTab).toContain("client.referredBy");
     expect(loansTab).toContain("client.referredByPhone");
+    expect(loansTab).toContain("src={client.referrerPhotoUrl}");
+    expect(loansTab).toContain("<AvatarFallback");
+    expect(loansRouter).toContain("normalizeCustomerPhone(mainCustomer?.referredByPhone)");
+    expect(loansRouter).toContain("referrers.length === 1");
+    expect(loansRouter).toContain("Number(referrers[0].id) !== Number(mainCustomer.id)");
+    expect(loansRouter).toContain("!Number(referrers[0].blocked || 0)");
+    expect(loansRouter).toContain("referrerPhotoUrl,");
   });
 
   it("mantém cópia separada para PIX de recebimento e PIX de pagamento", () => {

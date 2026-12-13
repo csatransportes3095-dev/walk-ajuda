@@ -3,6 +3,7 @@ import { useState, useEffect, useRef, useCallback } from "react";
 import { trpc } from "@/lib/trpc";
 import AdminHeader from "@/components/AdminHeader";
 import AdminActionPasswordDialog from "@/components/AdminActionPasswordDialog";
+import { LoanPixReconciliation } from "@/components/LoanPixReconciliation";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
@@ -116,7 +117,7 @@ const INST_STATUS_COLORS: Record<string, string> = {
   pago_juros:  "bg-orange-500/20 text-orange-300 border-orange-400/50",
 };
 
-type TabId = "dashboard" | "loans" | "clients" | "profiles" | "pix" | "access" | "latefee" | "h2score" | "financeiro" | "proofhistory" | "parcelamento";
+type TabId = "dashboard" | "loans" | "clients" | "profiles" | "pix" | "access" | "latefee" | "h2score" | "financeiro" | "proofhistory" | "parcelamento" | "pixreconciliation";
 type EditableLoanStatus = "pendente" | "aprovado" | "reprovado" | "cancelado" | "pago";
 
 export default function AdminLoans() {
@@ -134,6 +135,7 @@ export default function AdminLoans() {
             ["access",    "🔐 Controle de Acesso"],
             ["profiles",  "⭐ Perfis"],
             ["pix",       "🏦 PIX"],
+            ["pixreconciliation", "🏦 Conciliação PIX"],
             ["latefee",   "⚠️ Taxas & Regras"],
             ["h2score", "⭐ H2 Score"],
             ["financeiro", "📈 Análise Financeira"],
@@ -154,6 +156,7 @@ export default function AdminLoans() {
         {tab === "access"    && <AccessControlTab />}
         {tab === "profiles"  && <ProfilesTab />}
         {tab === "pix"       && <PixTab />}
+        {tab === "pixreconciliation" && <LoanPixReconciliation />}
         {tab === "latefee"  && <LateFeeTab />}
         {tab === "h2score" && <H2ScoreTab />}
         {tab === "financeiro" && <FinanceiroTab />}
@@ -481,7 +484,7 @@ function ClientInfoCard({
 // ─── Empréstimos ─────────────────────────────────────────────────────────────
 function LoansTab() {
   const [search, setSearch] = useState("");
-  const [loanTab, setLoanTab] = useState<"ativos" | "finalizados" | "aguardando_pagamento" | "atrasado" | "em_analise" | "pago_hoje" | "todos" | "pendente" | "aprovado" | "solicitacoes_novas">("ativos");
+  const [loanTab, setLoanTab] = useState<"ativos" | "finalizados" | "aguardando_pagamento" | "atrasado" | "em_analise" | "pago_hoje" | "todos" | "pendente" | "aprovado" | "solicitacoes_novas" | "arquivados">("ativos");
   const [statusFilter, setStatusFilter] = useState("todos");
   const [showCreate, setShowCreate] = useState(false);
   const [expandedLoan, setExpandedLoan] = useState<number | null>(null);
@@ -537,6 +540,18 @@ function LoansTab() {
   const todayBRT = todayBRTDate;
   const [pmPaidAt, setPmPaidAt] = useState(todayBRT);
   const [pmObservation, setPmObservation] = useState("");
+  const [pmExternal, setPmExternal] = useState(false);
+  const [pmReference, setPmReference] = useState("");
+  const [pmConfirmed, setPmConfirmed] = useState(false);
+  const [pmPassword, setPmPassword] = useState("");
+  const [closure, setClosure] = useState<{id:number; name:string; archive:boolean} | null>(null);
+  const [closureReason, setClosureReason] = useState("");
+  const [closurePassword, setClosurePassword] = useState("");
+  const [closureConfirmed, setClosureConfirmed] = useState(false);
+  const openClosure = (loan:any, archive:boolean) => {
+    setClosure({id:loan.id,name:loan.clientName,archive}); setClosureReason(""); setClosurePassword(""); setClosureConfirmed(false);
+  };
+  const resetExternalReceipt = () => { setPmExternal(false); setPmReference(""); setPmConfirmed(false); setPmPassword(""); };
   const [pmFile, setPmFile] = useState<File | null>(null);
   const [pmFilePreview, setPmFilePreview] = useState<string | null>(null);
   const [pmUploading, setPmUploading] = useState(false);
@@ -650,7 +665,7 @@ function LoansTab() {
     onError: (e) => toast.error(e.message),
   });
   const cancelLoan = trpc.loans.cancelLoan.useMutation({
-    onSuccess: () => { toast.success("Empréstimo cancelado."); utils.loans.listLoans.invalidate(); },
+    onSuccess: (data) => { toast.success(data.bankPending ? "Encerrado. PIX anterior permanece em conciliação." : "Empréstimo encerrado."); setClosure(null); setClosurePassword(""); setExpandedLoan(null); utils.loans.listLoans.invalidate(); utils.loans.getLoan.invalidate(); utils.loans.getDashboard.invalidate(); utils.loans.listClients.invalidate(); },
     onError: (e) => toast.error(e.message),
   });
   const confirmPayment = trpc.loans.confirmInstallmentPayment.useMutation({
@@ -660,7 +675,7 @@ function LoansTab() {
   const confirmPaymentWithProof = trpc.loans.confirmInstallmentPaymentWithProof.useMutation({
     onSuccess: (data) => {
       toast.success(data.alreadyPaid ? "Parcela ja estava paga. Nenhuma nova baixa foi feita." : (data.hasProof ? "Pagamento confirmado com comprovante!" : "Pagamento confirmado sem comprovante."));
-      setPaymentModal(null); setPmAmountPaid(""); setPmObservation(""); setPmFile(null); setPmFilePreview(null);
+      setPaymentModal(null); setPmAmountPaid(""); setPmObservation(""); resetExternalReceipt(); setPmFile(null); setPmFilePreview(null);
       utils.loans.listLoans.invalidate(); utils.loans.getDashboard.invalidate();
       utils.loans.getLoan.invalidate({ id: expandedLoan! });
       utils.loans.getProofsByLoan.invalidate({ loanId: expandedLoan! });
@@ -706,8 +721,12 @@ function LoansTab() {
     onSuccess: () => { toast.success("Cobrança de juros desfeita! Parcela voltou para Pendente."); utils.loans.listLoans.invalidate(); utils.loans.getDashboard.invalidate(); utils.loans.getLoan.invalidate({ id: expandedLoan! }); },
     onError: (e) => toast.error(e.message),
   });
+  const restoreArchivedLoan = trpc.loans.restoreArchivedLoan.useMutation({
+    onSuccess: () => { toast.success("Empréstimo restaurado."); utils.loans.listLoans.invalidate(); },
+    onError: (e) => toast.error(e.message),
+  });
   const deleteLoan = trpc.loans.deleteLoan.useMutation({
-    onSuccess: () => { toast.success("Empréstimo excluído."); utils.loans.listLoans.invalidate(); utils.loans.getDashboard.invalidate(); },
+    onSuccess: (data) => { toast.success(data.bankPending ? "Arquivado. PIX anterior permanece em conciliação." : "Empréstimo arquivado. Histórico preservado."); setClosure(null); setClosurePassword(""); setExpandedLoan(null); utils.loans.listLoans.invalidate(); utils.loans.getLoan.invalidate(); utils.loans.listClients.invalidate(); utils.loans.getDashboard.invalidate(); },
     onError: (e) => toast.error(e.message),
   });
 
@@ -836,6 +855,7 @@ function LoansTab() {
     if (!paymentModal) return;
     const amountNum = parseFloat(pmAmountPaid);
     if (!pmAmountPaid || isNaN(amountNum) || amountNum <= 0) { toast.error("Informe o valor pago."); return; }
+    if (pmExternal && (!pmConfirmed || pmReference.trim().length < 6 || !pmPassword)) { toast.error("Confirme a conferência do recebimento, referência real e senha interna."); return; }
     setPmUploading(true);
     try {
       let fileBase64: string | undefined;
@@ -853,6 +873,7 @@ function LoansTab() {
         amountPaid: amountNum,
         paidAt: pmPaidAt,
         observation: pmObservation || undefined,
+        externalReceipt: pmExternal ? {reference:pmReference.trim(),confirmed:true as const,editPassword:pmPassword} : undefined,
         fileBase64,
         fileName,
         mimeType,
@@ -861,6 +882,7 @@ function LoansTab() {
     } catch (e: any) {
       toast.error(e.message || "Erro ao confirmar pagamento");
     } finally {
+      setPmPassword("");
       setPmUploading(false);
     }
   };
@@ -917,6 +939,7 @@ function LoansTab() {
             { id: "em_analise",         emoji: "🔍", label: "Em Análise",        color: "border-purple-500/50 bg-purple-500/10 text-purple-300", active: "border-purple-500 bg-purple-600 text-white shadow-lg" },
             { id: "finalizados",        emoji: "✅", label: "Finalizados",        color: "border-emerald-500/50 bg-emerald-500/10 text-emerald-300", active: "border-emerald-500 bg-emerald-600 text-white shadow-lg" },
             { id: "pago_hoje",         emoji: "💰", label: "Pago Hoje",        color: "border-green-600/50 bg-green-600/10 text-green-400",    active: "border-green-600 bg-green-700 text-white shadow-lg" },
+            { id: "arquivados", emoji: "📦", label: "Arquivados", color: "border-border/50 bg-muted/20 text-muted-foreground", active: "border-border bg-muted text-foreground shadow-lg" },
             { id: "todos",              emoji: "📄", label: "Todos",             color: "border-border/50 bg-muted/20 text-muted-foreground",    active: "border-border bg-muted text-foreground shadow-lg" },
           ] as const).map(({ id, emoji, label, color, active }) => (
             <button
@@ -946,6 +969,16 @@ function LoansTab() {
 
       <div className="space-y-3">
         {(loans as any[]).map((loan) => {
+          if (loanTab === "arquivados") return (
+            <Card key={loan.id} className="p-3 space-y-2">
+              <div className="font-semibold">{loan.clientName} — #{loan.id}</div>
+              <div className="text-xs text-muted-foreground">Arquivado · {LOAN_STATUS_LABELS[loan.status] || loan.status} · {fmt(loan.totalAmount)}</div>
+              <div className="flex flex-wrap gap-2">
+                <Button size="sm" variant="outline" onClick={() => handleOpenStatement(loan)}>Extrato</Button>
+                <Button size="sm" variant="outline" disabled={restoreArchivedLoan.isPending} onClick={() => restoreArchivedLoan.mutate({ id: loan.id })}>Restaurar</Button>
+              </div>
+            </Card>
+          );
           const effectiveStatus = Number(loan.pendingProofs) > 0 && loan.status !== 'pago' && loan.status !== 'cancelado' && loan.status !== 'reprovado'
             ? 'em_analise'
             : loan.hasInstallmentDueToday && loan.status === 'aprovado'
@@ -1353,7 +1386,7 @@ function LoansTab() {
                             setPaymentModal({ inst: focusInst, loanId: loan.id });
                             setPmAmountPaid(String(parseFloat(focusInst.amount) || ""));
                             setPmPaidAt(todayBRT());
-                            setPmObservation("");
+                            setPmObservation(""); resetExternalReceipt();
                             setPmFile(null);
                             setPmFilePreview(null);
                           }}
@@ -1500,7 +1533,7 @@ function LoansTab() {
                       {/* Cancelar (ativo/aprovado) */}
                       {!['pago','cancelado','reprovado','pendente'].includes(loan.status) && (
                         <button
-                          onClick={() => { if (confirm('Cancelar este empréstimo?')) cancelLoan.mutate({ id: loan.id }); }}
+                          onClick={() => openClosure(loan,false)} disabled={cancelLoan.isPending}
                           className="flex flex-col items-center gap-1 rounded-xl border border-orange-500/40 bg-orange-500/10 text-orange-300 hover:bg-orange-500/20 py-3 px-2 text-center transition-all active:scale-95"
                         >
                           <span className="text-xl">🚫</span>
@@ -1510,12 +1543,12 @@ function LoansTab() {
 
                       {/* Excluir - sempre visível */}
                       <button
-                        onClick={() => { if (confirm(`Excluir permanentemente o empréstimo de ${loan.clientName}? Esta ação não pode ser desfeita.`)) deleteLoan.mutate({ id: loan.id }); }}
+                        onClick={() => openClosure(loan,true)}
                         disabled={deleteLoan.isPending}
                         className="flex flex-col items-center gap-1 rounded-xl border border-red-700/40 bg-red-700/10 text-red-400 hover:bg-red-700/20 py-3 px-2 text-center transition-all active:scale-95 disabled:opacity-50"
                       >
                         <span className="text-xl">🗑️</span>
-                        <span className="text-xs font-semibold">Excluir</span>
+                        <span className="text-xs font-semibold">Arquivar / excluir da lista</span>
                       </button>
                     </div>
                 </div>
@@ -1630,7 +1663,7 @@ function LoansTab() {
                                   setPaymentModal({ inst, loanId: loan.id });
                                   setPmAmountPaid(String(parseFloat(inst.amount) || ""));
                                   setPmPaidAt(todayBRT());
-                                  setPmObservation(""); setPmFile(null); setPmFilePreview(null);
+                                  setPmObservation(""); resetExternalReceipt(); setPmFile(null); setPmFilePreview(null);
                                 }}>
                                 <CheckCircle className="w-4 h-4" />
                                 Pago Manual
@@ -1672,7 +1705,7 @@ function LoansTab() {
                                   setPaymentModal({ inst, loanId: loan.id });
                                   setPmAmountPaid(String(parseFloat(inst.amount) || ""));
                                   setPmPaidAt(todayBRT());
-                                  setPmObservation(""); setPmFile(null); setPmFilePreview(null);
+                                  setPmObservation(""); resetExternalReceipt(); setPmFile(null); setPmFilePreview(null);
                                 }}>
                                 <CheckCircle className="w-4 h-4" />
                                 Confirmar
@@ -1699,7 +1732,7 @@ function LoansTab() {
                             <div className="grid grid-cols-2 gap-2 pt-1 border-t border-border/30">
                               <button
                                 className="flex flex-col items-center justify-center gap-1 rounded-xl py-2.5 px-2 bg-orange-500/10 border border-orange-500/30 text-orange-400 hover:bg-orange-500/20 transition-all text-xs font-semibold active:scale-95"
-                                onClick={() => { if (confirm(`Desfazer cobrança de juros da parcela #${inst.installmentNumber}? Ela voltará para Pendente e a parcela rolada será removida.`)) undoInterestOnly.mutate({ loanId: loan.id, installmentId: inst.id }); }}
+                                onClick={() => { if (confirm(`Solicitar reversão dos juros da parcela #${inst.installmentNumber}? Somente uma renovação vinculada, ainda sem movimentação posterior, poderá ser revertida. O histórico financeiro será preservado.`)) undoInterestOnly.mutate({ loanId: loan.id, installmentId: inst.id }); }}
                                 disabled={undoInterestOnly.isPending}>
                                 <RotateCcw className="w-4 h-4" />
                                 Desfazer Juros
@@ -1996,9 +2029,32 @@ function LoansTab() {
         </DialogContent>
       </Dialog>
 
+      <Dialog open={!!closure} onOpenChange={open=>{if(!open&&!cancelLoan.isPending&&!deleteLoan.isPending){setClosure(null);setClosurePassword("");}}}>
+        <DialogContent className="max-w-md max-h-[90vh] overflow-y-auto">
+          <DialogHeader><DialogTitle>{closure?.archive?"Encerrar e arquivar empréstimo":"Encerrar empréstimo"}</DialogTitle></DialogHeader>
+          {closure&&<div className="space-y-3">
+            <p className="font-semibold">{closure.name} · Contrato #{closure.id}</p>
+            <p className="text-sm text-amber-300">O encerramento interrompe a cobrança normal do saldo, sem marcar parcelas como pagas. Parcelas, comprovantes e PIX anteriores serão preservados. PIX já emitidos continuam sujeitos à conciliação bancária.</p>
+            <Label htmlFor="closure-reason">Motivo do encerramento</Label>
+            <Textarea id="closure-reason" maxLength={500} value={closureReason} onChange={e=>setClosureReason(e.target.value)} placeholder="Descreva o motivo real do encerramento" />
+            <label className="flex gap-2 items-start text-sm"><input type="checkbox" checked={closureConfirmed} onChange={e=>setClosureConfirmed(e.target.checked)} className="mt-1" />Autorizo encerrar o contrato e manter as pendências bancárias para conferência, sem registrar pagamento fictício.</label>
+            <Label htmlFor="closure-password">Senha interna</Label>
+            <Input id="closure-password" type="password" autoComplete="off" value={closurePassword} onChange={e=>setClosurePassword(e.target.value)} />
+          </div>}
+          <DialogFooter>
+            <Button variant="outline" disabled={cancelLoan.isPending||deleteLoan.isPending} onClick={()=>{setClosure(null);setClosurePassword("");}}>Voltar</Button>
+            <Button variant="destructive" disabled={!closure||!closureConfirmed||closureReason.trim().length<6||!closurePassword||cancelLoan.isPending||deleteLoan.isPending} onClick={()=>{
+              if(!closure)return;
+              if(closure.archive)deleteLoan.mutate({id:closure.id,closeReason:closureReason.trim(),editPassword:closurePassword});
+              else cancelLoan.mutate({id:closure.id,reason:closureReason.trim(),editPassword:closurePassword});
+            }}>{closure?.archive?"Encerrar e arquivar":"Confirmar encerramento"}</Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
       {/* ─── Modal: Pagamento Manual com Comprovante ─── */}
-      <Dialog open={!!paymentModal} onOpenChange={(o) => { if (!o) { setPaymentModal(null); setPmFile(null); setPmFilePreview(null); } }}>
-        <DialogContent className="max-w-md">
+      <Dialog open={!!paymentModal} onOpenChange={(o) => { if (!o && !pmUploading && !confirmPaymentWithProof.isPending) { setPaymentModal(null); setPmFile(null); setPmFilePreview(null); resetExternalReceipt(); } }}>
+        <DialogContent className="max-w-md max-h-[90vh] overflow-y-auto">
           <DialogHeader>
             <DialogTitle className="flex items-center gap-2">
               <CheckCircle className="w-5 h-5 text-emerald-400" />
@@ -2052,6 +2108,17 @@ function LoansTab() {
                   </Button>
                 )}
               </div>
+              <div className="rounded-lg border border-amber-500/30 p-3 space-y-2">
+                <label className="flex items-center gap-2 text-sm font-semibold"><input type="checkbox" checked={pmExternal} onChange={e=>{resetExternalReceipt();setPmExternal(e.target.checked);}}/>Recebimento externo confirmado</label>
+                {pmExternal&&<>
+                  <p className="text-xs text-amber-300">Use somente para valor realmente recebido fora do PIX automático. Confira seu extrato e o ValidraPay para evitar duplicidade. Uma cobrança anterior ainda poderá receber dinheiro e continuará em conciliação.</p>
+                  <Label htmlFor="pm-reference">Referência real do recebimento (E2E ou recibo único)</Label>
+                  <Input id="pm-reference" value={pmReference} maxLength={128} onChange={e=>setPmReference(e.target.value)} placeholder="Referência do comprovante" />
+                  <label className="flex gap-2 items-start text-xs"><input type="checkbox" checked={pmConfirmed} onChange={e=>setPmConfirmed(e.target.checked)} className="mt-1"/>Conferi o recebimento e confirmei que ele não foi contabilizado anteriormente nem corresponde a outro PIX automático pago.</label>
+                  <Label htmlFor="pm-password">Senha interna</Label>
+                  <Input id="pm-password" type="password" autoComplete="off" value={pmPassword} onChange={e=>setPmPassword(e.target.value)} />
+                </>}
+              </div>
               {!pmFile && (
                 <p className="text-xs text-amber-400 bg-amber-500/10 border border-amber-500/20 rounded px-3 py-2">
                   ⚠️ Sem comprovante: o pagamento será registrado, mas a parcela ficará marcada como <strong>sem comprovante</strong>.
@@ -2060,8 +2127,8 @@ function LoansTab() {
             </div>
           )}
           <DialogFooter>
-            <Button variant="outline" onClick={() => { setPaymentModal(null); setPmFile(null); setPmFilePreview(null); }}>Cancelar</Button>
-            <Button className="bg-emerald-600 hover:bg-emerald-500 text-white" onClick={handleConfirmPaymentWithProof} disabled={pmUploading || confirmPaymentWithProof.isPending}>
+            <Button variant="outline" disabled={pmUploading||confirmPaymentWithProof.isPending} onClick={() => { setPaymentModal(null); setPmFile(null); setPmFilePreview(null); resetExternalReceipt(); }}>Cancelar</Button>
+            <Button className="bg-emerald-600 hover:bg-emerald-500 text-white" onClick={handleConfirmPaymentWithProof} disabled={pmUploading || confirmPaymentWithProof.isPending || (pmExternal && (!pmConfirmed || pmReference.trim().length<6 || !pmPassword))}>
               {pmUploading || confirmPaymentWithProof.isPending ? "Confirmando..." : "Confirmar Pagamento"}
             </Button>
           </DialogFooter>
@@ -2767,10 +2834,11 @@ function InstallmentNotifyModal({ loan, inst, lateFeeConfig, onClose }: { loan: 
 // ─── Modal criar empréstimo ──────────────────────────────────────────────────
 function CreateLoanModal({ onClose, onSuccess }: { onClose: () => void; onSuccess: () => void }) {
   const { data: clients = [] } = trpc.loans.listClients.useQuery({});
+  const [parceladoPlanId, setParceladoPlanId] = useState("");
   const [clientId, setClientId] = useState("");
   const [clientSearch, setClientSearch] = useState("");
   const [amount, setAmount] = useState("");
-  const [paymentType, setPaymentType] = useState<"diario" | "semanal" | "mensal" | "quinzenal">("diario");
+  const [paymentType, setPaymentType] = useState<"diario" | "semanal" | "mensal" | "quinzenal" | "parcelado">("diario");
   const [workDays, setWorkDays] = useState<"seg_sab" | "seg_dom" | "custom">("seg_sab");
   const [customInstallments, setCustomInstallments] = useState("10");
   const [releaseDate, setReleaseDate] = useState(todayBRTDate());
@@ -2793,18 +2861,20 @@ function CreateLoanModal({ onClose, onSuccess }: { onClose: () => void; onSucces
       || (!!digitsClientSearch && (cpf.includes(digitsClientSearch) || phone.includes(digitsClientSearch)));
   });
   // Modos de pagamento permitidos pelo perfil do cliente
-  const allowedModes: string[] = selectedClient?.defaultPaymentTypes
-    ? selectedClient.defaultPaymentTypes.split(",").map((t: string) => t.trim()).filter(Boolean)
-    : ["diario", "semanal", "quinzenal", "mensal"];
+  const allowedModes: string[] = selectedClient ? String(selectedClient.allowedPaymentTypes || "diario").split(",").map(t => t.trim()).filter(t => ["diario", "semanal", "quinzenal", "mensal", "parcelado"].includes(t)) : ["diario", "semanal", "quinzenal", "mensal"];
+  const isParcelado = paymentType === "parcelado";
+  const plansQuery = trpc.loans.listInstallmentPlans.useQuery(undefined, { enabled: isParcelado });
+  const activePlans = (plansQuery.data || []).filter((p: any) => Number(p.ativo) === 1 && Number(p.parcelas) >= 1 && Number(p.parcelas) <= 120);
+  const chosenPlan = activePlans.find((p: any) => String(p.id) === parceladoPlanId);
+  const planCount = Number(chosenPlan?.parcelas || 0);
   // Pré-preenche a taxa com o valor do perfil quando cliente é selecionado
   useEffect(() => {
     if (selectedClient) {
       setCustomRate(String(parseFloat(selectedClient.interestRate) || 0));
       setCustomDays(""); // reseta prazo ao trocar cliente
       // Se o paymentType atual não é permitido, muda para o primeiro permitido
-      const modes = selectedClient.defaultPaymentTypes
-        ? selectedClient.defaultPaymentTypes.split(",").map((t: string) => t.trim()).filter(Boolean)
-        : ["diario", "semanal", "quinzenal", "mensal"];
+      const modes = allowedModes;
+      setParceladoPlanId("");
       if (!modes.includes(paymentType)) {
         setPaymentType(modes[0] as any || "diario");
       }
@@ -2821,10 +2891,10 @@ function CreateLoanModal({ onClose, onSuccess }: { onClose: () => void; onSucces
 
   const defaultRate = selectedClient ? parseFloat(selectedClient.interestRate) : 0;
   // interestRate: usa o valor digitado no campo (já pré-preenchido com o padrão do perfil)
-  const interestRate = customRate !== "" ? (parseFloat(customRate) || 0) : defaultRate;
+  const interestRate = isParcelado ? Number(chosenPlan?.percentual || 0) : customRate !== "" ? (parseFloat(customRate) || 0) : defaultRate;
   const amountNum = parseFloat(amount) || 0;
-  const interest = amountNum * (interestRate / 100);
-  const total = amountNum + interest;
+  const interest = Math.round((amountNum * (interestRate / 100) + Number.EPSILON) * 100) / 100;
+  const total = Math.round((amountNum + interest + Number.EPSILON) * 100) / 100;
   // Prazo máximo por tipo de pagamento (padrão do perfil)
   const getDefaultDaysByType = () => {
     if (!selectedClient) return 30;
@@ -2835,12 +2905,13 @@ function CreateLoanModal({ onClose, onSuccess }: { onClose: () => void; onSucces
     return parseInt(selectedClient.maxDays) || 30; // diario
   };
   // Apenas semanal e quinzenal usam prazo editável. Mensal é sempre 30 dias.
-  const days = paymentType === "mensal"
+  const days = isParcelado ? planCount * 30 : paymentType === "mensal"
     ? 30
     : (paymentType !== "diario" && customDays ? (parseInt(customDays) || getDefaultDaysByType()) : getDefaultDaysByType());
 
   // Calcula parcelas conforme regime
   const calcInstallments = () => {
+    if (isParcelado) return planCount;
     if (paymentType === "diario") {
       if (workDays === "seg_sab") return 20;
       if (workDays === "seg_dom") return 25;
@@ -2852,7 +2923,9 @@ function CreateLoanModal({ onClose, onSuccess }: { onClose: () => void; onSucces
     return Math.max(1, Math.floor(days / 30));
   };
   const numInstallments = calcInstallments();
-  const perInstallment = numInstallments > 0 ? total / numInstallments : 0;
+  const perInstallment = numInstallments > 0 ? Math.round((total / numInstallments + Number.EPSILON) * 100) / 100 : 0;
+  const finalInstallment = Math.round((total - perInstallment * (numInstallments - 1) + Number.EPSILON) * 100) / 100;
+  const canCreate = !!selectedClient && allowedModes.includes(paymentType) && amountNum > 0 && amountNum <= Number(selectedClient.creditLimit) && !!releaseDate && (!isParcelado || (!!chosenPlan && !plansQuery.isFetching && !plansQuery.isError && perInstallment > 0 && finalInstallment > 0));
 
   return (
     <Dialog open onOpenChange={onClose}>
@@ -2936,31 +3009,42 @@ function CreateLoanModal({ onClose, onSuccess }: { onClose: () => void; onSucces
                 max={100}
                 step={0.1}
                 placeholder={defaultRate.toFixed(1)}
-                value={customRate}
+                value={isParcelado ? (chosenPlan ? String(interestRate) : "") : customRate}
+                readOnly={isParcelado}
                 onChange={(e) => setCustomRate(e.target.value)}
                 className="pr-8"
               />
               <span className="absolute right-3 top-1/2 -translate-y-1/2 text-muted-foreground text-sm pointer-events-none">%</span>
             </div>
-            <p className="text-xs text-muted-foreground">Padrão do perfil: {defaultRate.toFixed(1)}% — edite para usar outra taxa neste empréstimo</p>
+            <p className="text-xs text-muted-foreground">{isParcelado ? "Percentual definido pelo plano de parcelamento do ADM." : `Padrão do perfil: ${defaultRate.toFixed(1)}% — edite para usar outra taxa neste empréstimo`}</p>
           </div>
 
           <div className="space-y-2">
             <Label>Tipo de pagamento</Label>
-            <Select value={paymentType} onValueChange={(v) => setPaymentType(v as any)}>
+            <Select value={paymentType} onValueChange={(v) => { setPaymentType(v as typeof paymentType); setParceladoPlanId(""); }}>
               <SelectTrigger className="bg-card/60"><SelectValue /></SelectTrigger>
               <SelectContent>
                 {allowedModes.includes("diario") && <SelectItem value="diario">Diário</SelectItem>}
                 {allowedModes.includes("semanal") && <SelectItem value="semanal">Semanal</SelectItem>}
                 {allowedModes.includes("quinzenal") && <SelectItem value="quinzenal">Quinzenal (15 em 15 dias)</SelectItem>}
                 {allowedModes.includes("mensal") && <SelectItem value="mensal">Mensal</SelectItem>}
-                {allowedModes.includes("parcelado") && <SelectItem value="parcelado">Parcelado</SelectItem>}
+                {allowedModes.includes("parcelado") && <SelectItem value="parcelado">Parcelado mensal</SelectItem>}
               </SelectContent>
             </Select>
-            {selectedClient && allowedModes.length < 4 && (
-              <p className="text-xs text-amber-400/80">Perfil permite apenas: {allowedModes.map((m: string) => m === "diario" ? "Diário" : m === "semanal" ? "Semanal" : m === "quinzenal" ? "Quinzenal" : "Mensal").join(", ")}</p>
+            {selectedClient && allowedModes.length < 5 && (
+              <p className="text-xs text-amber-400/80">Perfil permite apenas: {allowedModes.map((m: string) => m === "diario" ? "Diário" : m === "semanal" ? "Semanal" : m === "quinzenal" ? "Quinzenal" : m === "parcelado" ? "Parcelado mensal" : "Mensal").join(", ")}</p>
             )}
           </div>
+          {isParcelado && (
+            <div className="space-y-2">
+              <Label>Quantidade de parcelas mensais</Label>
+              <Select value={parceladoPlanId} onValueChange={setParceladoPlanId}>
+                <SelectTrigger><SelectValue placeholder="Selecione o plano" /></SelectTrigger>
+                <SelectContent>{activePlans.map((p: any) => <SelectItem key={p.id} value={String(p.id)}>{p.parcelas}x — {p.percentual}%</SelectItem>)}</SelectContent>
+              </Select>
+              {plansQuery.isFetching ? <p className="text-xs">Carregando planos...</p> : plansQuery.isError || !activePlans.length ? <p className="text-xs text-amber-400">Nenhum plano ativo disponível. Confira a aba Parcelamento.</p> : <p className="text-xs text-muted-foreground">Vencimentos a cada 30 dias. A taxa é a do plano selecionado.</p>}
+            </div>
+          )}
           {(paymentType === "semanal" || paymentType === "quinzenal") && (
             <div className="space-y-2">
               <Label>Prazo (dias)</Label>
@@ -2983,7 +3067,7 @@ function CreateLoanModal({ onClose, onSuccess }: { onClose: () => void; onSucces
           {paymentType === "mensal" && (
             <div className="rounded-lg border border-cyan-500/30 bg-cyan-500/10 p-3 text-sm">
               <p className="font-medium text-cyan-300">Mensal: 1 parcela em 30 dias</p>
-              <p className="mt-1 break-words text-xs text-muted-foreground">O vencimento será exatamente 30 dias após a liberação. Para dividir em mais de um mês, use o modo Parcelado.</p>
+              <p className="mt-1 break-words text-xs text-muted-foreground">O vencimento será exatamente 30 dias após a liberação. {allowedModes.includes("parcelado") ? "Para dividir em mais de um mês, use o modo Parcelado." : "Para dividir em mais de um mês, libere Parcelado no cadastro de crédito do cliente."}</p>
             </div>
           )}
 
@@ -3067,11 +3151,11 @@ function CreateLoanModal({ onClose, onSuccess }: { onClose: () => void; onSucces
             <Input type="date" value={releaseDate} onChange={(e) => setReleaseDate(e.target.value)} />
           </div>
 
-          {amountNum > 0 && selectedClient && (
+          {amountNum > 0 && selectedClient && (!isParcelado || chosenPlan) && (
             <div className="min-w-0 space-y-2 rounded-lg bg-muted/30 p-3 text-sm">
               <div className="grid grid-cols-[minmax(0,1fr)_auto] items-start gap-3"><span className="min-w-0 text-muted-foreground">Juros</span><span className="max-w-[55vw] break-words text-right text-yellow-400">{fmt(interest)}</span></div>
               <div className="grid grid-cols-[minmax(0,1fr)_auto] items-start gap-3"><span className="min-w-0 text-muted-foreground">Total a receber</span><span className="max-w-[55vw] break-words text-right font-bold text-green-400">{fmt(total)}</span></div>
-              <div className="grid grid-cols-[minmax(0,1fr)_auto] items-start gap-3"><span className="min-w-0 text-muted-foreground">Parcelas</span><span className="max-w-[55vw] break-words text-right">{numInstallments}x de {fmt(perInstallment)}</span></div>
+              <div className="grid grid-cols-[minmax(0,1fr)_auto] items-start gap-3"><span className="min-w-0 text-muted-foreground">Parcelas</span><span className="max-w-[55vw] break-words text-right">{numInstallments}x de {fmt(perInstallment)}{isParcelado && finalInstallment !== perInstallment ? ` (última: ${fmt(finalInstallment)})` : ""}</span></div>
               <div className="grid grid-cols-[minmax(0,1fr)_auto] items-start gap-3"><span className="min-w-0 text-muted-foreground">Prazo</span><span className="max-w-[55vw] break-words text-right">{days} dias</span></div>
               {paymentType === "diario" && (
                 <div className="flex justify-between">
@@ -3092,8 +3176,8 @@ function CreateLoanModal({ onClose, onSuccess }: { onClose: () => void; onSucces
         <DialogFooter>
           <Button variant="outline" onClick={onClose}>Cancelar</Button>
           <Button
-            onClick={() => createLoan.mutate({ clientId: parseInt(clientId), amount: amountNum, interestRate, days, paymentType, workDays: workDays as "seg_sab" | "seg_dom" | "custom", customInstallments: workDays === "custom" ? parseInt(customInstallments) || 1 : undefined, releaseDate, notes })}
-            disabled={!clientId || !amount || amountNum <= 0 || createLoan.isPending}>
+            onClick={() => createLoan.mutate({ clientId: parseInt(clientId), amount: amountNum, interestRate, days, paymentType, parceladoPlanId: isParcelado ? Number(parceladoPlanId) : undefined, workDays: workDays as "seg_sab" | "seg_dom" | "custom", customInstallments: workDays === "custom" ? parseInt(customInstallments) || 1 : undefined, releaseDate, notes })}
+            disabled={!canCreate || createLoan.isPending}>
             {createLoan.isPending ? "Criando..." : "Criar Empréstimo"}
           </Button>
         </DialogFooter>
@@ -3163,6 +3247,8 @@ function EditLoanModal({ loan, editPassword, onClose, onSuccess }: { loan: any; 
   const [notes, setNotes] = useState(loan.notes || "");
   const [status, setStatus] = useState<EditableLoanStatus>((loan.status || "pendente") as EditableLoanStatus);
   const [rejectedReason, setRejectedReason] = useState(loan.rejectedReason || "");
+  const [closeReason,setCloseReason] = useState("");
+  const [closeConfirmed,setCloseConfirmed] = useState(false);
 
   const editLoan = trpc.loans.editLoan.useMutation({
     onSuccess,
@@ -3308,6 +3394,14 @@ function EditLoanModal({ loan, editPassword, onClose, onSuccess }: { loan: any; 
             )}
           </div>
 
+          {status === "cancelado" && (
+            <div className="space-y-2 rounded-lg border border-amber-500/30 p-3">
+              <p className="text-xs text-amber-300">O cancelamento preserva valores e parcelas e interrompe a cobrança normal. Alterações nos demais campos não serão aplicadas ao cancelar. PIX pendentes continuam em conciliação.</p>
+              <Label htmlFor="edit-close-reason">Motivo do cancelamento</Label>
+              <Textarea id="edit-close-reason" value={closeReason} maxLength={500} onChange={e=>setCloseReason(e.target.value)}/>
+              <label className="flex gap-2 text-xs"><input type="checkbox" checked={closeConfirmed} onChange={e=>setCloseConfirmed(e.target.checked)}/>Confirmo o encerramento sem baixa fictícia e a preservação do histórico.</label>
+            </div>
+          )}
           {status === "reprovado" && (
             <div className="space-y-2">
               <Label>Motivo da reprovação</Label>
@@ -3318,8 +3412,8 @@ function EditLoanModal({ loan, editPassword, onClose, onSuccess }: { loan: any; 
         <DialogFooter>
           <Button variant="outline" onClick={onClose}>Cancelar</Button>
           <Button
-            onClick={() => editLoan.mutate({ id: loan.id, editPassword, amount: amountNum, interestRate: rateNum, days: daysNum, paymentType, workDays: workDays as "seg_sab" | "seg_dom" | "custom", customInstallments: workDays === "custom" ? (parseInt(customInstallments) || 1) : undefined, releaseDate, notes, status, rejectedReason: status === 'reprovado' ? rejectedReason : undefined })}
-            disabled={!amount || amountNum <= 0 || editLoan.isPending}>
+            onClick={() => editLoan.mutate({ id: loan.id, editPassword, amount: amountNum, interestRate: rateNum, days: daysNum, paymentType, workDays: workDays as "seg_sab" | "seg_dom" | "custom", customInstallments: workDays === "custom" ? (parseInt(customInstallments) || 1) : undefined, releaseDate, notes, status, rejectedReason: status === 'reprovado' ? rejectedReason : undefined, closeReason: status === 'cancelado' ? closeReason.trim() : undefined })}
+            disabled={!amount || amountNum <= 0 || editLoan.isPending || (status === "cancelado" && (!closeConfirmed || closeReason.trim().length<6))}>
             {editLoan.isPending ? "Salvando..." : "Salvar alterações"}
           </Button>
         </DialogFooter>
@@ -3331,12 +3425,12 @@ function EditLoanModal({ loan, editPassword, onClose, onSuccess }: { loan: any; 
 // ─── Clientes ────────────────────────────────────────────────────────────────
 function ClientsTab() {
   const [search, setSearch] = useState("");
-  const [filterMode, setFilterMode] = useState<"all" | "sem_limite" | "desabilitado">("all");
+  const [filterMode, setFilterMode] = useState<"all" | "sem_limite" | "desabilitado" | "arquivados">("all");
   const [editClient, setEditClient] = useState<any | null>(null);
   const [showCreate, setShowCreate] = useState(false);
   const [scoreClient, setScoreClient] = useState<any | null>(null);
   const utils = trpc.useUtils();
-  const { data: clientsRaw = [], isLoading } = trpc.loans.listClients.useQuery({ search });
+  const { data: clientsRaw = [], isLoading } = trpc.loans.listClients.useQuery({ search, archived: filterMode === "arquivados" });
   const clients = (clientsRaw as any[]).filter((c) => {
     if (filterMode === "sem_limite") return parseFloat(c.creditLimit || 0) === 0;
     if (filterMode === "desabilitado") return !c.loanEnabled;
@@ -3348,8 +3442,12 @@ function ClientsTab() {
     onSuccess: () => utils.loans.listClients.invalidate(),
     onError: (e) => toast.error(e.message),
   });
-    const deleteClient = trpc.loans.deleteClient.useMutation({
-    onSuccess: () => { toast.success("Cliente removido."); utils.loans.listClients.invalidate(); },
+  const restoreArchivedClient = trpc.loans.restoreArchivedClient.useMutation({
+    onSuccess: () => { toast.success("Cliente restaurado."); utils.loans.listClients.invalidate(); },
+    onError: (e) => toast.error(e.message),
+  });
+  const deleteClient = trpc.loans.deleteClient.useMutation({
+    onSuccess: () => { toast.success("Cliente arquivado. Histórico preservado."); utils.loans.listClients.invalidate(); },
     onError: (e) => toast.error(e.message),
   });
   const syncFromGastos = trpc.loans.syncFromGastos.useMutation({
@@ -3368,8 +3466,9 @@ function ClientsTab() {
         </div>
         <div className="flex gap-1">
           <Button size="sm" variant={filterMode === "all" ? "default" : "outline"} className={`h-9 text-xs ${filterMode !== "all" ? "bg-transparent border-border text-muted-foreground hover:text-foreground" : ""}`} onClick={() => setFilterMode("all")}>
-            Todos ({(clientsRaw as any[]).length})
+            Todos
           </Button>
+          <Button size="sm" variant={filterMode === "arquivados" ? "default" : "outline"} className="h-9 text-xs" onClick={() => setFilterMode("arquivados")}>Arquivados</Button>
           <Button size="sm" variant={filterMode === "sem_limite" ? "default" : "outline"} className={`h-9 text-xs gap-1 ${filterMode === "sem_limite" ? "bg-amber-600 hover:bg-amber-700 border-amber-600" : "bg-transparent border-amber-500/40 text-amber-400 hover:bg-amber-500/10"}`} onClick={() => setFilterMode(filterMode === "sem_limite" ? "all" : "sem_limite")}>
             💰 Limite R$0 ({(clientsRaw as any[]).filter((c) => parseFloat(c.creditLimit || 0) === 0).length})
           </Button>
@@ -3396,7 +3495,12 @@ function ClientsTab() {
       {isLoading && <div className="text-center py-8"><RefreshCw className="w-5 h-5 animate-spin mx-auto text-muted-foreground" /></div>}
 
       <div className="space-y-2">
-        {(clients as any[]).map((c) => (
+        {(clients as any[]).map((c) => filterMode === "arquivados" ? (
+          <Card key={c.id} className="p-3 flex items-center justify-between gap-2">
+            <span className="font-semibold">{c.name} · Arquivado</span>
+            <Button size="sm" variant="outline" disabled={restoreArchivedClient.isPending} onClick={() => restoreArchivedClient.mutate({ id: c.id })}>Restaurar</Button>
+          </Card>
+        ) : (
           <Card key={c.id} className="p-3 bg-card/60 border-border">
             <div className="flex items-start justify-between gap-3">
               <div className="flex-1 min-w-0">
@@ -3433,7 +3537,7 @@ function ClientsTab() {
                   <Settings className="w-3.5 h-3.5" />
                 </Button>
                 <Button size="icon" variant="ghost" className="h-8 w-8 text-red-400 hover:text-red-300"
-                  onClick={() => { if (confirm(`Remover ${c.name}?`)) deleteClient.mutate({ id: c.id }); }}>
+                  onClick={() => { if (confirm(`Arquivar ${c.name}? O histórico financeiro será preservado.`)) deleteClient.mutate({ id: c.id }); }}>
                   <XCircle className="w-3.5 h-3.5" />
                 </Button>
               </div>
@@ -3959,6 +4063,12 @@ function ProfilesTab() {
 // ─── PIX ─────────────────────────────────────────────────────────────────────
 function PixTab() {
   const utils = trpc.useUtils();
+  const modeQuery = trpc.loans.getPaymentMode.useQuery(undefined, { refetchOnWindowFocus: true });
+  const [pendingMode, setPendingMode] = useState<"manual" | "automatic" | null>(null);
+  const saveMode = trpc.loans.setPaymentMode.useMutation({
+    onSuccess: async () => { setPendingMode(null); await utils.loans.getPaymentMode.invalidate(); await utils.loans.getClientLoanInfo.invalidate(); toast.success("Forma de recebimento salva."); },
+    onError: (e) => toast.error(e.message),
+  });
   const { data: configs = [], isLoading } = trpc.loans.getPixConfig.useQuery();
   const [showForm, setShowForm] = useState(false);
   const [form, setForm] = useState({ pixKey: "", pixKeyType: "cpf", pixName: "", bankName: "" });
@@ -3989,10 +4099,44 @@ function PixTab() {
 
   return (
     <div className="space-y-4">
+      <Card className="p-4 space-y-3 border-border">
+        <div>
+          <h3 className="font-semibold">Forma de recebimento dos empréstimos</h3>
+          <p className="text-sm text-muted-foreground">Selecione um modo para novos pagamentos. A baixa manual pelo ADM continua disponível nos dois modos.</p>
+        </div>
+        {modeQuery.isError && <p className="text-sm text-red-400">Não foi possível consultar a configuração. Nenhuma alteração foi realizada.</p>}
+        <div className="grid gap-2 sm:grid-cols-2">
+          {(["manual", "automatic"] as const).map((mode) => {
+            const active = modeQuery.data?.mode === mode;
+            const unavailable = mode === "automatic" && modeQuery.data?.automaticReady !== true;
+            return (
+              <div key={mode} className={`rounded-lg border p-3 space-y-2 ${active ? "border-emerald-500/70 bg-emerald-500/10" : "border-border"}`}>
+                <div className="flex items-center justify-between gap-2">
+                  <p className="font-semibold">{mode === "manual" ? "PIX manual" : "PIX automático"}</p>
+                  <span className={`text-xs font-bold ${active ? "text-emerald-400" : "text-muted-foreground"}`}>{modeQuery.data ? (active ? "ATIVO" : "INATIVO") : "Carregando"}</span>
+                </div>
+                <p className="text-xs text-muted-foreground">{mode === "manual" ? "Chave PIX e envio de comprovante." : "ValidraPay, QR Code e confirmação bancária."}</p>
+                <Button size="sm" variant={active ? "outline" : "default"} className="w-full" disabled={!modeQuery.data || active || unavailable || saveMode.isPending} onClick={() => setPendingMode(mode)}>
+                  {active ? "Modo ativo" : unavailable ? "Aguardando liberação" : "Ativar"}
+                </Button>
+              </div>
+            );
+          })}
+        </div>
+        {!modeQuery.data?.automaticReady && <p className="text-xs text-amber-400">O PIX automático somente poderá ser ativado depois da validação da integração financeira.</p>}
+        <p className="text-xs text-muted-foreground">As chaves cadastradas, contratos, parcelas pagas e parcelas a vencer são preservados.</p>
+      </Card>
+      <AdminActionPasswordDialog
+        open={pendingMode !== null}
+        description="Digite a senha interna para alterar a forma de recebimento dos empréstimos."
+        onCancel={() => setPendingMode(null)}
+        onConfirm={(password) => { if (pendingMode) saveMode.mutate({ mode: pendingMode, editPassword: password }); }}
+        isPending={saveMode.isPending}
+      />
       <div className="flex items-center justify-between">
         <div>
           <h3 className="font-semibold">Chaves PIX para recebimento</h3>
-          <p className="text-sm text-muted-foreground">A chave PIX ativa é exibida para o cliente na aba de empréstimos.</p>
+          <p className="text-sm text-muted-foreground">A chave PIX ativa é exibida ao cliente somente no modo manual. O cadastro permanece disponível ao ADM.</p>
         </div>
         <Button size="sm" className="gap-1" onClick={() => showForm ? setShowForm(false) : setPasswordAction("openSave")}>
           <Plus className="w-4 h-4" />Adicionar PIX

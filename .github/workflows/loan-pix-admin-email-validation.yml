@@ -1,0 +1,59 @@
+name: Loan PIX admin email validation
+on:
+  push:
+    branches:
+      - fix/loan-pix-admin-email-20261209
+      - feat/jacare-dourado-demo-20261129
+    paths:
+      - 'server/loans/validraAdminEmail.ts'
+      - 'server/routers/loans.ts'
+      - 'scripts/loan-pix-admin-email.test.mjs'
+      - '.github/workflows/loan-pix-admin-email-validation.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  validate:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Test email with synthetic data
+        run: node --experimental-strip-types --test scripts/loan-pix-admin-email.test.mjs
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Check legacy workflow syntax without executing maintenance scripts
+        run: |
+          python -m pip install --disable-pip-version-check pyyaml
+          python - <<'PY'
+          import ast
+          from pathlib import Path
+          import yaml
+          names = ["product-manifest-acceptance.yml","h2ads-schedule-single-block.yml","fix-loan-settlement-reconciliation-20260907.yml","h2ads-privacy-guard-cdp-hotfix.yml","fix-h2ads-worker-crash-prod-20260908.yml","backup-auto-recovery-20260909.yml"]
+          for name in names:
+              data = yaml.safe_load((Path('.github/workflows') / name).read_text())
+              assert 'jobs' in data, name
+              for job in data['jobs'].values():
+                  for step in job.get('steps', []):
+                      script = step.get('run', '')
+                      if step.get('shell') == 'python':
+                          ast.parse(script, filename=name)
+                      elif "<<'PY'" in script:
+                          code = script.split("<<'PY'", 1)[1].split("\nPY", 1)[0]
+                          ast.parse(code, filename=name)
+              print('OK', name)
+          PY
+      - uses: pnpm/action-setup@v4
+      - name: Install and compile
+        run: |
+          pnpm install --frozen-lockfile --ignore-scripts
+          pnpm exec tsc --noEmit --strict --skipLibCheck --target ES2022 --module ESNext --moduleResolution bundler server/loans/validraAdminEmail.ts
+          pnpm exec esbuild server/routers/loans.ts server/loans/validraAdminEmail.ts --format=esm --target=es2022 --outbase=. --outdir="$RUNNER_TEMP/loan-pix-admin-compile"
+      - name: Loan notification and recovery regression tests
+        run: pnpm exec vitest run server/loans/adminEmailOutbox.test.ts server/loans/validraRecovery.test.ts

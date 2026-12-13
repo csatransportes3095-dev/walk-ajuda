@@ -2511,6 +2511,21 @@ export function registerUploadRoute(app: Express) {
     }
   });
 
+  // Private cart attachments: authenticated owner or admin of a confirmed order.
+  // Never expose the bucket or accept an authorization token in the query string.
+  app.get("/api/validra/documents/order-docs/:filename",async(req:Request,res:Response)=>{
+    res.set({"Cache-Control":"private, no-store","X-Content-Type-Options":"nosniff","Referrer-Policy":"no-referrer","Content-Security-Policy":"sandbox; default-src 'none'"});
+    try{
+      const admin=isAdminRequest(req);
+      const ownerPhone=admin?undefined:(await requireCustomerSession(getCustomerSessionTokenFromRequest(req))).phone;
+      const {readAuthorizedValidraDocument}=await import("./validraDocumentStorage");
+      const document=await readAuthorizedValidraDocument("order-docs/"+String(req.params.filename),{admin,ownerPhone});
+      const ext=document.mimeType==="application/pdf"?"pdf":document.mimeType==="image/jpeg"?"jpg":document.mimeType.split("/")[1];
+      res.set({"Content-Type":document.mimeType,"Content-Disposition":(document.mimeType==="audio/wav"?'inline; filename="audio.wav"':'attachment; filename="documento.'+ext+'"'),"Content-Length":String(document.buffer.length)});
+      res.send(document.buffer);
+    }catch{res.status(404).json({error:"Documento indisponivel."});}
+  });
+
   // ─── UPLOAD DO APK (admin only) ─────────────────────────────────────────────
   const uploadApkMw = multer({ storage: multer.memoryStorage(), limits: { fileSize: 50 * 1024 * 1024 } });
   app.post('/api/upload/apk', uploadApkMw.single('file'), async (req: Request, res: Response) => {

@@ -1,0 +1,24 @@
+name: H2 AUTO - media receipt priority only
+on:
+  push:
+    branches: [fix/h2-auto-media-guard-final-validation-20261212]
+permissions:
+  contents: read
+jobs:
+  media-priority-only:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - name: Only simulated media priority states
+        run: pnpm exec vitest run server/h2-auto-media-receipt-priority.test.ts
+      - name: Compile changed media server modules
+        run: pnpm exec esbuild server/h2-auto-remote.ts shared/h2AutoMediaReceiptPolicy.ts --outdir=/tmp/h2-final-media-compile --platform=node --format=esm

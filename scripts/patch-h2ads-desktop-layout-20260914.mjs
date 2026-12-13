@@ -2,6 +2,8 @@ import fs from 'node:fs';
 
 const file = 'client/src/pages/H2Ads.tsx';
 let source = fs.readFileSync(file, 'utf8');
+const lineEnding = source.includes('\r\n') ? '\r\n' : '\n';
+source = source.replace(/\r\n/g, '\n');
 
 function replaceOnce(oldText, newText, label) {
   const count = source.split(oldText).length - 1;
@@ -34,8 +36,7 @@ replaceOnce(
 
 // O painel legado pode ser recriado por re-render/refetch. O hotfix anterior parava de
 // observar o DOM depois da primeira remocao; por isso ele podia reaparecer no desktop.
-replaceOnce(
-  `      const target = floatingAncestor ?? node;
+const legacyObserverBlock = `      const target = floatingAncestor ?? node;
       target.style.setProperty('display', 'none', 'important');
       target.setAttribute('data-h2ads-legacy-schedule-hidden', 'true');
       observer?.disconnect();
@@ -49,8 +50,8 @@ replaceOnce(
       observer.observe(document.body, { childList: true, subtree: true });
     }
 
-    return () => observer?.disconnect();`,
-  `      const target = floatingAncestor ?? node;
+    return () => observer?.disconnect();`;
+const persistentObserverBlock = `      const target = floatingAncestor ?? node;
       target.remove();
       return true;
     };
@@ -61,9 +62,14 @@ replaceOnce(
     });
     observer.observe(document.body, { childList: true, subtree: true });
 
-    return () => observer?.disconnect();`,
-  'observador persistente do painel legado',
-);
+    return () => observer?.disconnect();`;
+if (source.includes(legacyObserverBlock)) {
+  replaceOnce(legacyObserverBlock, persistentObserverBlock, 'observador persistente do painel legado');
+} else if (source.includes('hideLegacySchedule') || source.includes('data-h2ads-legacy-schedule-hidden') || source.includes('floatingAncestor')) {
+  throw new Error('[h2ads-desktop-layout] observador do painel legado mudou inesperadamente; abortando para evitar alteracao incorreta.');
+} else {
+  console.log('[h2ads-desktop-layout] painel legado ja removido; etapa do observador ignorada.');
+}
 
 // Protecao extra: os cards devem sempre esticar dentro da celula do grid.
 const legacyCardStart = 'return <article className="min-w-0 rounded-2xl border p-4 xl:p-4"';
@@ -76,5 +82,5 @@ if (source.includes(legacyCardStart)) {
   throw new Error('[h2ads-desktop-layout] largura dos cards de instancia: bloco desconhecido; abortando para evitar alteracao incorreta.');
 }
 
-fs.writeFileSync(file, source, 'utf8');
+fs.writeFileSync(file, source.replace(/\n/g, lineEnding), 'utf8');
 console.log('[h2ads-desktop-layout] OK: painel em largura total e 4 cards por linha no desktop.');

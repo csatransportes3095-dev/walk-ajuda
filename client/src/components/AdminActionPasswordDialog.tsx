@@ -12,6 +12,7 @@ type AdminActionPasswordDialogProps = {
   onCancel: () => void;
   onConfirm: (password: string) => void;
   isPending?: boolean;
+  contentClassName?: string;
 };
 
 export default function AdminActionPasswordDialog({
@@ -21,6 +22,7 @@ export default function AdminActionPasswordDialog({
   onCancel,
   onConfirm,
   isPending = false,
+  contentClassName = "max-w-sm",
 }: AdminActionPasswordDialogProps) {
   const [password, setPassword] = useState("");
 
@@ -41,7 +43,7 @@ export default function AdminActionPasswordDialog({
 
   return (
     <Dialog open={open} onOpenChange={(nextOpen) => { if (!nextOpen) cancel(); }}>
-      <DialogContent className="max-w-sm">
+      <DialogContent className={contentClassName}>
         <DialogHeader>
           <DialogTitle className="flex items-center gap-2">
             <KeyRound className="h-5 w-5 text-yellow-400" />

@@ -1,0 +1,162 @@
+/* Local visual treatment: only LoanPixDialog, never the shared dialog or PIX client. */
+.loan-pix-gamer {
+  color-scheme: dark;
+  color: #f8fafc;
+  border: 1px solid transparent;
+  border-radius: 24px;
+  background:
+    radial-gradient(ellipse at 0% 0%, #312052 0%, transparent 43%) padding-box,
+    radial-gradient(ellipse at 100% 100%, #132a46 0%, transparent 44%) padding-box,
+    linear-gradient(145deg, #111326, #090d1b 62%, #11152a) padding-box,
+    linear-gradient(125deg, #c084fc, #7857dc 36%, #22d3ee 76%, #a78bfa) border-box;
+  box-shadow: 0 0 22px #9333ea42, 0 0 30px #0891b22b, 0 20px 64px #000a;
+  scrollbar-width: thin;
+  scrollbar-color: #6552ad #111326;
+}
+.loan-pix-gamer .loan-pix-title {
+  font-size: clamp(1rem, 4.6vw, 1.2rem);
+  overflow-wrap: anywhere;
+  letter-spacing: -0.025em;
+}
+.loan-pix-gamer .loan-pix-brand-icon,
+.loan-pix-gamer .loan-pix-status-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: 0 0 auto;
+  width: 36px;
+  height: 36px;
+  border: 1px solid #54d7ee75;
+  border-radius: 11px;
+  background: linear-gradient(145deg, #253468, #102a41);
+  color: #a5f3fc;
+  box-shadow: inset 0 0 12px #38bdf81c, 0 0 12px #22d3ee20;
+}
+.loan-pix-gamer .loan-pix-divider {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  height: 8px;
+}
+.loan-pix-gamer .loan-pix-divider span {
+  flex: 1;
+  height: 1px;
+  background: linear-gradient(90deg, transparent, #a78bfa);
+}
+.loan-pix-gamer .loan-pix-divider span:last-child {
+  background: linear-gradient(90deg, #38bdf8, transparent);
+}
+.loan-pix-gamer .loan-pix-divider i {
+  width: 7px;
+  height: 6px;
+  transform: skewX(-28deg);
+  background: linear-gradient(#c084fc, #6366f1);
+  border-radius: 1px;
+}
+.loan-pix-gamer .loan-pix-status {
+  border-color: #6681e46b;
+  background: linear-gradient(125deg, #252347, #112940);
+}
+.loan-pix-gamer .loan-pix-status-paid {
+  border-color: #34d39975;
+  background: linear-gradient(125deg, #12372f, #10232b);
+}
+.loan-pix-gamer .loan-pix-status-review {
+  border-color: #fbbf2475;
+  background: linear-gradient(125deg, #362913, #1f2032);
+}
+.loan-pix-gamer .text-muted-foreground { color: #c2ccdf; }
+.loan-pix-gamer .loan-pix-primary,
+.loan-pix-gamer .loan-pix-secondary {
+  border: 1px solid transparent;
+  border-radius: 13px;
+  font-weight: 800;
+  font-size: .875rem;
+  line-height: 1.4;
+  padding: 12px;
+  color: #fff;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.loan-pix-gamer .loan-pix-primary {
+  background: linear-gradient(108deg, #7024cf, #3e46c7 58%, #096882) padding-box,
+    linear-gradient(108deg, #e1aaff, #9686ff 55%, #67e8f9) border-box;
+  box-shadow: 0 0 15px #a855f738, 0 0 16px #22d3ee20, inset 0 1px 1px #fff3;
+}
+.loan-pix-gamer .loan-pix-secondary {
+  background: linear-gradient(120deg, #191b33, #111b2c) padding-box,
+    linear-gradient(120deg, #b56cf2, #60a5fa) border-box;
+}
+.loan-pix-gamer .loan-pix-primary:not(:disabled):hover,
+.loan-pix-gamer .loan-pix-secondary:not(:disabled):hover { filter: brightness(1.13); }
+.loan-pix-gamer .loan-pix-primary:not(:disabled):active,
+.loan-pix-gamer .loan-pix-secondary:not(:disabled):active { transform: translateY(1px); }
+.loan-pix-gamer button:focus-visible {
+  outline: 2px solid #a5f3fc;
+  outline-offset: 3px;
+}
+.loan-pix-gamer button:disabled { opacity: .5; box-shadow: none; }
+.loan-pix-gamer .loan-pix-code-panel {
+  background: linear-gradient(145deg, #122a2c, #10172d);
+  border-color: #4ade8070;
+}
+.loan-pix-gamer .loan-pix-qr {
+  color: #000;
+  background: #fff;
+  box-shadow: 0 0 0 2px #67e8f96b, 0 0 14px #22d3ee28;
+}
+.loan-pix-gamer .loan-pix-copy-code {
+  color: #e2e8f0;
+  background: #090e1c;
+  border-color: #546684;
+}
+.loan-pix-gamer .loan-pix-note {
+  color: #c2ccdf;
+  border-left: 2px solid #8b5cf6;
+  padding-left: 10px;
+}
+.loan-pix-gamer .loan-pix-close {
+  color: #e2d8fb;
+  border-radius: 10px;
+  font-weight: 700;
+}
+.loan-pix-gamer .loan-pix-close::before,
+.loan-pix-gamer .loan-pix-close::after {
+  content: "";
+  flex: 1;
+  height: 1px;
+  background: linear-gradient(90deg, transparent, #a78bfa77);
+}
+.loan-pix-gamer .loan-pix-close::after {
+  background: linear-gradient(90deg, #a78bfa77, transparent);
+}
+.loan-pix-gamer [data-slot="dialog-close"] {
+  width: 32px;
+  height: 32px;
+  display: grid;
+  place-items: center;
+  border: 1px solid #a78bfa;
+  border-radius: 10px;
+  background: #1a1935;
+  color: #f8fafc;
+  opacity: 1;
+  box-shadow: 0 0 9px #a78bfa33;
+}
+.loan-pix-gamer .loan-pix-loading { color: #c4ddf9; }
+.loan-pix-gamer .loan-pix-loading-dot {
+  width: 8px;
+  height: 8px;
+  flex: 0 0 auto;
+  border-radius: 50%;
+  background: #67e8f9;
+  box-shadow: 0 0 9px #22d3ee;
+}
+@media (max-width: 360px) {
+  .loan-pix-gamer .loan-pix-brand-icon { width: 30px; height: 30px; }
+  .loan-pix-gamer .loan-pix-primary,
+  .loan-pix-gamer .loan-pix-secondary { padding: 10px; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .loan-pix-gamer, .loan-pix-gamer button { animation: none; transition: none; }
+}

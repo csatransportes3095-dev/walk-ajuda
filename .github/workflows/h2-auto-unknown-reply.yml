@@ -3,6 +3,9 @@ on:
   pull_request:
     paths:
       - 'shared/h2AutoUnknownReply.ts'
+      - 'shared/h2AutoPersonalization.ts'
+      - 'server/h2-auto-fixed-copy.ts'
+      - 'server/h2-auto-media-isolated.test.ts'
       - 'server/h2-auto-access.ts'
       - 'server/h2-auto-remote.ts'
       - 'server/h2-auto-unknown-reply.test.ts'
@@ -20,4 +23,4 @@ jobs:
           cache: pnpm
       - run: pnpm install --frozen-lockfile
       - name: Testar mensagem sem resposta e configuracao do ADM
-        run: pnpm exec vitest run server/h2-auto-unknown-reply.test.ts
+        run: pnpm exec vitest run server/h2-auto-unknown-reply.test.ts server/h2-auto-media-isolated.test.ts

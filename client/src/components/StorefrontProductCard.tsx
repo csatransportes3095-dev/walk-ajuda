@@ -179,13 +179,18 @@ function GlobalPromotionTimer({ endsAt }: { endsAt: number }) {
   return <div role="timer" aria-label="Tempo restante da promoção geral" className="mx-3 mt-3 rounded-xl border border-amber-400/70 bg-amber-500/10 px-3 py-2 text-center text-xs font-black tracking-wide text-amber-200 sm:text-sm"><Timer className="mr-1 inline h-4 w-4 align-[-3px]" /> OFERTA TERMINA EM <span className="ml-1 text-amber-300 tabular-nums">{countdown}</span></div>;
 }
 
+import type {AutomaticCoupon} from "@shared/automaticCouponPolicy";
+import {giftDiscount} from "./AssignedCouponsPanel";
+
 function StorefrontProductCardComponent({
   item,
   onBuy,
   onAddToCart,
   globalPromotion,
+  automaticGift,
 }: {
   item: StorefrontCatalogItem;
+  automaticGift?:AutomaticCoupon;
   onBuy: (tier: StorefrontWarrantyTier | null, priceModel: StorefrontPriceModel | null) => void;
   onAddToCart: (tier: StorefrontWarrantyTier | null, priceModel: StorefrontPriceModel | null) => void;
   globalPromotion?: GlobalPromotionConfig;
@@ -309,6 +314,7 @@ function StorefrontProductCardComponent({
     >
       <span aria-hidden="true" className="pointer-events-none absolute inset-x-6 top-[1px] z-20 h-px bg-gradient-to-r from-transparent via-white/45 to-transparent opacity-80" />
       {scheduleCountdownEnd && <GlobalPromotionTimer endsAt={scheduleCountdownEnd} />}
+      {automaticGift&&!promoOverrides&&<div className="relative z-30 bg-emerald-950 border-b border-emerald-400/60 p-2 text-center text-xs font-black text-emerald-200" data-testid="private-gift-badge">🎁 SEU PRESENTE · {giftDiscount(automaticGift)} no Pix automático</div>}
       {hasActivePromotion && (
         <div className="relative z-30 flex min-h-[38px] flex-wrap items-center justify-center gap-x-2 gap-y-1 border-b border-amber-300/70 bg-gradient-to-r from-yellow-300 via-amber-400 to-orange-500 px-3 py-2 text-[10px] font-black uppercase tracking-[0.06em] text-[#1b1000] shadow-[0_5px_22px_rgba(245,158,11,.28)] sm:text-[11px]">
           <span className="inline-flex items-center gap-1"><Flame className="h-3.5 w-3.5 fill-orange-700/35" /> Promoção{maxPromotionDiscount > 0 ? ` • ${maxPromotionDiscount}% OFF` : ""}</span>

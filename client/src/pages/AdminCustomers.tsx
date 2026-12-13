@@ -1,3 +1,4 @@
+import { matchesAdminCpf, matchesAdminGeneralSearch } from "@shared/adminCustomerFilters";
 import { createCustomerSaveGate, reconcileConfirmedProfilePhoto, replaceConfirmedProfilePhoto } from "@/lib/confirmedProfilePhotoSave";
 import { ProfilePhotoRecovery } from "@/components/ProfilePhotoRecovery";
 import CustomerLoginHistory from "@/components/CustomerLoginHistory";
@@ -338,6 +339,8 @@ export default function AdminCustomers() {
   const profilePhotoUtils = trpc.useUtils();
   const [customerSaveGate] = useState(createCustomerSaveGate);
   const [searchTerm, setSearchTerm] = useState(() => new URLSearchParams(window.location.search).get("phone") || "");
+  const [cpfDraft, setCpfDraft] = useState("");
+  const [cpfSearch, setCpfSearch] = useState("");
   const [editingId, setEditingId] = useState<number | null>(null);
   const [editName, setEditName] = useState("");
   const [editPhone, setEditPhone] = useState("");
@@ -832,58 +835,16 @@ export default function AdminCustomers() {
     return new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime(); // newest
   }), [customersQuery.data, sortOrder]);
   const filtered = useMemo(() => sortedCustomers.filter((c) => {
-    const rawTerm = searchTerm.trim();
-    const term = rawTerm.toLowerCase();
-    const isEmailSearch = rawTerm.includes("@");
-    const emailSearch = rawTerm.toLowerCase().replace(/\s+/g, "");
-    const isOrderSearch = !isEmailSearch && rawTerm.startsWith("#");
-    const isCadastroSearch = rawTerm.startsWith("*");
-    const orderSearchNum = isOrderSearch ? rawTerm.slice(1) : "";
-    const cadastroSearchNum = isCadastroSearch ? rawTerm.slice(1) : "";
-    // Normalizar número de telefone: remover parênteses, espaços, hífens e +
-    const termDigitsOnly = rawTerm.replace(/[^\d]/g, "");
-    const isPureNumber = !isOrderSearch && !isCadastroSearch && /^\d+$/.test(term);
-    const isFormattedPhone = !isOrderSearch && !isCadastroSearch && termDigitsOnly.length >= 8 && termDigitsOnly !== term;
-
-    let matchSearch: boolean;
-    if (!rawTerm) {
-      matchSearch = true;
-    } else if (isEmailSearch) {
-      // Priorizar e-mail: números e pontuação do endereço não são telefone.
-      // Também cobre cadastros antigos que ainda possuem normalizedEmail.
-      matchSearch = [c.email, (c as Customer & { normalizedEmail?: string | null }).normalizedEmail]
-        .some(value => String(value || "").toLowerCase().replace(/\s+/g, "").includes(emailSearch));
-    } else if (isOrderSearch) {
-      matchSearch = c.orderNumber != null && String(c.orderNumber) === orderSearchNum;
-    } else if (isCadastroSearch) {
-      matchSearch = c.customerNumber != null && String(c.customerNumber) === cadastroSearchNum;
-    } else if (isPureNumber) {
-      const exactMatch = c.customerNumber != null && String(c.customerNumber) === term;
-      const fallback = !exactMatch && (
-        (c.orderNumber != null && String(c.orderNumber) === term) ||
-        c.phone.includes(term)
-      );
-      matchSearch = exactMatch || fallback;
-    } else if (isFormattedPhone) {
-      // Busca por telefone formatado: comparar apenas dígitos
-      const phoneDigits = (c.phone || "").replace(/[^\d]/g, "");
-      matchSearch = phoneDigits.includes(termDigitsOnly) || termDigitsOnly.includes(phoneDigits);
-    } else {
-      matchSearch = c.name.toLowerCase().includes(term) ||
-        c.phone.includes(term) ||
-        (termDigitsOnly.length > 0 && (c.phone || "").replace(/[^\d]/g, "").includes(termDigitsOnly)) ||
-        (c.email || "").toLowerCase().includes(term) ||
-        (c.city || "").toLowerCase().includes(term) ||
-        (c.referredBy || "").toLowerCase().includes(term) ||
-        (c.referredByPhone || "").includes(term);
-    }
+    // CPF lookup is independent of phone, other search fields and status filters.
+    if (cpfSearch) return matchesAdminCpf(c, cpfSearch);
+    const matchSearch = matchesAdminGeneralSearch(c, searchTerm);
     if (showOnlyWithoutCpf) return matchSearch && !String((c as any).cpf || "").replace(/\D/g, "");
     if (showOnlyVip) return matchSearch && !!c.vipActive;
     if (showOnlyOrders) return matchSearch && !!c.hasOrder;
     if (showOnlyNoOrders) return matchSearch && !c.hasOrder;
     if (showOnlyBlocked) return matchSearch && c.blocked === 1;
     return matchSearch;
-  }), [sortedCustomers, searchTerm, showOnlyVip, showOnlyWithoutCpf, showOnlyOrders, showOnlyNoOrders, showOnlyBlocked]);
+  }), [sortedCustomers, searchTerm, cpfSearch, showOnlyVip, showOnlyWithoutCpf, showOnlyOrders, showOnlyNoOrders, showOnlyBlocked]);
 
   const startEdit = (c: Customer) => {
     if (customerSaveGate.isBusy()) { toast.info("Aguarde a confirmação do salvamento em andamento."); return; }
@@ -1228,12 +1189,12 @@ export default function AdminCustomers() {
           <input
             type="text"
             value={searchTerm}
-            onChange={(e) => setSearchTerm(e.target.value)}
-            placeholder="Buscar por nome, telefone, email, cidade, indicação, #nº pedido, *nº cadastro..."
+            onChange={(e) => { setSearchTerm(e.target.value); setCpfSearch(""); setCpfDraft(""); setSelectedIds(new Set()); }}
+            placeholder="Buscar por telefone, nome, e-mail, cidade, #pedido, *cadastro..."
             className="w-full pl-10 pr-9 py-3.5 bg-slate-900/80 border border-cyan-400/20 rounded-xl text-sm text-foreground placeholder:text-muted-foreground focus:outline-none focus:ring-2 focus:ring-cyan-400/50"
           />
           {searchTerm && (
-            <button onClick={() => setSearchTerm("")} className="absolute right-3 top-1/2 -translate-y-1/2 text-muted-foreground hover:text-foreground">
+            <button type="button" onClick={() => { setSearchTerm(""); setSelectedIds(new Set()); }} className="absolute right-3 top-1/2 -translate-y-1/2 text-muted-foreground hover:text-foreground">
               <X className="w-4 h-4" />
             </button>
           )}
@@ -1247,10 +1208,31 @@ export default function AdminCustomers() {
           <option value="oldest">Mais antigos</option>
           <option value="name">Nome A-Z</option>
         </select>
+
+        <form onSubmit={e => {
+          e.preventDefault();
+          if (cpfDraft.length !== 11) { toast.error("Informe os 11 dígitos do CPF."); return; }
+          setSearchTerm("");
+          setShowOnlyWithoutCpf(false); setShowOnlyVip(false); setShowOnlyOrders(false); setShowOnlyNoOrders(false); setShowOnlyBlocked(false);
+          setSelectedIds(new Set());
+          setCpfSearch(cpfDraft);
+          void customersQuery.refetch();
+        }} className="md:col-span-2 rounded-2xl border border-cyan-400/30 bg-slate-950/60 p-3 space-y-2">
+          <label htmlFor="adm-cpf-search" className="block text-sm font-bold text-cyan-200">Consulta exclusiva por CPF</label>
+          <div className="flex flex-wrap gap-2">
+            <input id="adm-cpf-search" type="text" inputMode="numeric" autoComplete="off" value={cpfDraft}
+              onChange={e => { setCpfDraft(e.target.value.replace(/\D/g, "").slice(0,11)); setCpfSearch(""); setSelectedIds(new Set()); }}
+              placeholder="000.000.000-00" className="flex-1 min-w-0 rounded-xl border border-cyan-400/30 bg-slate-900/80 p-3 text-sm text-foreground" />
+            <button type="submit" disabled={cpfDraft.length !== 11} className="rounded-xl bg-cyan-600 px-4 py-3 text-sm font-bold text-white disabled:opacity-40">Buscar CPF</button>
+            <button type="button" onClick={() => { setCpfDraft(""); setCpfSearch(""); setSelectedIds(new Set()); }} className="rounded-xl border border-white/20 px-3 py-3 text-sm">Limpar</button>
+          </div>
+          <p className="text-xs text-muted-foreground">Pesquisa exata nos 11 dígitos do CPF, mesmo com outro nome ou telefone.</p>
+          {cpfSearch && <p role="status" className="text-sm text-cyan-200 font-semibold">{customersQuery.isFetching ? "Consultando cadastros..." : customersQuery.isError ? "Falha ao atualizar a lista. Tente buscar novamente." : `${filtered.length} cadastro(s) encontrado(s) por CPF.`}</p>}
+        </form>
         </div>
 
         {/* Barra de Seleção em Massa */}
-        {(customers.some(c => c.hasOrder) || customers.some(c => !c.hasOrder) || customers.some(c => c.blocked === 1) || selectedIds.size > 0) && (
+        {!cpfSearch && (customers.some(c => c.hasOrder) || customers.some(c => !c.hasOrder) || customers.some(c => c.blocked === 1) || selectedIds.size > 0) && (
         <div className="grid grid-cols-2 lg:grid-cols-4 2xl:grid-cols-6 gap-2 rounded-2xl border border-cyan-400/20 bg-slate-950/50 p-3 md:p-4 [&>button]:min-h-[48px] [&>button]:w-full [&>button]:justify-center [&>button]:text-center [&>button]:whitespace-normal [&>button]:leading-tight [&>button]:px-2 [&>button]:py-3 [&>span]:min-w-0">
           {!showOnlyOrders && !showOnlyNoOrders && customers.some(c => c.hasOrder) && (
           <button
@@ -1964,7 +1946,7 @@ export default function AdminCustomers() {
         {filtered.length === 0 && (
           <div className="text-center py-12">
             <Users className="w-12 h-12 text-muted-foreground mx-auto mb-3 opacity-50" />
-            <p className="text-muted-foreground">{searchTerm ? "Nenhum cliente encontrado" : "Nenhum cliente cadastrado ainda"}</p>
+            <p className="text-muted-foreground">{searchTerm || cpfSearch ? "Nenhum cliente encontrado" : "Nenhum cliente cadastrado ainda"}</p>
           </div>
         )}
       </div>

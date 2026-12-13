@@ -1,0 +1,49 @@
+name: Miniaturas - configuracao e diagnostico isolados
+on:
+  pull_request:
+    paths:
+      - 'client/src/components/SharePreviewSettings.tsx'
+      - 'client/src/components/SharePreviewImageEditor.tsx'
+      - 'client/src/components/ImageCropModal.tsx'
+      - 'shared/shareImageComposition.ts'
+      - 'server/shareImageUpload.ts'
+      - 'server/shareImageComposition.test.ts'
+      - 'client/src/components/PublishedSharePreviewCheck.tsx'
+      - 'shared/sharePreviewCatalog.ts'
+      - 'server/sharePreviewCatalog.test.ts'
+      - 'server/sharePreviewProfiles*'
+      - 'tests/share-preview-management/**'
+      - 'client/src/components/H2BrowserIdentitySettings.tsx'
+      - 'client/src/pages/AdminSettings.tsx'
+      - 'shared/h2BrowserIdentity.ts'
+      - 'server/h2BrowserIdentity*'
+      - 'server/_core/vite.ts'
+      - 'client/public/sw.js'
+      - 'client/src/App.tsx'
+      - '.github/workflows/share-preview-management-validation.yml'
+permissions:
+  contents: read
+jobs:
+  validate:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - name: Testes de perfis e metadados
+        run: pnpm vitest run server/sharePreviewCatalog.test.ts server/sharePreviewProfiles.test.ts server/schedulePreviewLinks.test.ts server/h2BrowserIdentity.test.ts server/shareImageComposition.test.ts
+      - name: Testar painel real com dados ficticios no Chromium
+        env:
+          PREVIEW_PLAYWRIGHT: ${{ runner.temp }}/share-preview-browser/node_modules/playwright
+        run: |
+          npm install --prefix "$RUNNER_TEMP/share-preview-browser" --ignore-scripts --no-audit --no-fund --save-exact playwright@1.56.1
+          node "$RUNNER_TEMP/share-preview-browser/node_modules/playwright/cli.js" install --with-deps chromium
+          node tests/share-preview-management/browser.mjs
+          node tests/share-preview-management/browser-identity.mjs

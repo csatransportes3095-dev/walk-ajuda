@@ -20,6 +20,7 @@ function isUnifiedCustomerRoute(pathname: string): boolean {
     path === "/emprestimo" ||
     path === "/acompanhar" ||
     path === "/foto" ||
+    /^\/jacar(?:e|é|%c3%a9)$/.test(path) ||
     // Apenas o link individual válido de Pedido Entregue exige login do cliente.
     /^\/pedido-entregue\/[a-f0-9]{48}$/.test(path) ||
     /^\/confirmacao-orientacoes\/[a-f0-9]{48}$/.test(path) ||

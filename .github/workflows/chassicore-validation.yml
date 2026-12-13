@@ -1,0 +1,118 @@
+name: ChassiCore isolated validation
+on:
+  push:
+    branches:
+      - feat/chassicore-base-20261202
+      - feat/jacare-dourado-demo-20261129
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  validate:
+    if: github.ref == 'refs/heads/feat/chassicore-base-20261202' || github.ref == 'refs/heads/feat/jacare-dourado-demo-20261129'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    services:
+      mysql:
+        image: mysql:8.0
+        env:
+          MYSQL_ROOT_PASSWORD: isolated_ci_root_only
+          MYSQL_DATABASE: chassicore_test
+          MYSQL_USER: chassicore_test
+          MYSQL_PASSWORD: isolated_ci_only
+        ports:
+          - 3306:3306
+        options: >-
+          --health-cmd="mysqladmin ping -h 127.0.0.1 --silent"
+          --health-interval=10s
+          --health-timeout=5s
+          --health-retries=12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile --ignore-scripts
+      - name: Check changed TypeScript syntax
+        run: |
+          node --input-type=module <<'NODE'
+          import ts from 'typescript';
+          import fs from 'node:fs';
+          const paths = [
+            ...fs.readdirSync('server').filter(f => /^chassiCore.*\.ts$/.test(f)).map(f=>'server/'+f),
+            ...fs.readdirSync('client/src/pages').filter(f=>/^ChassiCore.*\.tsx$/.test(f)).map(f=>'client/src/pages/'+f),
+            'client/src/App.tsx','client/src/main.tsx','client/src/chassicore-main.tsx','server/_core/index.ts','server/_core/vite.ts','vite.chassicore.config.ts','scripts/chassicore-browser-smoke.ts','shared/customerRouteAudit.ts',...fs.readdirSync('shared').filter(f=>/^chassiCore.*\.ts$/.test(f)).map(f=>'shared/'+f)
+          ];
+          let errors=0;
+          for(const fileName of paths){
+            const result=ts.transpileModule(fs.readFileSync(fileName,'utf8'),{
+              fileName,reportDiagnostics:true,compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.ESNext,jsx:ts.JsxEmit.ReactJSX}
+            });
+            for(const diagnostic of result.diagnostics||[]){
+              if(diagnostic.category===ts.DiagnosticCategory.Error){
+                errors++;console.error(fileName,ts.flattenDiagnosticMessageText(diagnostic.messageText,' '));
+              }
+            }
+          }
+          console.log('Checked '+paths.length+' files; '+errors+' syntax diagnostics');
+          if(errors)process.exitCode=1;
+          NODE
+      - name: ChassiCore only - mocked database
+        run: pnpm exec vitest run server/chassiCore.validation.test.ts server/chassiCore.search.test.ts server/chassiCore.route.test.ts server/chassiCorePayments.test.ts
+      - name: ChassiCore only - disposable MySQL integration
+        env:
+          CHASSICORE_ISOLATED_DB: '1'
+        run: pnpm exec vitest run server/chassiCore.mysql.test.ts
+      - name: Apply the same build-time patches as Render Dockerfile
+        run: |
+          node --input-type=module <<'NODE'
+          import fs from 'node:fs';
+          import {spawnSync} from 'node:child_process';
+          const dockerfile=fs.readFileSync('Dockerfile','utf8');
+          const scripts=[...dockerfile.matchAll(/&& node (scripts\/[a-zA-Z0-9_-]+\.mjs)/g)].map(m=>m[1]);
+          if(!scripts.length)throw Error('Render build patch list missing');
+          for(const script of scripts){
+            const result=spawnSync(process.execPath,[script],{stdio:'inherit'});
+            if(result.status!==0)throw Error('Build patch failed: '+script);
+          }
+          NODE
+      - name: Check ChassiCore frontend types and unresolved references
+        run: pnpm exec tsc --noEmit --project tsconfig.chassicore.json
+      - name: Compile production frontend and backend (no deploy)
+        env:
+          NODE_ENV: production
+        run: pnpm run build
+      - name: Verify generated build outputs
+        run: |
+          test -s dist/index.js
+          test -s dist/public/index.html
+          test -s dist/public/chassicore.html
+          node --check dist/index.js
+          node --input-type=module <<'NODE'
+          import fs from 'node:fs';
+          const html=fs.readFileSync('dist/public/index.html','utf8');
+          const assets=[...html.matchAll(/(?:src|href)="(\/assets\/[^"]+)"/g)].map(m=>m[1]);
+          if(!assets.length)throw Error('No compiled frontend assets referenced');
+          for(const asset of assets)if(!fs.statSync('dist/public'+asset).size)throw Error('Empty frontend asset: '+asset);
+          console.log('Production frontend and backend build outputs verified');
+          NODE
+      - name: Install isolated browser test runner
+        run: |
+          npm install --prefix /tmp/chassicore-browser --no-save --ignore-scripts playwright@1.57.0
+          /tmp/chassicore-browser/node_modules/.bin/playwright install --with-deps chromium
+      - name: ChassiCore mobile Chromium smoke and H2 startup
+        env:
+          CHASSICORE_BROWSER_PACKAGE: /tmp/chassicore-browser/package.json
+        run: pnpm exec tsx scripts/chassicore-browser-smoke.ts
+      - name: Preserve synthetic browser failure screenshot
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: chassicore-browser-diagnostics
+          path: chassicore-test-output/
+          if-no-files-found: ignore
+          retention-days: 3

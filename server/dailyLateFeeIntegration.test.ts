@@ -4,6 +4,7 @@ import { describe, expect, it } from "vitest";
 
 const root = path.resolve(import.meta.dirname, "..");
 const router = fs.readFileSync(path.join(root, "server/routers/loans.ts"), "utf8");
+const quote = fs.readFileSync(path.join(root, "server/loans/paymentQuote.ts"), "utf8");
 const publicUi = fs.readFileSync(path.join(root, "client/src/pages/LoansTab.tsx"), "utf8");
 const adminUi = fs.readFileSync(path.join(root, "client/src/pages/AdminLoans.tsx"), "utf8");
 const serverEntry = fs.readFileSync(path.join(root, "server/_core/index.ts"), "utf8");
@@ -16,8 +17,8 @@ describe("daily late fee production integration", () => {
   });
 
   it("never lowers a stored, manual, or automatic valid fee", () => {
-    expect(router).toContain("Math.max(storedFee, automaticFee)");
-    expect(router).toContain("positiveOverrideActive");
+    expect(quote).toContain("Math.max(storedFee, automaticFee)");
+    expect(quote).toContain("positiveOverrideActive");
     expect(router).toContain("const effectiveFee = resolveEffectiveLateFee(inst, requiredFee).fee;");
     expect(router).toContain("AND COALESCE(feeApplied,0)=");
   });

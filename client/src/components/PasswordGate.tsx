@@ -1,3 +1,4 @@
+import { LowMemoryCamera } from "@/components/LowMemoryCamera";
 import { encodeWhatsappMessage } from "@shared/whatsappMessageText";
 import { useState, useEffect, useRef, useMemo } from "react";
 import { ESTADOS_BR, CIDADES_POR_UF } from "@/lib/brasilData";
@@ -163,6 +164,7 @@ export default function PasswordGate({ children, registrationOnly = false }: Pas
   const [customerExists, setCustomerExists] = useState<boolean | null>(null);
   const [indicadorData, setIndicadorData] = useState<{ name: string; profilePhotoUrl?: string } | null>(null);
   const [regProfilePhotoPreview, setRegProfilePhotoPreview] = useState<string | null>(null);
+  useEffect(() => () => { if (regProfilePhotoPreview?.startsWith("blob:")) URL.revokeObjectURL(regProfilePhotoPreview); }, [regProfilePhotoPreview]);
   const [isUploadingPhoto, setIsUploadingPhoto] = useState(false);
   // URL da foto ja enviada (pre-upload assim que o cliente escolhe a imagem).
   // Guardamos junto o proprio File para saber se a URL corresponde a foto atual.
@@ -813,6 +815,7 @@ export default function PasswordGate({ children, registrationOnly = false }: Pas
 
   const handleRegistration = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (isUploadingPhoto || registerMutation.isPending) return;
     if (!regName.trim()) { toast.error("Preencha seu nome completo"); return; }
     if (!emailVerificationToken || !loginEmail.trim()) { toast.error("Confirme seu e-mail antes de continuar"); return; }
     if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(loginEmail.trim())) { toast.error("E-mail confirmado inválido. Volte e confirme novamente."); return; }
@@ -863,6 +866,7 @@ export default function PasswordGate({ children, registrationOnly = false }: Pas
         setIsUploadingPhoto(true);
         try {
           finalPhotoUrl = await uploadNewRegistrationPhoto(regProfilePhoto);
+          setRegProfilePhotoPreview(finalPhotoUrl);
           setUploadedPhotoUrl(finalPhotoUrl);
           setUploadedPhotoFile(regProfilePhoto);
           setPhotoUploadFailed(false);
@@ -979,88 +983,22 @@ export default function PasswordGate({ children, registrationOnly = false }: Pas
       console.error('[Register error]', err);
     }
   };
-  // Helper base: ler arquivo como base64 puro (fallback bruto)
-  const readFileAsBase64 = (file: File): Promise<string> => {
-    return new Promise((resolve, reject) => {
-      try {
-        const reader = new FileReader();
-        reader.onload = () => {
-          const result = reader.result as string;
-          if (!result) { reject(new Error('FileReader retornou resultado vazio')); return; }
-          const base64 = result.includes(',') ? result.split(',')[1] : result;
-          if (!base64 || base64.length === 0) { reject(new Error('Base64 vazio')); return; }
-          resolve(base64);
-        };
-        reader.onerror = () => reject(new Error('Erro ao ler arquivo'));
-        reader.onabort = () => reject(new Error('Leitura abortada'));
-        reader.readAsDataURL(file);
-      } catch (error) {
-        reject(new Error(`Erro ao iniciar leitura: ${error instanceof Error ? error.message : 'desconhecido'}`));
-      }
-    });
-  };
-
-  // Helper: comprimir/converter imagem para JPEG via canvas antes do upload.
-  // Resolve HEIC do iPhone, corrige orientacao e reduz o tamanho do arquivo.
-  // Retorna SEMPRE base64 JPEG. Se o canvas falhar, cai no fallback bruto.
-  const fileToBase64 = async (file: File): Promise<string> => {
-    const MAX_DIM = 1200;
-    const QUALITY = 0.85;
-    try {
-      let width = 0, height = 0;
-      let drawSource: CanvasImageSource | null = null;
-      let objectUrl: string | null = null;
-      try {
-        // createImageBitmap decodifica HEIC/JPEG/PNG e respeita a orientacao EXIF
-        const bitmap = await createImageBitmap(file, { imageOrientation: 'from-image' } as ImageBitmapOptions);
-        width = bitmap.width; height = bitmap.height; drawSource = bitmap;
-      } catch {
-        // Fallback: carregar via <img> + objectURL
-        objectUrl = URL.createObjectURL(file);
-        const img = await new Promise<HTMLImageElement>((resolve, reject) => {
-          const im = new Image();
-          im.onload = () => resolve(im);
-          im.onerror = () => reject(new Error('Falha ao decodificar imagem'));
-          im.src = objectUrl as string;
-        });
-        width = img.naturalWidth; height = img.naturalHeight; drawSource = img;
-      }
-      if (!width || !height || !drawSource) throw new Error('Dimensoes invalidas');
-      let w = width, h = height;
-      if (w > MAX_DIM || h > MAX_DIM) {
-        if (w >= h) { h = Math.round(h * (MAX_DIM / w)); w = MAX_DIM; }
-        else { w = Math.round(w * (MAX_DIM / h)); h = MAX_DIM; }
-      }
-      const canvas = document.createElement('canvas');
-      canvas.width = w; canvas.height = h;
-      const ctx = canvas.getContext('2d');
-      if (!ctx) throw new Error('Canvas nao suportado');
-      ctx.fillStyle = '#ffffff';
-      ctx.fillRect(0, 0, w, h);
-      ctx.drawImage(drawSource, 0, 0, w, h);
-      if (objectUrl) URL.revokeObjectURL(objectUrl);
-      const closable = drawSource as unknown as { close?: () => void };
-      if (typeof closable.close === 'function') { try { closable.close(); } catch { /* noop */ } }
-      const dataUrl = canvas.toDataURL('image/jpeg', QUALITY);
-      const base64 = dataUrl.includes(',') ? dataUrl.split(',')[1] : dataUrl;
-      if (!base64 || base64.length < 100) throw new Error('Resultado da compressao vazio');
-      return base64;
-    } catch {
-      // Fallback: enviar arquivo original em base64 (navegador sem suporte a canvas/bitmap)
-      return await readFileAsBase64(file);
+  // Existing-profile API still requires base64. Never decode/recompress large photos on the phone.
+  const fileToBase64 = (file: File): Promise<string> => {
+    if (!file.size || file.size > 2 * 1024 * 1024) {
+      return Promise.reject(new Error("Use Tirar foto leve para uma foto maior que 2 MB."));
     }
-  };
-
-  // Helper: envia a foto com 1 tentativa extra automatica em caso de falha de rede/timeout.
-  // Retorna a URL salva. Lanca erro apenas se ambas as tentativas falharem.
-  // Envolve uma promise com um tempo-limite para evitar que o upload fique
-  // "pendurado" para sempre em redes de celular instaveis (sem isso, o app
-  // trava sem erro e o cadastro nunca avanca).
-  const withTimeout = <T,>(p: Promise<T>, ms: number, label: string): Promise<T> => {
-    return new Promise<T>((resolve, reject) => {
-      const timer = setTimeout(() => reject(new Error(`Tempo esgotado: ${label}`)), ms);
-      p.then((v) => { clearTimeout(timer); resolve(v); })
-       .catch((e) => { clearTimeout(timer); reject(e); });
+    return new Promise((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = () => {
+        const result = String(reader.result || "");
+        const value = result.slice(result.indexOf(",") + 1);
+        if (!value) reject(new Error("Foto vazia."));
+        else resolve(value);
+      };
+      reader.onerror = () => reject(new Error("Não foi possível ler a foto."));
+      reader.onabort = () => reject(new Error("Leitura cancelada."));
+      reader.readAsDataURL(file);
     });
   };
 
@@ -1069,16 +1007,15 @@ export default function PasswordGate({ children, registrationOnly = false }: Pas
   const uploadNewRegistrationPhoto = async (file: File): Promise<string> => {
     const form = new FormData();
     form.append("file", file, file.name || "foto-perfil.jpg");
-    form.append("phone", getCanonicalPhone() || getPhoneDigits(clientPhone));
-    const response = await withTimeout(
-      fetch("/api/upload/registration-profile-photo", {
-        method: "POST",
-        body: form,
-        credentials: "same-origin",
-      }),
-      60000,
-      "enviando a foto"
-    );
+    form.append("phone", enteredByCpf ? getPhoneDigits(regPhone) : (getCanonicalPhone() || getPhoneDigits(clientPhone) || sessionStorage.getItem("reg_phone_temp") || ""));
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 60000);
+    let response: Response;
+    try {
+      response = await fetch("/api/upload/registration-profile-photo", {
+        method: "POST", body: form, credentials: "same-origin", signal: controller.signal,
+      });
+    } finally { clearTimeout(timer); }
     const payload = await response.json().catch(() => ({} as any));
     if (!response.ok || !payload?.url) {
       throw new Error(payload?.error || "Erro ao enviar foto.");
@@ -1087,27 +1024,14 @@ export default function PasswordGate({ children, registrationOnly = false }: Pas
   };
 
   const uploadPhotoWithRetry = async (file: File): Promise<string> => {
-    let lastErr: unknown = null;
-    for (let attempt = 1; attempt <= 3; attempt++) {
-      try {
-        // Processamento local (compressao/canvas) tambem com timeout de seguranca
-        const base64 = await withTimeout(fileToBase64(file), 20000, 'processando a foto');
-        const res = await withTimeout(
-          uploadProfilePhotoMutation.mutateAsync({
-            imageBase64: base64,
-            phone: getCanonicalPhone() || getPhoneDigits(clientPhone),
-          }),
-          45000,
-          'enviando a foto'
-        );
-        if (res?.url) return res.url;
-        throw new Error('URL nao retornada');
-      } catch (err) {
-        lastErr = err;
-        if (attempt < 3) { await new Promise((r) => setTimeout(r, 1000)); }
-      }
-    }
-    throw lastErr instanceof Error ? lastErr : new Error('Falha no upload da foto');
+    const base64 = await fileToBase64(file);
+    const res = await uploadProfilePhotoMutation.mutateAsync({
+      imageBase64: base64,
+      phone: getCanonicalPhone() || getPhoneDigits(clientPhone),
+      requireExisting: true,
+    });
+    if (!res?.url) throw new Error("URL não retornada");
+    return res.url;
   };
 
   // Step 2.5: Upload de foto de perfil
@@ -1214,49 +1138,55 @@ export default function PasswordGate({ children, registrationOnly = false }: Pas
     }
   };
 
-  const handlePhotoSelect = (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (file) {
-      // iPhone/alguns Android enviam type vazio ou HEIC/HEIF. Aceitar por tipo OU extensao.
-      const name = (file.name || '').toLowerCase();
-      const isImageType = file.type.startsWith('image/');
-      const hasImageExt = /\.(jpe?g|png|gif|webp|bmp|heic|heif)$/.test(name);
-      const typeUnknown = !file.type; // navegador nao informou o MIME
-      if (!isImageType && !hasImageExt && !typeUnknown) {
-        toast.error("Selecione apenas arquivos de imagem");
-        return;
-      }
-      // Limite maior porque a imagem sera comprimida no envio (fotos de iPhone sao grandes)
-      if (file.size > 20 * 1024 * 1024) {
-        toast.error("A foto deve ter no máximo 20MB");
-        return;
-      }
-      setRegProfilePhoto(file);
-      // Preview seguro: se createObjectURL falhar em algum formato, ignora sem quebrar
-      try {
-        const url = URL.createObjectURL(file);
-        setRegProfilePhotoPreview(url);
-      } catch {
-        setRegProfilePhotoPreview(null);
-      }
-      // PRE-UPLOAD: comeca a enviar a foto AGORA (assim que o cliente escolhe),
-      // para que a URL ja esteja pronta quando ele clicar em CADASTRAR. Isso evita
-      // que o cadastro fique preso esperando o upload em celulares/redes lentas.
-      preUploadPhoto(file);
-    }
+  const clearSelectedPhoto = () => {
+    if (isUploadingPhoto) return;
+    setRegProfilePhoto(null);
+    setRegProfilePhotoPreview(null);
+    setUploadedPhotoUrl(null);
+    setUploadedPhotoFile(null);
+    setPhotoUploadFailed(false);
   };
 
-  // Faz o upload da foto em segundo plano e guarda a URL resultante.
-  // Se falhar, marca photoUploadFailed para que o clique em CADASTRAR tente de novo.
+  const selectPhoto = (file: File, lightweight = false) => {
+    if (isUploadingPhoto) return;
+    if (!file.size || file.size > 20 * 1024 * 1024) {
+      toast.error("Selecione uma foto válida de até 20 MB.");
+      return;
+    }
+    if (file.type && !file.type.startsWith("image/")) {
+      toast.error("Selecione apenas imagens.");
+      return;
+    }
+    if (gateStep !== "registration" && file.size > 2 * 1024 * 1024) {
+      toast.error("Use Tirar foto leve para enviar uma imagem maior.");
+      return;
+    }
+    setRegProfilePhoto(file);
+    setUploadedPhotoUrl(null);
+    setUploadedPhotoFile(null);
+    setPhotoUploadFailed(false);
+    // Only preview a bounded camera frame, never decode an original high-resolution gallery file.
+    setRegProfilePhotoPreview(lightweight ? URL.createObjectURL(file) : null);
+    if (gateStep === "registration") void preUploadPhoto(file);
+  };
+
+  const handlePhotoSelect = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = "";
+    if (file) selectPhoto(file);
+  };
+
   const preUploadPhoto = async (file: File) => {
+    if (isUploadingPhoto) return;
     setUploadedPhotoUrl(null);
     setUploadedPhotoFile(null);
     setPhotoUploadFailed(false);
     setIsUploadingPhoto(true);
     try {
-      const url = customerExists === false ? await uploadNewRegistrationPhoto(file) : await uploadPhotoWithRetry(file);
+      const url = await uploadNewRegistrationPhoto(file);
       setUploadedPhotoUrl(url);
       setUploadedPhotoFile(file);
+      setRegProfilePhotoPreview(url);
       setPhotoUploadFailed(false);
     } catch {
       setUploadedPhotoUrl(null);
@@ -2402,10 +2332,10 @@ export default function PasswordGate({ children, registrationOnly = false }: Pas
                   <p className="text-yellow-300 text-xs font-semibold">A foto deve ser obrigatoriamente de rosto. Fotos de documentos, paisagens ou outros não serão aceitas.</p>
                 </div>
                 <div className="flex flex-col items-center gap-4">
-                  {regProfilePhotoPreview ? (
+                  {regProfilePhoto ? (
                     <div className="relative">
-                      <img src={regProfilePhotoPreview} alt="Preview" className="w-32 h-32 rounded-full object-cover border-4 border-green-500 shadow-lg" />
-                      <button type="button" onClick={() => { setRegProfilePhoto(null); setRegProfilePhotoPreview(null); setUploadedPhotoUrl(null); setUploadedPhotoFile(null); setPhotoUploadFailed(false); }}
+                      {regProfilePhotoPreview ? <img src={regProfilePhotoPreview} alt="Preview" className="w-32 h-32 rounded-full object-cover border-4 border-green-500 shadow-lg" /> : <p className="p-5 text-green-300">Foto selecionada</p>}
+                      <button type="button" disabled={isUploadingPhoto} onClick={clearSelectedPhoto}
                         className="absolute -top-2 -right-2 w-8 h-8 bg-red-500 text-white rounded-full flex items-center justify-center text-base font-bold shadow-lg hover:bg-red-600">×</button>
                     </div>
                   ) : (
@@ -2430,15 +2360,16 @@ export default function PasswordGate({ children, registrationOnly = false }: Pas
                       <p className="text-red-200/70 text-xs">Este dispositivo não possui câmera. A foto ao vivo é obrigatória para o cadastro. Acesse pelo seu celular para continuar.</p>
                     </div>
                   ) : (
-                    <div className={`flex gap-3 w-full ${photoMode !== 'both' ? 'justify-center' : ''}`}>
+                    <div className={`flex flex-wrap gap-3 w-full ${photoMode !== 'both' ? 'justify-center' : ''}`}>
+                      {(photoMode === 'camera' || photoMode === 'both') && <LowMemoryCamera disabled={isUploadingPhoto} onPhoto={file => selectPhoto(file, true)} />}
                       {(photoMode === 'camera' || photoMode === 'both') && (
                         <label className="flex-1 cursor-pointer bg-primary/20 hover:bg-primary/30 border border-primary/40 text-white font-semibold text-sm px-4 py-3 rounded-xl transition-all flex flex-col items-center gap-1">
                           <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                             <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M3 9a2 2 0 012-2h.93a2 2 0 001.664-.89l.812-1.22A2 2 0 0110.07 4h3.86a2 2 0 011.664.89l.812 1.22A2 2 0 0018.07 7H19a2 2 0 012 2v9a2 2 0 01-2 2H5a2 2 0 01-2-2V9z" />
                             <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M15 13a3 3 0 11-6 0 3 3 0 016 0z" />
                           </svg>
-                          <span>Câmera</span>
-                          <input type="file" accept="image/*,.heic,.heif" capture="user" onChange={handlePhotoSelect} className="hidden" ref={cameraInputRegRef} />
+                          <span>Câmera do aparelho (alternativa)</span>
+                          <input type="file" accept="image/*,.heic,.heif" capture="user" disabled={isUploadingPhoto} onChange={handlePhotoSelect} className="hidden" ref={cameraInputRegRef} />
                         </label>
                       )}
                       {(photoMode === 'gallery' || photoMode === 'both') && (
@@ -2447,7 +2378,7 @@ export default function PasswordGate({ children, registrationOnly = false }: Pas
                             <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M4 16l4.586-4.586a2 2 0 012.828 0L16 16m-2-2l1.586-1.586a2 2 0 012.828 0L20 14m-6-6h.01M6 20h12a2 2 0 002-2V6a2 2 0 00-2-2H6a2 2 0 00-2 2v12a2 2 0 002 2z" />
                           </svg>
                           <span>Galeria</span>
-                          <input type="file" accept="image/*,.heic,.heif" onChange={handlePhotoSelect} className="hidden" ref={galleryInputRegRef} />
+                          <input type="file" accept="image/*,.heic,.heif" disabled={isUploadingPhoto} onChange={handlePhotoSelect} className="hidden" ref={galleryInputRegRef} />
                         </label>
                       )}
                     </div>
@@ -2538,12 +2469,12 @@ export default function PasswordGate({ children, registrationOnly = false }: Pas
               </div>
 
               <div className="border border-white/20 rounded-xl p-6 space-y-5 flex flex-col items-center">
-                {regProfilePhotoPreview ? (
+                {regProfilePhoto ? (
                   <div className="relative">
-                    <img src={regProfilePhotoPreview} alt="Preview" className="w-40 h-40 rounded-full object-cover border-4 border-green-500 shadow-lg" />
+                    {regProfilePhotoPreview ? <img src={regProfilePhotoPreview} alt="Preview" className="w-40 h-40 rounded-full object-cover border-4 border-green-500 shadow-lg" /> : <p className="p-5 text-green-300">Foto selecionada</p>}
                     <button
                       type="button"
-                      onClick={() => { setRegProfilePhoto(null); setRegProfilePhotoPreview(null); }}
+                      disabled={isUploadingPhoto} onClick={clearSelectedPhoto}
                       className="absolute -top-2 -right-2 w-8 h-8 bg-red-500 text-white rounded-full flex items-center justify-center text-base font-bold shadow-lg hover:bg-red-600"
                     >
                       ×
@@ -2573,15 +2504,16 @@ export default function PasswordGate({ children, registrationOnly = false }: Pas
                     <p className="text-yellow-300/80 text-xs mt-2 font-semibold">Acesse pelo seu celular para continuar.</p>
                   </div>
                 ) : (
-                  <div className={`flex gap-3 w-full ${photoMode !== 'both' ? 'justify-center' : ''}`}>
-                    {(photoMode === 'camera' || photoMode === 'both') && (
+                  <div className={`flex flex-wrap gap-3 w-full ${photoMode !== 'both' ? 'justify-center' : ''}`}>
+                    {(photoMode === 'camera' || photoMode === 'both') && <LowMemoryCamera disabled={isUploadingPhoto} onPhoto={file => selectPhoto(file, true)} />}
+                      {(photoMode === 'camera' || photoMode === 'both') && (
                       <label className="flex-1 cursor-pointer bg-primary/20 hover:bg-primary/30 border border-primary/40 text-white font-semibold text-sm px-4 py-4 rounded-xl transition-all flex flex-col items-center gap-1">
                         <svg className="w-6 h-6" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                           <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M3 9a2 2 0 012-2h.93a2 2 0 001.664-.89l.812-1.22A2 2 0 0110.07 4h3.86a2 2 0 011.664.89l.812 1.22A2 2 0 0018.07 7H19a2 2 0 012 2v9a2 2 0 01-2 2H5a2 2 0 01-2-2V9z" />
                           <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M15 13a3 3 0 11-6 0 3 3 0 016 0z" />
                         </svg>
-                        <span>Câmera</span>
-                        <input type="file" accept="image/*,.heic,.heif" capture="user" onChange={handlePhotoSelect} className="hidden" ref={cameraInputProfileRef} />
+                        <span>Câmera do aparelho (alternativa)</span>
+                        <input type="file" accept="image/*,.heic,.heif" capture="user" disabled={isUploadingPhoto} onChange={handlePhotoSelect} className="hidden" ref={cameraInputProfileRef} />
                       </label>
                     )}
                     {(photoMode === 'gallery' || photoMode === 'both') && (
@@ -2590,7 +2522,7 @@ export default function PasswordGate({ children, registrationOnly = false }: Pas
                           <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M4 16l4.586-4.586a2 2 0 012.828 0L16 16m-2-2l1.586-1.586a2 2 0 012.828 0L20 14m-6-6h.01M6 20h12a2 2 0 002-2V6a2 2 0 00-2-2H6a2 2 0 00-2 2v12a2 2 0 002 2z" />
                         </svg>
                         <span>Galeria</span>
-                        <input type="file" accept="image/*,.heic,.heif" onChange={handlePhotoSelect} className="hidden" ref={galleryInputProfileRef} />
+                        <input type="file" accept="image/*,.heic,.heif" disabled={isUploadingPhoto} onChange={handlePhotoSelect} className="hidden" ref={galleryInputProfileRef} />
                       </label>
                     )}
                   </div>

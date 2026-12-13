@@ -6,10 +6,14 @@ import path from "path";
 import { createServer as createViteServer } from "vite";
 import viteConfig from "../../vite.config";
 import { getSettings } from "../db";
+import { registerChassiCoreDocument } from "../chassiCoreDocument";
 import { getSharePreviewProfile, isSharePreviewProfileId, sharePreviewProfileForPath, sharePreviewProxyPath } from "../sharePreviewProfiles";
 import { ENV } from "./env";
 import { publicSiteUrl } from "../../shared/publicLinks";
 import { resolveH2AutoInstaller } from "../h2-auto-apk-release";
+import { registerH2BrowserIdentityRoutes } from "../h2BrowserIdentityRoutes";
+import { readH2BrowserIdentityOrDefault } from "../h2BrowserIdentity";
+import { injectH2BrowserIdentity, isH2BrowserIdentityPath } from "../../shared/h2BrowserIdentity";
 
 async function getOgMeta(requestPath: string): Promise<{ title: string; description: string; imageUrl: string | null; imageVersion: string; imageType?: string; imageWidth?: number; imageHeight?: number }> {
   const profileId = sharePreviewProfileForPath(requestPath);
@@ -25,8 +29,8 @@ async function getOgMeta(requestPath: string): Promise<{ title: string; descript
     imageUrl,
     imageVersion: profile.imageVersion,
     imageType: profile.imageType || undefined,
-    imageWidth: profile.imageUrl?.endsWith('.png') ? 512 : 1200,
-    imageHeight: profile.imageUrl?.endsWith('.png') ? 512 : 630,
+    imageWidth: profile.imageWidth,
+    imageHeight: profile.imageHeight,
   };
 }
 
@@ -62,6 +66,10 @@ function inferImageType(imageUrl: string): string {
   return 'image/jpeg';
 }
 
+function escapeOgAttribute(value: string) {
+  return value.replace(/[&<>"']/g, char => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[char] || char));
+}
+
 export function injectOgMeta(
   html: string,
   og: { title: string; description: string; imageUrl: string | null; imageVersion?: string },
@@ -69,7 +77,7 @@ export function injectOgMeta(
 ): string {
   const meta = resolveOpenGraphMeta(og, requestPath);
   // Add ?v= to make WhatsApp fetch a new preview after a deliberate image change.
-  const ver = meta.imageVersion || '1';
+  const ver = encodeURIComponent(meta.imageVersion || '1');
   let imgSrc: string | null = null;
   if (meta.imageUrl) {
     if (meta.imageUrl.startsWith('http')) {
@@ -81,28 +89,29 @@ export function injectOgMeta(
       imgSrc = `${publicSiteUrl(meta.imageUrl)}?v=${ver}`;
     }
   }
+  const dimensions = meta.imageWidth && meta.imageHeight
+    ? `<meta property="og:image:width" content="${meta.imageWidth}" />\n    <meta property="og:image:height" content="${meta.imageHeight}" />` : '';
   const imageTag = imgSrc
-    ? `<meta property="og:image" content="${imgSrc}" />
-    <meta property="og:image:type" content="${meta.imageType || inferImageType(imgSrc)}" />
-    <meta property="og:image:width" content="${meta.imageWidth || 1200}" />
-    <meta property="og:image:height" content="${meta.imageHeight || 630}" />
-    <meta name="twitter:image" content="${imgSrc}" />`
+    ? `<meta property="og:image" content="${escapeOgAttribute(imgSrc)}" />
+    <meta property="og:image:type" content="${escapeOgAttribute(meta.imageType || inferImageType(imgSrc))}" />
+    ${dimensions}
+    <meta name="twitter:image" content="${escapeOgAttribute(imgSrc)}" />`
     : '';
   const metaTags = `
     <meta property="og:type" content="website" />
-    <meta property="og:url" content="${meta.canonicalUrl}" />
-    <meta property="og:title" content="${meta.title}" />
-    <meta property="og:description" content="${meta.description}" />
-    <meta property="og:site_name" content="${meta.title}" />
+    <meta property="og:url" content="${escapeOgAttribute(meta.canonicalUrl)}" />
+    <meta property="og:title" content="${escapeOgAttribute(meta.title)}" />
+    <meta property="og:description" content="${escapeOgAttribute(meta.description)}" />
+    <meta property="og:site_name" content="${escapeOgAttribute(meta.title)}" />
     ${imageTag}
     <meta name="twitter:card" content="summary_large_image" />
-    <meta name="twitter:title" content="${meta.title}" />
-    <meta name="twitter:description" content="${meta.description}" />`;
+    <meta name="twitter:title" content="${escapeOgAttribute(meta.title)}" />
+    <meta name="twitter:description" content="${escapeOgAttribute(meta.description)}" />`;
   // Remove old static OG tags and inject fresh ones.
   const cleaned = html
     .replace(/<meta property="og:[^"]+"[^>]*\/>/g, '')
     .replace(/<meta name="twitter:[^"]+"[^>]*\/>/g, '');
-  return cleaned.replace('</head>', `${metaTags}\n  </head>`);
+  return cleaned.replace('</head>', () => `${metaTags}\n  </head>`);
 }
 
 // Proxy route: serve OG image directly (no redirect) so WhatsApp can fetch it
@@ -243,6 +252,7 @@ function registerOgImageProxy(app: Express) {
 
 export async function setupVite(app: Express, server: Server) {
   registerOgImageProxy(app);
+  registerH2BrowserIdentityRoutes(app, path.resolve(import.meta.dirname,"../..","client","public"));
   const serverOptions = {
     middlewareMode: true,
     hmr: { server },
@@ -277,6 +287,7 @@ export async function setupVite(app: Express, server: Server) {
       // Inject dynamic OG meta tags
       const og = await getOgMeta(req.originalUrl || req.path);
       template = injectOgMeta(template, og, req.originalUrl || req.path);
+      if(isH2BrowserIdentityPath(url))template=injectH2BrowserIdentity(template,url,await readH2BrowserIdentityOrDefault());
       const page = await vite.transformIndexHtml(url, template);
       res.status(200).set({ "Content-Type": "text/html; charset=utf-8" }).end(page);
     } catch (e) {
@@ -349,6 +360,9 @@ export async function serveStatic(app: Express) {
     });
   });
 
+  registerChassiCoreDocument(app, distPath);
+  registerH2BrowserIdentityRoutes(app, distPath);
+
   app.use(express.static(distPath, {
     // A raiz precisa chegar ao fallback abaixo para receber og:title/og:image dinâmicos.
     index: false,
@@ -389,6 +403,7 @@ export async function serveStatic(app: Express) {
       let html = await fs.promises.readFile(path.resolve(distPath, "index.html"), "utf-8");
       const og = await getOgMeta(req.originalUrl || req.path);
       html = injectOgMeta(html, og, req.originalUrl || req.path);
+      if(isH2BrowserIdentityPath(req.originalUrl || req.path))html=injectH2BrowserIdentity(html,req.originalUrl || req.path,await readH2BrowserIdentityOrDefault());
       res.set({
         'Content-Type': 'text/html; charset=utf-8',
         'Cache-Control': 'no-store, max-age=0, must-revalidate',

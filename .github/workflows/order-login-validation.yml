@@ -20,7 +20,7 @@ on:
       - 'scripts/patch-admin-orders-mobile-login-layout-20260915.mjs'
       - 'scripts/render-start.sh'
   pull_request:
-    branches: [recovery/organizar-salvos-2026-08-24]
+    branches: [recovery/organizar-salvos-2026-08-24, feat/jacare-dourado-demo-20261129]
     paths: ['.github/workflows/order-login-validation.yml', 'client/src/pages/AdminOrders.tsx', 'client/src/pages/OrderTracking.tsx', 'server/orderLogin*.ts', 'shared/orderLoginPresentation.ts', 'scripts/*login*', 'scripts/patch-email-generator-history-ownership-20260915.mjs']
 concurrency:
   group: order-login-${{ github.ref }}

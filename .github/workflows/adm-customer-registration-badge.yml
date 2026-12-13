@@ -1,0 +1,21 @@
+name: ADM - destaque do cadastro (isolado)
+on:
+  push:
+    branches: [fix/adm-pedidos-destaque-cadastro-20261202]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  test-and-build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm exec vitest run server/customerRegistrationBadge.test.ts server/orderCardCompactUi.test.ts server/adminOrdersExtraGroupsLayout.test.ts
+      - run: pnpm exec vite build

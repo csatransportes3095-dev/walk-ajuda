@@ -50,6 +50,7 @@ import AdminCoupons from "./pages/AdminCoupons";
 import AdminGlobalPromotion from "./pages/AdminGlobalPromotion";
 import AdminProducts from "./pages/AdminProducts";
 import AdminSettings from "./pages/AdminSettings";
+import JacareDemo from "./pages/JacareDemo";
 import AdminVip from "./pages/AdminVip";
 import AdminBackup from "./pages/AdminBackup";
 import AdminCustomers from "./pages/AdminCustomers";
@@ -145,6 +146,7 @@ import { trpc } from "@/lib/trpc";
 import { MaintenanceManifestGate } from "@/components/MaintenanceManifestGate";
 import { isMaintenanceManifestActiveForPath } from "@shared/maintenanceManifest";
 import { isH2AdsPath } from "@shared/h2adsRoute";
+import { h2BrowserIconUrl, isH2BrowserIdentityPath } from "@shared/h2BrowserIdentity";
 import { CHASSIS_ADMIN_PATH, isChassisAdminPath } from "@shared/chassisRoute";
 
 // The server decides which login is active. Never fall back to the old
@@ -250,7 +252,7 @@ function Router() {
         <AdminGuard><AdminSiteSecurity /></AdminGuard>
       </Route>
       <Route path={"/admin/codes"}>
-        <AdminGuard><AdminCodes /></AdminGuard>
+        <AdminGuard><div className="mx-auto max-w-4xl px-4 pt-4"><a href="/adm/chassicore" className="block rounded-xl border border-red-800 bg-[#240909] p-4 text-white"><strong>CHASSICORE</strong><span className="block text-xs text-white/70">Administração exclusiva</span></a></div><AdminCodes /></AdminGuard>
       </Route>
       <Route path={"/admin/promocao-geral"}>
         <AdminGuard><AdminGlobalPromotion /></AdminGuard>
@@ -481,7 +483,10 @@ function AppContent() {
   const isConsultarCadastroRoute = location === "/consultar-cadastro";
   const isAtualizarCadastroRoute = location === "/atualizarcadastro";
   const isLocadoraRoute = location === "/locadora" || location === "/locadora/";
+  const isJacareRoute = (() => { try { return /^\/jacar[ée]\/?$/i.test(decodeURIComponent(location)); } catch { return false; } })();
   const isLocadoraBrandRoute = location === "/locadora" || location.startsWith("/locadora/") || location.startsWith("/admin/locadora");
+  const useCustomH2Identity = isH2BrowserIdentityPath(location) && !isAdminRoute && !isH2AdsRoute && !isSimilarityRoute;
+  const identityQuery = trpc.browserIdentity.get.useQuery(undefined,{enabled:useCustomH2Identity,staleTime:30_000,refetchOnWindowFocus:true,retry:1});
   const maintenanceManifestQuery = trpc.maintenanceManifest.get.useQuery(undefined, {
     enabled: !isAdminRoute && !isH2AdsRoute && !isSimilarityRoute && !isDirectPublicTokenRoute,
     staleTime: 15_000,
@@ -531,7 +536,12 @@ function AppContent() {
     const h2AppleIcon = "/h2-brand-180.png";
     const h2Favicon16 = "/h2-brand-16.png";
     const h2Favicon32 = "/h2-brand-32.png";
+    const tile = document.querySelector<HTMLMetaElement>("meta[name='msapplication-TileImage']");
+    if (!useCustomH2Identity && tile?.content.includes("/h2-browser-identity/")) tile.content="/h2-brand-150.png";
     if (isH2AdsRoute) {
+      // A navigation from the public site must not carry customized icons into H2ADS.
+      appleIcons.forEach(link=>{if(link.href.includes("/h2-browser-identity/"))link.href=h2AppleIcon;});
+      favicons.forEach(link=>{if(link.href.includes("/h2-browser-identity/"))link.href=link.sizes.value==="16x16"?h2Favicon16:h2Favicon32;});
       if (manifest) manifest.href = "/manifest-admin.json";
       if (theme) theme.content = "#06070A";
       document.title = "H2 ADS — H2 Colombia";
@@ -555,10 +565,17 @@ function AppContent() {
     }
     if (manifest) manifest.href = isAdminRoute || isSimilarityRoute ? "/manifest-admin.json" : "/manifest.json";
     if (theme) theme.content = "#1a0a2e";
-    appleIcons.forEach((link) => { link.href = h2AppleIcon; });
-    favicons.forEach((link) => { link.href = link.sizes.value === "16x16" ? h2Favicon16 : h2Favicon32; });
+    const identity = useCustomH2Identity ? identityQuery.data : undefined;
+    if(identity){
+      appleIcons.forEach(link=>{link.href=h2BrowserIconUrl("pwa",identity.pwa,"180.png");});
+      favicons.forEach(link=>{link.href=h2BrowserIconUrl("favicon",identity.favicon,link.sizes.value==="16x16"?"16.png":"32.png");});
+      if(tile)tile.content=h2BrowserIconUrl("pwa",identity.pwa,"150.png");
+    }else{
+      appleIcons.forEach(link=>{if(!useCustomH2Identity||!link.href.includes("/h2-browser-identity/"))link.href=h2AppleIcon;});
+      favicons.forEach(link=>{if(!useCustomH2Identity||!link.href.includes("/h2-browser-identity/"))link.href=link.sizes.value==="16x16"?h2Favicon16:h2Favicon32;});
+    }
     document.title = "H2 COLOMBIANO";
-  }, [isAdminRoute, isCartoesRoute, isH2AdsRoute, isLocadoraBrandRoute, isSimilarityRoute]);
+  }, [isAdminRoute, isCartoesRoute, isH2AdsRoute, isLocadoraBrandRoute, isSimilarityRoute,useCustomH2Identity,identityQuery.data?.favicon,identityQuery.data?.pwa]);
 
   // Endereço administrativo canônico; links antigos preservam query e hash.
   if (isGeradorChassiRoute && location !== CHASSIS_ADMIN_PATH) {
@@ -567,7 +584,7 @@ function AppContent() {
   }
 
   // Redirect de rotas com maiúsculas para minúsculas (DEVE ficar após todos os hooks)
-  if (location !== location.toLowerCase() && !isAdminRoute) {
+  if (location !== location.toLowerCase() && !isAdminRoute && !isJacareRoute) {
     return <Redirect to={location.toLowerCase()} />;
   }
 
@@ -604,6 +621,9 @@ function AppContent() {
   if (showMaintenanceManifest && maintenanceManifest) {
     return <MaintenanceManifestGate config={maintenanceManifest} />;
   }
+
+  // Recreational demo, subject to the existing site gateway and maintenance gate.
+  if (isJacareRoute) return <JacareDemo />;
 
   // Public landing page: keep the service entry routes visible at the root.
   if (location === "/") {

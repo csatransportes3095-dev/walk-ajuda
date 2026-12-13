@@ -1,3 +1,4 @@
+import CustomerRegistrationBadge from "@/components/CustomerRegistrationBadge";
 import { OrderLoginCopyButton } from "@/components/OrderLoginCopyButton";
 import { OrderAdditionalLoginsAdmin } from "@/components/OrderAdditionalLoginsAdmin";
 import CompactOrderStatusPicker from "@/components/CompactOrderStatusPicker";
@@ -26,6 +27,7 @@ import { NotesTab } from "@/components/NotesTab";
 import { AuthenticatorQrAdminField, type PendingQr } from "@/components/AuthenticatorQrAdminField";
 import { OrderLoginAuthenticatorCode } from "@/components/OrderLoginAuthenticatorCode";
 import OrderH2AdsBrowserShortcut from "@/components/OrderH2AdsBrowserShortcut";
+import OrderH2AdsDisclosure from "@/components/OrderH2AdsDisclosure";
 import OrderCpfVault from "@/components/OrderCpfVault";
 import OrderPhotoConfirmation from "@/components/OrderPhotoConfirmation";
 import OrderConfirmationGuide from "@/components/OrderConfirmationGuide";
@@ -506,9 +508,7 @@ function CustomFolderTab({ folderId, expandedId, setExpandedId, expandedCustomFo
                 <div className="flex-1 min-w-0">
                   <div className="flex items-center gap-1.5 flex-wrap">
                     {ar.customerNumber && (
-                      <span className="flex-shrink-0 text-[11px] font-mono font-bold text-cyan-400/80 bg-cyan-500/10 border border-cyan-500/20 rounded px-1.5 py-0.5 leading-none" title="Número de cadastro">
-                        *{ar.customerNumber}
-                      </span>
+                      <CustomerRegistrationBadge number={ar.customerNumber} size="compact" />
                     )}
                     <p className="text-sm font-semibold text-foreground truncate">{ar.customerName || 'Cliente'}</p>
                   </div>
@@ -3862,9 +3862,7 @@ export default function AdminOrders() {
                                 <p className="text-white font-bold text-xs truncate">{name}</p>
                                 <div className="flex items-center gap-1 mt-0.5">
                                   {order.customerNumber && (
-                                    <span className="flex-shrink-0 text-[10px] font-mono font-bold text-cyan-400 bg-cyan-500/15 border border-cyan-500/30 rounded px-1 py-0.5 leading-none" title="Número de cadastro">
-                                      *{order.customerNumber}
-                                    </span>
+                                    <CustomerRegistrationBadge number={order.customerNumber} size="compact" />
                                   )}
                                   {order.customerNumber && <span className="text-white/20 text-[10px]">·</span>}
                                   <p className={`${colorCfg.text} opacity-70 text-[11px] truncate`}>{order.phone}</p>
@@ -4307,9 +4305,7 @@ export default function AdminOrders() {
                                       </div>
                                       <div className="flex items-center gap-1 mt-0.5">
                                         {ar.customerNumber && (
-                                          <span className="flex-shrink-0 text-[11px] font-mono font-bold text-cyan-400 bg-cyan-500/15 border border-cyan-500/30 rounded px-1.5 py-0.5 leading-none" title="Número de cadastro">
-                                            *{ar.customerNumber}
-                                          </span>
+                                          <CustomerRegistrationBadge number={ar.customerNumber} size="compact" />
                                         )}
                                         {ar.customerNumber && <span className="text-muted-foreground/40 text-xs">·</span>}
                                         <span className="text-xs text-muted-foreground">{ar.customerPhone}</span>
@@ -4778,9 +4774,7 @@ export default function AdminOrders() {
                                                   </div>
                                                   <div className="flex items-center gap-1 mt-0.5">
                                                     {ar.customerNumber && (
-                                                      <span className="flex-shrink-0 text-[11px] font-mono font-bold text-cyan-400 bg-cyan-500/15 border border-cyan-500/30 rounded px-1.5 py-0.5 leading-none" title="Número de cadastro">
-                                                        *{ar.customerNumber}
-                                                      </span>
+                                                      <CustomerRegistrationBadge number={ar.customerNumber} size="compact" />
                                                     )}
                                                     {ar.customerNumber && <span className="text-muted-foreground/40 text-xs">·</span>}
                                                     <span className="text-xs text-muted-foreground">{ar.customerPhone}</span>
@@ -4800,7 +4794,6 @@ export default function AdminOrders() {
                                                     >
                                                       👤 {attentionMap.has(ar.registrationId) ? attentionMap.get(ar.registrationId) : 'Atender'}
                                                     </button>
-                                                    <OrderCpfVault registrationId={ar.registrationId} subOrderIndex={0} customerName={ar.customerName} orderNumber={ar.cpfVaultOrderNumber} orderRootId={ar.orderRootId} />
                                                     <OrderH2AdsBrowserShortcut
                                                       registrationId={ar.registrationId}
                                                       subOrderIndex={0}
@@ -4811,27 +4804,32 @@ export default function AdminOrders() {
                                                       serviceName={ar.serviceName}
                                                       serviceOption={ar.serviceOption}
                                                     />
-                                                    <OrderPhotoConfirmation
-                                                      registrationId={ar.registrationId}
-                                                      subOrderIndex={0}
-                                                      customerPhone={ar.customerPhone || ""}
-                                                      customerName={ar.customerName}
-                                                      orderNumber={ar.orderNumber}
-                                                    />
-<OrderConfirmationGuide
-                                                      registrationId={ar.registrationId}
-                                                      subOrderIndex={0}
-                                                      customerPhone={ar.customerPhone || ""}
-                                                      customerName={ar.customerName}
-                                                      orderNumber={ar.orderNumber}
-                                                    />
-                                                    <OrderDeliveredGuide
-                                                      registrationId={ar.registrationId}
-                                                      subOrderIndex={0}
-                                                      customerPhone={ar.customerPhone || ""}
-                                                      customerName={ar.customerName}
-                                                      orderNumber={ar.orderNumber}
-                                                    />
+                                                    <OrderH2AdsDisclosure label="CPF E CONFIRMAÇÕES" summary="4 ações">
+                                                      <span className="flex w-full min-w-0 flex-wrap items-center gap-1.5">
+                                                      <OrderCpfVault registrationId={ar.registrationId} subOrderIndex={0} customerName={ar.customerName} orderNumber={ar.cpfVaultOrderNumber} orderRootId={ar.orderRootId} />
+                                                      <OrderPhotoConfirmation
+                                                        registrationId={ar.registrationId}
+                                                        subOrderIndex={0}
+                                                        customerPhone={ar.customerPhone || ""}
+                                                        customerName={ar.customerName}
+                                                        orderNumber={ar.orderNumber}
+                                                        />
+                                                      <OrderConfirmationGuide
+                                                        registrationId={ar.registrationId}
+                                                        subOrderIndex={0}
+                                                        customerPhone={ar.customerPhone || ""}
+                                                        customerName={ar.customerName}
+                                                        orderNumber={ar.orderNumber}
+                                                        />
+                                                      <OrderDeliveredGuide
+                                                        registrationId={ar.registrationId}
+                                                        subOrderIndex={0}
+                                                        customerPhone={ar.customerPhone || ""}
+                                                        customerName={ar.customerName}
+                                                        orderNumber={ar.orderNumber}
+                                                        />
+                                                      </span>
+                                                    </OrderH2AdsDisclosure>
                                                   </div>
                                                 </div>
                                               </div>
@@ -5894,9 +5892,7 @@ export default function AdminOrders() {
                       <div className="w-full min-w-0 flex-1">
                         <div className="flex items-center gap-1.5 flex-wrap">
                           {order.customerNumber && (
-                            <span className="flex-shrink-0 text-[11px] font-mono font-bold text-cyan-400/80 bg-cyan-500/10 border border-cyan-500/20 rounded px-1.5 py-0.5 leading-none" title="Número de cadastro">
-                              *{order.customerNumber}
-                            </span>
+                            <CustomerRegistrationBadge number={order.customerNumber} size="large" />
                           )}
                           <p className="font-semibold text-sm">{visibleOrderName(name, revealedOrderNames.has(getOrderKey(order)))}</p>
                           {hasOrderSurname(name) && (
@@ -6348,28 +6344,32 @@ export default function AdminOrders() {
                             👤 {attentionMap.has(order.id) ? attentionMap.get(order.id) : 'Atender'}
                           </button>
                           <OrderH2AdsBrowserShortcut registrationId={order.id} subOrderIndex={order.subOrderIndex ?? 0} customerNumber={order.customerNumber} serviceName={order.serviceName} serviceOption={order.serviceOption} />
-                          <OrderCpfVault registrationId={order.id} subOrderIndex={order.subOrderIndex ?? 0} customerName={order.customerName || order.codeClientName} orderNumber={order.cpfVaultOrderNumber} orderRootId={order.orderRootId} />
-                          <OrderPhotoConfirmation
-                            registrationId={order.id}
-                            subOrderIndex={order.subOrderIndex ?? 0}
-                            customerPhone={order.phone || ""}
-                            customerName={order.customerName || order.codeClientName}
-                            orderNumber={order.orderNumber}
-                          />
-<OrderConfirmationGuide
-                            registrationId={order.id}
-                            subOrderIndex={order.subOrderIndex ?? 0}
-                            customerPhone={order.phone || ""}
-                            customerName={order.customerName || order.codeClientName}
-                            orderNumber={order.orderNumber}
-                          />
-                          <OrderDeliveredGuide
-                            registrationId={order.id}
-                            subOrderIndex={order.subOrderIndex ?? 0}
-                            customerPhone={order.phone || ""}
-                            customerName={order.customerName || order.codeClientName}
-                            orderNumber={order.orderNumber}
-                          />
+                          <OrderH2AdsDisclosure label="CPF E CONFIRMAÇÕES" summary="4 ações">
+                            <span className="flex w-full min-w-0 flex-wrap items-center gap-1.5">
+                            <OrderCpfVault registrationId={order.id} subOrderIndex={order.subOrderIndex ?? 0} customerName={order.customerName || order.codeClientName} orderNumber={order.cpfVaultOrderNumber} orderRootId={order.orderRootId} />
+                            <OrderPhotoConfirmation
+                              registrationId={order.id}
+                              subOrderIndex={order.subOrderIndex ?? 0}
+                              customerPhone={order.phone || ""}
+                              customerName={order.customerName || order.codeClientName}
+                              orderNumber={order.orderNumber}
+                              />
+                            <OrderConfirmationGuide
+                              registrationId={order.id}
+                              subOrderIndex={order.subOrderIndex ?? 0}
+                              customerPhone={order.phone || ""}
+                              customerName={order.customerName || order.codeClientName}
+                              orderNumber={order.orderNumber}
+                              />
+                            <OrderDeliveredGuide
+                              registrationId={order.id}
+                              subOrderIndex={order.subOrderIndex ?? 0}
+                              customerPhone={order.phone || ""}
+                              customerName={order.customerName || order.codeClientName}
+                              orderNumber={order.orderNumber}
+                              />
+                            </span>
+                          </OrderH2AdsDisclosure>
                           {/* Selo NOVO */}
                           {!viewedOrders.has(getOrderKey(order)) && (
                             <span className="inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-bold bg-red-500 text-white animate-pulse shadow-sm shadow-red-500/50">

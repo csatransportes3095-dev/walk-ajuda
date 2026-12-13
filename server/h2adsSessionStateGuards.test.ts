@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { canRequestH2AdsPreparation, canClaimH2AdsPreparation, canFinishH2AdsPreparation, shouldWriteH2AdsBrowserCommandState } from "./h2adsSessionStateGuards";
+import { canRecoverH2AdsBrowserAfterBoot, canRequestH2AdsPreparation, canClaimH2AdsPreparation, canFinishH2AdsPreparation, shouldWriteH2AdsBrowserCommandState } from "./h2adsSessionStateGuards";
 import fs from "node:fs";
 
 describe("H2ADS - sessao ativa nao pode ser apagada por comandos antigos", () => {
@@ -26,5 +26,22 @@ describe("H2ADS - sessao ativa nao pode ser apagada por comandos antigos", () =>
     const worker=fs.readFileSync("workers/windows/H2AdsWorker.ps1","utf8");
     expect(worker).toContain("AddMinutes(-5)");
     expect(worker).toContain("Test-H2AdsProfileBusy $profileDirectory");
+  });
+});
+
+describe("H2ADS reboot recovery launch fence", () => {
+  const boot = new Date("2026-12-04T17:26:40Z");
+  const old = new Date("2026-12-03T22:19:58Z");
+  const recent = new Date("2026-12-04T19:00:00Z");
+  const launch = { workerId: 7, status: "succeeded", createdAt: old, claimedAt: old, completedAt: old };
+  it("allows recovery of a proven old launch despite a more recent runtime IP update", () => {
+    expect(canRecoverH2AdsBrowserAfterBoot(7, boot, recent, launch)).toBe(true);
+  });
+  it("rejects newer, pending, unconfirmed and differently assigned launches", () => {
+    for (const x of [{...launch, createdAt: recent}, {...launch, claimedAt: recent}, {...launch, completedAt: recent}, {...launch, status: "queued"}, {...launch, status: "claimed"}, {...launch, completedAt: null}, {...launch, workerId: 8}]) {
+      expect(canRecoverH2AdsBrowserAfterBoot(7, boot, recent, x)).toBe(false);
+    }
+    expect(canRecoverH2AdsBrowserAfterBoot(7, boot, recent, null)).toBe(false);
+    expect(canRecoverH2AdsBrowserAfterBoot(7, boot, old, null)).toBe(true);
   });
 });

@@ -24,27 +24,20 @@ export function h2AutoPhoneFailureMessage(
   const cause = templates?.[key]?.trim() ? templates[key].split("\n") : defaultCause;
 
   if (remaining === 0) {
-    return [
-      "⛔ *ATENDIMENTO SUSPENSO*",
-      "",
-      ...cause,
-      "",
-      "🔢 *3 DE 3 TENTATIVAS UTILIZADAS*",
-      "🔒 Por segurança, aguarde",
-      "até a liberação pelo ADM.",
-      "👨‍💻 Nossa equipe poderá ajudar.",
-    ].join("\n");
+    const suspension = templates?.suspended?.trim() ||
+      "⛔ *ATENDIMENTO SUSPENSO*\n\n🔒 Por segurança, seu atendimento automático foi suspenso.\n\n👨‍💻 Aguarde a liberação pela nossa equipe.";
+    const lines = suspension.split("\n");
+    return [lines[0], "", "🔢 *3 DE 3 TENTATIVAS UTILIZADAS*", ...lines.slice(1)].join("\n");
   }
+  const heading = /\*[^*]+\*/.test(cause[0] || "") ? [] : ["⚠️ *" + title + "*", ""];
   return [
-    "⚠️ *" + title + "*",
-    "",
-    ...cause,
-    "",
+    ...heading, ...cause, "",
     "🔢 *TENTATIVA " + used + " DE 3*",
     (remaining === 1 ? "🟠" : "🟡") + (remaining === 1 ? " *RESTA " : " *RESTAM ") + remaining +
       (remaining === 1 ? " TENTATIVA*" : " TENTATIVAS*"),
     "",
     "🔙 *0* para voltar.",
+    "",
     "🏠 *MENU* para início.",
   ].join("\n");
 }

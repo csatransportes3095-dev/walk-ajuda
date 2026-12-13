@@ -4,15 +4,19 @@ import { trpc } from "@/lib/trpc";
 import HomeTopBanner from "@/components/HomeTopBanner";
 
 const HOME_TOP_MOUNT_ATTR = "data-h2-home-top-mount";
+function isGameRoute(path: string) {
+  try { return /^\/jacar[ée]\/?$/i.test(decodeURIComponent(path)); } catch { return false; }
+}
 
 export default function HomeTopRuntimeEnhancer() {
   const { data: settings } = trpc.settings.getAll.useQuery();
-  const [isHome, setIsHome] = useState(() => typeof window !== "undefined" && window.location.pathname === "/");
+  const [pathname, setPathname] = useState(() => typeof window !== "undefined" ? window.location.pathname : "/");
+  const isHome = pathname === "/";
   const [homeMount, setHomeMount] = useState<HTMLElement | null>(null);
-  const enabled = settings?.home_top_enabled === "1" && Boolean(settings?.home_top_desktop_image_url?.trim());
+  const enabled = !isGameRoute(pathname) && settings?.home_top_enabled === "1" && Boolean(settings?.home_top_desktop_image_url?.trim());
 
   useEffect(() => {
-    const syncPath = () => setIsHome(window.location.pathname === "/");
+    const syncPath = () => setPathname(window.location.pathname);
     syncPath();
     window.addEventListener("popstate", syncPath);
     const timer = window.setInterval(syncPath, 500);

@@ -35,7 +35,7 @@ export async function reserveValidraAttempt(input: { externalId: string; custome
 }
 
 /** Durable rate limit per attempt, including concurrent browser requests. */
-export async function getOrCreateValidraCharge(input: { externalId: string; customerId: number; purchaseDigest: string; amountCents: number }, client = new ValidraPayClient(), allowNew = true, pilot = false) {
+export async function getOrCreateValidraCharge(input: { externalId: string; customerId: number; purchaseDigest: string; amountCents: number }, client = new ValidraPayClient(), allowNew = true, pilot = false, cart = false) {
   const db = await ensureValidraAttemptStorage();
   const [existing] = await db.execute(sql`SELECT external_id FROM validra_checkout_attempts WHERE external_id = ${input.externalId} AND customer_id = ${input.customerId}`);
   if (!(existing as unknown[]).length && !allowNew) throw new Error("validra_new_attempts_disabled");
@@ -52,12 +52,12 @@ export async function getOrCreateValidraCharge(input: { externalId: string; cust
     ? await client.getCharge({ ...attempt, chargeId: row.charge_id })
     : pilot && !(await (await import("./validraPilot")).claimValidraPilotPost(input))
       ? await client.getChargeByExternalId(attempt)
-      : await client.createCharge(attempt);
+      : !pilot && (!allowNew || (cart && !(await (await import("./validraCartPersistence")).claimValidraCartPost(input)))) ? await client.getChargeByExternalId(attempt) : await client.createCharge(attempt);
   await bindValidraCharge(input.externalId, input.customerId, charge);
   return { kind: "charge" as const, charge };
 }
 
-async function bindValidraCharge(externalId: string, customerId: number, charge: ValidraCharge) {
+export async function bindValidraCharge(externalId: string, customerId: number, charge: ValidraCharge) {
   const db = await ensureValidraAttemptStorage();
   await db.execute(sql`UPDATE validra_checkout_attempts SET charge_id = ${charge.id}
     WHERE external_id = ${externalId} AND customer_id = ${customerId}

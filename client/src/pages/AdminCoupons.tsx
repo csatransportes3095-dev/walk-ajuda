@@ -25,6 +25,21 @@ const whiteSelectStyle: React.CSSProperties = {
 
 export default function AdminCoupons() {
   const [newCode, setNewCode] = useState("");
+  const [privateGift,setPrivateGift]=useState(false);
+  const [recipientPhone,setRecipientPhone]=useState("");
+  const [recipient,setRecipient]=useState<{id:number;name:string;phone:string}|null>(null);
+  const findRecipient=trpc.coupons.findGiftRecipient.useMutation();
+  const recipientMatches=Boolean(recipient&&recipient.phone===recipientPhone.replace(/\D/g,""));
+  async function lookupRecipient(){
+    const phone=recipientPhone.replace(/\D/g,"");
+    setRecipient(null);
+    if(phone.length<10||phone.length>13){toast.error("Informe o telefone cadastrado com DDD.");return;}
+    try{
+      const result=await findRecipient.mutateAsync({phone});
+      if(result)setRecipient(result);
+      else toast.error("Cliente ativo não encontrado. Confira o telefone cadastrado.");
+    }catch{toast.error("Não foi possível consultar o cliente.");}
+  }
   const [discountType, setDiscountType] = useState<"fixed" | "percentage">("fixed");
   const [discountValue, setDiscountValue] = useState("");
   const [productId, setProductId] = useState("all");
@@ -44,6 +59,7 @@ export default function AdminCoupons() {
       if (result.success) {
         toast.success("Cupom criado com sucesso!");
         setNewCode("");
+        setPrivateGift(false);setRecipientPhone("");setRecipient(null);
         setDiscountValue("");
         setProductId("all");
         setOptionId("all");
@@ -86,6 +102,7 @@ export default function AdminCoupons() {
   };
 
   const handleCreate = () => {
+    if(privateGift&&!recipientMatches){toast.error("Localize e confirme o cliente destinatário.");return;}
     if (!newCode.trim()) {
       toast.error("Digite um código para o cupom");
       return;
@@ -117,6 +134,7 @@ export default function AdminCoupons() {
       discountValue: Number(discountValue),
       productId: productId === "all" ? null : Number(productId),
       optionId: optionId === "all" ? null : Number(optionId),
+      assignedCustomerId: privateGift ? recipient!.id : null,
       maxUses: Number(maxUses) || 1,
       startsAt: startsAt ? new Date(startsAt).toISOString() : undefined,
       expiresAt: expiresAt ? new Date(expiresAt).toISOString() : undefined,
@@ -161,6 +179,15 @@ export default function AdminCoupons() {
             Criar Novo Cupom
           </h2>
           <div className="space-y-3">
+            <div className="rounded-xl border border-amber-400/40 p-3 space-y-2">
+              <label className="flex gap-2 items-center text-sm font-bold text-amber-200"><input type="checkbox" checked={privateGift} onChange={e=>{setPrivateGift(e.target.checked);setRecipient(null);setRecipientPhone("");}}/> 🎁 Presente privado (cupom automático no Pix)</label>
+              {privateGift&&<>
+                <label className="block text-sm text-white/80">Telefone do cliente cadastrado (com DDD)</label>
+                <div className="flex gap-2"><input type="tel" value={recipientPhone} onChange={e=>{setRecipientPhone(e.target.value);setRecipient(null);}} style={whiteInputStyle} placeholder="DDD + telefone"/><Button type="button" disabled={findRecipient.isPending} onClick={()=>void lookupRecipient()}>Localizar</Button></div>
+                {recipientMatches&&recipient&&<p className="text-sm font-bold text-emerald-300">Destinatário: {recipient.name} · #{recipient.id} · {recipient.phone}</p>}
+                <p className="text-xs text-white/70">Somente este cadastro autenticado poderá usar o presente. Não compartilhe o código.</p>
+              </>}
+            </div>
             <div>
               <label className="block text-sm text-white/70 mb-1">Código do Cupom</label>
               <div className="flex gap-2">
@@ -274,7 +301,7 @@ export default function AdminCoupons() {
             </div>
             <Button
               onClick={handleCreate}
-              disabled={isCreating || !newCode.trim() || !discountValue}
+              disabled={isCreating || !newCode.trim() || !discountValue || (privateGift&&!recipientMatches)}
               className="w-full bg-gradient-to-r from-primary to-purple-600 hover:from-primary/80 hover:to-purple-600/80 text-white font-bold py-3"
             >
               {isCreating ? "Criando..." : "Criar Cupom"}
@@ -306,7 +333,7 @@ export default function AdminCoupons() {
                     {/* Código + Status */}
                     <div className="flex items-center justify-between">
                       <div className="flex items-center gap-2">
-                        <span className="text-white font-mono font-bold text-lg">{coupon.code}</span>
+                        <span className="text-white font-mono font-bold text-lg">{coupon.code}{coupon.assignedCustomerId!=null&&<span className="ml-2 text-xs text-amber-300">🎁 Privado #{coupon.assignedCustomerId}</span>}</span>
                         <button
                           onClick={() => copyToClipboard(coupon.code)}
                           className="text-white/40 hover:text-primary transition-colors"
@@ -420,7 +447,7 @@ export default function AdminCoupons() {
                       <tr key={coupon.id} className="border-b border-white/5 hover:bg-white/5 transition-colors">
                         <td className="py-3 px-4">
                           <div className="flex items-center gap-2">
-                            <span className="text-white font-mono font-bold">{coupon.code}</span>
+                            <span className="text-white font-mono font-bold">{coupon.code}{coupon.assignedCustomerId!=null&&<span className="ml-2 text-xs text-amber-300">🎁 Privado #{coupon.assignedCustomerId}</span>}</span>
                             <button
                               onClick={() => copyToClipboard(coupon.code)}
                               className="text-white/40 hover:text-primary transition-colors"
