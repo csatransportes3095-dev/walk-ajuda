@@ -72,6 +72,11 @@ describe("H2 AUTO: busca complementar de respostas aprovadas",()=>{
     for(const stage of ["choice","customer_phone","referrals_phone","referral_phone","referral_choice"] as const)
       expect(getH2AutoPersonalizedReply("Quanto custa?",config,{stage})).toBeNull();
     expect(getH2AutoPersonalizedReply("Quanto custa?",{...config,enabled:false},{stage:"authorized"})).toBeNull();
+    expect(getH2AutoPersonalizedReply("Quanto custa?",config,{stage:"choice",publicQuestionAfterNavigation:true})?.faqId).toBe("prices");
+    for(const stage of ["customer_phone","referrals_phone","referral_phone","referral_choice"] as const)
+      expect(getH2AutoPersonalizedReply("Quanto custa?",config,{stage,publicQuestionAfterNavigation:true})).toBeNull();
+    for(const text of ["1","2","3","123456","Meu código","Quero validar minha senha"])
+      expect(getH2AutoPersonalizedReply(text,config,{stage:"choice",publicQuestionAfterNavigation:true})).toBeNull();
   });
 });
 describe("H2 AUTO: diagnóstico agregado de mídias",()=>{
