@@ -2,6 +2,7 @@ import {describe,it,expect} from "vitest";
 import {readFileSync} from "node:fs";
 import {
   H2_AUTO_UNKNOWN_REPLY_DEFAULT,
+  configuredH2AutoUnknownReply,
   renderH2AutoUnknownReply,
   isH2AutoUnknownTextEligible,
   matchesH2AutoLocalReply,
@@ -16,6 +17,27 @@ describe("H2 AUTO: resposta sem regra editável pelo ADM",()=>{
     expect(H2_AUTO_UNKNOWN_REPLY_DEFAULT).toBe("⚡ *H2 COLOMBIANO* 🇨🇴\n\n🤖 Não consegui compreender sua solicitação.\n\n💬 Poderia explicar melhor o que você precisa?\n\n👨‍💻 Digite *ATENDENTE* para atendimento humano.\n\n🏠 *MENU* para início.");
     expect(renderH2AutoUnknownReply(H2_AUTO_UNKNOWN_REPLY_DEFAULT,true))
       .toBe(H2_AUTO_UNKNOWN_REPLY_DEFAULT);
+  });
+  it("não envia o texto histórico embutido sem autorização explícita",()=>{
+    for(const value of [undefined,null,"","  ",H2_AUTO_UNKNOWN_REPLY_DEFAULT]){
+      expect(configuredH2AutoUnknownReply(value,undefined)).toBe("");
+    }
+    expect(configuredH2AutoUnknownReply(H2_AUTO_UNKNOWN_REPLY_DEFAULT,true)).toBe(H2_AUTO_UNKNOWN_REPLY_DEFAULT);
+    expect(configuredH2AutoUnknownReply("Mensagem do ADM",undefined)).toBe("Mensagem do ADM");
+    expect(configuredH2AutoUnknownReply("Mensagem do ADM",false)).toBe("");
+    expect(configuredH2AutoUnknownReply("",true)).toBe("");
+  });
+  it("não devolve o fallback de texto a um áudio transcrito",()=>{
+    const begin=access.indexOf("const unansweredResponse = async");
+    const end=access.indexOf("const existing = await rows",begin);
+    const handler=access.slice(begin,end);
+    expect(handler.indexOf("matchesH2AutoLocalReply")).toBeLessThan(handler.indexOf("publicQuestionAfterNavigation:true"));
+    expect(handler.indexOf("publicQuestionAfterNavigation:true")).toBeLessThan(handler.indexOf('req.body?.inputKind === "audio_transcribed"'));
+    expect(handler).toContain('|| !unknownReplyText) return null;');
+    expect(handler.indexOf('req.body?.inputKind === "audio_transcribed"')).toBeLessThan(handler.indexOf("renderH2AutoUnknownReply"));
+    expect(access.match(/await unansweredResponse\(true\)/g)).toHaveLength(2);
+    expect(readFileSync("server/h2-auto-fixed-copy.ts","utf8")).not.toContain("'$.unknownReplyText'");
+    expect(remote).toContain("'$.unknownReplyExplicit'");
   });
   it("não promete registro sem gravação confirmada",()=>{
     const text=renderH2AutoUnknownReply(H2_AUTO_UNKNOWN_REPLY_DEFAULT+"\n\n📝 Sua pergunta foi registrada para análise.",false);

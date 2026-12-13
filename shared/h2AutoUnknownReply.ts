@@ -5,6 +5,17 @@
  */
 export const H2_AUTO_UNKNOWN_REPLY_DEFAULT = "⚡ *H2 COLOMBIANO* 🇨🇴\n\n🤖 Não consegui compreender sua solicitação.\n\n💬 Poderia explicar melhor o que você precisa?\n\n👨‍💻 Digite *ATENDENTE* para atendimento humano.\n\n🏠 *MENU* para início.";
 
+/** The historic template was seeded by an automatic campaign. It is not
+ * evidence of an operator decision. Retain custom legacy text; require an
+ * explicit save to use the exact historic template. Empty means disabled. */
+export function configuredH2AutoUnknownReply(value: unknown, explicit: unknown): string {
+  if (typeof value !== "string" || explicit === false) return "";
+  const text = value.trim();
+  if (text.length < 3 || text.length > 1200) return "";
+  if (explicit !== true && text === H2_AUTO_UNKNOWN_REPLY_DEFAULT) return "";
+  return text;
+}
+
 /** Lines starting with 📝 describe an actual registration, never a promise. */
 export function renderH2AutoUnknownReply(text: string, recorded: boolean): string {
   const value = text.trim() || H2_AUTO_UNKNOWN_REPLY_DEFAULT;

@@ -15,7 +15,7 @@ import { listActiveValidationBlocks, releaseValidationBlock, releaseAllValidatio
 import { changeSilencedPhone, manualSilencedPhones, legacySilencedEntries, releaseLegacySilencedEntry, normalizeSilencedPhone } from "./h2-auto-silenced-contacts";
 import { h2AutoTreeSchema, H2_AUTO_TREE_DEFAULT } from "../shared/h2AutoTree";
 import { h2AutoPersonalizationSchema, h2AutoFaqVariationsSchema, H2_AUTO_PERSONALIZATION_DEFAULT, getH2AutoPersonalizedReply } from "../shared/h2AutoPersonalization";
-import { H2_AUTO_UNKNOWN_REPLY_DEFAULT } from "../shared/h2AutoUnknownReply";
+import { configuredH2AutoUnknownReply } from "../shared/h2AutoUnknownReply";
 import { mergeH2AutoExpandedFaq } from "../shared/h2AutoFaqPresets";
 import { listH2AutoUnknownQuestions, deleteH2AutoUnknownQuestion, ensureH2AutoLearningTable, recordH2AutoUnknownQuestion } from "./h2-auto-learning";
 import { H2_AUTO_SHORT_ORDER_NOT_FOUND, applyH2AutoShortCopy } from "../shared/h2AutoShortReplies";
@@ -50,7 +50,8 @@ const configSchema = z.object({
   enabled: z.boolean(),
   desktopReadOnly: z.boolean().default(true),
   quickReplyText: z.string().max(500).default("Em que posso ajudar?"),
-  unknownReplyText: z.string().trim().min(3).max(1200).default(H2_AUTO_UNKNOWN_REPLY_DEFAULT),
+  unknownReplyText: z.string().trim().max(1200).refine(value=>value.length===0||value.length>=3).default(""),
+  unknownReplyExplicit: z.boolean().optional(),
   identificationEnabled: z.boolean().default(true),
   identificationSessionHours: z.number().int().min(1).max(720).default(24),
   ordersEnabled: z.boolean().default(false),
@@ -116,7 +117,7 @@ const initial: RemoteConfig = {
   enabled: false,
   desktopReadOnly: true,
   quickReplyText: "Em que posso ajudar?",
-  unknownReplyText: H2_AUTO_UNKNOWN_REPLY_DEFAULT,
+  unknownReplyText: "",
   identificationEnabled: true,
   identificationSessionHours: 24,
   welcome: "",
@@ -203,7 +204,7 @@ const rows = async (query: any): Promise<any[]> => {
 };
 const decodeConfig = (raw: any): RemoteConfig => {
   const parsed=configSchema.parse(typeof raw === "string" ? JSON.parse(raw) : raw);
-  return {...parsed,tree:H2_AUTO_TREE_RETIRED};
+  return {...parsed,tree:H2_AUTO_TREE_RETIRED,unknownReplyText:configuredH2AutoUnknownReply(parsed.unknownReplyText,parsed.unknownReplyExplicit)};
 };
 
 
@@ -366,6 +367,7 @@ function mergeWithoutDeleting(
       desktopReadOnly: remote.desktopReadOnly,
       quickReplyText: remote.quickReplyText,
       unknownReplyText: remote.unknownReplyText,
+      unknownReplyExplicit: remote.unknownReplyExplicit,
       ordersEnabled: remote.ordersEnabled,
       orderSessionHours: remote.orderSessionHours,
       orderCodeTtlMinutes: remote.orderCodeTtlMinutes,
@@ -729,6 +731,7 @@ export const h2AutoAdminRouter = router({
         blocked: saved.blocked,
         quickReplyText: saved.quickReplyText,
         unknownReplyText: saved.unknownReplyText,
+        unknownReplyExplicit: saved.unknownReplyExplicit,
       };
       const result: any = await db.execute(
         sql`UPDATE h2_auto_devices SET config_json=${JSON.stringify(preserved)},revision=revision+1 WHERE id=${input.id} AND revision=${input.expectedRevision}`
@@ -769,7 +772,7 @@ export const h2AutoAdminRouter = router({
     .input(z.object({
       id: z.string().regex(/^[a-f0-9]{24}$/),
       expectedRevision: z.number().int().min(0),
-      text: z.string().trim().min(3).max(1200),
+      text: z.string().trim().max(1200).refine(value=>value.length===0||value.length>=3),
     }))
     .mutation(async ({input}) => {
       await ensure();
@@ -777,7 +780,8 @@ export const h2AutoAdminRouter = router({
       if(!db) throw new TRPCError({code:"INTERNAL_SERVER_ERROR",message:"Banco indisponível."});
       const result:any=await db.execute(sql`
         UPDATE h2_auto_devices
-        SET config_json=JSON_SET(config_json,'$.unknownReplyText',CAST(${JSON.stringify(input.text)} AS JSON)),
+        SET config_json=JSON_SET(config_json,'$.unknownReplyText',CAST(${JSON.stringify(input.text)} AS JSON),
+          '$.unknownReplyExplicit',CAST('true' AS JSON)),
             revision=revision+1
         WHERE id=${input.id} AND revision=${input.expectedRevision}
       `);

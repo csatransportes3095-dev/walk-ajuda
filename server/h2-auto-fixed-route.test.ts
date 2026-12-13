@@ -27,6 +27,7 @@ const secret="test-secret-".repeat(4), sid=digest(device+"|"+conversation);
 const customer={id:71,phone:"11987654321",email:"cliente@example.invalid",blocked:0};
 const hash=createHmac("sha256",secret).update("h2-auto-access:"+sid+":123456").digest("hex");
 let session:any, codeDebits:number;
+let liveOverrides:Record<string,unknown>;
 const atStage=(stage:string,extra:object={})=>({
   id:sid,device_id:device,stage,customer_id:null,referrer_id:null,customer_phone_hash:null,customer_email_hash:null,
   code_hash:null,code_expires:null,code_attempts:0,resend_after:0,expires_at:0,updated_at:Date.now(),...extra,
@@ -37,17 +38,17 @@ const bound=(extra:object={})=>atStage("customer_code",{
 });
 let handler:any;
 registerH2AutoAccessRoutes({post:(path:string,fn:any)=>{if(path==="/api/h2-auto/access/step")handler=fn;}} as any);
-async function invoke(input:string) {
+async function invoke(input:string,inputKind?:string) {
   let status=0,body:any;
   const res:any={status:(n:number)=>{status=n;return res;},set:()=>res,json:(v:any)=>{body=v;return res;}};
-  await handler({header:(k:string)=>k==="x-h2-device-id"?device:k==="x-h2-device-token"?token:"",body:{conversationId:conversation,input}},res);
+  await handler({header:(k:string)=>k==="x-h2-device-id"?device:k==="x-h2-device-token"?token:"",body:{conversationId:conversation,input,...(inputKind?{inputKind}:{})}},res);
   expect(status).toBe(200);
   return body;
 }
 beforeEach(()=>{
   vi.clearAllMocks();
   vi.stubEnv("H2_SITE_ACCESS_SECRET",secret);
-  session=atStage("choice");codeDebits=0;
+  session=atStage("choice");codeDebits=0;liveOverrides={};
   mocks.failure.mockResolvedValue({accepted:true,attempts:1,blocked:false});
   mocks.clear.mockResolvedValue(undefined);
   mocks.send.mockResolvedValue(undefined);
@@ -59,7 +60,7 @@ beforeEach(()=>{
     if(t.includes("SELECT token_hash FROM h2_auto_devices"))return [[{token_hash:digest(token)}]];
     if(t.includes(" AS active")&&t.includes("FROM h2_auto_devices"))return [[{active:"true"}]];
     if(t.includes("SELECT device_id FROM h2_auto_learning_optin"))return [[{device_id:device}]];
-    if(t.includes(" AS confirmation_json"))return [[{bot_on:"true",identity_on:"true",session_hours:24,confirmation_json:copy,personalization_json:{enabled:false},collection_on:"false",unknown_reply:H2_AUTO_UNKNOWN_REPLY_DEFAULT,local_rules:[]}]];
+    if(t.includes(" AS confirmation_json"))return [[{bot_on:"true",identity_on:"true",session_hours:24,confirmation_json:copy,personalization_json:{enabled:false},collection_on:"false",unknown_reply:H2_AUTO_UNKNOWN_REPLY_DEFAULT,local_rules:[],...liveOverrides}]];
     if(t.includes("SELECT * FROM h2_auto_access_sessions"))return [session?[session]:[]];
     if(t.includes("SELECT id,phone,email FROM customers"))return [[customer]];
     if(t.includes("SELECT phone FROM customers"))return [[{phone:customer.phone}]];
@@ -92,7 +93,10 @@ describe("H2 AUTO: rota de atendimento, sem envios ou banco reais",()=>{
   });
   it("separa cliente, indicador e indicações; pergunta não debita tentativas",async()=>{
     expect((await invoke("SIM")).message).toBe(copy.existingCustomerPrompt);
+    expect((await invoke("Não lembro meu telefone cadastrado")).message).toBe(copy.existingCustomerPrompt);
+    liveOverrides.unknown_reply_explicit="true";
     expect((await invoke("Não lembro meu telefone cadastrado")).message).toContain("ATENDENTE");
+    liveOverrides={};
     expect(mocks.failure).not.toHaveBeenCalled();
     expect((await invoke("MENU")).message).toBe(copy.identificationWelcome);
     expect((await invoke("3")).message).toBe(copy.phonePrompt);
@@ -102,6 +106,31 @@ describe("H2 AUTO: rota de atendimento, sem envios ou banco reais",()=>{
     expect((await invoke("1198765432")).message).toContain("TENTATIVA 1 DE 3");
     expect(mocks.failure).toHaveBeenCalledOnce();
     expect((await invoke(customer.phone)).message).toBe(copy.indicatorConfirmed);
+  });
+  it("não envia a mensagem histórica implícita e respeita a origem de áudio",async()=>{
+    expect(await invoke("Uma dúvida sem regra")).toEqual({state:"tree_disabled",audience:"new_open",message:""});
+    liveOverrides={unknown_reply:"Resposta de texto salva no ADM",unknown_reply_explicit:"true"};
+    expect((await invoke("Uma dúvida sem regra")).message).toBe("Resposta de texto salva no ADM");
+    expect(await invoke("Uma dúvida sem regra","audio_transcribed")).toEqual({state:"tree_disabled",audience:"new_open",message:""});
+    liveOverrides.local_rules=[{trigger:"Uma dúvida sem regra",reply:"Resposta local cadastrada",enabled:true,mode:"exact"}];
+    expect(await invoke("Uma dúvida sem regra","audio_transcribed")).toEqual({state:"tree_disabled",audience:"new_open",message:""});
+    expect(session.stage).toBe("choice");
+    expect(mocks.failure).not.toHaveBeenCalled();
+    expect(mocks.send).not.toHaveBeenCalled();
+  });
+  it("pesquisa pergunta pública transcrita antes de alternativa, sem avançar a identificação",async()=>{
+    liveOverrides={personalization_json:{enabled:true,globalSearchEnabled:true,faq:[
+      {id:"valores",question:"Valores",variations:"",answer:"Resposta de valores aprovada no ADM",enabled:true}
+    ]},unknown_reply:"Mensagem alternativa",unknown_reply_explicit:"true"};
+    const answer=await invoke("Quanto custa?","audio_transcribed");
+    expect(answer.message).toContain("Resposta de valores aprovada no ADM");
+    expect(answer.message).not.toContain("Mensagem alternativa");
+    expect(session.stage).toBe("choice");
+    expect(mocks.failure).not.toHaveBeenCalled();
+    expect(mocks.send).not.toHaveBeenCalled();
+    session=bound();
+    expect((await invoke("Quanto custa?","audio_transcribed")).message).toBe(copy.codePrompt);
+    expect(codeDebits).toBe(0);
   });
   it("ATENDENTE usa a pausa já suportada e jamais libera bloqueio",async()=>{
     for(const stage of ["choice","customer_phone","referral_choice","referral_phone","customer_code"]) {
