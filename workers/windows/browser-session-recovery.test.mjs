@@ -4,10 +4,21 @@ import vm from "node:vm";
 import { readFileSync } from "node:fs";
 
 const source = readFileSync(new URL("./browser-session.mjs", import.meta.url), "utf8");
-const recovery = source.slice(source.indexOf("async function resumeProxyTraffic()"), source.indexOf("async function reportObservedIp()"));
+const networkFailureSupport = source.slice(source.indexOf("function registerNetworkFailure"), source.indexOf("async function verifyLocalRelay"));
+const networkFailureFixture = {
+  TRANSIENT_FAILURE_THRESHOLD: 2,
+  RECOVERY_BACKOFF_BASE_MS: 5_000,
+  RECOVERY_BACKOFF_MAX_MS: 60_000,
+  consecutiveNetworkFailures: 0,
+  lastNetworkFailureCategory: null,
+  recoveryAttemptCount: 0,
+  nextVerifierRetryAt: 0,
+};
+const recovery = networkFailureSupport + "\n" + source.slice(source.indexOf("async function resumeProxyTraffic()"), source.indexOf("async function reportObservedIp()"));
 function harness({ ip = "8.8.8.8", frontIp = ip, browserIp = ip, latched = false, probeError = false, routeError = false, rotationMinutes = null, proxyMode = "fixed" } = {}) {
   const records = [];
   const state = {
+    ...networkFailureFixture,
     Error,
     browser: { pid: 12345, exitCode: null },
     proxy: { host: "configured-proxy.example", protocol: "socks5", port: 1080, username: "test", password: "test", rotationMinutes, proxyMode },
@@ -15,7 +26,7 @@ function harness({ ip = "8.8.8.8", frontIp = ip, browserIp = ip, latched = false
     networkSuspended: true, browserExitHandled: false, browserProbeInProgress: false, killSwitchCheckInProgress: false, sessionIpChanged: latched,
     sessionLockedIp: "8.8.8.8", backendRelay: null, frontRelay: { port: 9000 },
     relayPort: 9000, activeBackendPort: undefined, probes: 0, records,
-    suspendingProxyTraffic: null, verifierRetryCount: 0, nextVerifierRetryAt: 0,
+    suspendingProxyTraffic: null,
     getProxyMode: (route = { proxyMode }) => route?.proxyMode === "rotating" ? "rotating" : "fixed",
     isPublicExitIp: (value) => ["8.8.8.8", "1.1.1.1", "9.9.9.9"].includes(value),
     createBackendRelay: (...args) => {
@@ -66,7 +77,7 @@ test("fixed-mode recovery accepts a changed public IP after route and Chrome che
   assert.equal(state.probes, 1);
   assert.ok(state.records.some((row) => row.networkState === "online" && row.previousSessionLockedIp === "8.8.8.8"));
 });
-test("latched session resumes only when the originally locked IP returns", async () => {
+test("latched session recovery accepts the originally locked IP", async () => {
   const state = harness({ latched: true });
   await state.resume();
   assert.equal(state.networkSuspended, false);
@@ -270,11 +281,12 @@ test("an invalid IP response falls back to the next verifier instead of locking 
   assert.equal(s.calls.length, 2);
 });
 
-const watchdogSource = source.slice(source.indexOf("async function reportObservedIp()"), source.indexOf("function escapeHtml("));
+const watchdogSource = networkFailureSupport + "\n" + source.slice(source.indexOf("async function reportObservedIp()"), source.indexOf("function escapeHtml("));
 function watchdogHarness() {
   const records = [];
   const events = [];
   const state = {
+    ...networkFailureFixture,
     // Match the Error realm used by the simulated asynchronous network failure.
     Error,
     browser: { exitCode: null }, relayPort: 9000, browserExitHandled: false,
@@ -289,7 +301,7 @@ function watchdogHarness() {
     writeSession: row => records.push(row),
     suspendProxyTraffic: async reason => { state.networkSuspended = true; events.push(reason); },
     resumeProxyTraffic: async () => {},
-    post: async () => {}, panelFailure: () => {},
+    post: async () => {}, panelFailure: () => {}, reportRuntimeTelemetry: () => {},
   };
   vm.createContext(state);
   vm.runInContext(watchdogSource + "\nthis.report = reportObservedIp; this.enforce = enforceKillSwitch;", state);
@@ -343,9 +355,12 @@ test("watchdog records a changed public IP without suspending fixed mode", async
   assert.deepEqual(events, []);
   assert.ok(records.some(row => row.proxyIpChangedAt));
 });
-test("watchdog still suspends traffic when the route cannot be verified", async () => {
+test("watchdog suspends traffic after consecutive route verification failures", async () => {
   const { state, events } = watchdogHarness();
   state.checkIp = async () => { throw new Error("proxy_tcp_timeout"); };
+  await state.enforce();
+  assert.equal(state.networkSuspended, false);
+  assert.deepEqual(events, []);
   await state.enforce();
   assert.equal(state.networkSuspended, true);
   assert.deepEqual(events, ["proxy_tcp_timeout"]);
@@ -362,10 +377,11 @@ test("ERR_TUNNEL_CONNECTION_FAILED is classified as an upstream proxy failure", 
 });
 
 test("browser tunnel health failure requests failover without closing Chrome", async () => {
-  const healthSource = source.slice(source.indexOf("async function probeBrowserProxyHealth"), source.indexOf("// Optional display-only timer policy"));
+  const healthSource = networkFailureSupport + "\n" + source.slice(source.indexOf("async function probeBrowserProxyHealth"), source.indexOf("// Optional display-only timer policy"));
   const records = [];
   const events = [];
   const state = {
+    ...networkFailureFixture,
     Error,
     browser: { pid: 12345, exitCode: null },
     relayPort: 9000,
@@ -381,9 +397,14 @@ test("browser tunnel health failure requests failover without closing Chrome", a
     writeSession: (row) => records.push(row),
     suspendProxyTraffic: async (reason) => { state.networkSuspended = true; events.push(reason.category); },
     requestAutomaticFailover: async (category) => events.push(`failover:${category}`),
+    reportRuntimeTelemetry: () => {},
   };
   vm.createContext(state);
   vm.runInContext(healthSource + "\nthis.probe = probeBrowserProxyHealth;", state);
+  await state.probe();
+  assert.equal(state.browser.exitCode, null);
+  assert.equal(state.networkSuspended, false);
+  assert.deepEqual(events, []);
   await state.probe();
   assert.equal(state.browser.exitCode, null);
   assert.equal(state.networkSuspended, true);

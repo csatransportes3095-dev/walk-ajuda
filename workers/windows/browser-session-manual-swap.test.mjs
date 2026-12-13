@@ -177,3 +177,38 @@ test("an explicit operator action waits for an active safety check", async () =>
   assert.equal(state.activeBackendPort, 8000);
   assert.deepEqual(state.events, []);
 });
+
+test("Chrome exit during candidate proof cannot reactivate a closed session", async () => {
+  const { state, next } = makeHarness({ activationPoolId: 55 });
+  state.verifyChromeProxyPath = async () => {
+    state.browserExitHandled = true;
+    state.browser.exitCode = 0;
+    state.networkSuspended = true;
+    state.activeBackendPort = undefined;
+    return "1.1.1.1";
+  };
+  await state.apply(next);
+  assert.equal(state.proxy.host, "old.example");
+  assert.equal(state.activeBackendPort, undefined);
+  assert.equal(state.networkSuspended, true);
+  assert.ok(state.events.includes("closed-candidate"));
+  assert.ok(!state.events.some(event => event?.route?.endsWith("/confirm")));
+  assert.ok(!state.events.some(event => event.hotSwapState === "online"));
+  assert.ok(state.events.some(event => event.networkState === "closed"));
+});
+
+test("Chrome exit during candidate confirmation cannot commit a new route", async () => {
+  const { state, next } = makeHarness({ activationPoolId: 55 });
+  state.post = async () => {
+    state.browserExitHandled = true;
+    state.browser.exitCode = 0;
+    state.networkSuspended = true;
+    state.activeBackendPort = undefined;
+  };
+  await state.apply(next);
+  assert.equal(state.proxy.host, "old.example");
+  assert.equal(state.activeBackendPort, undefined);
+  assert.equal(state.networkSuspended, true);
+  assert.ok(state.events.includes("closed-candidate"));
+  assert.ok(!state.events.some(event => event.hotSwapState === "online"));
+});

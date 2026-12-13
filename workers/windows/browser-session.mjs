@@ -103,6 +103,7 @@ let consecutiveNetworkFailures = 0;
 let lastNetworkFailureCategory = null;
 let recoveryAttemptCount = 0;
 let runtimeTelemetryInProgress = false;
+let runtimeTelemetryPending = false;
 let lastTelemetryErrorCategory = null;
 const mobileRemoteRequested = process.env.H2ADS_REMOTE_DEBUG === "1";
 
@@ -228,7 +229,13 @@ function explicitNetworkErrorCategory(error) {
 function classifyNetworkError(error, fallback = "proxy_path_unverified") {
   const explicit = explicitNetworkErrorCategory(error);
   if (explicit) return explicit;
-  const message = `${error?.message || ""}\n${error?.stderr || ""}`.toLowerCase();
+  // execFile includes the entire argv in Error.message, including --proxy
+  // 127.0.0.1. That address is not evidence that the local listener failed.
+  // Use the actual diagnostic, retaining the message when no stderr exists.
+  const diagnostic = typeof error?.stderr === "string" && error.stderr.trim()
+    ? error.stderr
+    : String(error?.message || "").replace(/^Command failed:[^\r\n]*(?:\r?\n|$)/, "");
+  const message = diagnostic.toLowerCase();
   if (message.includes("google.com/sorry") || message.includes("unusual traffic") || message.includes("google challenge")) return "proxy_google_challenge";
   if (message.includes("407") || message.includes("proxy authentication") || message.includes("authentication required")) return "proxy_auth_407";
   if (message.includes("could not resolve proxy")) return "proxy_dns_failed";
@@ -390,16 +397,25 @@ async function verifyChromeProxyAfterLaunch(executable) {
     writeSession({
       browserObservedIp, sessionLockedIp, browserProxyVerified: true, browserProxyVerification: "verified",
       browserProxyVerifiedAt: new Date().toISOString(), privacyGuard: "protected", killSwitch: "armed",
+      networkFailureCategory: null,
     });
+    void reportRuntimeTelemetry(null);
   } catch (error) {
     if (browserExitHandled || !browser || browser.exitCode !== null) return;
+    const category = classifyNetworkError(error, "browser_proxy_probe_failed");
     try {
       writeSession({
         browserProxyVerified: false, browserProxyVerification: "failed",
         browserProxyFailureAt: new Date().toISOString(),
+        browserHealthLastCheckedAt: new Date().toISOString(),
+        browserHealthFailureCategory: category,
+        networkFailureCategory: category,
       });
     } catch { }
-    await suspendProxyTraffic(error);
+    // An unavailable external verifier does not disprove the upstream already
+    // validated by preflight. Keep firewall/relay isolation and retry the proof.
+    if (category !== "verifier_unavailable") await suspendProxyTraffic(error);
+    void reportRuntimeTelemetry(category);
   }
 }
 
@@ -422,9 +438,13 @@ async function probeBrowserProxyHealth() {
       browserProxyVerifiedAt: new Date().toISOString(),
       browserHealthLastCheckedAt: new Date().toISOString(),
       browserHealthFailureCategory: null,
+      networkFailureCategory: null,
       killSwitch: "armed",
     });
     clearNetworkFailures();
+    probeBrowserProxyHealth.failureCount = 0;
+    probeBrowserProxyHealth.failureCategory = null;
+    void reportRuntimeTelemetry(null);
   } catch (error) {
     if (browserExitHandled || !browser || browser.exitCode !== null) return;
     const category = classifyNetworkError(error, "browser_proxy_probe_failed");
@@ -434,16 +454,24 @@ async function probeBrowserProxyHealth() {
       browserProxyFailureAt: new Date().toISOString(),
       browserHealthLastCheckedAt: new Date().toISOString(),
       browserHealthFailureCategory: category,
+      networkFailureCategory: category,
     });
     // Uma falha isolada do túnel pode ser transitória. Só suspende e pede
     // failover depois de duas provas HTTPS consecutivas, excepto falhas que
     // comprovem imediatamente a ausência de uma rota segura.
-    const failureCount = category === "verifier_unavailable" ? 0 : registerNetworkFailure(category);
+    // Successful curl probes must not erase consecutive Chrome path failures.
+    if (category !== "verifier_unavailable") {
+      probeBrowserProxyHealth.failureCount = probeBrowserProxyHealth.failureCategory === category
+        ? (probeBrowserProxyHealth.failureCount || 0) + 1 : 1;
+      probeBrowserProxyHealth.failureCategory = category;
+    }
+    const failureCount = probeBrowserProxyHealth.failureCount || 0;
     if (category !== "verifier_unavailable" &&
         (isImmediateFailClosedCategory(category) || failureCount >= TRANSIENT_FAILURE_THRESHOLD)) {
       await suspendProxyTraffic(Object.assign(new Error(category), { category, stage: "browser_health_probe" }));
       if (typeof requestAutomaticFailover === "function") void requestAutomaticFailover(category);
     }
+    void reportRuntimeTelemetry(category);
   }
 }
 
@@ -505,21 +533,31 @@ function panelFailure(error) {
 
 async function reportRuntimeTelemetry(errorCategory = lastTelemetryErrorCategory) {
   lastTelemetryErrorCategory = errorCategory;
-  if (runtimeTelemetryInProgress) return;
+  if (runtimeTelemetryInProgress) {
+    runtimeTelemetryPending = true;
+    return;
+  }
   runtimeTelemetryInProgress = true;
-  const chromeStatus = browserExitHandled ? "closed" : browser ? (panelRuntimeConfirmed ? "open" : "starting") : "unknown";
-  const relayStatus = networkSuspended ? "suspended" : frontRelay && activeBackendPort ? "online" : "offline";
-  const proxyStatus = networkSuspended ? "suspended" : !activeBackendPort ? "unknown" : panelRuntimeConfirmed ? "verified" : "unverified";
   try {
-    await post("/api/h2ads/worker/runs/" + instanceId + "/telemetry", {
-      relayStatus,
-      chromeStatus,
-      proxyStatus,
-      observedIp: lastReportedIp || initialObservedIp || null,
-      errorCategory: lastTelemetryErrorCategory,
-    });
-  } catch (error) {
-    panelFailure(error);
+    do {
+      runtimeTelemetryPending = false;
+      const session = readJsonWithRecovery(sessionPath, sessionRecoveryPath);
+      const chromeStatus = browserExitHandled ? "closed" : browser ? (panelRuntimeConfirmed ? "open" : "starting") : "unknown";
+      const relayStatus = networkSuspended ? "suspended" : frontRelay && activeBackendPort ? "online" : "offline";
+      const proxyStatus = networkSuspended ? "suspended" : !activeBackendPort ? "unknown"
+        : panelRuntimeConfirmed && session.browserProxyVerified === true ? "verified" : "unverified";
+      try {
+        await post("/api/h2ads/worker/runs/" + instanceId + "/telemetry", {
+          relayStatus, chromeStatus, proxyStatus,
+          observedIp: lastReportedIp || initialObservedIp || null,
+          errorCategory: lastTelemetryErrorCategory,
+        });
+      } catch (error) {
+        panelFailure(error);
+      }
+      // A transition during the request must be sent with its current state,
+      // not discarded. Failed HTTP alone never starts a tight retry loop.
+    } while (runtimeTelemetryPending);
   } finally {
     runtimeTelemetryInProgress = false;
   }
@@ -539,7 +577,7 @@ async function syncPanelOpening(observedIp = initialObservedIp) {
       panelRuntimeConfirmed = true;
     }
     writeSession({ panelConnection: "online", panelLastErrorCategory: null, panelLastSyncedAt: new Date().toISOString() });
-    void reportRuntimeTelemetry(null);
+    void reportRuntimeTelemetry();
   } catch (error) {
     panelFailure(error);
   } finally {
@@ -756,6 +794,7 @@ async function applyVerifiedManualProxySwap(next) {
     const executable = chromeExecutable();
     if (!executable) throw new Error("browser_not_found");
     const browserObservedIp = await verifyChromeProxyPath(executable, candidateBackend.port);
+    if (browserExitHandled || !browser || browser.exitCode !== null) throw new Error("browser_session_closed");
 
     if (hasActivation) {
       await post("/api/h2ads/worker/proxy/" + instanceId + "/confirm", {
@@ -763,9 +802,11 @@ async function applyVerifiedManualProxySwap(next) {
         observedIp: browserObservedIp,
       });
     }
+    if (browserExitHandled || !browser || browser.exitCode !== null) throw new Error("browser_session_closed");
 
     // Disconnect old tunnels, never the Chrome window or its profile.
     await suspendProxyTraffic("authorized_proxy_swap");
+    if (browserExitHandled || !browser || browser.exitCode !== null) throw new Error("browser_session_closed");
     proxy = { ...proxy, ...candidateProxy };
     rotationMinutes = normalizeRotationMinutes(proxy.rotationMinutes);
     backendRelay = candidateBackend;
@@ -774,6 +815,7 @@ async function applyVerifiedManualProxySwap(next) {
     committed = true;
     configureProxyRotationTimer();
     const frontIp = await checkIp();
+    if (browserExitHandled || !browser || browser.exitCode !== null) throw new Error("browser_session_closed");
     const previousIp = sessionLockedIp;
     sessionLockedIp = frontIp;
     sessionIpChanged = false; // only after both candidate and front relay verified
@@ -799,7 +841,7 @@ async function applyVerifiedManualProxySwap(next) {
     writeSession({
       hotSwapState: "failed", hotSwapFailure: classifyNetworkError(error),
       hotSwapFailureAt: new Date().toISOString(),
-      networkState: networkSuspended ? "suspended" : "online",
+      networkState: browserExitHandled ? "closed" : networkSuspended ? "suspended" : "online",
     });
   } finally {
     rotationInProgress = false;
@@ -859,6 +901,13 @@ async function reportObservedIp() {
     clearNetworkFailures();
   } catch (error) {
     const category = classifyNetworkError(error);
+    if (category === "verifier_unavailable") {
+      // No evidence of a broken local/proxy path: retain the pinned upstream
+      // and firewall protection, report the unavailable verifier and retry.
+      void reportRuntimeTelemetry(category);
+      ipCheckInProgress = false;
+      return;
+    }
     const failureCount = registerNetworkFailure(category);
     if (isImmediateFailClosedCategory(category) || failureCount >= TRANSIENT_FAILURE_THRESHOLD) {
       await suspendProxyTraffic(error);
@@ -886,7 +935,7 @@ async function reportObservedIp() {
       lastReportedIp = observedIp;
       writeSession({ observedIp, lastIpReportedAt: new Date().toISOString(), panelConnection: "online" });
     }
-    void reportRuntimeTelemetry(null);
+    void reportRuntimeTelemetry();
   } catch (error) {
     panelFailure(error);
   } finally {
@@ -929,6 +978,10 @@ async function enforceKillSwitch() {
     const category = typeof classifyNetworkError === "function"
       ? classifyNetworkError(error)
       : (error?.category || "proxy_path_unverified");
+    if (category === "verifier_unavailable") {
+      void reportRuntimeTelemetry(category);
+      return;
+    }
     const failureCount = registerNetworkFailure(category);
     if (isImmediateFailClosedCategory(category) || failureCount >= TRANSIENT_FAILURE_THRESHOLD) {
       await suspendProxyTraffic(error instanceof Error ? error.message : "proxy_path_unverified");
