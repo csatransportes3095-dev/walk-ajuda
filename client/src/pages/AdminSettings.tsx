@@ -10,6 +10,7 @@ import AdminActionPasswordDialog from "@/components/AdminActionPasswordDialog";
 import { ImageCropModal } from "@/components/ImageCropModal";
 import { HomeButtonsManager } from "@/components/HomeButtonsManager";
 import { SharePreviewSettings } from "@/components/SharePreviewSettings";
+import { VideoShareCoverSettings } from "@/components/VideoShareCoverSettings";
 import { H2BrowserIdentitySettings } from "@/components/H2BrowserIdentitySettings";
 import { MaintenanceManifestSettings, type MaintenanceManifestSettingsHandle } from "@/components/MaintenanceManifestSettings";
 import { AdminCustomerSessionSettings } from "@/components/AdminCustomerSessionSettings";
@@ -135,9 +136,10 @@ export default function AdminSettings() {
 
   const [form, setForm] = useState<Record<string, string>>({});
   const [activeTab, setActiveTab] = useState<"page" | "login" | "pix" | "contact" | "features" | "advanced" | "photo" | "security" | "og" | "trackingForm" | "whatsappOrder" | "whatsappLogin" | "apk" | "maintenance" | "jacare">(
-    () => new URLSearchParams(search).get("tab") === "jacare" ? "jacare" : new URLSearchParams(search).get("tab") === "login" ? "login" : "page"
+    () => new URLSearchParams(search).get("tab") === "og" ? "og" : new URLSearchParams(search).get("tab") === "jacare" ? "jacare" : new URLSearchParams(search).get("tab") === "login" ? "login" : "page"
   );
   useEffect(() => {
+    if (new URLSearchParams(search).get("tab") === "og") setActiveTab("og");
     if (new URLSearchParams(search).get("tab") === "login") setActiveTab("login");
     if (new URLSearchParams(search).get("tab") === "jacare") setActiveTab("jacare");
   }, [search]);
@@ -1638,6 +1640,7 @@ export default function AdminSettings() {
         {/* OG SETTINGS TAB */}
         {activeTab === "og" && (
           <div className="space-y-5">
+            <VideoShareCoverSettings />
             <SharePreviewSettings />
             <H2BrowserIdentitySettings />
           </div>
