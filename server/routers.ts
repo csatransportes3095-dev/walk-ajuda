@@ -1,3 +1,4 @@
+import { videoSharePreviewRouter } from "./videoSharePreview";
 import { validateShareImageUpload } from "./shareImageUpload";
 import { getH2BrowserIdentity, publishH2BrowserIcon, restoreH2BrowserIcon } from "./h2BrowserIdentity";
 import { H2_BROWSER_ICON_KINDS } from "../shared/h2BrowserIdentity";
@@ -8621,6 +8622,7 @@ export const appRouter = router({
   }),
 
   // === MINIATURAS DE COMPARTILHAMENTO POR TIPO DE LINK ===
+  videoSharePreview: videoSharePreviewRouter,
   sharePreview: router({
     list: publicProcedure.query(async () => {
       return await getSharePreviewProfiles();
