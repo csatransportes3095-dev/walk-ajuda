@@ -1,0 +1,281 @@
+name: PR896 - validacao final isolada de snapshots
+on:
+  push:
+    branches: [audit/pr896-release-validation-20261214]
+    paths: ['.github/workflows/audit-pr896-release-validation.yml']
+permissions:
+  contents: read
+jobs:
+  boot:
+    name: Boot LIVE e candidato (${{ matrix.engine }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - engine: tidb853
+            image: 'pingcap/tidb:v8.5.3'
+    env:
+      LIVE_SHA: b54f82d7910b20302b0bfdde47941bb670f6f22e
+      CANDIDATE_SHA: f2c7299e03ae5dca6dd0e69a3d151060f2a31297
+      DB_IMAGE: ${{ matrix.image }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: f2c7299e03ae5dca6dd0e69a3d151060f2a31297
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Preflight TiDB antes dos builds
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/boot-reports"
+          docker pull "$DB_IMAGE"
+          docker pull mysql:8.4
+          docker run --rm --network none --entrypoint /tidb-server "$DB_IMAGE" -V | tee "$RUNNER_TEMP/boot-reports/tidb-binary-version.txt"
+          grep -F 'Release Version: v8.5.3' "$RUNNER_TEMP/boot-reports/tidb-binary-version.txt"
+          trap 'docker logs pr896-preflight-db > "$RUNNER_TEMP/boot-reports/tidb-preflight.log" 2>&1 || true; docker rm -f pr896-preflight-db >/dev/null 2>&1 || true' EXIT
+          docker run -d --name pr896-preflight-db --network none --entrypoint /tidb-server \
+            "$DB_IMAGE" --store=unistore --path=/tmp/boot-ci --host=127.0.0.1 -P=4000
+          ready=0
+          for n in $(seq 1 60); do
+            if [ "$(docker inspect --format='{{.State.Running}}' pr896-preflight-db)" != true ]; then break; fi
+            if docker run --rm --network container:pr896-preflight-db --entrypoint mysql mysql:8.4 \
+              --protocol=TCP --ssl-mode=DISABLED -h127.0.0.1 -P4000 -uroot -Nse 'SELECT VERSION(), @@version_comment' \
+              > "$RUNNER_TEMP/boot-reports/tidb-sql-version.txt" 2> "$RUNNER_TEMP/boot-reports/tidb-client-error.txt"; then
+              ready=1; break
+            fi
+            sleep 2
+          done
+          if [ "$ready" != 1 ]; then docker logs --tail 60 pr896-preflight-db; cat "$RUNNER_TEMP/boot-reports/tidb-client-error.txt" || true; exit 1; fi
+          cat "$RUNNER_TEMP/boot-reports/tidb-sql-version.txt"
+          grep -F 'TiDB-v8.5.3' "$RUNNER_TEMP/boot-reports/tidb-sql-version.txt"
+      - name: Build dos dois commits sem alterar fontes
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$CANDIDATE_SHA"
+          for variant in live candidate; do
+            if [ "$variant" = live ]; then sha="$LIVE_SHA"; else sha="$CANDIDATE_SHA"; fi
+            mkdir -p "$RUNNER_TEMP/$variant"
+            git archive "$sha" | tar -x -C "$RUNNER_TEMP/$variant"
+            docker build --progress=plain -t "pr896-boot-$variant:local" "$RUNNER_TEMP/$variant"
+          done
+      - name: Conferir arquivos operacionais e hashes empacotados
+        shell: bash
+        run: |
+          set -euo pipefail
+          git diff --name-only -z "$LIVE_SHA" "$CANDIDATE_SHA" > "$RUNNER_TEMP/changes.z"
+          git diff --name-only -z 6ccbfb29dd1a964152ace18d7de9291df39f799d ba02963278fba725ced95eac02540b5395a58a2c > "$RUNNER_TEMP/restored.z"
+          node --input-type=module - "$RUNNER_TEMP/changes.z" "$RUNNER_TEMP/restored.z" <<'JS'
+          import fs from "node:fs";
+          const read=p=>fs.readFileSync(p,"utf8").split("\0").filter(Boolean).sort();
+          const changed=read(process.argv[2]),restored=read(process.argv[3]);
+          const allowed=[".github/workflows/h2ads-snapshot-queue-fairness.yml","server/h2adsWorkerFoundation.test.ts","workers/windows/H2AdsWorker.ps1","workers/windows/snapshot-queue-fairness.test.ps1"].sort();
+          if(JSON.stringify(changed)!==JSON.stringify(allowed))throw Error("Unexpected candidate delta");
+          if(restored.length!==106||restored.some(p=>changed.includes(p)))throw Error("PR893 restored files touched");
+          console.log("Exact four-file scope verified; 106 restored paths unchanged");
+          JS
+          for variant in live candidate; do
+            for file in H2AdsWorker.ps1 browser-runner.mjs browser-session.mjs session-json-io.mjs; do
+              docker run --rm --network none --entrypoint cat "pr896-boot-$variant:local" "/app/workers/windows/$file" > "$RUNNER_TEMP/$variant-$file"
+              cmp "$RUNNER_TEMP/$variant-$file" "$RUNNER_TEMP/$variant/workers/windows/$file"
+              sha256sum "$RUNNER_TEMP/$variant-$file"
+            done
+          done
+          for file in browser-runner.mjs browser-session.mjs session-json-io.mjs; do
+            cmp "$RUNNER_TEMP/live-$file" "$RUNNER_TEMP/candidate-$file"
+          done
+          if cmp -s "$RUNNER_TEMP/live-H2AdsWorker.ps1" "$RUNNER_TEMP/candidate-H2AdsWorker.ps1"; then
+            echo "Expected new agent revision"; exit 1
+          fi
+          echo "Only the packaged agent revision changed; other three protected components match."
+      - name: Gerar fixture SQL do schema LIVE (sem modificar codigo)
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/boot-reports"
+          # CSV metadata exported from walk_ajuda on TiDB Serverless 8.5.3.
+          # Empty CSV defaults may mean SQL NULL or empty string; fixture assumes
+          # no explicit TEXT defaults, not a claim of exact production DDL.
+          # Mount a temporary schema for export only; boot both original images unchanged.
+          docker run --rm --network none --entrypoint cat pr896-boot-live:local /app/drizzle/schema.ts > "$RUNNER_TEMP/schema-live-original.ts"
+          node --input-type=module - "$RUNNER_TEMP" <<'JS'
+          import fs from "node:fs";
+          const dir=process.argv[2];
+          const metadata={"chatMessages":{"message":"NO","readByPhones":"NO"},"consultaForms":{"fields":"YES","originalFields":"YES"},"consultaRequests":{"adminResponse":"YES","data":"NO"},"productOptions":{"description":"YES"},"protectedPhotos":{"imageUrl":"NO","message":"NO"},"scheduleConfig":{"confirmationMessage":"NO","emailMessage":"NO","introMessage":"NO","noShowWarning":"NO","scheduledWhatsappMessage":"NO","whatsappMessage":"NO"},"scheduleTemplates":{"emailMessage":"YES","instructions":"NO","scheduledWhatsappMessage":"YES","whatsappMessage":"YES"},"trackingQuestionAssignments":{"questionOptions":"NO"},"trackingQuestions":{"options":"NO"}};
+          const expected=new Map(Object.entries(metadata).flatMap(([t,cols])=>Object.entries(cols).map(([c,n])=>[t+"."+c,n])));
+          let table="", seen=new Set(), removed=[];
+          const source=fs.readFileSync(dir+"/schema-live-original.ts","utf8");
+          const fixture=source.split("\n").map(line=>{
+            const t=line.match(/\bmysqlTable\(\s*["']([^"']+)["']/); if(t)table=t[1];
+            const c=line.match(/^\s*\w+\s*:\s*text\(\s*["']([^"']+)["']\s*\)/); if(!c)return line;
+            const key=table+"."+c[1]; if(!expected.has(key))return line;
+            if(seen.has(key))throw Error("Duplicate "+key); seen.add(key);
+            if((/\.notNull\(\)/.test(line)?"NO":"YES")!==expected.get(key))throw Error("Nullable mismatch "+key);
+            const pattern=/\.default\("(?:\\.|[^"\\])*"\)/;
+            if(!/\.default\(/.test(line))return line;
+            if(!pattern.test(line))throw Error("Unexpected default format "+key);
+            const next=line.replace(pattern,""); if(/\.default\(/.test(next))throw Error("Multiple defaults "+key);
+            removed.push(key); return next;
+          }).join("\n");
+          if(seen.size!==21||removed.length!==16)throw Error("Unexpected fixture delta: "+JSON.stringify({seen:[...seen],removed}));
+          fs.writeFileSync(dir+"/schema-fixture.ts",fixture);
+          fs.writeFileSync(dir+"/boot-reports/metadata-assumptions.json",JSON.stringify({metadata,removed,assumption:"CSV blank default treated as no explicit default in fixture only"},null,2));
+          console.log("Verified 21 TEXT fields; removed 16 explicit defaults in fixture only:",removed.join(", "));
+          JS
+          docker run --rm --network none --entrypoint sh \
+            -v "$RUNNER_TEMP/schema-fixture.ts:/app/drizzle/schema.ts:ro" pr896-boot-live:local \
+            -ec 'pnpm exec drizzle-kit export --dialect=mysql --schema=./drizzle/schema.ts' \
+            > "$RUNNER_TEMP/schema-original.sql"
+          # Shorten only overlong FK constraint identifiers in generated fixture DDL.
+          # Preserve every table, column, reference and ON DELETE/UPDATE action.
+          node --input-type=module - "$RUNNER_TEMP/schema-original.sql" "$RUNNER_TEMP/schema-fixture.sql" <<'JS'
+          import fs from "node:fs";
+          import crypto from "node:crypto";
+          const [source,dest] = process.argv.slice(2);
+          const raw=fs.readFileSync(source,"utf8").replace(/^\uFEFF/,"").replace(/\r\n/g,"\n");
+          // Drizzle CLI writes an informational header to stdout, before SQL.
+          // Remove only the exact observed header, never discard SQL statements.
+          const ddl=raw.replace(/^[ \t]*Reading schema files:[ \t]*\n[ \t]*\/app\/drizzle\/schema\.ts[ \t]*\n(?:[ \t]*\n)*/,"").trimStart();
+          if(!/^CREATE TABLE\b/i.test(ddl))throw Error("Unexpected SQL export prefix: "+JSON.stringify(ddl.slice(0,120)));
+          if(/^\s*Reading schema files:/m.test(ddl))throw Error("Unexpected extra CLI diagnostics");
+          console.log("SQL fixture statements:",(ddl.match(/^CREATE TABLE\b/gmi)||[]).length,"tables");
+          const names=new Map();
+          const fixed=ddl.replace(/(\bCONSTRAINT\s+)\x60([^\x60]+)\x60(\s+FOREIGN KEY\b)/gi,(m,p,n,s)=>{
+            if(n.length<=64)return m;
+            const short=n.slice(0,37)+"_"+crypto.createHash("sha256").update(n).digest("hex").slice(0,20);
+            names.set(n,short);
+            return p+"\x60"+short+"\x60"+s;
+          });
+          console.log("Fixture-only FK aliases:",JSON.stringify([...names]));
+          fs.writeFileSync(dest,fixed);
+          JS
+      - name: Completar fixture com DDL legado versionado de emprestimos
+        shell: bash
+        run: |
+          set -euo pipefail
+          migration=scripts/apply-loans-recovery-migration.ts
+          git diff --exit-code "$LIVE_SHA" "$CANDIDATE_SHA" -- "$migration" scripts/apply-loans-recovery-preflight.ts scripts/apply-loans-compat-migration.ts
+          git show "$LIVE_SHA:$migration" > "$RUNNER_TEMP/loan-recovery-source.ts"
+          node --input-type=module - "$RUNNER_TEMP" <<'JS'
+          import fs from "node:fs";
+          const dir=process.argv[2];
+          const source=fs.readFileSync(dir+"/loan-recovery-source.ts","utf8");
+          const expected=["loanProfiles","loanClients","loans","loanInstallments","loanPixConfig","loan_late_fee_config","installmentProofs","installmentProofLogs","loanInstallmentPlans","loanRecoveryMeta"];
+          const ddl=[...source.matchAll(/await db\.query\(\x60(CREATE TABLE IF NOT EXISTS ([A-Za-z0-9_]+) \([\s\S]*?)\x60\);/g)];
+          if(ddl.length!==expected.length||ddl.some((m,i)=>m[2]!==expected[i]||/[;$]|\b(?:DROP|TRUNCATE|INSERT\s+INTO|DELETE\s+FROM|UPDATE\s+\w+\s+SET)\b/i.test(m[1])))throw Error("Unexpected legacy loan DDL");
+          const existing=new Set([...fs.readFileSync(dir+"/schema-live-original.ts","utf8").matchAll(/\bmysqlTable\(\s*["']([^"']+)["']/g)].map(m=>m[1]));
+          const absent=ddl.filter(m=>!existing.has(m[2]));
+          const missing=["loanInstallments","loanPixConfig","loan_late_fee_config","installmentProofs","installmentProofLogs","loanInstallmentPlans","loanRecoveryMeta"];
+          if(JSON.stringify(absent.map(m=>m[2]))!==JSON.stringify(missing))throw Error("Unexpected missing legacy tables");
+          fs.writeFileSync(dir+"/loan-fixture.sql",absent.map(m=>m[1]+";\n").join("\n"));
+          fs.writeFileSync(dir+"/boot-reports/legacy-loan-fixture.json",JSON.stringify({tables:missing,source:"scripts/apply-loans-recovery-migration.ts",scope:"DDL only; synthetic baseline; no data recovery or production connection"},null,2));
+          console.log("Legacy fixture tables:",missing.join(", "));
+          JS
+      - name: Inicializar TiDB 8.5.3 descartavel e testar os boots originais
+        shell: bash
+        run: |
+          set -euo pipefail
+          # Generate disposable per-run credentials; never use repository or production secrets.
+          fixture_password="$(openssl rand -hex 24)"
+          fixture_jwt="$(openssl rand -hex 32)"
+          printf "::add-mask::%s\n" "$fixture_password" "$fixture_jwt"
+          docker pull "$DB_IMAGE"
+          docker pull mysql:8.4
+          docker run --rm --network none --entrypoint /tidb-server "$DB_IMAGE" -V
+          trap 'docker rm -f pr896-live-app pr896-candidate-app pr896-live-db pr896-candidate-db >/dev/null 2>&1 || true' EXIT
+          for variant in live candidate; do
+            db="pr896-$variant-db"
+            app="pr896-$variant-app"
+            report="$RUNNER_TEMP/boot-reports/$variant"
+            docker run -d --name "$db" --network none --entrypoint /tidb-server \
+              "$DB_IMAGE" --store=unistore --path=/tmp/boot-ci --host=127.0.0.1 -P=4000
+            # The SQL client shares only the local isolated network namespace.
+            # Neither database nor application can reach production or the Internet.
+            sqlroot() {
+              docker run --rm -i --network "container:$db" --entrypoint mysql mysql:8.4 \
+                --protocol=TCP --ssl-mode=DISABLED -h127.0.0.1 -P4000 -uroot "$@"
+            }
+            sqlfixture() {
+              docker run --rm -i --network "container:$db" -e "MYSQL_PWD=$fixture_password" --entrypoint mysql mysql:8.4 \
+                --protocol=TCP --ssl-mode=DISABLED -h127.0.0.1 -P4000 -uboot_ci -Dboot_ci "$@"
+            }
+            ready=0
+            for n in $(seq 1 90); do
+              if sqlroot -Nse 'SELECT 1' >/dev/null 2>&1; then ready=1; break; fi
+              if [ "$(docker inspect --format='{{.State.Running}}' "$db")" != true ]; then break; fi
+              sleep 2
+            done
+            if [ "$ready" != 1 ]; then docker logs --tail 80 "$db"; exit 1; fi
+            sqlroot -Nse 'SELECT VERSION(), @@version_comment' | tee "$report.engine"
+            grep -F 'TiDB-v8.5.3' "$report.engine"
+            sqlroot -e "CREATE DATABASE boot_ci CHARACTER SET utf8mb4; CREATE USER 'boot_ci'@'%' IDENTIFIED BY '$fixture_password'; GRANT ALL PRIVILEGES ON boot_ci.* TO 'boot_ci'@'%';"
+            # Same synthetic schema for both commits; retain every FK relationship.
+            sqlfixture < "$RUNNER_TEMP/schema-fixture.sql"
+            sqlfixture < "$RUNNER_TEMP/loan-fixture.sql"
+            # Verify the legacy schema in each disposable database before original boot.
+            sqlfixture -Nse "SELECT TABLE_NAME FROM INFORMATION_SCHEMA.TABLES WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME IN ('loanProfiles','loanClients','loans','loanInstallments','loanPixConfig','loan_late_fee_config','installmentProofs','installmentProofLogs','loanInstallmentPlans','loanRecoveryMeta') ORDER BY TABLE_NAME;" > "$report.loan-tables"
+            cat "$report.loan-tables"
+            test "$(wc -l < "$report.loan-tables")" = 10
+            test "$(sqlfixture -Nse "SELECT COUNT(*) FROM INFORMATION_SCHEMA.COLUMNS WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='loanInstallments' AND COLUMN_NAME IN ('id','loanId','installmentNumber','dueDate','amount','status')")" = 6
+            test "$(sqlfixture -Nse 'SELECT COUNT(*) FROM loanInstallments')" = 0
+            echo "Legacy loan structure verified; no real installments copied"
+            sqlfixture -Nse "SELECT COUNT(*) FROM INFORMATION_SCHEMA.TABLES WHERE TABLE_SCHEMA=DATABASE(); SELECT COUNT(*) FROM INFORMATION_SCHEMA.KEY_COLUMN_USAGE WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='spreadsheetReferralDeclarations' AND COLUMN_NAME='clientId' AND REFERENCED_TABLE_NAME='spreadsheetClients';" > "$report.fixture"
+            cat "$report.fixture"
+            test "$(tail -1 "$report.fixture")" = 1
+            sqlfixture -Nse "SELECT TABLE_NAME,COLUMN_NAME,DATA_TYPE,IS_NULLABLE,CASE WHEN COLUMN_DEFAULT IS NULL THEN 'NULL' WHEN COLUMN_DEFAULT='' THEN 'EMPTY' ELSE 'NONEMPTY' END FROM INFORMATION_SCHEMA.COLUMNS WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME IN ('chatMessages','consultaForms','consultaRequests','productOptions','protectedPhotos','scheduleConfig','scheduleTemplates','trackingQuestionAssignments','trackingQuestions') AND DATA_TYPE IN ('text','mediumtext','longtext','json') ORDER BY TABLE_NAME,COLUMN_NAME;" > "$report.columns.tsv"
+            node --input-type=module - "$RUNNER_TEMP/boot-reports/metadata-assumptions.json" "$report.columns.tsv" <<'JS'
+          import fs from "node:fs";
+          const [meta,rows]=process.argv.slice(2);
+          const expected=Object.entries(JSON.parse(fs.readFileSync(meta,"utf8")).metadata).flatMap(([t,c])=>Object.entries(c).map(([k,n])=>[t+"."+k,n]));
+          const actual=new Map(fs.readFileSync(rows,"utf8").trim().split("\n").map(l=>{const [t,c,typ,n,d]=l.split("\t");return [t+"."+c,[typ,n,d]]}));
+          for(const [k,n] of expected){const a=actual.get(k);if(!a||a[0]!=="text"||a[1]!==n||!["NULL","EMPTY"].includes(a[2]))throw Error("Fixture mismatch "+k+": "+JSON.stringify(a));}
+          console.log("Fixture metadata verified:",expected.length,"TEXT columns");
+          JS
+            docker run -d --name "$app" --network "container:$db" \
+              -e "DATABASE_URL=mysql://boot_ci:${fixture_password}@127.0.0.1:4000/boot_ci" \
+              -e "JWT_SECRET=$fixture_jwt" \
+              -e PORT=3000 -e SMTP_PASS= -e ZOHO_EMAIL_PASSWORD= -e GMAIL_APP_PASSWORD= -e LOAN_RESTORE_PAYLOAD_B64= \
+              "pr896-boot-$variant:local"
+            healthy=0
+            for n in $(seq 1 150); do
+              if [ "$(docker inspect --format='{{.State.Running}}' "$app")" != true ]; then break; fi
+              if docker exec "$app" node -e 'fetch("http://127.0.0.1:3000/api/ping",{signal:AbortSignal.timeout(2000)}).then(r=>{if(!r.ok)process.exit(1)}).catch(()=>process.exit(1))'; then healthy=1; break; fi
+              sleep 3
+            done
+            docker logs "$app" 2>&1 | sed -e "s/$fixture_password/[fixture-redacted]/g" -e "s/$fixture_jwt/[fixture-redacted]/g" > "$report.log"
+            tail -60 "$report.log"
+            echo "$healthy" > "$report.health"
+            if [ "$healthy" = 1 ]; then
+              set +e
+              docker exec "$app" node -e 'Promise.all(["/h2ads","/login","/sorteio","/admin/codes"].map(async p=>{const r=await fetch("http://127.0.0.1:3000"+p,{redirect:"manual"});console.log(p,r.status);if(r.status<200||r.status>=400)throw Error(p+" "+r.status)})).catch(e=>{console.error(e);process.exit(1)})' > "$report.routes" 2>&1
+              route_status=$?
+              set -e
+              cat "$report.routes"
+              docker exec "$app" node -e 'const fs=require("fs"); const crypto=require("crypto"); const hash=b=>crypto.createHash("sha256").update(b).digest("hex"); const files={"windows-agent.ps1":"H2AdsWorker.ps1","windows-browser-runner.mjs":"browser-runner.mjs","windows-browser-session.mjs":"browser-session.mjs","windows-session-json-io.mjs":"session-json-io.mjs"}; (async()=>{for(const [route,file] of Object.entries(files)){const r=await fetch("http://127.0.0.1:3000/api/h2ads/worker/"+route);if(!r.ok)throw Error(route+" HTTP "+r.status);const bytes=Buffer.from(await r.arrayBuffer());if(hash(bytes)!==hash(fs.readFileSync("/app/workers/windows/"+file)))throw Error("Served component mismatch "+file);console.log(file+" served SHA256 verified "+hash(bytes));}})().catch(e=>{console.error(e);process.exit(1)})' | tee "$report.served-hashes"
+              echo "$route_status" > "$report.route-status"
+            else
+              echo 1 > "$report.route-status"
+            fi
+            docker rm -f "$app" "$db" >/dev/null
+          done
+          for variant in live candidate; do
+            echo "$variant health=$(cat "$RUNNER_TEMP/boot-reports/$variant.health") routes_exit=$(cat "$RUNNER_TEMP/boot-reports/$variant.route-status")"
+            grep 'BOOT-DIAG.*FAILED' "$RUNNER_TEMP/boot-reports/$variant.log" || true
+          done
+          # Do not mark a shared baseline failure as a pass.
+          test "$(cat "$RUNNER_TEMP/boot-reports/live.health")" = 1
+          test "$(cat "$RUNNER_TEMP/boot-reports/candidate.health")" = 1
+          test "$(cat "$RUNNER_TEMP/boot-reports/live.route-status")" = 0
+          test "$(cat "$RUNNER_TEMP/boot-reports/candidate.route-status")" = 0
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: boot-comparison-${{ matrix.engine }}
+          path: ${{ runner.temp }}/boot-reports/
+          retention-days: 7
