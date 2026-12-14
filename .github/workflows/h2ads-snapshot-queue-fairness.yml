@@ -1,0 +1,42 @@
+name: H2ADS snapshot queue fairness
+on:
+  pull_request:
+    branches: [fix/h2ads-proxy-failover-20261213]
+    paths:
+      - 'workers/windows/H2AdsWorker.ps1'
+      - 'workers/windows/snapshot-queue-fairness.test.ps1'
+      - '.github/workflows/h2ads-snapshot-queue-fairness.yml'
+  push:
+    branches: [fix/h2ads-snapshot-queue-fairness-20261214]
+permissions:
+  contents: read
+jobs:
+  native-queue:
+    runs-on: windows-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Fair scheduling and profile preservation (PowerShell 5.1)
+        shell: powershell
+        run: ./workers/windows/snapshot-queue-fairness.test.ps1
+      - name: Existing session reconciliation safety
+        shell: powershell
+        run: ./workers/windows/session-reconciliation.test.ps1
+  regression:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: pnpm install --frozen-lockfile --ignore-scripts
+      - name: Existing Worker and revision checks
+        run: pnpm exec vitest run server/h2adsWorkerRoute.test.ts server/h2adsWorkerFoundation.test.ts server/h2adsWorkerRevision.test.ts server/h2adsStaleCloseGuard.test.ts server/h2adsSessionStateGuards.test.ts
+      - name: Existing native browser recovery checks
+        run: node --test workers/windows/*.test.mjs

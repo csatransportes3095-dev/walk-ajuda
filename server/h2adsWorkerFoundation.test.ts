@@ -59,7 +59,13 @@ describe("fundação multi-Worker H2 Ads", () => {
     expect(script).toContain("$nodeProcess.Kill()");
     expect(script).not.toContain("taskkill.exe /PID $nodePid /T /F");
     expect(script).toContain("CloseMainWindow()");
-    expect(script).toContain("$pendingItems = @(");
+    // The queue must filter deferred work before counting actual upload attempts.
+    expect(script).toContain("function Get-H2AdsSnapshotQueueCandidates(");
+    expect(script).toContain("function Invoke-H2AdsSnapshotQueueRound(");
+    expect(script).toContain("if ($eligibleAt -gt $NowUtc) { continue }");
+    expect(script).toContain("if ($attempts -ge 8) { break }");
+    expect(script).toContain("$attempts++");
+    expect(script).not.toContain("Sort-Object LastWriteTimeUtc | Select-Object -First 8");
     expect(script).toContain("$saved = [bool](Send-H2AdsProfileSnapshot $config $instanceId)");
     expect(script).toContain("nao usa break aqui");
     expect(script).toContain("/api/h2ads/worker/heartbeat");
