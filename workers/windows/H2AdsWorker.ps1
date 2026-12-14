@@ -538,12 +538,13 @@ function Start-H2AdsSnapshotQueueWorker {
   try { $process.PriorityClass = "BelowNormal" } catch { }
 }
 
-function Queue-H2AdsProfileSnapshot([int]$InstanceId) {
+function Queue-H2AdsProfileSnapshot([int]$InstanceId, [switch]$RecentClose) {
   if ($InstanceId -lt 1) { return }
   New-Item -ItemType Directory -Force -Path $SnapshotQueueDirectory | Out-Null
-  # Reuse an existing unsaved request; never erase older pending evidence.
+  # Recovery scans reuse old requests. A confirmed explicit close records new
+  # priority without rewriting an older marker that may be claimed concurrently.
   $existing = Get-ChildItem -LiteralPath $SnapshotQueueDirectory -Filter "*-instance-$InstanceId-*.pending" -File -ErrorAction SilentlyContinue | Select-Object -First 1
-  if ($existing) { Start-H2AdsSnapshotQueueWorker; return }
+  if ($existing -and !$RecentClose) { Start-H2AdsSnapshotQueueWorker; return }
   $stamp = (Get-Date).ToUniversalTime().ToString("yyyyMMddHHmmssfff")
   $pendingPath = Join-Path $SnapshotQueueDirectory "$stamp-instance-$InstanceId-$([guid]::NewGuid().ToString('N')).pending"
   [string]$InstanceId | Set-Content -Path $pendingPath -Encoding ASCII -NoNewline
@@ -848,7 +849,7 @@ function Close-BrowserSession([object]$Config, [object]$Payload) {
   try {
     $snapshotAfter = Get-H2AdsProfileLastSnapshotAt $profileDirectory
     if ([string]::IsNullOrWhiteSpace($snapshotAfter) -or $snapshotAfter -eq $snapshotBefore) {
-      Queue-H2AdsProfileSnapshot $instanceId
+      Queue-H2AdsProfileSnapshot $instanceId -RecentClose
     }
   } catch { Write-Warning "H2ADS: backup pendente; perfil local preservado." }
 
@@ -1102,58 +1103,78 @@ function Acquire-WorkerMutex([object]$Config) {
   return $mutex
 }
 
-# Fair scheduling: stale/busy entries must not monopolize the upload batch.
-# Existing requests and all browser data are preserved until a verified upload.
+# Prefer the latest closed/used profile, not the oldest pending request.
+# Retry deadlines decide eligibility only. Never snapshot a profile in use.
 function Get-H2AdsSnapshotQueueCandidates([DateTime]$NowUtc) {
   $items = @(Get-ChildItem -LiteralPath $SnapshotQueueDirectory -Filter "*.pending" -File -ErrorAction SilentlyContinue)
+  $groups = @{}
+  foreach ($pending in $items) {
+    if ($pending.Name -notmatch 'instance-([1-9]\d*)-') { continue }
+    $instanceId = 0
+    if (![int]::TryParse($Matches[1], [ref]$instanceId) -or $instanceId -lt 1) { continue }
+    if (!$groups.ContainsKey($instanceId)) { $groups[$instanceId] = New-Object 'System.Collections.Generic.List[object]' }
+    $groups[$instanceId].Add($pending)
+  }
   $candidates = @(
-    foreach ($pending in $items) {
-      if ($pending.Name -notmatch 'instance-([1-9]\d*)-') { continue }
-      $instanceId = 0
-      if (![int]::TryParse($Matches[1], [ref]$instanceId) -or $instanceId -lt 1) { continue }
-      $eligibleAt = $pending.LastWriteTimeUtc
+    foreach ($instanceId in $groups.Keys) {
+      $markers = @($groups[$instanceId] | Sort-Object LastWriteTimeUtc, Name -Descending)
+      $pending = $markers[0]
+      $lastRequestedAt = $pending.LastWriteTimeUtc
+      $eligibleAt = $lastRequestedAt
       $lastErrorPath = Join-Path $SnapshotQueueDirectory "instance-$instanceId.last-error.txt"
       if (Test-Path -LiteralPath $lastErrorPath) {
         try {
           $previousFailure = (Get-Content -Raw -LiteralPath $lastErrorPath -ErrorAction Stop).Trim()
           $lastFailureAt = (Get-Item -LiteralPath $lastErrorPath -ErrorAction Stop).LastWriteTimeUtc
-          # Legacy workers stored a localized HTTP message instead of a category.
+          # Preserve the existing retry deadlines even after a new close request.
           $delayMinutes = 1
           if ($previousFailure -eq "assignment_rejected") { $delayMinutes = 30 }
           elseif ($previousFailure -in @("profile_busy_local", "server_browser_open", "http_409_unclassified") -or $previousFailure -match '\b409\b') { $delayMinutes = 5 }
           elseif ($previousFailure -in @("encryption_key_unavailable", "storage_unavailable", "authentication_rejected", "rate_limited", "database_unavailable")) { $delayMinutes = 5 }
-          $eligibleAt = $lastFailureAt.AddMinutes($delayMinutes)
+          $retryAt = $lastFailureAt.AddMinutes($delayMinutes)
+          if ($retryAt -gt $eligibleAt) { $eligibleAt = $retryAt }
         } catch { continue }
       }
       if ($eligibleAt -gt $NowUtc) { continue }
-      [pscustomobject]@{ Pending = $pending; InstanceId = $instanceId; EligibleAt = $eligibleAt }
+      # Freeze marker metadata before upload. Requests created or modified during
+      # upload must survive acknowledgement of the current snapshot.
+      $covered = @($markers | ForEach-Object {
+        [pscustomobject]@{ FullName = $_.FullName; LastWriteTimeUtc = $_.LastWriteTimeUtc; Length = $_.Length }
+      })
+      [pscustomobject]@{ Pending = $pending; InstanceId = $instanceId; EligibleAt = $eligibleAt; LastRequestedAt = $lastRequestedAt; CoveredMarkers = $covered }
     }
   )
-  return ($candidates | Sort-Object EligibleAt, @{Expression={$_.Pending.LastWriteTimeUtc}}, @{Expression={$_.Pending.Name}})
+  return ($candidates | Sort-Object @{Expression={$_.LastRequestedAt};Descending=$true}, @{Expression={$_.InstanceId};Descending=$false})
 }
 
 function Invoke-H2AdsSnapshotQueueRound([object]$config) {
-  # Count only requests that actually acquire their marker; never the first 8 names.
+  # Rescan after each completed attempt so a newly closed profile can jump ahead
+  # of the older backlog. Never interrupt an upload or retry one ID twice per round.
   $attempts = 0
   $seen = @{}
-  foreach ($candidate in @(Get-H2AdsSnapshotQueueCandidates ([DateTime]::UtcNow))) {
+  while ($true) {
     if (Test-H2AdsDeletionPriority) { break }
     if ($attempts -ge 8) { break }
-    $pending = $candidate.Pending
-    $instanceId = $candidate.InstanceId
-    if ($seen.ContainsKey($instanceId)) { continue }
-    $seen[$instanceId] = $true
-    $profileDirectory = Join-Path $ProfilesDirectory "instance-$instanceId"
-    try {
-      if (Test-H2AdsProfileBusy $profileDirectory) { continue }
-    } catch { continue }
-    $workingPath = "$($pending.FullName).working"
-    if (Test-Path -LiteralPath $workingPath) { continue }
-    try {
-      Move-Item -LiteralPath $pending.FullName -Destination $workingPath -ErrorAction Stop
-    } catch {
-      continue
+    $candidate = $null
+    foreach ($next in @(Get-H2AdsSnapshotQueueCandidates ([DateTime]::UtcNow))) {
+      if (Test-H2AdsDeletionPriority) { break }
+      $instanceId = $next.InstanceId
+      if ($seen.ContainsKey($instanceId)) { continue }
+      $seen[$instanceId] = $true
+      $pending = $next.Pending
+      $profileDirectory = Join-Path $ProfilesDirectory "instance-$instanceId"
+      try {
+        if (Test-H2AdsProfileBusy $profileDirectory) { continue }
+      } catch { continue }
+      $workingPath = "$($pending.FullName).working"
+      if (Test-Path -LiteralPath $workingPath) { continue }
+      try {
+        Move-Item -LiteralPath $pending.FullName -Destination $workingPath -ErrorAction Stop
+      } catch { continue }
+      $candidate = $next
+      break
     }
+    if ($null -eq $candidate) { break }
     $attempts++
 
     $saved = $false
@@ -1173,7 +1194,20 @@ function Invoke-H2AdsSnapshotQueueRound([object]$config) {
     }
 
     if ($saved) {
-      Remove-Item -Force $workingPath -ErrorAction SilentlyContinue
+      # The markers contain only instance IDs, not distinct snapshot archives.
+      # A successful current-profile upload covers only unchanged markers seen
+      # before that upload. Keep new requests, collisions and unreadable markers.
+      Remove-Item -LiteralPath $workingPath -Force -ErrorAction SilentlyContinue
+      foreach ($covered in $candidate.CoveredMarkers) {
+        if ($covered.FullName -eq $pending.FullName) { continue }
+        try {
+          if (Test-Path -LiteralPath "$($covered.FullName).working") { continue }
+          $currentMarker = Get-Item -LiteralPath $covered.FullName -ErrorAction Stop
+          if ($currentMarker.LastWriteTimeUtc -ne $covered.LastWriteTimeUtc -or $currentMarker.Length -ne $covered.Length) { continue }
+          if ((Get-Content -LiteralPath $covered.FullName -Raw -ErrorAction Stop).Trim() -ne [string]$instanceId) { continue }
+          Remove-Item -LiteralPath $covered.FullName -Force -ErrorAction Stop
+        } catch { }
+      }
       Remove-Item -Force (Join-Path $SnapshotQueueDirectory "instance-$instanceId.last-error.txt") -ErrorAction SilentlyContinue
       continue
     }

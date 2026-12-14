@@ -65,6 +65,9 @@ describe("fundação multi-Worker H2 Ads", () => {
     expect(script).toContain("if ($eligibleAt -gt $NowUtc) { continue }");
     expect(script).toContain("if ($attempts -ge 8) { break }");
     expect(script).toContain("$attempts++");
+    expect(script).toContain("Sort-Object @{Expression={$_.LastRequestedAt};Descending=$true}");
+    expect(script).toContain("Queue-H2AdsProfileSnapshot $instanceId -RecentClose");
+    expect(script).toContain("$candidate.CoveredMarkers");
     expect(script).not.toContain("Sort-Object LastWriteTimeUtc | Select-Object -First 8");
     expect(script).toContain("$saved = [bool](Send-H2AdsProfileSnapshot $config $instanceId)");
     expect(script).toContain("nao usa break aqui");

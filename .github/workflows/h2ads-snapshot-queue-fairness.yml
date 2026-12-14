@@ -7,7 +7,7 @@ on:
       - 'workers/windows/snapshot-queue-fairness.test.ps1'
       - '.github/workflows/h2ads-snapshot-queue-fairness.yml'
   push:
-    branches: [fix/h2ads-snapshot-queue-fairness-20261214]
+    branches: [fix/h2ads-snapshot-queue-fairness-20261214, fix/h2ads-snapshot-latest-first-20261214]
 permissions:
   contents: read
 jobs:
