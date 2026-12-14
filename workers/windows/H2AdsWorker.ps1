@@ -1102,6 +1102,93 @@ function Acquire-WorkerMutex([object]$Config) {
   return $mutex
 }
 
+# Fair scheduling: stale/busy entries must not monopolize the upload batch.
+# Existing requests and all browser data are preserved until a verified upload.
+function Get-H2AdsSnapshotQueueCandidates([DateTime]$NowUtc) {
+  $items = @(Get-ChildItem -LiteralPath $SnapshotQueueDirectory -Filter "*.pending" -File -ErrorAction SilentlyContinue)
+  $candidates = @(
+    foreach ($pending in $items) {
+      if ($pending.Name -notmatch 'instance-([1-9]\d*)-') { continue }
+      $instanceId = 0
+      if (![int]::TryParse($Matches[1], [ref]$instanceId) -or $instanceId -lt 1) { continue }
+      $eligibleAt = $pending.LastWriteTimeUtc
+      $lastErrorPath = Join-Path $SnapshotQueueDirectory "instance-$instanceId.last-error.txt"
+      if (Test-Path -LiteralPath $lastErrorPath) {
+        try {
+          $previousFailure = (Get-Content -Raw -LiteralPath $lastErrorPath -ErrorAction Stop).Trim()
+          $lastFailureAt = (Get-Item -LiteralPath $lastErrorPath -ErrorAction Stop).LastWriteTimeUtc
+          # Legacy workers stored a localized HTTP message instead of a category.
+          $delayMinutes = 1
+          if ($previousFailure -eq "assignment_rejected") { $delayMinutes = 30 }
+          elseif ($previousFailure -in @("profile_busy_local", "server_browser_open", "http_409_unclassified") -or $previousFailure -match '\b409\b') { $delayMinutes = 5 }
+          elseif ($previousFailure -in @("encryption_key_unavailable", "storage_unavailable", "authentication_rejected", "rate_limited", "database_unavailable")) { $delayMinutes = 5 }
+          $eligibleAt = $lastFailureAt.AddMinutes($delayMinutes)
+        } catch { continue }
+      }
+      if ($eligibleAt -gt $NowUtc) { continue }
+      [pscustomobject]@{ Pending = $pending; InstanceId = $instanceId; EligibleAt = $eligibleAt }
+    }
+  )
+  return ($candidates | Sort-Object EligibleAt, @{Expression={$_.Pending.LastWriteTimeUtc}}, @{Expression={$_.Pending.Name}})
+}
+
+function Invoke-H2AdsSnapshotQueueRound([object]$config) {
+  # Count only requests that actually acquire their marker; never the first 8 names.
+  $attempts = 0
+  $seen = @{}
+  foreach ($candidate in @(Get-H2AdsSnapshotQueueCandidates ([DateTime]::UtcNow))) {
+    if (Test-H2AdsDeletionPriority) { break }
+    if ($attempts -ge 8) { break }
+    $pending = $candidate.Pending
+    $instanceId = $candidate.InstanceId
+    if ($seen.ContainsKey($instanceId)) { continue }
+    $seen[$instanceId] = $true
+    $profileDirectory = Join-Path $ProfilesDirectory "instance-$instanceId"
+    try {
+      if (Test-H2AdsProfileBusy $profileDirectory) { continue }
+    } catch { continue }
+    $workingPath = "$($pending.FullName).working"
+    if (Test-Path -LiteralPath $workingPath) { continue }
+    try {
+      Move-Item -LiteralPath $pending.FullName -Destination $workingPath -ErrorAction Stop
+    } catch {
+      continue
+    }
+    $attempts++
+
+    $saved = $false
+    $lastError = $null
+    foreach ($delaySeconds in @(1, 3, 8)) {
+      try {
+        Start-Sleep -Seconds $delaySeconds
+        $saved = [bool](Send-H2AdsProfileSnapshot $config $instanceId)
+        if ($saved) { break }
+        $lastError = "profile_not_ready"
+      } catch {
+        $lastError = Get-H2AdsSnapshotFailureCode $_
+        # Conflicts, busy profiles and missing configuration do not improve
+        # with immediate repetition. Retry them in a later queue cycle.
+        if ($lastError -in @("profile_busy_local", "server_browser_open", "http_409_unclassified", "encryption_key_unavailable", "storage_unavailable", "assignment_rejected")) { break }
+      }
+    }
+
+    if ($saved) {
+      Remove-Item -Force $workingPath -ErrorAction SilentlyContinue
+      Remove-Item -Force (Join-Path $SnapshotQueueDirectory "instance-$instanceId.last-error.txt") -ErrorAction SilentlyContinue
+      continue
+    }
+
+    $retryPath = $workingPath -replace '\.working$', ''
+    if ((Test-Path -LiteralPath $workingPath) -and !(Test-Path -LiteralPath $retryPath)) {
+      Move-Item -LiteralPath $workingPath -Destination $retryPath -ErrorAction SilentlyContinue
+    }
+    $safeError = if ([string]::IsNullOrWhiteSpace($lastError)) { "profile_snapshot_failed" } else { $lastError }
+    if ($safeError.Length -gt 240) { $safeError = $safeError.Substring(0, 240) }
+    $safeError | Set-Content -Path (Join-Path $SnapshotQueueDirectory "instance-$instanceId.last-error.txt") -Encoding UTF8 -NoNewline
+    # Continua para a proxima instancia; nao usa break aqui.
+  }
+}
+
 if ($SnapshotQueueWorker) {
   if (!(Test-Path $ConfigPath)) { exit 0 }
   $config = Get-Content -Raw -Path $ConfigPath | ConvertFrom-Json
@@ -1116,67 +1203,7 @@ if ($SnapshotQueueWorker) {
   try {
     # Restore only abandoned requests while holding the exclusive snapshot mutex.
     Restore-H2AdsAbandonedSnapshotQueue
-    # Congela a lista desta rodada. Um item com erro nao pode bloquear snapshots de outras instancias.
-    $pendingItems = @(Get-ChildItem -LiteralPath $SnapshotQueueDirectory -Filter "*.pending" -File -ErrorAction SilentlyContinue | Sort-Object LastWriteTimeUtc | Select-Object -First 8)
-    foreach ($pending in $pendingItems) {
-      if (Test-H2AdsDeletionPriority) { break }
-      if ($pending.Name -notmatch 'instance-(\d+)-') {
-        # Invalid queue names are preserved for investigation, not deleted.
-        continue
-      }
-      $instanceId = [int]$Matches[1]
-      # Erros de perfil ocupado/409 aguardam nova janela segura, sem loop a cada 20s.
-      $lastErrorPath = Join-Path $SnapshotQueueDirectory "instance-$instanceId.last-error.txt"
-      if (Test-Path -LiteralPath $lastErrorPath) {
-        try {
-          $previousFailure = (Get-Content -Raw -LiteralPath $lastErrorPath -ErrorAction Stop).Trim()
-          $lastFailureAt = (Get-Item -LiteralPath $lastErrorPath -ErrorAction Stop).LastWriteTimeUtc
-          if ($previousFailure -in @("profile_busy_local", "server_browser_open", "http_409_unclassified") -and
-              $lastFailureAt -gt (Get-Date).ToUniversalTime().AddMinutes(-5)) { continue }
-        } catch { continue }
-      }
-      $profileDirectory = Join-Path $ProfilesDirectory "instance-$instanceId"
-      try {
-        if (Test-H2AdsProfileBusy $profileDirectory) { continue }
-      } catch { continue }
-      $workingPath = "$($pending.FullName).working"
-      try {
-        Move-Item -Path $pending.FullName -Destination $workingPath -Force
-      } catch {
-        continue
-      }
-
-      $saved = $false
-      $lastError = $null
-      foreach ($delaySeconds in @(1, 3, 8)) {
-        try {
-          Start-Sleep -Seconds $delaySeconds
-          $saved = [bool](Send-H2AdsProfileSnapshot $config $instanceId)
-          if ($saved) { break }
-          $lastError = "profile_not_ready"
-        } catch {
-          $lastError = Get-H2AdsSnapshotFailureCode $_
-          # Conflicts, busy profiles and missing configuration do not improve
-          # with immediate repetition. Retry them in a later queue cycle.
-          if ($lastError -in @("profile_busy_local", "server_browser_open", "http_409_unclassified", "encryption_key_unavailable", "storage_unavailable", "assignment_rejected")) { break }
-        }
-      }
-
-      if ($saved) {
-        Remove-Item -Force $workingPath -ErrorAction SilentlyContinue
-        Remove-Item -Force (Join-Path $SnapshotQueueDirectory "instance-$instanceId.last-error.txt") -ErrorAction SilentlyContinue
-        continue
-      }
-
-      $retryPath = $workingPath -replace '\.working$', ''
-      if ((Test-Path -LiteralPath $workingPath) -and !(Test-Path -LiteralPath $retryPath)) {
-        Move-Item -LiteralPath $workingPath -Destination $retryPath -ErrorAction SilentlyContinue
-      }
-      $safeError = if ([string]::IsNullOrWhiteSpace($lastError)) { "profile_snapshot_failed" } else { $lastError }
-      if ($safeError.Length -gt 240) { $safeError = $safeError.Substring(0, 240) }
-      $safeError | Set-Content -Path (Join-Path $SnapshotQueueDirectory "instance-$instanceId.last-error.txt") -Encoding UTF8 -NoNewline
-      # Continua para a proxima instancia; nao usa break aqui.
-    }
+    Invoke-H2AdsSnapshotQueueRound $config
   } finally {
     try { $snapshotMutex.ReleaseMutex() } catch { }
     $snapshotMutex.Dispose()
