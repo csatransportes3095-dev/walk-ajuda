@@ -156,6 +156,29 @@ try {
   New-Pending 99 1 | Out-Null
   Invoke-H2AdsSnapshotQueueRound @{}
   Assert-True ($script:calls.Count -eq 0) 'Deletion priority violated'
+  # Native deadline test uses a disposable PowerShell process, never a real profile.
+  foreach ($name in @('Wait-H2AdsSnapshotCompressor','Get-H2AdsSnapshotTarInstanceId')) {
+    $definition = $ast.Find({ param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq $name }, $true)
+    Assert-True ($null -ne $definition) "Missing $name"
+    . ([scriptblock]::Create($definition.Extent.Text))
+  }
+  $child = Start-Process -FilePath powershell.exe -ArgumentList '-NoProfile -NonInteractive -Command Start-Sleep -Seconds 60' -PassThru -WindowStyle Hidden
+  try {
+    $null = $child.Handle
+    $timedOut = $false
+    try { Wait-H2AdsSnapshotCompressor $child 250 | Out-Null } catch { $timedOut = $_.Exception.Message -eq 'snapshot_compression_timeout' }
+    Assert-True $timedOut 'Native deadline did not report timeout'
+    Assert-True $child.HasExited 'Timed out process survived'
+  } finally {
+    if (!$child.HasExited) { $child.Kill(); $child.WaitForExit() }
+    $child.Dispose()
+  }
+  $archive = Join-Path $env:TEMP 'h2ads-profile-201-0123456789abcdef0123456789abcdef.tar.gz'
+  $profile = Join-Path $ProfilesDirectory 'instance-201'
+  $native = [pscustomobject]@{ Name='tar.exe'; CommandLine=('tar.exe -czf "'+$archive+'" -C "'+$profile+'" .') }
+  Assert-True ((Get-H2AdsSnapshotTarInstanceId $native) -eq '201') 'Owned tar identity not recognized'
+  $native.CommandLine = $native.CommandLine.Replace('instance-201','instance-202')
+  Assert-True (!(Get-H2AdsSnapshotTarInstanceId $native)) 'Unrelated profile accepted'
   Write-Host 'Snapshot queue fairness tests passed'
 } finally {
   Remove-Item -LiteralPath $root -Recurse -Force
