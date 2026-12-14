@@ -3,7 +3,7 @@ $tokens = $null
 $errors = $null
 $ast = [System.Management.Automation.Language.Parser]::ParseFile((Join-Path $PSScriptRoot 'H2AdsWorker.ps1'), [ref]$tokens, [ref]$errors)
 if ($errors.Count) { throw ($errors | Out-String) }
-foreach ($name in @('Get-H2AdsSnapshotQueueCandidates','Invoke-H2AdsSnapshotQueueRound')) {
+foreach ($name in @('Get-H2AdsSnapshotQueueCandidates','Invoke-H2AdsSnapshotQueueRound','Queue-H2AdsProfileSnapshot')) {
   $definition = $ast.Find({ param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq $name }, $true)
   if (!$definition) { throw "Missing function $name" }
   . ([scriptblock]::Create($definition.Extent.Text))
@@ -16,6 +16,8 @@ $script:calls = New-Object 'System.Collections.Generic.List[int]'
 $script:reject = @{}
 $script:busyProfiles = @{}
 $script:deleting = $false
+$script:onSend = $null
+function Start-H2AdsSnapshotQueueWorker { }
 function Test-H2AdsDeletionPriority { return $script:deleting }
 function Test-H2AdsProfileBusy([string]$ProfileDirectory) {
   return $script:busyProfiles.ContainsKey([int]([IO.Path]::GetFileName($ProfileDirectory) -replace '^instance-',''))
@@ -24,6 +26,7 @@ function Start-Sleep { param([int]$Seconds) }
 function Send-H2AdsProfileSnapshot([object]$Config,[int]$InstanceId) {
   $script:calls.Add($InstanceId)
   if ($script:reject.ContainsKey($InstanceId)) { throw 'assignment_rejected' }
+  if ($script:onSend) { & $script:onSend $InstanceId }
   return $true
 }
 function Get-H2AdsSnapshotFailureCode($ErrorRecord) { return 'assignment_rejected' }
@@ -47,20 +50,20 @@ try {
   }
   $legacy = New-Pending 13 120
   Set-Failure 13 'O servidor remoto retornou um erro: (409) Conflito.' 1
-  $busyMarker = New-Pending 14 120
+  $busyMarker = New-Pending 14 0
   $script:busyProfiles[14] = $true
   $collision = New-Pending 15 120
   'keep-working' | Set-Content -LiteralPath "$collision.working"
-  $good = New-Pending 16 1
-  $duplicate = New-Pending 16 1 'other'
-  $good2 = New-Pending 17 1
+  $good = New-Pending 16 120
+  $duplicate = New-Pending 16 0 'other'
+  $good2 = New-Pending 17 2
   $sentinel = Join-Path $ProfilesDirectory 'cookie-sentinel'
   'preserve' | Set-Content -LiteralPath $sentinel
   Invoke-H2AdsSnapshotQueueRound @{}
   Assert-True ($script:calls.Count -eq 2) 'Only eligible distinct profiles should upload'
-  Assert-True ($script:calls.Contains(16) -and $script:calls.Contains(17)) 'New valid work was starved'
+  Assert-True (($script:calls -join ',') -eq '16,17') 'Newest request per profile must win over older eligible work'
   Assert-True (!(Test-Path -LiteralPath $good2)) 'Successful request should be acknowledged'
-  Assert-True ((Test-Path -LiteralPath $good) -xor (Test-Path -LiteralPath $duplicate)) 'One duplicate must remain untouched'
+  Assert-True (!(Test-Path -LiteralPath $good) -and !(Test-Path -LiteralPath $duplicate)) 'Only confirmed snapshot may acknowledge covered duplicate markers'
   Assert-True (Test-Path -LiteralPath $legacy) 'Legacy 409 evidence must remain'
   Assert-True (Test-Path -LiteralPath $busyMarker) 'Busy profile request must remain'
   Assert-True ((Get-Content -LiteralPath "$collision.working" -Raw).Trim() -eq 'keep-working') 'Working marker overwritten'
@@ -77,6 +80,56 @@ try {
   foreach ($id in 1..12) {
     Assert-True (@(Get-ChildItem -LiteralPath $SnapshotQueueDirectory -Filter "*-instance-$id-*.pending").Count -eq 1) 'Rejected pending marker lost'
   }
+  # Independent ordering fixture: a recent close during an upload jumps ahead
+  # at the next opportunity; an open profile remains untouched.
+  Get-ChildItem -LiteralPath $SnapshotQueueDirectory -File | Remove-Item -Force
+  $script:calls.Clear()
+  $script:reject.Clear()
+  $script:busyProfiles.Clear()
+  $old = New-Pending 101 90 'old'
+  $recent = New-Pending 101 2 'recent'
+  $middle = New-Pending 102 5
+  $ancient = New-Pending 103 120
+  $open = New-Pending 105 0
+  $script:busyProfiles[105] = $true
+  $script:newSame = $null
+  $script:onSend = {
+    param($sent)
+    if ($sent -eq 101) {
+      $script:newSame = New-Pending 101 0 'during-upload'
+      New-Pending 104 0 'new-close' | Out-Null
+    }
+  }
+  Invoke-H2AdsSnapshotQueueRound @{}
+  Assert-True (($script:calls -join ',') -eq '101,104,102,103') 'Newest first, including a new close during upload; no duplicate upload in a round'
+  Assert-True (Test-Path -LiteralPath $script:newSame) 'New same-profile marker was acknowledged incorrectly'
+  Assert-True (!(Test-Path -LiteralPath $old) -and !(Test-Path -LiteralPath $recent)) 'Covered duplicate markers not acknowledged'
+  Assert-True (Test-Path -LiteralPath $open) 'Open profile must not be compressed or acknowledged'
+  $script:onSend = $null
+  $script:busyProfiles.Clear()
+  $script:calls.Clear()
+  Invoke-H2AdsSnapshotQueueRound @{}
+  Assert-True ($script:calls.Count -eq 2 -and $script:calls.Contains(105) -and $script:calls.Contains(101)) 'Previously open and newly queued profiles must advance'
+  # A recently requested rejected assignment must not bypass its cooldown.
+  $rejectedOld = New-Pending 106 120
+  $rejectedNew = New-Pending 106 0 'new'
+  Set-Failure 106 'assignment_rejected' 1
+  $validOld = New-Pending 107 90
+  $script:calls.Clear()
+  Invoke-H2AdsSnapshotQueueRound @{}
+  Assert-True (($script:calls -join ',') -eq '107') 'Recent use bypassed assignment cooldown'
+  Assert-True ((Test-Path -LiteralPath $rejectedOld) -and (Test-Path -LiteralPath $rejectedNew)) 'Rejected duplicate markers lost'
+  Set-Failure 106 'assignment_rejected' 60
+  $script:reject[106] = $true
+  Invoke-H2AdsSnapshotQueueRound @{}
+  Assert-True ((Test-Path -LiteralPath $rejectedOld) -and (Test-Path -LiteralPath $rejectedNew)) 'Upload failure must preserve all markers'
+  # Only a confirmed explicit close creates a fresh priority marker.
+  $fallback = New-Pending 108 120
+  Queue-H2AdsProfileSnapshot 108
+  Assert-True (@(Get-ChildItem -LiteralPath $SnapshotQueueDirectory -Filter '*-instance-108-*.pending').Count -eq 1) 'Recovery scan multiplied requests'
+  Queue-H2AdsProfileSnapshot 108 -RecentClose
+  Assert-True (@(Get-ChildItem -LiteralPath $SnapshotQueueDirectory -Filter '*-instance-108-*.pending').Count -eq 2) 'Explicit close did not refresh priority'
+  Assert-True (Test-Path -LiteralPath $fallback) 'Explicit close overwrote existing marker'
   # Deletion priority is unchanged.
   $script:deleting=$true
   $script:calls.Clear()
