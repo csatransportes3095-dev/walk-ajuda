@@ -1,0 +1,39 @@
+name: PR898 isolated video storage audit
+on:
+  push:
+    branches: [audit/pr898-video-storage-validation-20261214]
+    paths:
+      - 'server/pr898StorageAudit.test.ts'
+      - '.github/workflows/pr898-video-storage-audit.yml'
+permissions:
+  contents: read
+jobs:
+  isolated-storage:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    services:
+      mysql:
+        image: mysql:8.4
+        env:
+          MYSQL_ROOT_PASSWORD: synthetic-root
+          MYSQL_DATABASE: media_audit
+          MYSQL_USER: audit
+          MYSQL_PASSWORD: synthetic-audit
+        ports:
+          - 3306:3306
+        options: --health-cmd="mysqladmin ping -h localhost" --health-interval=5s --health-timeout=5s --health-retries=20
+    env:
+      DATABASE_URL: mysql://audit:synthetic-audit@127.0.0.1:3306/media_audit
+      JWT_SECRET: synthetic-audit-secret-not-a-production-credential
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: pnpm install --frozen-lockfile
+      - run: sudo apt-get update && sudo apt-get install -y ffmpeg
+      - name: Isolated storage and playback acceptance
+        run: pnpm exec vitest run server/pr898StorageAudit.test.ts
