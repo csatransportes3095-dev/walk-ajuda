@@ -445,6 +445,7 @@ export default function AdminMedia() {
             <div className="bg-[#0d1a0d] border border-green-900/50 rounded-2xl p-5 mb-6 space-y-3">
               <div className="flex items-center gap-2"><CheckCircle className="w-7 h-7 text-green-400" /><span className="text-green-300 font-bold text-lg">Upload concluído!</span></div>
               <p className="text-gray-400 text-sm truncate">{status.name}</p>
+              <a href="/admin/settings?tab=og#video-share-covers" className="inline-block text-sm font-bold text-purple-300 underline">Configurar miniatura do vídeo</a>
               <div className="bg-[#0a0a1a] rounded-xl p-3"><p className="text-xs text-gray-500 mb-1">URL do vídeo:</p><p className="text-purple-300 text-sm break-all font-mono">{status.url}</p></div>
               <div className="flex gap-2 flex-wrap">
                 <Button size="sm" className="bg-green-600 hover:bg-green-700" onClick={() => copyUrl(status.videoUrl)}><Copy className="w-4 h-4 mr-1" /> Copiar URL</Button>
@@ -496,6 +497,8 @@ export default function AdminMedia() {
                     <div className="bg-[#0d0d20] rounded-xl p-3">
                       <p className="text-xs text-gray-500 mb-1">{media.videoSlug ? "URL pública do vídeo:" : "URL do storage:"}</p>
                       <p className="text-xs text-purple-300 break-all mb-2 font-mono">{media.videoSlug ? absPublicUrl : media.url}</p>
+                      {media.videoSlug && <a href={`/admin/settings?tab=og&videoId=${media.id}#video-share-covers`} className="mb-3 inline-block rounded-lg border border-purple-400/40 px-3 py-2 text-xs font-bold text-purple-200">Escolher miniatura</a>}
+                      {media.videoSlug && <a href={publicUrl + "/arquivo"} className="mb-3 ml-2 inline-block text-xs text-gray-300 underline" target="_blank" rel="noopener noreferrer">Arquivo direto</a>}
                       <div className="flex gap-2">
                         <Button size="sm" className="bg-purple-700 hover:bg-purple-600 flex-1" onClick={() => copyUrl(publicUrl)}><Copy className="w-3 h-3 mr-1" /> Copiar</Button>
                         <Button size="sm" variant="outline" onClick={() => window.open(publicUrl.startsWith("/") ? `${window.location.origin}${publicUrl}` : publicUrl, "_blank")}><ExternalLink className="w-3 h-3" /></Button>
