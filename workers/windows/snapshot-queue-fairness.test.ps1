@@ -18,6 +18,9 @@ $script:busyProfiles = @{}
 $script:deleting = $false
 $script:onSend = $null
 function Start-H2AdsSnapshotQueueWorker { }
+function Test-H2AdsSnapshotUpdateActive { return $false }
+function Test-H2AdsSnapshotTarActive { return $false }
+$script:timeoutProfiles = @{}
 function Test-H2AdsDeletionPriority { return $script:deleting }
 function Test-H2AdsProfileBusy([string]$ProfileDirectory) {
   return $script:busyProfiles.ContainsKey([int]([IO.Path]::GetFileName($ProfileDirectory) -replace '^instance-',''))
@@ -25,11 +28,12 @@ function Test-H2AdsProfileBusy([string]$ProfileDirectory) {
 function Start-Sleep { param([int]$Seconds) }
 function Send-H2AdsProfileSnapshot([object]$Config,[int]$InstanceId) {
   $script:calls.Add($InstanceId)
+  if ($script:timeoutProfiles.ContainsKey($InstanceId)) { throw 'snapshot_compression_timeout' }
   if ($script:reject.ContainsKey($InstanceId)) { throw 'assignment_rejected' }
   if ($script:onSend) { & $script:onSend $InstanceId }
   return $true
 }
-function Get-H2AdsSnapshotFailureCode($ErrorRecord) { return 'assignment_rejected' }
+function Get-H2AdsSnapshotFailureCode($ErrorRecord) { return $ErrorRecord.Exception.Message }
 function New-Pending([int]$id,[int]$age,[string]$suffix='fixture') {
   $p = Join-Path $SnapshotQueueDirectory "20261214000000-instance-$id-$suffix.pending"
   [string]$id | Set-Content -LiteralPath $p -Encoding ASCII -NoNewline
@@ -130,6 +134,22 @@ try {
   Queue-H2AdsProfileSnapshot 108 -RecentClose
   Assert-True (@(Get-ChildItem -LiteralPath $SnapshotQueueDirectory -Filter '*-instance-108-*.pending').Count -eq 2) 'Explicit close did not refresh priority'
   Assert-True (Test-Path -LiteralPath $fallback) 'Explicit close overwrote existing marker'
+  # Compression timeout retains the marker, defers retry, and advances the queue.
+  Get-ChildItem -LiteralPath $SnapshotQueueDirectory -File | Remove-Item -Force
+  $script:reject.Clear()
+  $script:calls.Clear()
+  $slow = New-Pending 201 0
+  $next = New-Pending 202 2
+  $script:timeoutProfiles[201] = $true
+  Invoke-H2AdsSnapshotQueueRound @{}
+  Assert-True (($script:calls -join ',') -eq '201,202') 'Timeout must not retry three times or block the next profile'
+  Assert-True (Test-Path -LiteralPath $slow) 'Timed out marker lost'
+  Assert-True (!(Test-Path -LiteralPath $next)) 'Next profile not acknowledged'
+  Assert-True ((Get-Content -Raw (Join-Path $SnapshotQueueDirectory 'instance-201.last-error.txt')) -eq 'snapshot_compression_timeout') 'Timeout diagnostic missing'
+  $script:calls.Clear()
+  Invoke-H2AdsSnapshotQueueRound @{}
+  Assert-True ($script:calls.Count -eq 0) 'Timeout cooldown bypassed'
+  Assert-True ((Get-Content -LiteralPath $sentinel -Raw).Trim() -eq 'preserve') 'Profile modified'
   # Deletion priority is unchanged.
   $script:deleting=$true
   $script:calls.Clear()
