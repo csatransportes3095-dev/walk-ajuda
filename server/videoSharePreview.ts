@@ -3,7 +3,7 @@ import { and, desc, eq, isNotNull, like } from "drizzle-orm";
 import { TRPCError } from "@trpc/server";
 import { z } from "zod";
 import { adminMediaFiles } from "../drizzle/schema";
-import { publicSiteUrl } from "../shared/publicLinks";
+import { isVideoShareMedia, videoShareCoverUrl } from "./publicVideoShareRoutes";
 import { isShareImageSize, SHARE_IMAGE_MAX_BYTES } from "../shared/shareImageComposition";
 import { adminProcedure, router } from "./_core/trpc";
 import { getDb, getSetting, getSettings, upsertSetting } from "./db";
@@ -33,20 +33,6 @@ export function readVideoShareCover(value: string | null | undefined): VideoShar
 export function videoShareCoverKey(id: number, cover: VideoShareCover): string {
   const extension = cover.mimeType === "image/png" ? "png" : cover.mimeType === "image/webp" ? "webp" : "jpg";
   return `share-preview/video-${id}-${cover.version}.${extension}`;
-}
-
-export function videoShareCoverUrl(slug: string, cover: VideoShareCover): string {
-  return publicSiteUrl(`/video/${encodeURIComponent(slug)}/capa?v=${cover.version}`);
-}
-
-export function isVideoShareMedia(media: { videoSlug: string | null; mimeType: string }): boolean {
-  return !!media.videoSlug && media.mimeType.toLowerCase().startsWith("video/");
-}
-
-export function wantsVideoBytes(headers: { range?: string; accept?: string; "sec-fetch-dest"?: string }): boolean {
-  if (headers.range || headers["sec-fetch-dest"] === "video") return true;
-  const accept = headers.accept || "";
-  return !accept.toLowerCase().includes("text/html") && /(?:^|[, ])(?:video\/[^,; ]+|application\/octet-stream)(?:[,; ]|$)/i.test(accept);
 }
 
 export async function getVideoShareCover(id: number): Promise<VideoShareCover | null> {
@@ -107,7 +93,7 @@ export const videoSharePreviewRouter = router({
   get: adminProcedure.input(z.object({ id: mediaId })).query(async ({ input }) => {
     const media = await requireVideo(input.id);
     const cover = await getVideoShareCover(media.id);
-    return { id: media.id, name: media.name, videoSlug: media.videoSlug!, coverUrl: cover ? videoShareCoverUrl(media.videoSlug!, cover) : null };
+    return { id: media.id, name: media.name, videoSlug: media.videoSlug!, mimeType: media.mimeType, coverUrl: cover ? videoShareCoverUrl(media.videoSlug!, cover) : null };
   }),
   upload: adminProcedure.input(z.object({
     id: mediaId, imageBase64: z.string().min(1).max(Math.ceil(SHARE_IMAGE_MAX_BYTES / 3) * 4), mimeType: mimeSchema,
