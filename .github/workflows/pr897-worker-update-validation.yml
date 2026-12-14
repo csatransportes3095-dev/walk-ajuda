@@ -1,0 +1,39 @@
+name: PR897 isolated Windows update audit
+on:
+  push:
+    branches: [audit/pr897-worker-update-validation-20261214]
+    paths:
+      - 'audit/pr897-worker-update-validation.ps1'
+      - '.github/workflows/pr897-worker-update-validation.yml'
+permissions:
+  contents: read
+jobs:
+  isolated-migration:
+    runs-on: windows-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          ref: 42724cc0aa6ffe6352c4387e2033fbf3464fe9f0
+          path: audit-baseline
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          ref: 29cee0ae970cd879ca39c8aed74ed5d84ba99d47
+          path: audit-candidate
+          persist-credentials: false
+      - name: Isolated migration and rollback using Windows PowerShell 5.1
+        shell: powershell
+        run: |
+          ./audit/pr897-worker-update-validation.ps1 -Baseline ./audit-baseline/workers/windows/H2AdsWorker.ps1 -Candidate ./audit-candidate/workers/windows/H2AdsWorker.ps1 -ReportDirectory "$env:RUNNER_TEMP/pr897-report"
+      - name: Preserve audit evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: pr897-isolated-windows-update
+          path: ${{ runner.temp }}/pr897-report
+          retention-days: 7
+          if-no-files-found: warn
