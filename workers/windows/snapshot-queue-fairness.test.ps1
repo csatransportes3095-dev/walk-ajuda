@@ -14,11 +14,11 @@ $SnapshotQueueDirectory = Join-Path $root 'queue'
 $ProfilesDirectory = Join-Path $root 'profiles'
 $script:calls = New-Object 'System.Collections.Generic.List[int]'
 $script:reject = @{}
-$script:busy = @{}
+$script:busyProfiles = @{}
 $script:deleting = $false
 function Test-H2AdsDeletionPriority { return $script:deleting }
 function Test-H2AdsProfileBusy([string]$ProfileDirectory) {
-  return $script:busy.ContainsKey([int]([IO.Path]::GetFileName($ProfileDirectory) -replace '^instance-',''))
+  return $script:busyProfiles.ContainsKey([int]([IO.Path]::GetFileName($ProfileDirectory) -replace '^instance-',''))
 }
 function Start-Sleep { param([int]$Seconds) }
 function Send-H2AdsProfileSnapshot([object]$Config,[int]$InstanceId) {
@@ -47,8 +47,8 @@ try {
   }
   $legacy = New-Pending 13 120
   Set-Failure 13 'O servidor remoto retornou um erro: (409) Conflito.' 1
-  $busy = New-Pending 14 120
-  $script:busy[14] = $true
+  $busyMarker = New-Pending 14 120
+  $script:busyProfiles[14] = $true
   $collision = New-Pending 15 120
   'keep-working' | Set-Content -LiteralPath "$collision.working"
   $good = New-Pending 16 1
@@ -62,7 +62,7 @@ try {
   Assert-True (!(Test-Path -LiteralPath $good2)) 'Successful request should be acknowledged'
   Assert-True ((Test-Path -LiteralPath $good) -xor (Test-Path -LiteralPath $duplicate)) 'One duplicate must remain untouched'
   Assert-True (Test-Path -LiteralPath $legacy) 'Legacy 409 evidence must remain'
-  Assert-True (Test-Path -LiteralPath $busy) 'Busy profile request must remain'
+  Assert-True (Test-Path -LiteralPath $busyMarker) 'Busy profile request must remain'
   Assert-True ((Get-Content -LiteralPath "$collision.working" -Raw).Trim() -eq 'keep-working') 'Working marker overwritten'
   Assert-True ((Get-Content -LiteralPath $sentinel -Raw).Trim() -eq 'preserve') 'Profile data was modified'
   # Expired rejects get a bounded fair retry, then the next batch advances.
@@ -70,10 +70,10 @@ try {
   $script:calls.Clear()
   Invoke-H2AdsSnapshotQueueRound @{}
   Assert-True ($script:calls.Count -eq 8) 'At most eight distinct attempts per round'
-  $first = @($script:calls)
+  $first = $script:calls.ToArray()
   $script:calls.Clear()
   Invoke-H2AdsSnapshotQueueRound @{}
-  Assert-True (($script:calls | Where-Object { $_ -in $first }).Count -eq 0) 'Rejected first batch immediately retried'
+  Assert-True (@($script:calls | Where-Object { $_ -in $first }).Count -eq 0) 'Rejected first batch immediately retried'
   foreach ($id in 1..12) {
     Assert-True (@(Get-ChildItem -LiteralPath $SnapshotQueueDirectory -Filter "*-instance-$id-*.pending").Count -eq 1) 'Rejected pending marker lost'
   }
