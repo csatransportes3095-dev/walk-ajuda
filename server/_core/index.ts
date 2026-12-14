@@ -1,3 +1,4 @@
+import { getVideoShareCover, isVideoShareMedia, loadVideoShareCover, videoShareCoverUrl, wantsVideoBytes } from "../videoSharePreview";
 import { backfillCustomerTextNormalization } from "../customerTextNormalizationBackfill";
 import { isChassisAdminPath } from "../../shared/chassisRoute";
 // Force UTC timezone before any imports to ensure consistent date handling
@@ -661,7 +662,26 @@ async function startServer() {
     }
   });
 
-  app.get("/video/:slug", async (req, res) => {
+  app.get("/video/:slug/capa", async (req, res) => {
+    try {
+      const { adminMediaFiles } = await import('../../drizzle/schema');
+      const { eq } = await import('drizzle-orm');
+      const db = await getDb();
+      if (!db) return res.status(503).end();
+      const [media] = await db.select().from(adminMediaFiles).where(eq(adminMediaFiles.videoSlug, req.params.slug)).limit(1);
+      if (!media || !isVideoShareMedia(media)) return res.status(404).end();
+      const cover = await getVideoShareCover(media.id);
+      if (!cover) return res.status(404).end();
+      const buffer = await loadVideoShareCover(media.id, cover);
+      res.set("Content-Type", cover.mimeType);
+      res.set("Content-Length", String(buffer.length));
+      res.set("Cache-Control", "public, max-age=300");
+      res.set("X-Content-Type-Options", "nosniff");
+      return res.end(buffer);
+    } catch { return res.status(502).end(); }
+  });
+
+  app.get(["/video/:slug", "/video/:slug/arquivo"], async (req, res) => {
     const { slug } = req.params;
     const abort = new AbortController();
     const timeout = setTimeout(() => abort.abort(), 30_000);
@@ -679,6 +699,25 @@ async function startServer() {
       const videoUrl = media.url || '';
       if (!videoUrl) { res.status(502).end(); return; }
 
+      // Keep explicit byte/range requests and the dedicated stream endpoint.
+      // HTML navigation and social crawlers receive a shareable page instead.
+      res.vary("Accept");
+      res.vary("Sec-Fetch-Dest");
+      res.vary("Range");
+      if (!req.path.endsWith("/arquivo") && !wantsVideoBytes(req.headers) && isVideoShareMedia(media)) {
+        const canonicalUrl = publicSiteUrl("/video/" + encodeURIComponent(slug));
+        const preview = await getPublicPreviewMeta("video", canonicalUrl);
+        const cover = await getVideoShareCover(media.id);
+        if (cover) {
+          preview.imageUrl = videoShareCoverUrl(slug, cover);
+          preview.profile = { ...preview.profile, imageType: cover.mimeType, imageWidth: cover.width, imageHeight: cover.height };
+        }
+        const title = escapeHtml(String(media.name || preview.profile.title).replace(/\.[a-z0-9]{2,5}$/i, ""));
+        const streamUrl = escapeHtml(canonicalUrl + "/arquivo");
+        const poster = preview.imageUrl ? ' poster="' + escapeHtml(preview.imageUrl) + '"' : "";
+        res.set("Cache-Control", "no-store");
+        return res.type("html").send(`<!doctype html><html lang="pt-BR"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${title}</title>${renderPublicPreviewTags(preview, String(media.name || preview.profile.title).replace(/\.[a-z0-9]{2,5}$/i, ""))}<style>body{margin:0;background:#070711;color:#fff;font:16px system-ui;display:grid;place-items:center;min-height:100vh}main{width:min(94vw,800px);text-align:center}video{width:100%;max-height:75vh;background:#000;border-radius:12px}a{color:#c4b5fd}</style></head><body><main><h1>${title}</h1><video controls playsinline preload="metadata" src="${streamUrl}"${poster}></video><p><a href="${streamUrl}">Abrir arquivo de vídeo</a></p></main></body></html>`);
+      }
       const headers: Record<string, string> = {};
       if (req.headers.range) headers.Range = req.headers.range;
       const upstream = await fetch(videoUrl, { redirect: 'follow', headers, signal: abort.signal });
