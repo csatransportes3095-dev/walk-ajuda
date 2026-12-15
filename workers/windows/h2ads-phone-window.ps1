@@ -7,12 +7,17 @@ param(
   [switch]$LinksSidebar,
   [switch]$LinksSidebarSelfTest,
   [long]$LinksFrameHandle = 0,
-  [int]$LinksFramePid = 0
+  [int]$LinksFramePid = 0,
+  [int]$LinksContentTop = 144
 )
 # Independent, optional Windows companion. No work in the phone UI thread.
 if ($LinksSidebar -or $LinksSidebarSelfTest) {
   $ErrorActionPreference = "Stop"
-  Add-Type -AssemblyName System.Windows.Forms,System.Drawing,System.Net.Http,System.Web.Extensions
+  Add-Type -AssemblyName System.Windows.Forms,System.Drawing,System.Net.Http,System.Web.Extensions,WindowsBase,PresentationCore,PresentationFramework,System.Xaml
+  # Resolve the loaded WPF assemblies by full path (Windows PowerShell 5.1 CodeDom).
+  $visualRefs=@("System.dll","System.Core.dll","System.Windows.Forms.dll","System.Drawing.dll","System.Net.Http.dll","System.Web.Extensions.dll",
+    [System.Windows.Threading.Dispatcher].Assembly.Location,[System.Windows.Media.Imaging.BitmapSource].Assembly.Location,
+    [System.Windows.Window].Assembly.Location,[System.Xaml.XamlReader].Assembly.Location)
   Add-Type -TypeDefinition @'
 using System;
 using System.Collections.Generic;
@@ -24,6 +29,10 @@ using System.Runtime.InteropServices;
 using System.Text;
 using System.Web.Script.Serialization;
 using System.Windows.Forms;
+using System.IO;
+using Wpf = System.Windows;
+using WpfMedia = System.Windows.Media;
+using WpfImages = System.Windows.Media.Imaging;
 
 public sealed class H2LinksSidebar : Form {
   [DllImport("user32.dll")] private static extern bool IsWindow(IntPtr h);
@@ -49,7 +58,9 @@ public sealed class H2LinksSidebar : Form {
   private readonly HttpClient http;
   private readonly JavaScriptSerializer json=new JavaScriptSerializer{MaxJsonLength=100000};
   private readonly Timer timer=new Timer{Interval=250};
-  private readonly Button tab,fold,add;
+  private readonly Button tab,fold,add,watermarkButton;
+  private readonly TableLayoutPanel tabs;
+  private H2Watermark watermark;
   private readonly Panel panel;
   private readonly Label status;
   private readonly FlowLayoutPanel list;
@@ -78,6 +89,14 @@ public sealed class H2LinksSidebar : Form {
     tab=ButtonFor("<\nL\nI\nN\nK\nS",Gold,Color.Black);
     tab.Dock=DockStyle.Fill;tab.Click+=delegate{SetExpanded(true);};
     tips.SetToolTip(tab,"Links globais - expandir");
+    watermarkButton=ButtonFor("M\nA\nR\nC\nA",Card,Gold);
+    watermarkButton.Dock=DockStyle.Fill;watermarkButton.Margin=Padding.Empty;watermarkButton.Enabled=false;
+    tips.SetToolTip(watermarkButton,"Marca d'\u00e1gua - logo, opacidade e posi\u00e7\u00e3o");
+    watermarkButton.Click+=delegate{if(watermark!=null)try{watermark.Edit(this);}catch{MessageBox.Show(this,"Marca d'agua indisponivel.");}};
+    tab.Margin=Padding.Empty;
+    tabs=new TableLayoutPanel{Dock=DockStyle.Fill,ColumnCount=1,RowCount=2,Margin=Padding.Empty,Padding=Padding.Empty};
+    tabs.RowStyles.Add(new RowStyle(SizeType.Percent,60));tabs.RowStyles.Add(new RowStyle(SizeType.Percent,40));
+    tabs.Controls.Add(tab,0,0);tabs.Controls.Add(watermarkButton,0,1);
     panel=new Panel{Dock=DockStyle.Fill,BackColor=Dark,Visible=false};
     fold=ButtonFor("LINKS GLOBAIS   >>",Dark,Gold);
     fold.Dock=DockStyle.Top;fold.Height=36;fold.Click+=delegate{SetExpanded(false);};
@@ -86,7 +105,7 @@ public sealed class H2LinksSidebar : Form {
     status=new Label{Dock=DockStyle.Top,Height=40,ForeColor=Color.LightGreen,BackColor=Dark,TextAlign=ContentAlignment.MiddleCenter,Text="Global - ADM"};
     list=new FlowLayoutPanel{Dock=DockStyle.Fill,FlowDirection=FlowDirection.TopDown,WrapContents=false,AutoScroll=true,Padding=new Padding(7),BackColor=Dark};
     panel.Controls.Add(list);panel.Controls.Add(status);panel.Controls.Add(add);panel.Controls.Add(fold);
-    Controls.Add(panel);Controls.Add(tab);
+    Controls.Add(panel);Controls.Add(tabs);
     timer.Tick+=delegate{try{Follow();if(expanded&&Visible&&!editing&&!saving&&!fetching&&DateTime.UtcNow>=nextPoll)RefreshCatalog();}catch{}};
     SizeChanged+=delegate{if(expanded&&!editing)RenderLinks();};
     FormClosed+=delegate{StopCompanion();};
@@ -103,7 +122,7 @@ public sealed class H2LinksSidebar : Form {
     bool useRight=right>=wanted||(left<wanted&&right>=left);
     int available=useRight?right:left;
     if(available<min)return Rectangle.Empty;
-    int w=Math.Min(wanted,available),h=Math.Min(open?frame.Height:158,area.Height);
+    int w=Math.Min(wanted,available),h=Math.Min(open?frame.Height:260,area.Height);
     if(h<80)return Rectangle.Empty;
     int y=Math.Max(area.Top,Math.Min(frame.Top+12,area.Bottom-h));
     return new Rectangle(useRight?frame.Right+2:frame.Left-w-2,y,w,h);
@@ -112,13 +131,14 @@ public sealed class H2LinksSidebar : Form {
     if(stopped)return;
     uint pid;
     if(!IsWindow(owner)||GetWindowThreadProcessId(owner,out pid)==0||pid!=ownerPid){StopCompanion();return;}
-    if(!IsWindowVisible(owner)||IsIconic(owner)){if(Visible)Hide();return;}
-    Rect r;if(!GetWindowRect(owner,out r))return;
+    if(!IsWindowVisible(owner)||IsIconic(owner)){if(watermark!=null)watermark.Suspend();if(Visible)Hide();return;}
+    Rect r;if(!GetWindowRect(owner,out r)){if(watermark!=null)watermark.Suspend();return;}
     var frame=Rectangle.FromLTRB(r.L,r.T,r.R,r.B);
     var area=Screen.FromHandle(owner).WorkingArea;
+    if(watermark!=null)try{watermark.Follow(frame,area);}catch{watermark.Suspend();}
     var desired=SidebarBounds(frame,area,expanded);
     if(desired.IsEmpty&&expanded&&!saving&&!editing){
-      expanded=false;panel.Visible=false;tab.Visible=true;
+      expanded=false;panel.Visible=false;tabs.Visible=true;
       tips.SetToolTip(tab,"Mova a instancia para liberar espaco lateral.");
       desired=SidebarBounds(frame,area,false);
     }
@@ -133,7 +153,7 @@ public sealed class H2LinksSidebar : Form {
   }
   private void SetExpanded(bool open) {
     if(saving||stopped)return;
-    expanded=open;editing=false;tab.Visible=!open;panel.Visible=open;
+    expanded=open;editing=false;tabs.Visible=!open;panel.Visible=open;
     if(open){nextPoll=DateTime.MinValue;status.Text="Sincronizando...";RenderLinks();}
     else{ClearList();tips.SetToolTip(tab,"Links globais - expandir");}
     Follow();if(expanded&&Visible)RefreshCatalog();
@@ -248,9 +268,10 @@ public sealed class H2LinksSidebar : Form {
   }
   private void StopCompanion(){
     if(stopped)return;stopped=true;grant="";timer.Stop();timer.Dispose();http.Dispose();tips.Dispose();
+    if(watermark!=null)try{watermark.Dispose();}catch{}
     if(!IsDisposed)Hide();Application.ExitThread();
   }
-  public static void Run(long handle,int pid){
+  public static void Run(long handle,int pid,int instance,int contentTop){
     if(handle==0||pid<1)return;
     string baseUrl=Environment.GetEnvironmentVariable("H2ADS_PANEL_URL");
     string key=Environment.GetEnvironmentVariable("H2ADS_WORKER_KEY"),token=Environment.GetEnvironmentVariable("H2ADS_WORKER_TOKEN");
@@ -260,7 +281,10 @@ public sealed class H2LinksSidebar : Form {
       !String.IsNullOrEmpty(endpoint.UserInfo)||!String.IsNullOrEmpty(endpoint.Query)||!String.IsNullOrEmpty(endpoint.Fragment))return;
     try{SetThreadDpiAwarenessContext(new IntPtr(-4));}catch{}
     Application.EnableVisualStyles();Application.SetCompatibleTextRenderingDefault(false);
-    using(var sidebar=new H2LinksSidebar(new IntPtr(handle),(uint)pid,endpoint,key,token)){Application.Run();}
+    using(var sidebar=new H2LinksSidebar(new IntPtr(handle),(uint)pid,endpoint,key,token)){
+      try{sidebar.watermark=new H2Watermark(new IntPtr(handle),instance,contentTop);sidebar.watermarkButton.Enabled=true;}catch{}
+      Application.Run();
+    }
   }
   public static void SelfTest(){
     var area=new Rectangle(0,0,1200,900);var phone=new Rectangle(100,40,430,800);
@@ -271,9 +295,258 @@ public sealed class H2LinksSidebar : Form {
     if(!SidebarBounds(new Rectangle(0,0,1200,900),area,true).IsEmpty)throw new Exception("sidebar_no_space");
   }
 }
-'@ -ReferencedAssemblies "System.dll","System.Core.dll","System.Windows.Forms.dll","System.Drawing.dll","System.Net.Http.dll","System.Web.Extensions.dll"
-  if ($LinksSidebarSelfTest) { [H2LinksSidebar]::SelfTest(); Write-Output "H2ADS: sidebar geometry validated"; exit 0 }
-  [H2LinksSidebar]::Run($LinksFrameHandle,$LinksFramePid)
+
+// Decorative local-only overlay; no browser, profile, network or engine calls.
+public sealed class H2Watermark : IDisposable {
+  [DllImport("user32.dll",EntryPoint="GetWindowLongW")] private static extern int GetStyle(IntPtr h,int index);
+  [DllImport("user32.dll",EntryPoint="SetWindowLongW")] private static extern int SetStyle(IntPtr h,int index,int style);
+  [DllImport("user32.dll")] private static extern bool SetWindowPos(IntPtr h,IntPtr after,int x,int y,int w,int ht,uint flags);
+  [DllImport("user32.dll")] private static extern bool GetWindowRect(IntPtr h,out Rect r);
+  [StructLayout(LayoutKind.Sequential)] private struct Rect {public int L,T,R,B;}
+  private const int ClickThrough=0x20, NoActivate=0x08000000, ToolWindow=0x80, Layered=0x80000;
+  private const int MaxImage=2*1024*1024, MaxState=3*1024*1024;
+  public sealed class Settings {
+    public bool enabled{get;set;}
+    public int opacity{get;set;}
+    public int scale{get;set;}
+    public int position{get;set;}
+    public string image{get;set;}
+    public Settings(){opacity=30;scale=30;position=8;image="";}
+  }
+  private readonly IntPtr owner;
+  private readonly int contentTop;
+  private readonly string file;
+  private readonly JavaScriptSerializer serializer=new JavaScriptSerializer{MaxJsonLength=MaxState};
+  private Settings settings=new Settings();
+  private WpfImages.BitmapSource bitmap;
+  private Wpf.Window overlay;
+  private Wpf.Controls.Image picture;
+  private IntPtr overlayHandle;
+  private Rectangle frame,area;
+  private bool ownerVisible,disposed,failed,editing;
+  public H2Watermark(IntPtr owner,int instance,int contentTop,string testDirectory=null) {
+    if(instance<1||contentTop<100||contentTop>400)throw new ArgumentOutOfRangeException();
+    this.owner=owner;this.contentTop=contentTop;
+    string root=testDirectory??Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"H2AdsWorker","watermarks");
+    file=Path.Combine(root,"instance-"+instance+".json");
+    try {
+      if(!File.Exists(file)||new FileInfo(file).Length>MaxState)return;
+      var loaded=serializer.Deserialize<Settings>(File.ReadAllText(file));
+      if(loaded==null||loaded.opacity<0||loaded.opacity>100||loaded.scale<10||loaded.scale>70||loaded.position<0||loaded.position>8)return;
+      if(!String.IsNullOrEmpty(loaded.image))bitmap=Decode(Convert.FromBase64String(loaded.image));
+      else loaded.enabled=false;
+      settings=loaded;
+    }catch{bitmap=null;settings=new Settings();}
+  }
+  private static WpfImages.BitmapSource Decode(byte[] bytes) {
+    if(bytes==null||bytes.Length<8||bytes.Length>MaxImage)throw new InvalidDataException("Imagem de at\u00e9 2 MB.");
+    using(var stream=new MemoryStream(bytes,false)){
+      var d=WpfImages.BitmapDecoder.Create(stream,WpfImages.BitmapCreateOptions.DelayCreation,WpfImages.BitmapCacheOption.None);
+      if(!(d is WpfImages.PngBitmapDecoder)&&!(d is WpfImages.JpegBitmapDecoder))throw new InvalidDataException("Use PNG ou JPEG.");
+      if(d.Frames.Count!=1||d.Frames[0].PixelWidth<1||d.Frames[0].PixelHeight<1||
+         d.Frames[0].PixelWidth>2048||d.Frames[0].PixelHeight>2048)throw new InvalidDataException("Limite de 2048 x 2048 pixels.");
+    }
+    using(var stream=new MemoryStream(bytes,false)){
+      var result=new WpfImages.BitmapImage();
+      result.BeginInit();result.CacheOption=WpfImages.BitmapCacheOption.OnLoad;result.StreamSource=stream;
+      result.EndInit();result.Freeze();return result;
+    }
+  }
+  public static Rectangle Placement(Rectangle frame,int top,int position,int scale,int pixelsW,int pixelsH){
+    // Screen opening: 20px side bezel and 62px footer, plus an 8px safe inset.
+    int w=frame.Width-56,h=frame.Height-top-78;
+    if(w<30||h<30||position<0||position>8||scale<10||scale>70||pixelsW<1||pixelsH<1)return Rectangle.Empty;
+    double ratio=Math.Min(w*scale/100.0/pixelsW,h*scale/100.0/pixelsH);
+    int iw=Math.Max(1,(int)(pixelsW*ratio)),ih=Math.Max(1,(int)(pixelsH*ratio));
+    int x=frame.Left+28+(w-iw)*(position%3)/2,y=frame.Top+top+8+(h-ih)*(position/3)/2;
+    return new Rectangle(x,y,iw,ih);
+  }
+  private void ApplyClickThrough(){
+    int mask=ClickThrough|NoActivate|ToolWindow;
+    SetStyle(overlayHandle,-20,GetStyle(overlayHandle,-20)|mask);
+    if((GetStyle(overlayHandle,-20)&(mask|Layered))!=(mask|Layered))throw new InvalidOperationException("Overlay sem transparencia segura.");
+  }
+  private void EnsureOverlay(){
+    if(overlay!=null)return;
+    picture=new Wpf.Controls.Image{Stretch=WpfMedia.Stretch.Uniform,IsHitTestVisible=false,Focusable=false};
+    overlay=new Wpf.Window{
+      WindowStyle=Wpf.WindowStyle.None,AllowsTransparency=true,Background=WpfMedia.Brushes.Transparent,
+      ResizeMode=Wpf.ResizeMode.NoResize,ShowInTaskbar=false,ShowActivated=false,Topmost=false,
+      IsHitTestVisible=false,Focusable=false,WindowStartupLocation=Wpf.WindowStartupLocation.Manual,
+      Left=-32000,Top=-32000,Width=1,Height=1,Content=picture
+    };
+    var helper=new System.Windows.Interop.WindowInteropHelper(overlay);
+    helper.Owner=owner;overlayHandle=helper.EnsureHandle();ApplyClickThrough();
+  }
+  private void HideOverlay(){if(overlay!=null&&overlay.IsVisible)overlay.Hide();}
+  private void CloseOverlay(){
+    if(overlay!=null){try{overlay.Close();}catch{}}
+    overlay=null;picture=null;overlayHandle=IntPtr.Zero;
+  }
+  private void Place(Rectangle target){
+    const uint keepFocus=0x0010|0x0004|0x0200;
+    if(!SetWindowPos(overlayHandle,IntPtr.Zero,target.X,target.Y,target.Width,target.Height,keepFocus))throw new InvalidOperationException();
+  }
+  private void Render(){
+    if(disposed||failed||!ownerVisible||!settings.enabled||settings.opacity==0||bitmap==null){HideOverlay();return;}
+    Rectangle target=Placement(frame,contentTop,settings.position,settings.scale,bitmap.PixelWidth,bitmap.PixelHeight);
+    if(target.IsEmpty||!area.Contains(target)){HideOverlay();return;}
+    try {
+      EnsureOverlay();
+      if(picture.Source!=bitmap)picture.Source=bitmap;
+      double alpha=settings.opacity/100.0;
+      if(picture.Opacity!=alpha)picture.Opacity=alpha;
+      if(!overlay.IsVisible){
+        Place(target);overlay.Show();ApplyClickThrough();Place(target);
+      }else{
+        Rect current;
+        if(!GetWindowRect(overlayHandle,out current)||Rectangle.FromLTRB(current.L,current.T,current.R,current.B)!=target)Place(target);
+      }
+    }catch{failed=true;CloseOverlay();}
+  }
+  public void Follow(Rectangle ownerBounds,Rectangle workArea){frame=ownerBounds;area=workArea;ownerVisible=true;Render();}
+  public void Suspend(){ownerVisible=false;HideOverlay();}
+  private void Save(){
+    Directory.CreateDirectory(Path.GetDirectoryName(file));
+    string tmp=file+"."+Guid.NewGuid().ToString("N")+".tmp";
+    try{
+      File.WriteAllText(tmp,serializer.Serialize(settings),Encoding.UTF8);
+      if(File.Exists(file))File.Replace(tmp,file,null);else File.Move(tmp,file);
+    }finally{if(File.Exists(tmp))File.Delete(tmp);}
+  }
+  private static Label Caption(string text){return new Label{Text=text,AutoSize=false,Width=260,Height=22};}
+  public void Edit(IWin32Window parent){
+    if(disposed||editing)return;
+    editing=true;failed=false;
+    var old=settings;var oldBitmap=bitmap;
+    settings=new Settings{enabled=old.enabled,opacity=old.opacity,scale=old.scale,position=old.position,image=old.image};
+    bool saved=false;
+    try{
+      using(var dialog=new Form{Text="Marca d'\u00e1gua da inst\u00e2ncia",StartPosition=FormStartPosition.CenterScreen,
+        FormBorderStyle=FormBorderStyle.FixedDialog,MinimizeBox=false,MaximizeBox=false,ShowInTaskbar=false,ClientSize=new Size(308,414)}){
+        var content=new FlowLayoutPanel{Dock=DockStyle.Fill,FlowDirection=FlowDirection.TopDown,WrapContents=false,
+          AutoScroll=true,Padding=new Padding(10)};
+        var choose=new Button{Text="Escolher logo (PNG / JPG)",Width=260,Height=32};
+        var remove=new Button{Text="Remover logo",Width=260,Height=30};
+        var active=new CheckBox{Text="Exibir marca d'\u00e1gua",AutoSize=true,Checked=settings.enabled};
+        var opacityLabel=Caption("Opacidade: "+settings.opacity+"%");
+        var opacity=new TrackBar{Minimum=0,Maximum=100,Value=settings.opacity,TickFrequency=10,Width=260,Height=40};
+        var sizeLabel=Caption("Tamanho: "+settings.scale+"%");
+        var size=new TrackBar{Minimum=10,Maximum=70,Value=settings.scale,TickFrequency=10,Width=260,Height=40};
+        var position=new ComboBox{DropDownStyle=ComboBoxStyle.DropDownList,Width=260};
+        position.Items.AddRange(new object[]{"Superior esquerdo","Superior centro","Superior direito",
+          "Meio esquerdo","Centro","Meio direito","Inferior esquerdo","Inferior centro","Inferior direito"});
+        position.SelectedIndex=settings.position;
+        var state=Caption(bitmap==null?"Nenhum logo escolhido":"Logo carregado (local)");
+        var save=new Button{Text="Salvar",DialogResult=DialogResult.OK,Width=120,Height=32};
+        var cancel=new Button{Text="Cancelar",DialogResult=DialogResult.Cancel,Width=120,Height=32};
+        var actions=new FlowLayoutPanel{Width=266,Height=42,WrapContents=false};
+        actions.Controls.Add(save);actions.Controls.Add(cancel);
+        foreach(Control c in new Control[]{choose,remove,state,active,opacityLabel,opacity,sizeLabel,size,Caption("Posi\u00e7\u00e3o"),position,actions})content.Controls.Add(c);
+        dialog.Controls.Add(content);dialog.AcceptButton=save;dialog.CancelButton=cancel;
+        choose.Click+=delegate{
+          using(var picker=new OpenFileDialog{Filter="Imagens PNG/JPEG|*.png;*.jpg;*.jpeg",CheckFileExists=true,Multiselect=false}){
+            if(picker.ShowDialog(dialog)!=DialogResult.OK)return;
+            try{
+              if(new FileInfo(picker.FileName).Length>MaxImage)throw new InvalidDataException("Imagem de at\u00e9 2 MB.");
+              var bytes=File.ReadAllBytes(picker.FileName);var image=Decode(bytes);
+              bitmap=image;settings.image=Convert.ToBase64String(bytes);state.Text="Logo carregado (local)";failed=false;Render();
+            }catch{MessageBox.Show(dialog,"Imagem inv\u00e1lida. Use PNG/JPEG, at\u00e9 2 MB e 2048 x 2048 pixels.","Marca d'\u00e1gua");}
+          }
+        };
+        remove.Click+=delegate{bitmap=null;settings.image="";active.Checked=false;settings.enabled=false;state.Text="Nenhum logo escolhido";Render();};
+        active.CheckedChanged+=delegate{settings.enabled=active.Checked;failed=false;Render();};
+        opacity.ValueChanged+=delegate{settings.opacity=opacity.Value;opacityLabel.Text="Opacidade: "+opacity.Value+"%";Render();};
+        size.ValueChanged+=delegate{settings.scale=size.Value;sizeLabel.Text="Tamanho: "+size.Value+"%";Render();};
+        position.SelectedIndexChanged+=delegate{settings.position=position.SelectedIndex;Render();};
+        if(dialog.ShowDialog(parent)==DialogResult.OK&&!disposed){
+          if(bitmap==null)settings.enabled=false;
+          try{Save();saved=true;}catch{MessageBox.Show("N\u00e3o foi poss\u00edvel salvar. Configura\u00e7\u00e3o anterior preservada.","Marca d'\u00e1gua");}
+        }
+      }
+    }finally{
+      if(!saved){settings=old;bitmap=oldBitmap;}
+      editing=false;Render();
+    }
+  }
+  public void Dispose(){disposed=true;ownerVisible=false;CloseOverlay();bitmap=null;}
+  // Synthetic desktop only: verify an actual transparent native window, not just
+  // a string or placement calculation. No production profile or network.
+  public static void VisualFixture(Form host){
+    string root=Path.Combine(Path.GetTempPath(),"h2-watermark-ui-"+Guid.NewGuid().ToString("N"));
+    Rectangle original=host.Bounds;
+    try{
+      using(var mark=new H2Watermark(host.Handle,1,144,root)){
+        byte[] bytes;
+        using(var image=new Bitmap(64,32))using(var graphics=Graphics.FromImage(image))using(var stream=new MemoryStream()){
+          graphics.Clear(Color.Transparent);graphics.FillRectangle(Brushes.Gold,8,8,48,16);
+          image.Save(stream,System.Drawing.Imaging.ImageFormat.Png);bytes=stream.ToArray();
+        }
+        mark.bitmap=Decode(bytes);mark.settings.enabled=true;mark.settings.opacity=42;mark.settings.scale=30;
+        Rect h;
+        if(!GetWindowRect(host.Handle,out h))throw new Exception("watermark_fixture_owner");
+        Rectangle frame=Rectangle.FromLTRB(h.L,h.T,h.R,h.B);
+        Rectangle area=Screen.FromHandle(host.Handle).WorkingArea;
+        mark.Follow(frame,area);Application.DoEvents();
+        if(mark.failed||mark.overlay==null||!mark.overlay.IsVisible||mark.picture.Opacity!=0.42)
+          throw new Exception("watermark_overlay_visible");
+        int mask=ClickThrough|NoActivate|ToolWindow|Layered;
+        if((GetStyle(mark.overlayHandle,-20)&mask)!=mask||mark.overlay.Topmost)
+          throw new Exception("watermark_overlay_styles");
+        mark.settings.position=0;mark.settings.opacity=76;mark.Follow(frame,area);Application.DoEvents();
+        Rect actual;
+        if(!GetWindowRect(mark.overlayHandle,out actual)||
+          Rectangle.FromLTRB(actual.L,actual.T,actual.R,actual.B)!=Placement(frame,144,0,30,64,32)||
+          mark.picture.Opacity!=0.76)throw new Exception("watermark_overlay_position_opacity");
+        mark.Suspend();Application.DoEvents();
+        if(mark.overlay.IsVisible)throw new Exception("watermark_suspend");
+        mark.Follow(frame,area);Application.DoEvents();
+        if(!mark.overlay.IsVisible)throw new Exception("watermark_restore");
+        mark.settings.opacity=0;mark.Follow(frame,area);Application.DoEvents();
+        if(mark.overlay.IsVisible)throw new Exception("watermark_zero_opacity");
+        mark.settings.opacity=42;mark.Follow(frame,area);Application.DoEvents();
+        mark.settings.enabled=false;mark.Follow(frame,area);Application.DoEvents();
+        if(mark.overlay.IsVisible||host.Bounds!=original)throw new Exception("watermark_disable_preserves_owner");
+      }
+      Console.WriteLine("H2ADS: native watermark window, transparency flags, opacity, position, hide/restore and owner geometry passed");
+    }finally{if(Directory.Exists(root))Directory.Delete(root,true);}
+  }
+  public static void SelfTest(){
+    var frame=new Rectangle(100,50,440,900);
+    var a=Placement(frame,256,0,30,200,100);var b=Placement(frame,256,8,30,200,100);
+    if(a.IsEmpty||b.IsEmpty||a.Left!=128||a.Top!=314||b.Right!=512||b.Bottom!=880||a.Size!=b.Size)
+      throw new Exception("watermark_geometry");
+    if(!Placement(frame,256,9,30,200,100).IsEmpty||!Placement(frame,256,0,100,200,100).IsEmpty)
+      throw new Exception("watermark_bounds");
+    byte[] bytes;
+    using(var image=new Bitmap(16,8))using(var stream=new MemoryStream()){
+      image.Save(stream,System.Drawing.Imaging.ImageFormat.Png);bytes=stream.ToArray();
+      if(Decode(bytes).PixelWidth!=16)throw new Exception("watermark_png");
+    }
+    bool rejected=false;try{Decode(new byte[8]);}catch{rejected=true;}
+    if(!rejected)throw new Exception("watermark_invalid_image");
+    string root=Path.Combine(Path.GetTempPath(),"h2-watermark-test-"+Guid.NewGuid().ToString("N"));
+    try{
+      using(var one=new H2Watermark(IntPtr.Zero,1,256,root)){
+        if(one.settings.enabled||one.bitmap!=null)throw new Exception("watermark_default_disabled");
+        one.settings.image=Convert.ToBase64String(bytes);one.settings.enabled=true;one.settings.opacity=17;one.settings.scale=21;one.settings.position=8;one.Save();
+      }
+      using(var one=new H2Watermark(IntPtr.Zero,1,256,root))
+      using(var two=new H2Watermark(IntPtr.Zero,2,256,root)){
+        if(!one.settings.enabled||one.settings.opacity!=17||one.settings.scale!=21||one.bitmap==null||
+           one.settings.position!=8||two.settings.enabled||two.bitmap!=null)throw new Exception("watermark_persistence_isolation");
+        one.settings.enabled=false;one.Save();
+      }
+      using(var one=new H2Watermark(IntPtr.Zero,1,256,root)){
+        if(one.settings.enabled||one.bitmap==null)throw new Exception("watermark_disable_keeps_logo");
+      }
+    }finally{if(Directory.Exists(root))Directory.Delete(root,true);}
+    Console.WriteLine("H2ADS: watermark geometry, invalid image rejection, local persistence and isolation passed");
+  }
+}
+'@ -ReferencedAssemblies $visualRefs
+  if ($LinksSidebarSelfTest) { [H2LinksSidebar]::SelfTest(); [H2Watermark]::SelfTest(); Write-Output "H2ADS: sidebar and watermark geometry validated"; exit 0 }
+  [H2LinksSidebar]::Run($LinksFrameHandle,$LinksFramePid,$InstanceId,$LinksContentTop)
   exit 0
 }
 
@@ -1476,7 +1749,7 @@ try {
  if ($env:H2ADS_PANEL_URL -and $env:H2ADS_WORKER_KEY -and $env:H2ADS_WORKER_TOKEN -and $PSCommandPath) {
   $linksStart = New-Object System.Diagnostics.ProcessStartInfo
   $linksStart.FileName = (Join-Path $PSHOME "powershell.exe")
-  $linksStart.Arguments = ('-NoProfile -NonInteractive -STA -WindowStyle Hidden -File "{0}" -BrowserPid {1} -LinksSidebar -LinksFrameHandle {2} -LinksFramePid {3} -InstanceId {4}' -f $PSCommandPath,$BrowserPid,$frame.Handle.ToInt64(),$PID,$InstanceId)
+  $linksStart.Arguments = ('-NoProfile -NonInteractive -STA -WindowStyle Hidden -File "{0}" -BrowserPid {1} -LinksSidebar -LinksFrameHandle {2} -LinksFramePid {3} -InstanceId {4} -LinksContentTop {5}' -f $PSCommandPath,$BrowserPid,$frame.Handle.ToInt64(),$PID,$InstanceId,$topPad)
   $linksStart.UseShellExecute = $false
   $linksStart.CreateNoWindow = $true
   foreach ($key in @($linksStart.EnvironmentVariables.Keys)) {

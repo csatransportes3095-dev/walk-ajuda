@@ -1,5 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { readFileSync } from "node:fs";
+import { gunzipSync } from "node:zlib";
+import { buildH2AdsPhoneVisualPayload, H2ADS_PHONE_VISUAL_MAX } from "./h2adsPhoneVisualPayload";
 describe("H2ADS native saved links isolation", () => {
   it("keeps a separate optional companion with copy-only actions", () => {
     const native=readFileSync("workers/windows/h2ads-phone-window.ps1","utf8");
@@ -14,6 +16,35 @@ describe("H2ADS native saved links isolation", () => {
     expect(post).toContain("consumeSavedLinkGrant(worker.id");
     expect(post).toContain("isSystemRestoreLocked()");
     expect(readFileSync("workers/windows/browser-session.mjs","utf8")).not.toContain("/api/h2ads/worker/saved-links");
-    expect(native.length).toBeLessThanOrEqual(75000);
+    expect(buildH2AdsPhoneVisualPayload(native).length).toBeLessThanOrEqual(H2ADS_PHONE_VISUAL_MAX);
+  });
+});
+
+describe("H2ADS optional local watermark", () => {
+  const native = readFileSync("workers/windows/h2ads-phone-window.ps1", "utf8");
+  it("delivers the exact sidebar C# source within the current visual download limit", () => {
+    const payload = buildH2AdsPhoneVisualPayload(native);
+    expect(payload.length).toBeLessThanOrEqual(75_000);
+    expect(payload).toContain("H2PhoneWindowNative");
+    const original = native.match(/^  Add-Type -TypeDefinition @'\r?\n([\s\S]*?)\r?\n'@(?= -ReferencedAssemblies)/m);
+    const encoded = payload.match(/FromBase64String\('([A-Za-z0-9+/=]+)'\)/);
+    expect(original?.[1]).toContain("public sealed class H2Watermark");
+    expect(encoded).not.toBeNull();
+    expect(gunzipSync(Buffer.from(encoded![1], "base64")).toString("utf8")).toBe(original![1]);
+    expect(buildH2AdsPhoneVisualPayload("short visual")).toBe("short visual");
+    expect(() => buildH2AdsPhoneVisualPayload("x".repeat(75_001))).toThrow();
+  });
+  it("keeps the overlay local, per instance, non-activating and click-through", () => {
+    const overlay = native.slice(native.indexOf("public sealed class H2Watermark"), native.indexOf("'@ -ReferencedAssemblies"));
+    expect(overlay).toContain('"H2AdsWorker","watermarks"');
+    expect(overlay).toContain('"instance-"+instance+".json"');
+    expect(overlay).toContain("AllowsTransparency=true");
+    expect(overlay).toContain("ClickThrough|NoActivate|ToolWindow");
+    expect(overlay).toContain("ShowActivated=false,Topmost=false");
+    expect(overlay).toContain("SetWindowPos(overlayHandle");
+    expect(overlay).not.toMatch(/SetParent|MoveWindow|SendMessage|HttpClient|Process\.Start|proxy-server|user-data-dir/);
+    expect(native).toContain("tabs.Controls.Add(watermarkButton,0,1)");
+    expect(native).toContain("watermark.Suspend()");
+    expect(native).toContain("watermark.Dispose()");
   });
 });

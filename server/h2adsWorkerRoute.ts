@@ -6,6 +6,8 @@ import type { Express, Request, Response } from "express";
 import { safeH2AdsWorkerRoute } from "./h2adsWorkerErrorGuard";
 import { listH2AdsGlobalExtensions } from "./h2adsGlobalExtensions";
 import path from "node:path";
+import { readFile } from "node:fs/promises";
+import { buildH2AdsPhoneVisualPayload } from "./h2adsPhoneVisualPayload";
 import { and, eq, lt } from "drizzle-orm";
 import { h2AdsWorkerBrowserCommands, h2AdsWorkerCommands } from "../drizzle/schema";
 import { getDb } from "./db";
@@ -340,11 +342,15 @@ export function registerH2AdsWorkerRoute(app: Express): void {
 
   // Optional decorative Windows shell for the actual Chrome instance.
   // Never controls profiles, worker commands, proxy routes or browser sessions.
-  app.get("/api/h2ads/worker/windows-phone-window.ps1", (_req: Request, res: Response) => {
+  app.get("/api/h2ads/worker/windows-phone-window.ps1", async (_req: Request, res: Response) => {
     noStore(res);
-    res.download(path.resolve(process.cwd(), "workers", "windows", "h2ads-phone-window.ps1"), "h2ads-phone-window.ps1", error => {
-      if (error && !res.headersSent) res.status(404).json({ error: "Visual do aparelho indisponivel." });
-    });
+    try {
+      const source = await readFile(path.resolve(process.cwd(), "workers", "windows", "h2ads-phone-window.ps1"), "utf8");
+      const payload = buildH2AdsPhoneVisualPayload(source);
+      res.attachment("h2ads-phone-window.ps1").type("application/octet-stream").send(payload);
+    } catch {
+      if (!res.headersSent) res.status(404).json({ error: "Visual do aparelho indisponivel." });
+    }
   });
 
   app.get("/api/h2ads/worker/windows-browser-session.mjs", (_req: Request, res: Response) => {
