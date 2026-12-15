@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import sharp from "sharp";
 import { readFileSync } from "node:fs";
+import { buildH2AdsPhoneVisualPayload } from "./h2adsPhoneVisualPayload";
 
 const { execute, head, get } = vi.hoisted(() => ({ execute: vi.fn(), head: vi.fn(), get: vi.fn() }));
 vi.mock("./db", () => ({ getDb: async () => ({ execute }) }));
@@ -160,7 +161,9 @@ describe("H2ADS customer card", () => {
       expect(readFileSync(path,"utf8")).not.toContain("/customer-card/");
     }
     const visual=readFileSync("workers/windows/h2ads-phone-window.ps1","utf8");
-    expect(visual.length).toBeLessThanOrEqual(75000);
+    // The runner receives the packed visual, not the uncompressed source.
+    // Keep the existing 75,000-character limit on the exact delivered script.
+    expect(buildH2AdsPhoneVisualPayload(visual).length).toBeLessThanOrEqual(75000);
     const start=visual.indexOf("public sealed class H2CustomerCard:Panel");
     expect(start).toBeGreaterThan(0);
     const card=visual.slice(start,visual.indexOf("'@ -ReferencedAssemblies",start));

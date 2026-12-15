@@ -6,6 +6,7 @@ on:
       - "workers/windows/h2ads-links-ui.test.ps1"
       - "server/h2adsPhoneVisualPayload.ts"
       - "server/h2adsSavedLinksNative.test.ts"
+      - "server/h2adsCustomerCard.test.ts"
       - "server/h2adsWorkerRoute.ts"
       - ".github/workflows/h2ads-watermark-visual.yml"
 permissions:
@@ -25,7 +26,7 @@ jobs:
           cache: pnpm
       - run: pnpm install --frozen-lockfile
       - name: Check visual delivery size and isolation
-        run: pnpm exec vitest run server/h2adsSavedLinksNative.test.ts
+        run: pnpm exec vitest run server/h2adsSavedLinksNative.test.ts server/h2adsCustomerCard.test.ts
       - name: Materialize the actual downloadable visual
         run: |
           pnpm exec esbuild server/h2adsPhoneVisualPayload.ts --platform=node --format=cjs --outfile=/tmp/h2-phone-payload.cjs

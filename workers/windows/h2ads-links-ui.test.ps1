@@ -9,6 +9,9 @@ if($start -lt 0 -or $end -le $start){throw "Sidebar source not found"}
 $native=$source.Substring($start,$end-$start)
 if(-not $native.Contains("public sealed class H2LinksSidebar")){throw "Unexpected source"}
 Add-Type -AssemblyName System.Windows.Forms,System.Drawing,System.Net.Http,System.Web.Extensions,WindowsBase,PresentationCore,PresentationFramework,System.Xaml
+$visualRefs=@("System.dll","System.Core.dll","System.Windows.Forms.dll","System.Drawing.dll","System.Net.Http.dll","System.Web.Extensions.dll",
+    [System.Windows.Threading.Dispatcher].Assembly.Location,[System.Windows.Media.Imaging.BitmapSource].Assembly.Location,
+    [System.Windows.Window].Assembly.Location,[System.Xaml.XamlReader].Assembly.Location)
 $harness=@'
 public static class H2LinksUiHarness {
   private const string Url="https://example.com/vehicle";
@@ -107,6 +110,7 @@ public static class H2LinksUiHarness {
       var links=Get<Button>(first,"tab");
       Check(mark.Visible&&mark.Top>=links.Bottom,"watermark tab is below links");
       H2Watermark.SelfTest();
+      H2Watermark.VisualFixture(a);
       SaveBitmap(first,System.IO.Path.Combine(output,"lateral-recolhida.png"));
       Get<Button>(first,"tab").PerformClick();
       Wait(()=>first.Width>=220&&!Get<bool>(first,"fetching"),"expand and load");
@@ -167,7 +171,7 @@ public static class H2LinksUiHarness {
   }
 }
 '@
-Add-Type -TypeDefinition ($native + [Environment]::NewLine + $harness) -ReferencedAssemblies "System.dll","System.Core.dll","System.Windows.Forms.dll","System.Drawing.dll","System.Net.Http.dll","System.Web.Extensions.dll","WindowsBase.dll","PresentationCore.dll","PresentationFramework.dll","System.Xaml.dll"
+Add-Type -TypeDefinition ($native + [Environment]::NewLine + $harness) -ReferencedAssemblies $visualRefs
 $output=Join-Path $env:RUNNER_TEMP "h2ads-sidebar-ui"
 if(-not $env:RUNNER_TEMP){throw "Use this test only on the disposable CI Windows runner"}
 New-Item -ItemType Directory -Force -Path $output|Out-Null

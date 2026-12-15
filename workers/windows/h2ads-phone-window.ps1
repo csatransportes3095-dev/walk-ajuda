@@ -14,6 +14,10 @@ param(
 if ($LinksSidebar -or $LinksSidebarSelfTest) {
   $ErrorActionPreference = "Stop"
   Add-Type -AssemblyName System.Windows.Forms,System.Drawing,System.Net.Http,System.Web.Extensions,WindowsBase,PresentationCore,PresentationFramework,System.Xaml
+  # Resolve the loaded WPF assemblies by full path (Windows PowerShell 5.1 CodeDom).
+  $visualRefs=@("System.dll","System.Core.dll","System.Windows.Forms.dll","System.Drawing.dll","System.Net.Http.dll","System.Web.Extensions.dll",
+    [System.Windows.Threading.Dispatcher].Assembly.Location,[System.Windows.Media.Imaging.BitmapSource].Assembly.Location,
+    [System.Windows.Window].Assembly.Location,[System.Xaml.XamlReader].Assembly.Location)
   Add-Type -TypeDefinition @'
 using System;
 using System.Collections.Generic;
@@ -466,6 +470,47 @@ public sealed class H2Watermark : IDisposable {
     }
   }
   public void Dispose(){disposed=true;ownerVisible=false;CloseOverlay();bitmap=null;}
+  // Synthetic desktop only: verify an actual transparent native window, not just
+  // a string or placement calculation. No production profile or network.
+  public static void VisualFixture(Form host){
+    string root=Path.Combine(Path.GetTempPath(),"h2-watermark-ui-"+Guid.NewGuid().ToString("N"));
+    Rectangle original=host.Bounds;
+    try{
+      using(var mark=new H2Watermark(host.Handle,1,144,root)){
+        byte[] bytes;
+        using(var image=new Bitmap(64,32))using(var graphics=Graphics.FromImage(image))using(var stream=new MemoryStream()){
+          graphics.Clear(Color.Transparent);graphics.FillRectangle(Brushes.Gold,8,8,48,16);
+          image.Save(stream,System.Drawing.Imaging.ImageFormat.Png);bytes=stream.ToArray();
+        }
+        mark.bitmap=Decode(bytes);mark.settings.enabled=true;mark.settings.opacity=42;mark.settings.scale=30;
+        Rect h;
+        if(!GetWindowRect(host.Handle,out h))throw new Exception("watermark_fixture_owner");
+        Rectangle frame=Rectangle.FromLTRB(h.L,h.T,h.R,h.B);
+        Rectangle area=Screen.FromHandle(host.Handle).WorkingArea;
+        mark.Follow(frame,area);Application.DoEvents();
+        if(mark.failed||mark.overlay==null||!mark.overlay.IsVisible||mark.picture.Opacity!=0.42)
+          throw new Exception("watermark_overlay_visible");
+        int mask=ClickThrough|NoActivate|ToolWindow|Layered;
+        if((GetStyle(mark.overlayHandle,-20)&mask)!=mask||mark.overlay.Topmost)
+          throw new Exception("watermark_overlay_styles");
+        mark.settings.position=0;mark.settings.opacity=76;mark.Follow(frame,area);Application.DoEvents();
+        Rect actual;
+        if(!GetWindowRect(mark.overlayHandle,out actual)||
+          Rectangle.FromLTRB(actual.L,actual.T,actual.R,actual.B)!=Placement(frame,144,0,30,64,32)||
+          mark.picture.Opacity!=0.76)throw new Exception("watermark_overlay_position_opacity");
+        mark.Suspend();Application.DoEvents();
+        if(mark.overlay.IsVisible)throw new Exception("watermark_suspend");
+        mark.Follow(frame,area);Application.DoEvents();
+        if(!mark.overlay.IsVisible)throw new Exception("watermark_restore");
+        mark.settings.opacity=0;mark.Follow(frame,area);Application.DoEvents();
+        if(mark.overlay.IsVisible)throw new Exception("watermark_zero_opacity");
+        mark.settings.opacity=42;mark.Follow(frame,area);Application.DoEvents();
+        mark.settings.enabled=false;mark.Follow(frame,area);Application.DoEvents();
+        if(mark.overlay.IsVisible||host.Bounds!=original)throw new Exception("watermark_disable_preserves_owner");
+      }
+      Console.WriteLine("H2ADS: native watermark window, transparency flags, opacity, position, hide/restore and owner geometry passed");
+    }finally{if(Directory.Exists(root))Directory.Delete(root,true);}
+  }
   public static void SelfTest(){
     var frame=new Rectangle(100,50,440,900);
     var a=Placement(frame,256,0,30,200,100);var b=Placement(frame,256,8,30,200,100);
@@ -499,7 +544,7 @@ public sealed class H2Watermark : IDisposable {
     Console.WriteLine("H2ADS: watermark geometry, invalid image rejection, local persistence and isolation passed");
   }
 }
-'@ -ReferencedAssemblies "System.dll","System.Core.dll","System.Windows.Forms.dll","System.Drawing.dll","System.Net.Http.dll","System.Web.Extensions.dll","WindowsBase.dll","PresentationCore.dll","PresentationFramework.dll","System.Xaml.dll"
+'@ -ReferencedAssemblies $visualRefs
   if ($LinksSidebarSelfTest) { [H2LinksSidebar]::SelfTest(); [H2Watermark]::SelfTest(); Write-Output "H2ADS: sidebar and watermark geometry validated"; exit 0 }
   [H2LinksSidebar]::Run($LinksFrameHandle,$LinksFramePid,$InstanceId,$LinksContentTop)
   exit 0
