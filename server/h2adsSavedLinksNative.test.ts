@@ -47,4 +47,16 @@ describe("H2ADS optional local watermark", () => {
     expect(native).toContain("watermark.Suspend()");
     expect(native).toContain("watermark.Dispose()");
   });
+  it("allows larger source logos and full-screen-area scaling without changing original bytes", () => {
+    const overlay = native.slice(native.indexOf("public sealed class H2Watermark"), native.indexOf("'@ -ReferencedAssemblies"));
+    expect(overlay).toContain("MaxImage=12*1024*1024");
+    expect(overlay).toContain("MaxEdge=8192, MaxPixels=16*1024*1024");
+    expect(overlay).toContain("MaxScale=100");
+    expect(overlay).toContain("BitmapScalingMode.HighQuality");
+    expect(overlay).toContain("Stretch=WpfMedia.Stretch.Uniform");
+    expect(overlay).toContain("TrimTransparent");
+    expect(overlay).toContain("settings.image=Convert.ToBase64String(bytes)");
+    expect(overlay).toContain("watermark_high_resolution_crop");
+    expect(overlay).toContain("watermark_overlay_large_crisp");
+  });
 });
