@@ -1,0 +1,62 @@
+name: H2ADS isolated watermark visual
+on:
+  pull_request:
+    paths:
+      - "workers/windows/h2ads-phone-window.ps1"
+      - "workers/windows/h2ads-links-ui.test.ps1"
+      - "server/h2adsPhoneVisualPayload.ts"
+      - "server/h2adsSavedLinksNative.test.ts"
+      - "server/h2adsWorkerRoute.ts"
+      - ".github/workflows/h2ads-watermark-visual.yml"
+permissions:
+  contents: read
+jobs:
+  payload:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - name: Check visual delivery size and isolation
+        run: pnpm exec vitest run server/h2adsSavedLinksNative.test.ts
+      - name: Materialize the actual downloadable visual
+        run: |
+          pnpm exec esbuild server/h2adsPhoneVisualPayload.ts --platform=node --format=cjs --outfile=/tmp/h2-phone-payload.cjs
+          mkdir -p visual-fixture
+          node -e "const fs=require('node:fs');const p=require('/tmp/h2-phone-payload.cjs');fs.writeFileSync('visual-fixture/h2ads-phone-window.ps1',p.buildH2AdsPhoneVisualPayload(fs.readFileSync('workers/windows/h2ads-phone-window.ps1','utf8')))"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: h2ads-watermark-visual-payload
+          path: visual-fixture/h2ads-phone-window.ps1
+          retention-days: 3
+  windows:
+    needs: payload
+    runs-on: windows-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: h2ads-watermark-visual-payload
+          path: visual-fixture
+      - name: Compile actual delivered visual and verify local-only state
+        shell: powershell
+        run: |
+          $ErrorActionPreference = "Stop"
+          & powershell.exe -NoProfile -NonInteractive -STA -ExecutionPolicy Bypass -File "visual-fixture/h2ads-phone-window.ps1" -BrowserPid 2147483646 -LinksSidebarSelfTest
+          if ($LASTEXITCODE -ne 0) { throw "Delivered visual failed compilation or watermark self-test" }
+      - name: Validate sidebar layout and existing links interactions with synthetic catalog
+        shell: powershell
+        run: |
+          $ErrorActionPreference = "Stop"
+          & powershell.exe -NoProfile -NonInteractive -STA -ExecutionPolicy Bypass -File "workers/windows/h2ads-links-ui.test.ps1"
+          if ($LASTEXITCODE -ne 0) { throw "Isolated sidebar GUI test failed" }
