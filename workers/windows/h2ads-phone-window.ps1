@@ -304,12 +304,16 @@ public sealed class H2Watermark : IDisposable {
   [DllImport("user32.dll")] private static extern bool GetWindowRect(IntPtr h,out Rect r);
   [StructLayout(LayoutKind.Sequential)] private struct Rect {public int L,T,R,B;}
   private const int ClickThrough=0x20, NoActivate=0x08000000, ToolWindow=0x80, Layered=0x80000;
-  private const int MaxImage=2*1024*1024, MaxState=3*1024*1024;
+  // Bound local file size and decoded pixel memory; preserve original bytes.
+  private const int MaxImage=12*1024*1024, MaxState=17*1024*1024, MaxEdge=8192, MaxPixels=16*1024*1024;
+  private const int MinScale=10, MaxScale=100;
+  public static bool AllowedDimensions(int w,int h){return w>0&&h>0&&w<=MaxEdge&&h<=MaxEdge&&(long)w*h<=MaxPixels;}
   public sealed class Settings {
     public bool enabled{get;set;}
     public int opacity{get;set;}
     public int scale{get;set;}
     public int position{get;set;}
+    public bool trimTransparent{get;set;}
     public string image{get;set;}
     public Settings(){opacity=30;scale=30;position=8;image="";}
   }
@@ -317,8 +321,8 @@ public sealed class H2Watermark : IDisposable {
   private readonly int contentTop;
   private readonly string file;
   private readonly JavaScriptSerializer serializer=new JavaScriptSerializer{MaxJsonLength=MaxState};
-  private Settings settings=new Settings();
-  private WpfImages.BitmapSource bitmap;
+  private Settings settings=new Settings{trimTransparent=true};
+  private WpfImages.BitmapSource bitmap,trimmedFrom,trimmed;
   private Wpf.Window overlay;
   private Wpf.Controls.Image picture;
   private IntPtr overlayHandle;
@@ -332,19 +336,19 @@ public sealed class H2Watermark : IDisposable {
     try {
       if(!File.Exists(file)||new FileInfo(file).Length>MaxState)return;
       var loaded=serializer.Deserialize<Settings>(File.ReadAllText(file));
-      if(loaded==null||loaded.opacity<0||loaded.opacity>100||loaded.scale<10||loaded.scale>70||loaded.position<0||loaded.position>8)return;
+      if(loaded==null||loaded.opacity<0||loaded.opacity>100||loaded.scale<MinScale||loaded.scale>MaxScale||loaded.position<0||loaded.position>8)return;
       if(!String.IsNullOrEmpty(loaded.image))bitmap=Decode(Convert.FromBase64String(loaded.image));
       else loaded.enabled=false;
       settings=loaded;
-    }catch{bitmap=null;settings=new Settings();}
+    }catch{bitmap=null;settings=new Settings{trimTransparent=true};}
   }
   private static WpfImages.BitmapSource Decode(byte[] bytes) {
-    if(bytes==null||bytes.Length<8||bytes.Length>MaxImage)throw new InvalidDataException("Imagem de at\u00e9 2 MB.");
+    if(bytes==null||bytes.Length<8||bytes.Length>MaxImage)throw new InvalidDataException("Imagem de at\u00e9 12 MB.");
     using(var stream=new MemoryStream(bytes,false)){
       var d=WpfImages.BitmapDecoder.Create(stream,WpfImages.BitmapCreateOptions.DelayCreation,WpfImages.BitmapCacheOption.None);
       if(!(d is WpfImages.PngBitmapDecoder)&&!(d is WpfImages.JpegBitmapDecoder))throw new InvalidDataException("Use PNG ou JPEG.");
-      if(d.Frames.Count!=1||d.Frames[0].PixelWidth<1||d.Frames[0].PixelHeight<1||
-         d.Frames[0].PixelWidth>2048||d.Frames[0].PixelHeight>2048)throw new InvalidDataException("Limite de 2048 x 2048 pixels.");
+      if(d.Frames.Count!=1||!AllowedDimensions(d.Frames[0].PixelWidth,d.Frames[0].PixelHeight))
+        throw new InvalidDataException("Limite de 8192 px por lado e 16 Mi pixels.");
     }
     using(var stream=new MemoryStream(bytes,false)){
       var result=new WpfImages.BitmapImage();
@@ -352,10 +356,44 @@ public sealed class H2Watermark : IDisposable {
       result.EndInit();result.Freeze();return result;
     }
   }
+  // Remove only fully transparent outer rows/columns, never opaque logo pixels.
+  // Scan in small strips rather than allocating a second full-size pixel array.
+  public static WpfImages.BitmapSource TrimTransparent(WpfImages.BitmapSource source){
+    if(source==null)return null;
+    var scan=source.Format==WpfMedia.PixelFormats.Bgra32?source:
+      new WpfImages.FormatConvertedBitmap(source,WpfMedia.PixelFormats.Bgra32,null,0);
+    int w=scan.PixelWidth,h=scan.PixelHeight,stride=w*4;
+    int left=w,right=-1,top=h,bottom=-1;
+    byte[] strip=new byte[stride*Math.Min(h,32)];
+    for(int y=0;y<h;y+=32){
+      int rows=Math.Min(32,h-y);
+      scan.CopyPixels(new Wpf.Int32Rect(0,y,w,rows),strip,stride,0);
+      for(int j=0;j<rows;j++){
+        int start=j*stride+3;
+        for(int x=0;x<w;x++){
+          if(strip[start+x*4]==0)continue;
+          left=Math.Min(left,x);right=Math.Max(right,x);
+          top=Math.Min(top,y+j);bottom=Math.Max(bottom,y+j);
+        }
+      }
+    }
+    if(right<left||(left==0&&top==0&&right==w-1&&bottom==h-1))return source;
+    var cropped=new WpfImages.CroppedBitmap(source,new Wpf.Int32Rect(left,top,right-left+1,bottom-top+1));
+    cropped.Freeze();return cropped;
+  }
+  private WpfImages.BitmapSource DisplayImage(){
+    if(bitmap==null||!settings.trimTransparent)return bitmap;
+    if(trimmedFrom!=bitmap){trimmed=TrimTransparent(bitmap);trimmedFrom=bitmap;}
+    return trimmed;
+  }
+  private void SetBitmap(WpfImages.BitmapSource value){bitmap=value;trimmedFrom=null;trimmed=null;}
+  private string ImageInfo(){
+    return bitmap==null?"Nenhum logo escolhido":"Logo "+bitmap.PixelWidth+" x "+bitmap.PixelHeight+" px";
+  }
   public static Rectangle Placement(Rectangle frame,int top,int position,int scale,int pixelsW,int pixelsH){
     // Screen opening: 20px side bezel and 62px footer, plus an 8px safe inset.
     int w=frame.Width-56,h=frame.Height-top-78;
-    if(w<30||h<30||position<0||position>8||scale<10||scale>70||pixelsW<1||pixelsH<1)return Rectangle.Empty;
+    if(w<30||h<30||position<0||position>8||scale<MinScale||scale>MaxScale||pixelsW<1||pixelsH<1)return Rectangle.Empty;
     double ratio=Math.Min(w*scale/100.0/pixelsW,h*scale/100.0/pixelsH);
     int iw=Math.Max(1,(int)(pixelsW*ratio)),ih=Math.Max(1,(int)(pixelsH*ratio));
     int x=frame.Left+28+(w-iw)*(position%3)/2,y=frame.Top+top+8+(h-ih)*(position/3)/2;
@@ -368,7 +406,9 @@ public sealed class H2Watermark : IDisposable {
   }
   private void EnsureOverlay(){
     if(overlay!=null)return;
-    picture=new Wpf.Controls.Image{Stretch=WpfMedia.Stretch.Uniform,IsHitTestVisible=false,Focusable=false};
+    picture=new Wpf.Controls.Image{Stretch=WpfMedia.Stretch.Uniform,IsHitTestVisible=false,Focusable=false,
+      SnapsToDevicePixels=true,UseLayoutRounding=true};
+    WpfMedia.RenderOptions.SetBitmapScalingMode(picture,WpfMedia.BitmapScalingMode.HighQuality);
     overlay=new Wpf.Window{
       WindowStyle=Wpf.WindowStyle.None,AllowsTransparency=true,Background=WpfMedia.Brushes.Transparent,
       ResizeMode=Wpf.ResizeMode.NoResize,ShowInTaskbar=false,ShowActivated=false,Topmost=false,
@@ -389,11 +429,12 @@ public sealed class H2Watermark : IDisposable {
   }
   private void Render(){
     if(disposed||failed||!ownerVisible||!settings.enabled||settings.opacity==0||bitmap==null){HideOverlay();return;}
-    Rectangle target=Placement(frame,contentTop,settings.position,settings.scale,bitmap.PixelWidth,bitmap.PixelHeight);
-    if(target.IsEmpty||!area.Contains(target)){HideOverlay();return;}
     try {
+      var display=DisplayImage();
+      Rectangle target=Placement(frame,contentTop,settings.position,settings.scale,display.PixelWidth,display.PixelHeight);
+      if(target.IsEmpty||!area.Contains(target)){HideOverlay();return;}
       EnsureOverlay();
-      if(picture.Source!=bitmap)picture.Source=bitmap;
+      if(picture.Source!=display)picture.Source=display;
       double alpha=settings.opacity/100.0;
       if(picture.Opacity!=alpha)picture.Opacity=alpha;
       if(!overlay.IsVisible){
@@ -419,11 +460,11 @@ public sealed class H2Watermark : IDisposable {
     if(disposed||editing)return;
     editing=true;failed=false;
     var old=settings;var oldBitmap=bitmap;
-    settings=new Settings{enabled=old.enabled,opacity=old.opacity,scale=old.scale,position=old.position,image=old.image};
+    settings=new Settings{enabled=old.enabled,opacity=old.opacity,scale=old.scale,position=old.position,trimTransparent=old.trimTransparent,image=old.image};
     bool saved=false;
     try{
       using(var dialog=new Form{Text="Marca d'\u00e1gua da inst\u00e2ncia",StartPosition=FormStartPosition.CenterScreen,
-        FormBorderStyle=FormBorderStyle.FixedDialog,MinimizeBox=false,MaximizeBox=false,ShowInTaskbar=false,ClientSize=new Size(308,414)}){
+        FormBorderStyle=FormBorderStyle.FixedDialog,MinimizeBox=false,MaximizeBox=false,ShowInTaskbar=false,ClientSize=new Size(308,460)}){
         var content=new FlowLayoutPanel{Dock=DockStyle.Fill,FlowDirection=FlowDirection.TopDown,WrapContents=false,
           AutoScroll=true,Padding=new Padding(10)};
         var choose=new Button{Text="Escolher logo (PNG / JPG)",Width=260,Height=32};
@@ -432,32 +473,34 @@ public sealed class H2Watermark : IDisposable {
         var opacityLabel=Caption("Opacidade: "+settings.opacity+"%");
         var opacity=new TrackBar{Minimum=0,Maximum=100,Value=settings.opacity,TickFrequency=10,Width=260,Height=40};
         var sizeLabel=Caption("Tamanho: "+settings.scale+"%");
-        var size=new TrackBar{Minimum=10,Maximum=70,Value=settings.scale,TickFrequency=10,Width=260,Height=40};
+        var size=new TrackBar{Minimum=MinScale,Maximum=MaxScale,Value=settings.scale,TickFrequency=10,Width=260,Height=40};
+        var trim=new CheckBox{Text="Ignorar margens transparentes",AutoSize=true,Checked=settings.trimTransparent};
         var position=new ComboBox{DropDownStyle=ComboBoxStyle.DropDownList,Width=260};
         position.Items.AddRange(new object[]{"Superior esquerdo","Superior centro","Superior direito",
           "Meio esquerdo","Centro","Meio direito","Inferior esquerdo","Inferior centro","Inferior direito"});
         position.SelectedIndex=settings.position;
-        var state=Caption(bitmap==null?"Nenhum logo escolhido":"Logo carregado (local)");
+        var state=Caption(ImageInfo());
         var save=new Button{Text="Salvar",DialogResult=DialogResult.OK,Width=120,Height=32};
         var cancel=new Button{Text="Cancelar",DialogResult=DialogResult.Cancel,Width=120,Height=32};
         var actions=new FlowLayoutPanel{Width=266,Height=42,WrapContents=false};
         actions.Controls.Add(save);actions.Controls.Add(cancel);
-        foreach(Control c in new Control[]{choose,remove,state,active,opacityLabel,opacity,sizeLabel,size,Caption("Posi\u00e7\u00e3o"),position,actions})content.Controls.Add(c);
+        foreach(Control c in new Control[]{choose,remove,state,active,opacityLabel,opacity,sizeLabel,size,trim,Caption("Posi\u00e7\u00e3o"),position,actions})content.Controls.Add(c);
         dialog.Controls.Add(content);dialog.AcceptButton=save;dialog.CancelButton=cancel;
         choose.Click+=delegate{
           using(var picker=new OpenFileDialog{Filter="Imagens PNG/JPEG|*.png;*.jpg;*.jpeg",CheckFileExists=true,Multiselect=false}){
             if(picker.ShowDialog(dialog)!=DialogResult.OK)return;
             try{
-              if(new FileInfo(picker.FileName).Length>MaxImage)throw new InvalidDataException("Imagem de at\u00e9 2 MB.");
+              if(new FileInfo(picker.FileName).Length>MaxImage)throw new InvalidDataException("Imagem de at\u00e9 12 MB.");
               var bytes=File.ReadAllBytes(picker.FileName);var image=Decode(bytes);
-              bitmap=image;settings.image=Convert.ToBase64String(bytes);state.Text="Logo carregado (local)";failed=false;Render();
-            }catch{MessageBox.Show(dialog,"Imagem inv\u00e1lida. Use PNG/JPEG, at\u00e9 2 MB e 2048 x 2048 pixels.","Marca d'\u00e1gua");}
+              SetBitmap(image);settings.image=Convert.ToBase64String(bytes);state.Text=ImageInfo();failed=false;Render();
+            }catch{MessageBox.Show(dialog,"Imagem inv\u00e1lida. Use PNG/JPEG, at\u00e9 12 MB, 8192 px por lado e 16 Mi pixels.","Marca d'\u00e1gua");}
           }
         };
-        remove.Click+=delegate{bitmap=null;settings.image="";active.Checked=false;settings.enabled=false;state.Text="Nenhum logo escolhido";Render();};
+        remove.Click+=delegate{SetBitmap(null);settings.image="";active.Checked=false;settings.enabled=false;state.Text=ImageInfo();Render();};
         active.CheckedChanged+=delegate{settings.enabled=active.Checked;failed=false;Render();};
         opacity.ValueChanged+=delegate{settings.opacity=opacity.Value;opacityLabel.Text="Opacidade: "+opacity.Value+"%";Render();};
         size.ValueChanged+=delegate{settings.scale=size.Value;sizeLabel.Text="Tamanho: "+size.Value+"%";Render();};
+        trim.CheckedChanged+=delegate{settings.trimTransparent=trim.Checked;failed=false;Render();};
         position.SelectedIndexChanged+=delegate{settings.position=position.SelectedIndex;Render();};
         if(dialog.ShowDialog(parent)==DialogResult.OK&&!disposed){
           if(bitmap==null)settings.enabled=false;
@@ -465,11 +508,11 @@ public sealed class H2Watermark : IDisposable {
         }
       }
     }finally{
-      if(!saved){settings=old;bitmap=oldBitmap;}
+      if(!saved){settings=old;SetBitmap(oldBitmap);}
       editing=false;Render();
     }
   }
-  public void Dispose(){disposed=true;ownerVisible=false;CloseOverlay();bitmap=null;}
+  public void Dispose(){disposed=true;ownerVisible=false;CloseOverlay();SetBitmap(null);}
   // Synthetic desktop only: verify an actual transparent native window, not just
   // a string or placement calculation. No production profile or network.
   public static void VisualFixture(Form host){
@@ -493,11 +536,18 @@ public sealed class H2Watermark : IDisposable {
         int mask=ClickThrough|NoActivate|ToolWindow|Layered;
         if((GetStyle(mark.overlayHandle,-20)&mask)!=mask||mark.overlay.Topmost)
           throw new Exception("watermark_overlay_styles");
-        mark.settings.position=0;mark.settings.opacity=76;mark.Follow(frame,area);Application.DoEvents();
+        mark.settings.trimTransparent=false;mark.settings.position=0;mark.settings.opacity=76;mark.Follow(frame,area);Application.DoEvents();
         Rect actual;
         if(!GetWindowRect(mark.overlayHandle,out actual)||
           Rectangle.FromLTRB(actual.L,actual.T,actual.R,actual.B)!=Placement(frame,144,0,30,64,32)||
           mark.picture.Opacity!=0.76)throw new Exception("watermark_overlay_position_opacity");
+        mark.settings.scale=100;mark.settings.trimTransparent=true;mark.Follow(frame,area);Application.DoEvents();
+        var shown=mark.picture.Source as WpfImages.BitmapSource;
+        if(shown==null||shown.PixelWidth!=48||shown.PixelHeight!=16||
+           WpfMedia.RenderOptions.GetBitmapScalingMode(mark.picture)!=WpfMedia.BitmapScalingMode.HighQuality||
+           !GetWindowRect(mark.overlayHandle,out actual)||
+           Rectangle.FromLTRB(actual.L,actual.T,actual.R,actual.B)!=Placement(frame,144,0,100,48,16))
+          throw new Exception("watermark_overlay_large_crisp");
         mark.Suspend();Application.DoEvents();
         if(mark.overlay.IsVisible)throw new Exception("watermark_suspend");
         mark.Follow(frame,area);Application.DoEvents();
@@ -516,8 +566,24 @@ public sealed class H2Watermark : IDisposable {
     var a=Placement(frame,256,0,30,200,100);var b=Placement(frame,256,8,30,200,100);
     if(a.IsEmpty||b.IsEmpty||a.Left!=128||a.Top!=314||b.Right!=512||b.Bottom!=880||a.Size!=b.Size)
       throw new Exception("watermark_geometry");
-    if(!Placement(frame,256,9,30,200,100).IsEmpty||!Placement(frame,256,0,100,200,100).IsEmpty)
+    if(!Placement(frame,256,9,30,200,100).IsEmpty||!Placement(frame,256,0,101,200,100).IsEmpty)
       throw new Exception("watermark_bounds");
+    var full=Placement(frame,256,4,100,200,100);
+    if(full.Width!=frame.Width-56||full.Height!=full.Width/2||full.Width<=a.Width)
+      throw new Exception("watermark_full_size");
+    if(!AllowedDimensions(8192,2048)||!AllowedDimensions(4096,4096)||AllowedDimensions(8193,100)||AllowedDimensions(8192,8192))
+      throw new Exception("watermark_image_limits");
+    using(var large=new Bitmap(4096,1024))using(var g=Graphics.FromImage(large))using(var ms=new MemoryStream()){
+      g.Clear(Color.Transparent);g.FillRectangle(Brushes.Gold,512,256,3072,512);
+      large.Save(ms,System.Drawing.Imaging.ImageFormat.Png);
+      var source=Decode(ms.ToArray());var crop=TrimTransparent(source);
+      if(source.PixelWidth!=4096||source.PixelHeight!=1024||crop.PixelWidth!=3072||crop.PixelHeight!=512)
+        throw new Exception("watermark_high_resolution_crop");
+      var box=Placement(frame,256,4,100,crop.PixelWidth,crop.PixelHeight);
+      if(box.Width!=frame.Width-56||box.Height!=(int)(box.Width/6.0))
+        throw new Exception("watermark_preserve_proportion");
+    }
+    Console.WriteLine("H2ADS: large PNG, transparent margin trim, full-size and original proportions passed");
     byte[] bytes;
     using(var image=new Bitmap(16,8))using(var stream=new MemoryStream()){
       image.Save(stream,System.Drawing.Imaging.ImageFormat.Png);bytes=stream.ToArray();
@@ -529,11 +595,11 @@ public sealed class H2Watermark : IDisposable {
     try{
       using(var one=new H2Watermark(IntPtr.Zero,1,256,root)){
         if(one.settings.enabled||one.bitmap!=null)throw new Exception("watermark_default_disabled");
-        one.settings.image=Convert.ToBase64String(bytes);one.settings.enabled=true;one.settings.opacity=17;one.settings.scale=21;one.settings.position=8;one.Save();
+        one.settings.image=Convert.ToBase64String(bytes);one.settings.enabled=true;one.settings.opacity=17;one.settings.scale=100;one.settings.trimTransparent=true;one.settings.position=8;one.Save();
       }
       using(var one=new H2Watermark(IntPtr.Zero,1,256,root))
       using(var two=new H2Watermark(IntPtr.Zero,2,256,root)){
-        if(!one.settings.enabled||one.settings.opacity!=17||one.settings.scale!=21||one.bitmap==null||
+        if(!one.settings.enabled||one.settings.opacity!=17||one.settings.scale!=100||!one.settings.trimTransparent||one.bitmap==null||
            one.settings.position!=8||two.settings.enabled||two.bitmap!=null)throw new Exception("watermark_persistence_isolation");
         one.settings.enabled=false;one.Save();
       }
