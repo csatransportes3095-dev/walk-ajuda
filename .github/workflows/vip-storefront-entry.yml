@@ -1,0 +1,31 @@
+name: Independent VIP storefront entry
+on:
+  pull_request:
+    paths:
+      - "client/src/components/VipStorefrontBanner.tsx"
+      - "client/src/pages/Home.tsx"
+      - "client/src/pages/AdminVip.tsx"
+      - "client/src/pages/VipPage.tsx"
+      - "shared/vipStorefront.ts"
+      - "server/vipStorefrontEntry.test.ts"
+      - ".github/workflows/vip-storefront-entry.yml"
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - name: Independent VIP offer rendering and storefront regressions
+        run: pnpm exec vitest run server/vipStorefrontEntry.test.ts server/storefrontCompactMobileHeader.test.ts server/storefrontResponsiveAndVipInstallment.test.ts server/storefrontVipCompareBlock.test.ts server/storefrontCategories.test.ts server/vipPricing.test.ts
+      - name: Production build
+        run: pnpm build
