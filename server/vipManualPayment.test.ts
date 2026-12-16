@@ -96,3 +96,12 @@ it("keeps approved history out of the purchase screen and confirms attachment se
  expect(ui).not.toContain("Validade registrada na aprovação");
  expect(readFileSync("client/src/pages/VipPage.tsx","utf8")).not.toContain("Sua assinatura foi cancelada pelo ADM.");
 });
+
+it("refreshes eligibility after conflict without treating old approved receipts as new submissions", () => {
+ const service=readFileSync("server/vipManualPayments.ts","utf8");
+ const ui=readFileSync("client/src/components/VipManualReceipt.tsx","utf8");
+ expect(service).toContain('same.status === "pending"');
+ expect(ui).toContain("if (saved || conflict) void refreshRef.current(conflict)");
+ expect(ui).toContain("if (!preserveError) setError");
+ expect(ui).toContain("safeMessages.includes");
+});

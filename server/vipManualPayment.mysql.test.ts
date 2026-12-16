@@ -72,7 +72,7 @@ describe.skipIf(!url)("VIP manual receipts with disposable MySQL and authenticat
     await expect(client().submit({cpToken:tokenA,quote:plan.quote!,proof:newProof})).rejects.toThrow(/3 dias/);
     const [blocked]=await pool.query("SELECT COUNT(*) n FROM vipManualReceipts WHERE customerId=1");
     expect(Number((blocked as any)[0].n)).toBe(1);
-    expect(await client().submit({cpToken:tokenA,quote:plan.quote!,proof})).toMatchObject({id:row.id,status:"approved"});
+    await expect(client().submit({cpToken:tokenA,quote:plan.quote!,proof})).rejects.toThrow(/já utilizado/);
     await pool.query("UPDATE vipMemberships SET expiresAtMs=? WHERE customerId=1",[VIP_UNLIMITED_MS]);
     expect(await client().state({cpToken:tokenA})).toMatchObject({renewal:{allowed:false,reason:"unlimited"}});
     await expect(client().submit({cpToken:tokenA,quote:plan.quote!,proof:newProof})).rejects.toThrow(/vencimento/);
