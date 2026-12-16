@@ -72,3 +72,14 @@ describe("manual VIP receipt policy", () => {
     expect(adm).toContain("adminProof.useMutation");
   });
 });
+
+it("uses simple indexed queries for the authenticated snapshot and hides SQL errors", () => {
+ const service=readFileSync("server/vipManualPayments.ts","utf8");
+ const state=service.slice(service.indexOf("  state: publicProcedure"),service.indexOf("  submit: publicProcedure"));
+ expect(state).not.toContain("SELECT MAX");
+ expect(state).toContain("ORDER BY id DESC LIMIT 1");
+ expect(state).toContain('isolationLevel: "repeatable read"');
+ expect(state).toContain('throw fail("SERVICE_UNAVAILABLE"');
+ const ui=readFileSync("client/src/components/VipManualReceipt.tsx","utf8");
+ expect(ui).not.toContain("setError(e?.message");
+});
