@@ -41,3 +41,6 @@ export function effectiveVipCustomer(subscription: { active: boolean; status: st
   if (subscription) return subscription.status === "none" ? subscription.active || legacyActive : subscription.active;
   return cachedActive || legacyActive;
 }
+
+/** Only current review information belongs on the purchase screen. */
+export function showVipReceiptOnPurchase(status: string) { return status === "pending" || status === "rejected"; }

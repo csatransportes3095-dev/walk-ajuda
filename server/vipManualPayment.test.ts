@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { readFileSync } from "node:fs";
-import { manualVipExpiry, vipRenewalWindow, vipSubscriptionSnapshot, effectiveVipCustomer, VIP_RENEWAL_WINDOW_MS, VIP_UNLIMITED_MS } from "../shared/vipManualPayment";
+import { showVipReceiptOnPurchase, manualVipExpiry, vipRenewalWindow, vipSubscriptionSnapshot, effectiveVipCustomer, VIP_RENEWAL_WINDOW_MS, VIP_UNLIMITED_MS } from "../shared/vipManualPayment";
 
 describe("manual VIP receipt policy", () => {
   it("activates after review and preserves the remaining period when renewing", () => {
@@ -57,7 +57,7 @@ describe("manual VIP receipt policy", () => {
     expect(page).toContain('{showPayment && quote &&');
     expect(page).toContain('{showPayment && paymentContent}');
     expect(page).toContain('vip-renewal-locked');
-    expect(page).toContain('Comprovante anterior aprovado — histórico');
+    expect(page).not.toContain('Comprovante anterior aprovado — histórico');
     expect(page).toContain('window.setInterval(onFocus, 30000)');
     expect(readFileSync("client/src/pages/VipPage.tsx","utf8")).toContain("VIP sem assinatura");
     expect(adm).toContain('open(row.id, "view")');
@@ -82,4 +82,17 @@ it("uses simple indexed queries for the authenticated snapshot and hides SQL err
  expect(state).toContain('throw fail("SERVICE_UNAVAILABLE"');
  const ui=readFileSync("client/src/components/VipManualReceipt.tsx","utf8");
  expect(ui).not.toContain("setError(e?.message");
+});
+
+it("keeps approved history out of the purchase screen and confirms attachment separately from submission", () => {
+ expect(showVipReceiptOnPurchase("approved")).toBe(false);
+ expect(showVipReceiptOnPurchase("pending")).toBe(true);
+ expect(showVipReceiptOnPurchase("rejected")).toBe(true);
+ const ui=readFileSync("client/src/components/VipManualReceipt.tsx","utf8");
+ expect(ui).toContain("showVipReceiptOnPurchase(receipt.status)");
+ expect(ui).toContain("Comprovante carregado com sucesso!");
+ expect(ui).toContain("Comprovante enviado com sucesso!");
+ expect(ui).toContain("border-emerald-400 bg-emerald-500/10");
+ expect(ui).not.toContain("Validade registrada na aprovação");
+ expect(readFileSync("client/src/pages/VipPage.tsx","utf8")).not.toContain("Sua assinatura foi cancelada pelo ADM.");
 });

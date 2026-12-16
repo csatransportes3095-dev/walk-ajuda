@@ -1,8 +1,8 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
-import { FileUp, Loader2, LockKeyhole, RefreshCw } from "lucide-react";
+import { CheckCircle2, FileUp, Loader2, LockKeyhole, RefreshCw } from "lucide-react";
 import { trpc } from "@/lib/trpc";
 import { toast } from "sonner";
-import { VIP_RECEIPT_ACCEPT, VIP_RECEIPT_MAX_BYTES, type vipSubscriptionSnapshot } from "@shared/vipManualPayment";
+import { VIP_RECEIPT_ACCEPT, VIP_RECEIPT_MAX_BYTES, showVipReceiptOnPurchase, type vipSubscriptionSnapshot } from "@shared/vipManualPayment";
 
 export function VipManualReceipt({ quote, paymentContent, onMembership }: {
   quote: string | null;
@@ -88,10 +88,11 @@ export function VipManualReceipt({ quote, paymentContent, onMembership }: {
     <a href="/login" className="mt-3 inline-flex min-h-11 items-center rounded-lg bg-amber-300 px-4 font-black text-[#251600]">Entrar na minha conta</a>
   </div>;
   return <div data-testid="vip-manual-receipt" className="mt-4 space-y-3">
-    {receipt && <div className={"rounded-xl border p-3 text-sm " + (receipt.status === "pending" ? "border-amber-400/45 bg-amber-500/10 text-amber-100" : receipt.status === "approved" ? (membership?.active ? "border-emerald-400/45 bg-emerald-500/10 text-emerald-100" : "border-slate-400/30 bg-slate-500/10 text-slate-200") : "border-rose-400/45 bg-rose-500/10 text-rose-100")}>
-      <p className="font-black">Protocolo VIP #{receipt.id} — {receipt.status === "pending" ? "Comprovante em análise" : receipt.status === "approved" ? (membership?.active ? "Comprovante aprovado pelo ADM" : "Comprovante anterior aprovado — histórico") : "Comprovante recusado"}</p>
-      <p className="mt-1 text-xs">{receipt.status === "pending" ? "Não pague novamente. A equipe H2 vai conferir e liberar o VIP." : receipt.status === "approved" ? (membership?.active ? "A liberação foi realizada manualmente." : "Este pagamento pertence ao histórico. Não existe assinatura VIP ativa no momento.") : receipt.reviewNote || "Fale com o ADM."}</p>
-      {receipt.expiresAtMs && <p className="mt-1 text-xs">Validade registrada na aprovação (histórico): {new Date(receipt.expiresAtMs).toLocaleDateString("pt-BR")}</p>}
+    {receipt && showVipReceiptOnPurchase(receipt.status) && <div className="space-y-2">
+      {receipt.status === "pending" ? <>
+        <div role="status" className="rounded-xl border border-emerald-400 bg-emerald-500/10 p-4 text-center text-emerald-200"><CheckCircle2 className="mx-auto mb-2 h-8 w-8" /><p className="font-black">Comprovante enviado com sucesso!</p></div>
+        <div className="rounded-xl border border-amber-400/45 bg-amber-500/10 p-3 text-sm text-amber-100"><p className="font-black">Comprovante em análise — aguardando aprovação do ADM</p><p className="mt-1 text-xs">Não pague novamente.</p></div>
+      </> : <div className="rounded-xl border border-rose-400/45 bg-rose-500/10 p-3 text-sm text-rose-100"><p className="font-black">Comprovante recusado</p><p className="mt-1 text-xs">{receipt.reviewNote || "Fale com o ADM."}</p></div>}
     </div>}
     <button type="button" onClick={() => void refresh()} disabled={state.isPending || reading} className="inline-flex min-h-11 w-full items-center justify-center gap-2 rounded-xl border border-white/15 px-3 text-xs font-black text-slate-200 disabled:opacity-50"><RefreshCw className="h-4 w-4" /> Atualizar situação</button>
     {error && <p role="alert" className="break-words text-xs font-semibold text-rose-200">{error}</p>}
@@ -105,11 +106,13 @@ export function VipManualReceipt({ quote, paymentContent, onMembership }: {
     </div>}
     {showPayment && paymentContent}
     {showPayment && quote && <div className="space-y-3">
-      <label className="block cursor-pointer rounded-2xl border-2 border-dashed border-amber-300/50 bg-amber-400/5 p-4 text-center">
-        <FileUp className="mx-auto mb-2 h-8 w-8 text-amber-300" />
-        <span className="block text-sm font-black text-amber-100">{file ? file.name : "Anexar comprovante PIX"}</span>
+      <label className={"block cursor-pointer rounded-2xl border-2 border-dashed p-4 text-center " + (file ? "border-emerald-400 bg-emerald-500/10" : "border-amber-300/50 bg-amber-400/5")}>
+        {file ? <CheckCircle2 className="mx-auto mb-2 h-8 w-8 text-emerald-300" /> : <FileUp className="mx-auto mb-2 h-8 w-8 text-amber-300" />}
+        <span className={"block break-all text-sm font-black " + (file ? "text-emerald-100" : "text-amber-100")}>{file ? file.name : "Anexar comprovante PIX"}</span>
+        {file && <span role="status" className="mt-2 block text-sm font-bold text-emerald-300">Comprovante carregado com sucesso! Pronto para enviar.</span>}
+        {file && <span className="mt-1 block text-xs text-emerald-100">Trocar comprovante — ainda não enviado ao ADM.</span>}
         <span className="mt-1 block text-xs text-slate-300">Foto JPG, PNG, WEBP ou PDF — até 5 MB</span>
-        <input type="file" accept={VIP_RECEIPT_ACCEPT} className="sr-only" disabled={reading || send.isPending} onChange={e => { const selected = e.target.files?.[0]; if (!selected) return; if (!selected.size || selected.size > VIP_RECEIPT_MAX_BYTES) { setFile(null); setError("Selecione um arquivo de até 5 MB."); } else { setFile(selected); setError(""); } e.target.value = ""; }} />
+        <input type="file" accept={VIP_RECEIPT_ACCEPT} className="sr-only" disabled={reading || send.isPending} onChange={e => { const selected = e.target.files?.[0]; if (!selected) return; if (!selected.size || selected.size > VIP_RECEIPT_MAX_BYTES) { setFile(null); setError("Selecione um arquivo de até 5 MB."); } else if (!VIP_RECEIPT_ACCEPT.split(",").includes(selected.type) && !(selected.type === "" && /\.(jpe?g|png|webp|pdf)$/i.test(selected.name))) { setFile(null); setError("Formato inválido. Use JPG, PNG, WEBP ou PDF."); } else { setFile(selected); setError(""); toast.success("Comprovante carregado com sucesso! Pronto para enviar."); } e.target.value = ""; }} />
       </label>
       <button type="button" onClick={() => void submit()} disabled={!file || reading || send.isPending} className="inline-flex min-h-[58px] w-full items-center justify-center gap-2 rounded-2xl bg-gradient-to-r from-amber-300 to-yellow-400 px-4 text-sm font-black uppercase text-[#251600] disabled:opacity-50">
         {reading || send.isPending ? <><Loader2 className="h-5 w-5 animate-spin" /> Enviando...</> : <><FileUp className="h-5 w-5" /> Enviar comprovante</>}
