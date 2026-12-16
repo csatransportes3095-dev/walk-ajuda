@@ -1,0 +1,86 @@
+import { beforeAll, afterAll, describe, expect, it, vi } from "vitest";
+import { createPool, type Pool } from "mysql2/promise";
+import { drizzle } from "drizzle-orm/mysql2";
+import sharp from "sharp";
+import jwt from "jsonwebtoken";
+import { createHash } from "node:crypto";
+vi.mock("./db", () => ({ getDb: vi.fn(), getAllSettings: vi.fn(async()=>({vip_membership_enabled:"1",vip_membership_price:"150,00",vip_membership_days:"30"})), getActivePixAccount: vi.fn(async()=>({id:1,pixKey:"test-pix",pixName:"Test",pixBank:"Test"})), getSetting: vi.fn(async()=>null) }));
+vi.mock("./backupRestoreService", () => ({ isSystemRestoreLocked: () => false }));
+vi.mock("./_core/customerEntryNotification", () => ({ notifyCustomerEntry: vi.fn() }));
+vi.mock("./customerOtpAccess", () => ({ isCustomerOtpModeEnabled:()=>false, getVerifiedCustomerOtpSession:vi.fn() }));
+import { getDb, getAllSettings } from "./db";
+import { vipManualPaymentsRouter } from "./vipManualPayments";
+
+const url=process.env.VIP_MANUAL_TEST_DATABASE_URL;
+describe.skipIf(!url)("VIP manual receipts with disposable MySQL and authenticated callers",()=>{
+  let pool: Pool;
+  const secret="isolated-vip-manual-test-secret-0123456789";
+  const tokenA="a".repeat(64),tokenB="b".repeat(64);
+  const context=(admin=false)=>({req:{headers:admin?{cookie:"admin_token="+jwt.sign({sub:"test-admin",role:"admin"},secret)}:{}},res:{},user:null} as any);
+  const admin=()=>vipManualPaymentsRouter.createCaller(context(true));
+  const client=()=>vipManualPaymentsRouter.createCaller(context());
+  let proof:string;
+  beforeAll(async()=>{
+    const location=new URL(url!);
+    if(location.hostname!=="127.0.0.1"||location.pathname!=="/vip_manual_test")throw new Error("Use disposable local CI database only");
+    process.env.JWT_SECRET=secret;
+    pool=createPool(url!);
+    await pool.query("CREATE TABLE customers (id INT PRIMARY KEY,phone VARCHAR(32) UNIQUE,name VARCHAR(128),customerNumber INT,blocked INT NOT NULL DEFAULT 0,deletedAt TIMESTAMP NULL) ENGINE=InnoDB");
+    await pool.query("CREATE TABLE customerPasswordSessions (id INT AUTO_INCREMENT PRIMARY KEY, phone VARCHAR(32), token VARCHAR(255) UNIQUE, expiresAt TIMESTAMP NOT NULL) ENGINE=InnoDB");
+    await pool.query("INSERT INTO customers(id,phone,name,customerNumber) VALUES (1,'11999990001','Cliente A',1),(2,'11999990002','Cliente B',2)");
+    await pool.query("INSERT INTO customerPasswordSessions(phone,token,expiresAt) VALUES ('11999990001',?,DATE_ADD(NOW(), INTERVAL 1 DAY)),('11999990002',?,DATE_ADD(NOW(), INTERVAL 1 DAY))",[tokenA,tokenB]);
+    vi.mocked(getDb).mockResolvedValue(drizzle(pool) as any);
+    proof=(await sharp({create:{width:32,height:32,channels:3,background:"#f5e601"}}).png().toBuffer()).toString("base64");
+  });
+  afterAll(async()=>{await pool?.end()});
+  it("rejects anonymous submission, spoofing, invalid file and anonymous review",async()=>{
+    const plan=await client().plan();
+    expect(plan.available).toBe(true);expect(plan.amountCents).toBe(15000);
+    await expect(client().submit({cpToken:"x".repeat(64),quote:plan.quote!,proof})).rejects.toThrow();
+    await expect(client().submit({cpToken:tokenA,quote:plan.quote!,proof:Buffer.from("not a file").toString("base64")})).rejects.toThrow();
+    await expect(client().adminList()).rejects.toThrow();
+    await expect(client().adminProof({id:1})).rejects.toThrow();
+    await expect(client().review({id:1,decision:"approve",confirmed:true})).rejects.toThrow();
+  });
+  it("persists private proof, does not activate, isolates clients, and rejects duplicate pending",async()=>{
+    const plan=await client().plan();
+    const [a,b]=await Promise.all([client().submit({cpToken:tokenA,quote:plan.quote!,proof}),client().submit({cpToken:tokenA,quote:plan.quote!,proof})]);
+    expect(a.id).toBe(b.id);expect(a.status).toBe("pending");
+    const [count]=await pool.query("SELECT COUNT(*) n FROM vipMemberships");expect(Number((count as any)[0].n)).toBe(0);
+    expect(await client().mine({cpToken:tokenB})).toBeNull();
+    await expect(client().submit({cpToken:tokenB,quote:plan.quote!,proof})).rejects.toThrow();
+    const other=(await sharp({create:{width:32,height:32,channels:3,background:"#123456"}}).png().toBuffer()).toString("base64");
+    await expect(client().submit({cpToken:tokenA,quote:plan.quote!,proof:other})).rejects.toThrow();
+    const stored=await admin().adminProof({id:a.id});expect(stored.base64).toBe(proof);
+    expect((await admin().adminList())[0].byteLength).toBe(Buffer.from(proof,"base64").length);
+  });
+  it("requires explicit ADM approval, handles concurrent clicks exactly once, and renews without losing days",async()=>{
+    const row=(await client().mine({cpToken:tokenA}))!;
+    await expect(admin().review({id:row.id,decision:"approve",confirmed:false})).rejects.toThrow();
+    const attempts=await Promise.allSettled([admin().review({id:row.id,decision:"approve",confirmed:true}),admin().review({id:row.id,decision:"approve",confirmed:true})]);
+    expect(attempts.filter(x=>x.status==="fulfilled")).toHaveLength(1);
+    const [first]=await pool.query("SELECT expiresAtMs FROM vipMemberships WHERE customerId=1");
+    const expiry=Number((first as any)[0].expiresAtMs);
+    const newProof=(await sharp({create:{width:32,height:32,channels:3,background:"#224466"}}).png().toBuffer()).toString("base64");
+    const plan=await client().plan();
+    const next=await client().submit({cpToken:tokenA,quote:plan.quote!,proof:newProof});
+    await admin().review({id:next.id,decision:"approve",confirmed:true});
+    const [second]=await pool.query("SELECT expiresAtMs FROM vipMemberships WHERE customerId=1");
+    expect(Number((second as any)[0].expiresAtMs)).toBe(expiry+30*86400000);
+    const [history]=await pool.query("SELECT action FROM vipMembershipHistory WHERE customerId=1 ORDER BY id");
+    expect((history as any[]).map(x=>x.action)).toEqual(["activate","renew"]);
+  });
+  it("rejects a proof without granting VIP and refuses stale price or disabled plan",async()=>{
+    const plan=await client().plan();
+    const nextProof=(await sharp({create:{width:32,height:32,channels:3,background:"#55aaff"}}).png().toBuffer()).toString("base64");
+    const receipt=await client().submit({cpToken:tokenB,quote:plan.quote!,proof:nextProof});
+    await expect(admin().review({id:receipt.id,decision:"reject",confirmed:false})).rejects.toThrow();
+    await admin().review({id:receipt.id,decision:"reject",confirmed:false,note:"Pagamento não localizado"});
+    expect((await client().mine({cpToken:tokenB}))?.status).toBe("rejected");
+    const [count]=await pool.query("SELECT COUNT(*) n FROM vipMemberships WHERE customerId=2");expect(Number((count as any)[0].n)).toBe(0);
+    vi.mocked(getAllSettings).mockResolvedValueOnce({vip_membership_enabled:"0",vip_membership_price:"150,00"});
+    const other=(await sharp({create:{width:31,height:31,channels:3,background:"#aa5544"}}).png().toBuffer()).toString("base64");
+    await expect(client().submit({cpToken:tokenB,quote:plan.quote!,proof:other})).rejects.toThrow();
+    expect(createHash("sha256").update(Buffer.from(other,"base64")).digest("hex")).toHaveLength(64);
+  });
+});

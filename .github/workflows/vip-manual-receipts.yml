@@ -1,0 +1,49 @@
+name: VIP manual receipt review
+on:
+  pull_request:
+    paths:
+      - "server/vipManualPayments.ts"
+      - "server/routers/vipMemberships.ts"
+      - "shared/vipManualPayment.ts"
+      - "client/src/components/VipManualReceipt.tsx"
+      - "client/src/components/AdminVipManualReceipts.tsx"
+      - "client/src/pages/VipPage.tsx"
+      - "client/src/pages/AdminVip.tsx"
+      - "server/vipManualPayment*.test.ts"
+      - "server/paymentProofUploadReliability.test.ts"
+      - ".github/workflows/vip-manual-receipts.yml"
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    services:
+      mysql:
+        image: mysql:8.4
+        env:
+          MYSQL_ROOT_PASSWORD: isolated
+          MYSQL_DATABASE: vip_manual_test
+        ports:
+          - 3306:3306
+        options: >-
+          --health-cmd="mysqladmin ping -h localhost -uisolated -pisolated || mysqladmin ping -h localhost -uroot -pisolated"
+          --health-interval=10s
+          --health-timeout=5s
+          --health-retries=10
+    env:
+      VIP_MANUAL_TEST_DATABASE_URL: mysql://root:isolated@127.0.0.1:3306/vip_manual_test
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - name: Manual VIP receipt and real disposable database acceptance
+        run: pnpm exec vitest run server/vipManualPayment.test.ts server/vipManualPayment.mysql.test.ts server/vipStorefrontEntry.test.ts server/vipPricing.test.ts server/paymentProofUploadReliability.test.ts
+      - name: Production build
+        run: pnpm build
