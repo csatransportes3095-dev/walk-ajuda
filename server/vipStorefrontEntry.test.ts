@@ -66,7 +66,7 @@ describe("independent H2 VIP storefront entry", () => {
     expect(admin).toContain("vip_storefront_visible: form.storefrontVisible");
     expect(admin).toContain("vip_storefront_theme: normalizeVipStorefrontTheme");
     expect(admin).toContain("trpc.settings.update.useMutation");
-    expect(page).toContain("trpc.pix.getActive.useQuery");
+    expect(page).toContain("trpc.vipMemberships.manualPayment.plan.useQuery");
     expect(page).toContain("navigator.clipboard.writeText(pixKey)");
     expect(page).toContain("https://wa.me/");
     expect(page).toContain("!isUnlimitedMembership &&");

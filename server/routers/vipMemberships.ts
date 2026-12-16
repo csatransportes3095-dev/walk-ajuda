@@ -3,6 +3,7 @@ import { sql } from "drizzle-orm";
 import { z } from "zod";
 import { adminProcedure, publicProcedure, router } from "../_core/trpc";
 import { getDb, getSetting } from "../db";
+import { vipManualPaymentsRouter } from "../vipManualPayments";
 
 export type VipMembershipSnapshot = {
   id: number;
@@ -230,6 +231,7 @@ export async function isVipMemberByPhone(phone: string) {
 }
 
 export const vipMembershipsRouter = router({
+  manualPayment: vipManualPaymentsRouter,
   status: publicProcedure
     .input(z.object({ phone: z.string().min(8).max(32) }))
     .query(async ({ input }) => statusByPhone(input.phone)),

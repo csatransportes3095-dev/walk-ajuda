@@ -2,6 +2,7 @@ import { ArrowLeft, CheckCircle2, Copy, Crown, LockKeyhole, MessageCircle, Shiel
 import { trpc } from "@/lib/trpc";
 import { toast } from "sonner";
 import { useVipMembership } from "@/hooks/useVipMembership";
+import { VipManualReceipt } from "@/components/VipManualReceipt";
 
 function parsePrice(value: string | undefined) {
   const raw = String(value || "").trim().replace(/R\$/gi, "").replace(/\s/g, "");
@@ -16,13 +17,14 @@ function money(value: number) {
 
 export default function VipPage() {
   const { data: settings, isLoading } = trpc.settings.getAll.useQuery();
-  const { data: activePix } = trpc.pix.getActive.useQuery();
+  const manualPlan = trpc.vipMemberships.manualPayment.plan.useQuery(undefined, { refetchOnWindowFocus: true });
+  const activePix = manualPlan.data?.pix;
 
   const enabled = settings?.vip_membership_enabled !== "0";
   const title = settings?.vip_membership_title || "H2 VIP";
   const subtitle = settings?.vip_membership_subtitle || "Pague menos nos modelos e categorias com benefício VIP.";
-  const priceValue = parsePrice(settings?.vip_membership_price);
-  const durationDays = Math.max(1, Number(settings?.vip_membership_days || 30) || 30);
+  const priceValue = manualPlan.data ? manualPlan.data.amountCents / 100 : parsePrice(settings?.vip_membership_price);
+  const durationDays = manualPlan.data?.days ?? Math.max(1, Number(settings?.vip_membership_days || 30) || 30);
   const benefit1 = settings?.vip_membership_benefit_1 || "Preços especiais em modelos e categorias selecionados";
   const benefit2 = settings?.vip_membership_benefit_2 || "Acesso a opções exclusivas marcadas como SOMENTE VIP";
   const benefit3 = settings?.vip_membership_benefit_3 || "O valor VIP aparece antes da compra para você comparar";
@@ -36,9 +38,9 @@ export default function VipPage() {
   const whatsapp = String(settings?.whatsapp_number || "5511978307371").replace(/\D/g, "");
   const priceLabel = priceValue > 0 ? money(priceValue) : "VALOR EM CONFIGURAÇÃO";
   const pixKey = String(activePix?.pixKey || "").trim();
-  const canPay = enabled && priceValue > 0 && Boolean(pixKey);
+  const canPay = enabled && !manualPlan.isError && manualPlan.data?.available === true && Boolean(pixKey);
   const message = encodeURIComponent(
-    `Olá! Quero ${purchaseAction} o H2 VIP.\nPlano: ${durationDays} dias\nValor: ${priceLabel}${phone ? `\nMeu telefone: ${phone}` : ""}${canPay ? "\nJá fiz o PIX e vou enviar o comprovante." : "\nGostaria de receber as instruções para contratação."}`
+    `Olá! Quero ${purchaseAction} o H2 VIP.\nPlano: ${durationDays} dias\nValor: ${priceLabel}${phone ? `\nMeu telefone: ${phone}` : ""}\nGostaria de receber orientação sobre a contratação manual.`
   );
   const whatsappHref = `https://wa.me/${whatsapp}?text=${message}`;
   const productInterest = params.get("product")?.trim().slice(0, 120) || "";
@@ -116,6 +118,7 @@ export default function VipPage() {
       >
         <MessageCircle className="h-5 w-5" /> Falar com ADM no WhatsApp
       </a>
+      <VipManualReceipt quote={null} />
     </div>
   ) : (
     <>
@@ -139,7 +142,7 @@ export default function VipPage() {
           <ShieldCheck className="h-7 w-7 text-cyan-300" />
           <div>
             <p className="text-sm font-black uppercase text-cyan-100">{purchaseAction === "renovar" ? "Renove aqui" : purchaseAction === "reativar" ? "Reative aqui" : "Contrate aqui"}</p>
-            <p className="text-xs text-cyan-100/65">Pagamento via PIX e ativação pela equipe H2.</p>
+            <p className="text-xs text-cyan-100/65">PIX manual — envie o comprovante para conferência do ADM.</p>
           </div>
         </div>
 
@@ -153,16 +156,14 @@ export default function VipPage() {
             <button type="button" onClick={copyPix} className="mt-3 inline-flex min-h-[52px] w-full items-center justify-center gap-2 rounded-2xl border border-cyan-300/60 bg-cyan-400/10 px-4 text-sm font-black uppercase text-cyan-100">
               <Copy className="h-5 w-5" /> Copiar chave PIX
             </button>
-            <a href={whatsappHref} target="_blank" rel="noreferrer" className="mt-3 inline-flex min-h-[58px] w-full items-center justify-center gap-3 rounded-2xl bg-gradient-to-r from-amber-300 via-yellow-300 to-amber-400 px-4 text-center text-sm font-black uppercase text-[#251600] shadow-[0_0_28px_rgba(251,191,36,.25)]">
-              <MessageCircle className="h-6 w-6" /> Já paguei — {purchaseAction} VIP
-            </a>
-            <p className="mt-3 text-center text-[11px] leading-4 text-slate-400">Depois do PIX, envie o comprovante no WhatsApp. A equipe H2 libera o acesso VIP.</p>
+            <p className="mt-3 text-center text-xs leading-5 text-slate-300">Faça o PIX no seu banco. Depois, anexe o comprovante abaixo.</p>
           </>
         ) : (
           <a href={whatsappHref} target="_blank" rel="noreferrer" className="mt-4 inline-flex min-h-[58px] w-full items-center justify-center gap-3 rounded-2xl bg-gradient-to-r from-violet-500 to-fuchsia-500 px-4 text-center text-sm font-black uppercase text-white">
             <MessageCircle className="h-6 w-6" /> Falar com a H2 para contratar
           </a>
         )}
+        <VipManualReceipt quote={canPay ? manualPlan.data?.quote || null : null} />
       </div>}
 
       <div className="mt-5 flex items-start gap-3 rounded-2xl border border-violet-300/25 bg-violet-500/[0.06] p-4 text-xs leading-5 text-slate-400">

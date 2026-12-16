@@ -5,6 +5,7 @@ import { toast } from "sonner";
 import AdminHeader from "@/components/AdminHeader";
 import AdminVipInstallmentsPanel from "@/components/AdminVipInstallmentsPanel";
 import AdminVipReceivablesPanel from "@/components/AdminVipReceivablesPanel";
+import AdminVipManualReceipts from "@/components/AdminVipManualReceipts";
 import { normalizeVipStorefrontTheme, VIP_STOREFRONT_THEMES } from "@shared/vipStorefront";
 
 function money(value: string | number | null | undefined) {
@@ -33,7 +34,8 @@ type ActionMode = "activate" | "renew" | "expiry" | "cancel";
 
 export default function AdminVip() {
   const { data: settings, isLoading } = trpc.settings.getAll.useQuery();
-  const { data: activePix } = trpc.pix.getActive.useQuery();
+  const { data: manualPlan } = trpc.vipMemberships.manualPayment.plan.useQuery();
+  const activePix = manualPlan?.pix;
   const utils = trpc.useUtils();
   const initialSearch = typeof window !== "undefined" ? new URLSearchParams(window.location.search).get("phone") || "" : "";
   const [search, setSearch] = useState(initialSearch);
@@ -76,7 +78,7 @@ export default function AdminVip() {
   };
 
   const update = trpc.settings.update.useMutation({
-    onSuccess: () => { toast.success("Configuração VIP salva!"); utils.settings.getAll.invalidate(); },
+    onSuccess: () => { toast.success("Configuração VIP salva!"); utils.settings.getAll.invalidate(); utils.vipMemberships.manualPayment.plan.invalidate(); },
     onError: (error) => toast.error(error.message || "Erro ao salvar VIP"),
   });
   const activateMut = trpc.vipMemberships.activate.useMutation({ onSuccess: () => { toast.success("VIP ativado com sucesso!"); setActionModal(null); refreshAll(); }, onError: (e) => toast.error(e.message) });
@@ -220,9 +222,11 @@ export default function AdminVip() {
   <label className="sm:col-span-2 text-xs font-black uppercase tracking-wide text-slate-300">Descrição<textarea value={form.subtitle} onChange={(e) => setForm((f) => ({ ...f, subtitle: e.target.value }))} rows={3} className={inputClass} /></label>
 </section>
 <section className="rounded-2xl border border-white/10 bg-white/[0.03] p-5"><div className="mb-4 flex items-center gap-2"><Settings2 className="h-5 w-5 text-violet-300" /><h2 className="font-black">Benefícios exibidos ao cliente</h2></div>{(["benefit1", "benefit2", "benefit3"] as const).map((key, index) => <label key={key} className="mb-4 block text-xs font-black uppercase tracking-wide text-slate-300">Benefício {index + 1}<input value={form[key]} onChange={(e) => setForm((f) => ({ ...f, [key]: e.target.value }))} className={inputClass} /></label>)}</section>
-<section className="rounded-2xl border border-cyan-400/25 bg-cyan-500/[0.05] p-5"><p className="text-sm font-black text-cyan-100">PIX usado na página VIP</p>{activePix ? <p className="mt-2 text-sm text-slate-300">{activePix.pixKey} {activePix.pixName ? `• ${activePix.pixName}` : ""}</p> : <p className="mt-2 text-sm text-rose-300">Nenhuma conta PIX ativa. Ative uma em Configurações.</p>}<a href="/admin/settings" className="mt-3 inline-flex text-xs font-black uppercase text-cyan-300 underline underline-offset-4">Abrir configurações de PIX</a></section>
+<section className="rounded-2xl border border-cyan-400/25 bg-cyan-500/[0.05] p-5"><p className="text-sm font-black text-cyan-100">PIX usado na página VIP</p>{activePix ? <p className="mt-2 text-sm text-slate-300">{activePix.pixKey} {activePix.pixName ? `• ${activePix.pixName}` : ""}</p> : <p className="mt-2 text-sm text-rose-300">PIX manual indisponível. Verifique se o VIP e uma conta PIX estão ativos.</p>}<a href="/admin/settings" className="mt-3 inline-flex text-xs font-black uppercase text-cyan-300 underline underline-offset-4">Abrir configurações de PIX</a></section>
 <button type="button" onClick={saveConfig} disabled={update.isPending} className="inline-flex min-h-[56px] items-center justify-center gap-3 rounded-2xl bg-gradient-to-r from-amber-300 to-yellow-400 px-5 text-sm font-black uppercase text-[#251600] disabled:opacity-50"><Save className="h-5 w-5" /> {update.isPending ? "Salvando..." : "Salvar configuração VIP"}</button>
         </div>}
+
+        <AdminVipManualReceipts onReviewed={refreshAll} />
 
         <section className="mt-10 overflow-hidden rounded-[28px] border border-amber-300/40 bg-[radial-gradient(circle_at_15%_0%,rgba(251,191,36,.10),transparent_28%),linear-gradient(180deg,#11101d,#080a16)] shadow-[0_25px_70px_rgba(0,0,0,.35)]">
 <div className="border-b border-amber-300/20 p-5 sm:p-6"><div className="flex flex-wrap items-start justify-between gap-3"><div><div className="flex items-center gap-2 text-amber-300"><Crown className="h-7 w-7 fill-amber-300/25" /><h2 className="text-2xl font-black">Clientes VIP</h2></div><p className="mt-2 text-sm text-slate-400">Ative depois do pagamento, acompanhe vencimento, renove ou cancele.</p></div><button onClick={() => refreshAll()} className="inline-flex items-center gap-2 rounded-xl border border-white/10 bg-white/5 px-3 py-2 text-xs font-black text-slate-200"><RefreshCw className={`h-4 w-4 ${directoryQuery.isFetching ? "animate-spin" : ""}`} /> Atualizar</button></div></div>
