@@ -10,6 +10,7 @@ on:
       - "client/src/pages/VipPage.tsx"
       - "client/src/pages/AdminVip.tsx"
       - "server/vipManualPayment*.test.ts"
+      - "server/paymentProofUploadReliability.test.ts"
       - ".github/workflows/vip-manual-receipts.yml"
 permissions:
   contents: read
