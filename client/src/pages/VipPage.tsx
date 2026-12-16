@@ -37,7 +37,7 @@ export default function VipPage() {
   const membershipStatus = verified?.status ?? membership.status;
   const expiresAt = verified ? verified.expiresAtMs : membership.expiresAt;
   const unlimited = verified?.unlimited ?? membership.unlimited;
-  const purchaseAction = membershipActive && !unlimited ? "renovar" : membershipStatus === "expired" || membershipStatus === "cancelled" ? "reativar" : "ativar";
+  const purchaseAction = membershipActive && !unlimited ? "renovar" : "ativar";
   const phone = typeof window !== "undefined" ? localStorage.getItem("walk_client_phone") || "" : "";
   const params = typeof window !== "undefined" ? new URLSearchParams(window.location.search) : new URLSearchParams();
   const requestedReturn = params.get("returnTo") || "/";
@@ -110,8 +110,8 @@ export default function VipPage() {
     </div>
   ) : <div data-testid="vip-without-subscription" className="mb-5 rounded-2xl border border-slate-400/35 bg-slate-500/10 p-4 text-center">
       <p className="text-sm font-black uppercase text-slate-200">VIP sem assinatura</p>
-      <p className="mt-1 text-xs text-slate-300">{membershipStatus === "cancelled" ? "Sua assinatura foi cancelada pelo ADM." : membershipStatus === "expired" ? "Sua assinatura venceu." : "Você ainda não possui uma assinatura VIP ativa."}</p>
-      <p className="mt-1 text-xs text-slate-400">Contrate ou reative pelo pagamento manual abaixo.</p>
+      <p className="mt-1 text-xs text-slate-300">Contrate seu H2 VIP</p>
+      <p className="mt-1 text-xs text-slate-400">Pagamento manual pelo PIX.</p>
     </div>}
 
   {!enabled ? (
