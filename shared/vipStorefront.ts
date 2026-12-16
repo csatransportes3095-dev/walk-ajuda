@@ -1,4 +1,5 @@
 import { formatBrazilMoney, parseBrazilMoney } from "./vipPricing";
+import { VIP_RENEWAL_DAYS } from "./vipManualPayment";
 
 export const VIP_STOREFRONT_THEMES = [
   { id: "gold", label: "Dourado e roxo" },
@@ -40,9 +41,9 @@ export function vipStorefrontPlan(settings: Record<string, string> | undefined) 
 
 export function vipStorefrontAction(membership: VipStorefrontMembership) {
   if (membership.membershipActive && membership.unlimited) return { label: "Ver meu VIP", status: "Seu VIP está ativo • sem vencimento", showOffer: false, active: true };
-  if (membership.membershipActive && membership.daysLeft <= 7 && membership.daysLeft >= 0) return { label: "Renovar meu VIP", status: membership.daysLeft === 0 ? "VIP próximo do vencimento" : "VIP ativo • " + membership.daysLeft + (membership.daysLeft === 1 ? " dia restante" : " dias restantes"), showOffer: true, active: true };
+  if (membership.membershipActive && membership.daysLeft <= VIP_RENEWAL_DAYS && membership.daysLeft >= 0) return { label: "Renovar meu VIP", status: membership.daysLeft === 0 ? "VIP próximo do vencimento" : "VIP ativo • " + membership.daysLeft + (membership.daysLeft === 1 ? " dia restante" : " dias restantes"), showOffer: true, active: true };
   if (membership.membershipActive) return { label: "Ver meu VIP", status: "Seu VIP está ativo", showOffer: false, active: true };
-  if (membership.status === "expired" || membership.status === "cancelled") return { label: "Reativar meu VIP", status: "Seu plano VIP não está ativo", showOffer: true, active: false };
+  if (membership.status === "expired" || membership.status === "cancelled") return { label: "Reativar meu VIP", status: "VIP sem assinatura", showOffer: true, active: false };
   if (membership.isVipCustomer) return { label: "Conhecer o plano VIP", status: "Você possui acesso VIP", showOffer: true, active: false };
   if (membership.isLoading) return { label: "Conhecer o VIP", status: "", showOffer: true, active: false };
   return { label: "Quero ser VIP", status: "", showOffer: true, active: false };

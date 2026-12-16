@@ -1,3 +1,4 @@
+import { useState } from "react";
 import { ArrowLeft, CheckCircle2, Copy, Crown, LockKeyhole, MessageCircle, ShieldCheck, Sparkles, Timer } from "lucide-react";
 import { trpc } from "@/lib/trpc";
 import { toast } from "sonner";
@@ -28,8 +29,14 @@ export default function VipPage() {
   const benefit1 = settings?.vip_membership_benefit_1 || "Preços especiais em modelos e categorias selecionados";
   const benefit2 = settings?.vip_membership_benefit_2 || "Acesso a opções exclusivas marcadas como SOMENTE VIP";
   const benefit3 = settings?.vip_membership_benefit_3 || "O valor VIP aparece antes da compra para você comparar";
-  const { isVipCustomer: isVip, membershipActive, status: membershipStatus, expiresAt, unlimited } = useVipMembership();
-  const isUnlimitedMembership = membershipActive && unlimited;
+  const membership = useVipMembership();
+  const [verified, setVerified] = useState<{ status: string; active: boolean; expiresAtMs: number | null; unlimited: boolean } | null>(null);
+  // For this sales page prefer the authenticated current subscription, not a
+  // historical receipt or a legacy browser-access flag.
+  const membershipActive = verified?.active ?? membership.membershipActive;
+  const membershipStatus = verified?.status ?? membership.status;
+  const expiresAt = verified ? verified.expiresAtMs : membership.expiresAt;
+  const unlimited = verified?.unlimited ?? membership.unlimited;
   const purchaseAction = membershipActive && !unlimited ? "renovar" : membershipStatus === "expired" || membershipStatus === "cancelled" ? "reativar" : "ativar";
   const phone = typeof window !== "undefined" ? localStorage.getItem("walk_client_phone") || "" : "";
   const params = typeof window !== "undefined" ? new URLSearchParams(window.location.search) : new URLSearchParams();
@@ -94,14 +101,18 @@ export default function VipPage() {
 </div>
 
 <div className="p-5 sm:p-7">
-  {isVip && (
+  {membershipActive ? (
     <div className="mb-5 rounded-2xl border border-emerald-400/45 bg-emerald-500/10 p-4 text-center">
       <p className="text-sm font-black uppercase text-emerald-300">Seu VIP está ativo</p>
       {unlimited
         ? <p className="mt-1 text-xs font-bold text-emerald-100/80">SEM VENCIMENTO</p>
         : expiresAt && <p className="mt-1 text-xs text-emerald-100/75">Validade atual: {new Date(expiresAt).toLocaleString("pt-BR")}</p>}
     </div>
-  )}
+  ) : <div data-testid="vip-without-subscription" className="mb-5 rounded-2xl border border-slate-400/35 bg-slate-500/10 p-4 text-center">
+      <p className="text-sm font-black uppercase text-slate-200">VIP sem assinatura</p>
+      <p className="mt-1 text-xs text-slate-300">{membershipStatus === "cancelled" ? "Sua assinatura foi cancelada pelo ADM." : membershipStatus === "expired" ? "Sua assinatura venceu." : "Você ainda não possui uma assinatura VIP ativa."}</p>
+      <p className="mt-1 text-xs text-slate-400">Contrate ou reative pelo pagamento manual abaixo.</p>
+    </div>}
 
   {!enabled ? (
     <div className="rounded-2xl border border-rose-400/35 bg-rose-500/10 p-5 text-center">
@@ -118,7 +129,7 @@ export default function VipPage() {
       >
         <MessageCircle className="h-5 w-5" /> Falar com ADM no WhatsApp
       </a>
-      <VipManualReceipt quote={null} />
+      <VipManualReceipt quote={null} onMembership={setVerified} />
     </div>
   ) : (
     <>
@@ -137,17 +148,18 @@ export default function VipPage() {
         ))}
       </div>
 
-      {!isUnlimitedMembership && <div className="mt-5 rounded-[24px] border border-cyan-400/35 bg-cyan-500/[0.07] p-5">
+      <div className="mt-5 rounded-[24px] border border-cyan-400/35 bg-cyan-500/[0.07] p-5">
         <div className="flex items-center gap-3">
           <ShieldCheck className="h-7 w-7 text-cyan-300" />
           <div>
-            <p className="text-sm font-black uppercase text-cyan-100">{purchaseAction === "renovar" ? "Renove aqui" : purchaseAction === "reativar" ? "Reative aqui" : "Contrate aqui"}</p>
-            <p className="text-xs text-cyan-100/65">PIX manual — envie o comprovante para conferência do ADM.</p>
+            <p className="text-sm font-black uppercase text-cyan-100">Pagamento H2 VIP</p>
+            <p className="text-xs text-cyan-100/65">Conferência manual pelo ADM.</p>
           </div>
         </div>
 
-        {canPay ? (
+        <VipManualReceipt quote={canPay ? manualPlan.data?.quote || null : null} onMembership={setVerified} paymentContent={canPay ? (
           <>
+            <p className="text-sm font-black uppercase text-cyan-100">{purchaseAction === "renovar" ? "Renove aqui" : purchaseAction === "reativar" ? "Reative aqui" : "Contrate aqui"}</p>
             <div className="mt-4 rounded-2xl border border-white/10 bg-black/25 p-4">
               <p className="text-[10px] font-black uppercase tracking-wide text-slate-400">Chave PIX</p>
               <p className="mt-1 break-all text-sm font-black text-white">{pixKey}</p>
@@ -162,9 +174,8 @@ export default function VipPage() {
           <a href={whatsappHref} target="_blank" rel="noreferrer" className="mt-4 inline-flex min-h-[58px] w-full items-center justify-center gap-3 rounded-2xl bg-gradient-to-r from-violet-500 to-fuchsia-500 px-4 text-center text-sm font-black uppercase text-white">
             <MessageCircle className="h-6 w-6" /> Falar com a H2 para contratar
           </a>
-        )}
-        <VipManualReceipt quote={canPay ? manualPlan.data?.quote || null : null} />
-      </div>}
+        )} />
+      </div>
 
       <div className="mt-5 flex items-start gap-3 rounded-2xl border border-violet-300/25 bg-violet-500/[0.06] p-4 text-xs leading-5 text-slate-400">
         <Sparkles className="mt-0.5 h-5 w-5 shrink-0 text-violet-300" />

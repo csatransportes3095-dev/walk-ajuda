@@ -1,7 +1,26 @@
-import { useState } from "react";
-import { CheckCircle2, FileDown, RefreshCw, XCircle } from "lucide-react";
+import { useEffect, useState } from "react";
+import { CheckCircle2, Eye, FileDown, RefreshCw, XCircle } from "lucide-react";
+import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog";
 import { trpc } from "@/lib/trpc";
 import { toast } from "sonner";
+
+type ReceiptPreview = { id: number; blob: Blob; mime: string };
+function ProofViewer({ proof }: { proof: ReceiptPreview }) {
+  const [url, setUrl] = useState("");
+  useEffect(() => {
+    const objectUrl = URL.createObjectURL(proof.blob);
+    setUrl(objectUrl);
+    return () => URL.revokeObjectURL(objectUrl);
+  }, [proof.blob]);
+  if (!url) return <p className="text-sm text-slate-300">Preparando visualização...</p>;
+  // Native browser PDF viewer; the authenticated bytes never receive a public URL.
+  return proof.mime === "application/pdf" ? (
+    <><iframe src={url} title="Comprovante PIX em PDF" referrerPolicy="no-referrer" className="h-[65vh] w-full rounded-lg bg-white" />
+      <p className="text-xs text-slate-300">Se o PDF não aparecer aqui, <a href={url} target="_blank" rel="noopener noreferrer" className="font-bold text-cyan-200 underline">abra no visualizador do navegador</a> ou use Baixar comprovante.</p></>
+  ) : (
+    <div className="max-h-[65vh] overflow-auto rounded-lg bg-slate-900 text-center"><img src={url} alt="Comprovante PIX enviado pelo cliente" className="mx-auto max-w-full object-contain" /></div>
+  );
+}
 
 export default function AdminVipManualReceipts({ onReviewed }: { onReviewed: () => Promise<void> }) {
   const list = trpc.vipMemberships.manualPayment.adminList.useQuery(undefined, { refetchInterval: 30000, refetchOnWindowFocus: true });
@@ -11,17 +30,23 @@ export default function AdminVipManualReceipts({ onReviewed }: { onReviewed: () 
   const [confirm, setConfirm] = useState(false);
   const [note, setNote] = useState("");
   const [showHistory, setShowHistory] = useState(false);
+  const [preview, setPreview] = useState<ReceiptPreview | null>(null);
   const pending = (list.data || []).filter(row => row.status === "pending");
   const visible = showHistory ? list.data || [] : pending;
-  async function open(id: number) {
+  async function open(id: number, mode: "view" | "download") {
     try {
       const proof = await download.mutateAsync({ id });
       const bytes = Uint8Array.from(atob(proof.base64), char => char.charCodeAt(0));
       const ext = ({ "application/pdf": "pdf", "image/png": "png", "image/jpeg": "jpg", "image/webp": "webp" } as Record<string,string>)[proof.mime];
       if (!ext) throw new Error("Formato inválido.");
-      const url = URL.createObjectURL(new Blob([bytes], { type: proof.mime }));
-      const a = document.createElement("a"); a.href = url; a.download = "comprovante-vip-" + id + "." + ext; document.body.appendChild(a); a.click(); a.remove();
-      setTimeout(() => URL.revokeObjectURL(url), 30000);
+      const blob = new Blob([bytes], { type: proof.mime });
+      if (mode === "view") {
+        setPreview({ id, blob, mime: proof.mime });
+      } else {
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement("a"); a.href = url; a.download = "comprovante-vip-" + id + "." + ext; document.body.appendChild(a); a.click(); a.remove();
+        setTimeout(() => URL.revokeObjectURL(url), 30000);
+      }
       setOpened(id); setConfirm(false); setNote("");
     } catch (e: any) { toast.error(e?.message || "Não foi possível abrir o comprovante."); }
   }
@@ -45,7 +70,10 @@ export default function AdminVipManualReceipts({ onReviewed }: { onReviewed: () 
     {!list.isLoading && !list.isError && visible.length === 0 && <p className="mt-3 text-sm text-slate-400">Nenhum comprovante nesta lista.</p>}
     <div className="mt-3 space-y-3">{visible.map(row => <article key={row.id} className="min-w-0 rounded-xl border border-white/10 bg-slate-950/60 p-4">
       <div className="flex flex-wrap items-start justify-between gap-2"><div className="min-w-0"><p className="break-words font-black">#{row.id} • {row.name}</p><p className="break-words text-xs text-slate-400">{row.phone}{row.customerNumber ? " • Cadastro #" + row.customerNumber : ""} • {new Date(row.createdAt).toLocaleString("pt-BR")}</p></div><div className="text-right text-sm"><strong className="text-amber-200">{(row.amountCents/100).toLocaleString("pt-BR",{style:"currency",currency:"BRL"})}</strong><p className="text-xs text-slate-400">{row.days} dias • {row.status === "pending" ? "Em análise" : row.status === "approved" ? "Aprovado" : "Recusado"}</p></div></div>
-      <button type="button" disabled={download.isPending || review.isPending} onClick={() => void open(row.id)} className="mt-3 inline-flex min-h-11 items-center gap-2 rounded-lg border border-cyan-300/40 px-3 text-sm font-bold text-cyan-200 disabled:opacity-50"><FileDown className="h-4 w-4" /> Baixar comprovante</button>
+      <div className="mt-3 flex flex-wrap gap-2">
+        <button type="button" disabled={download.isPending || review.isPending} onClick={() => void open(row.id, "view")} className="inline-flex min-h-11 items-center gap-2 rounded-lg bg-cyan-300 px-3 text-sm font-black text-cyan-950 disabled:opacity-50"><Eye className="h-4 w-4" /> Visualizar comprovante</button>
+        <button type="button" disabled={download.isPending || review.isPending} onClick={() => void open(row.id, "download")} className="inline-flex min-h-11 items-center gap-2 rounded-lg border border-cyan-300/40 px-3 text-sm font-bold text-cyan-200 disabled:opacity-50"><FileDown className="h-4 w-4" /> Baixar comprovante</button>
+      </div>
       {row.reviewNote && <p className="mt-2 break-words text-xs text-slate-300">{row.reviewNote}</p>}
       {row.status === "pending" && opened === row.id && <div className="mt-3 space-y-3 border-t border-white/10 pt-3">
         <label className="flex items-start gap-2 text-sm"><input type="checkbox" checked={confirm} onChange={e=>setConfirm(e.target.checked)} className="mt-1 h-4 w-4 shrink-0 accent-emerald-400" /> Conferi o comprovante e confirmei o valor recebido na conta PIX.</label>
@@ -56,5 +84,13 @@ export default function AdminVipManualReceipts({ onReviewed }: { onReviewed: () 
         </div>
       </div>}
     </article>)}</div>
+    <Dialog open={preview !== null} onOpenChange={open => { if (!open) setPreview(null); }}>
+      <DialogContent className="max-h-[90vh] overflow-y-auto border-slate-700 bg-slate-950 text-white sm:max-w-4xl">
+        <DialogTitle>Comprovante VIP #{preview?.id}</DialogTitle>
+        <DialogDescription className="text-slate-300">Visualização privada. Confira também o recebimento na conta PIX antes de aprovar.</DialogDescription>
+        {preview && <ProofViewer key={preview.id} proof={preview} />}
+        <button type="button" onClick={() => setPreview(null)} className="min-h-11 rounded-lg border border-white/20 px-4 font-bold">Fechar visualização</button>
+      </DialogContent>
+    </Dialog>
   </section>;
 }

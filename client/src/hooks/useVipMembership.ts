@@ -1,5 +1,6 @@
 import { useEffect } from "react";
 import { trpc } from "@/lib/trpc";
+import { effectiveVipCustomer } from "@shared/vipManualPayment";
 
 const VIP_ACTIVE_KEY = "walk_vip_active";
 const VIP_EXPIRES_KEY = "walk_vip_expires";
@@ -38,8 +39,8 @@ export function useVipMembership() {
   );
 
   const membershipActive = query.data ? Boolean(query.data.active) : cachedActive;
-  const expiresAt = query.data?.active ? Number(query.data.expiresAtMs || 0) || null : (membershipActive ? cachedExpires || null : legacy.expiresAt);
-  const isVipCustomer = membershipActive || legacy.active;
+  const expiresAt = query.data?.active ? Number(query.data.expiresAtMs || 0) || null : (membershipActive ? cachedExpires || null : query.data && query.data.status !== "none" ? null : legacy.expiresAt);
+  const isVipCustomer = effectiveVipCustomer(query.data, membershipActive, legacy.active);
   const unlimited = Boolean(query.data?.unlimited);
 
   useEffect(() => {

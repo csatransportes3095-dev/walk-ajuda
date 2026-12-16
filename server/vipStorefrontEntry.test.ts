@@ -42,7 +42,11 @@ describe("independent H2 VIP storefront entry", () => {
   it("adapts to active, expiring, expired, unlimited and legacy access", () => {
     expect(render(settings, active)).toContain("Seu VIP está ativo");
     expect(render(settings, active)).not.toContain("Quero ser VIP");
-    expect(render(settings, { ...active, daysLeft: 7 })).toContain("Renovar meu VIP");
+    expect(render(settings, { ...active, daysLeft: 7 })).not.toContain("Renovar meu VIP");
+    expect(render(settings, { ...active, daysLeft: 4 })).not.toContain("Renovar meu VIP");
+    expect(render(settings, { ...active, daysLeft: 3 })).toContain("Renovar meu VIP");
+    expect(render(settings, { ...inactive, status: "cancelled" })).toContain("Reativar meu VIP");
+    expect(render(settings, { ...inactive, status: "cancelled" })).toContain("VIP sem assinatura");
     expect(render(settings, { ...inactive, status: "expired" })).toContain("Reativar meu VIP");
     const unlimited = render(settings, { ...active, unlimited: true });
     expect(unlimited).toContain("sem vencimento");
@@ -69,7 +73,8 @@ describe("independent H2 VIP storefront entry", () => {
     expect(page).toContain("trpc.vipMemberships.manualPayment.plan.useQuery");
     expect(page).toContain("navigator.clipboard.writeText(pixKey)");
     expect(page).toContain("https://wa.me/");
-    expect(page).toContain("!isUnlimitedMembership &&");
+    expect(page).toContain("VIP sem assinatura");
+    expect(page).toContain("onMembership={setVerified}");
     expect(page).toContain("canPay ? ");
   });
 });
