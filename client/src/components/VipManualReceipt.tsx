@@ -43,7 +43,7 @@ export function VipManualReceipt({ quote, paymentContent, onMembership }: {
       if (key !== lastMembership.current) { lastMembership.current = key; void utils.vipMemberships.status.invalidate(); }
     } catch (e: any) {
       if (request !== sequence.current) return;
-      setChecked(false); notify.current?.(null); setSessionError(e?.data?.code === "UNAUTHORIZED" || e?.data?.code === "FORBIDDEN"); setError(e?.message || "Não foi possível consultar o comprovante.");
+      setChecked(false); notify.current?.(null); setSessionError(e?.data?.code === "UNAUTHORIZED" || e?.data?.code === "FORBIDDEN"); setError("Não foi possível consultar sua assinatura. Tente novamente.");
     }
   };
   const refresh = () => refreshRef.current();
@@ -76,7 +76,7 @@ export function VipManualReceipt({ quote, paymentContent, onMembership }: {
       toast.success(result.status === "pending" ? "Comprovante enviado para análise." : "Comprovante já registrado.");
       if (result.status === "approved") void utils.vipMemberships.status.invalidate();
     } catch (e: any) {
-      setError(e?.message || "Falha ao enviar comprovante.");
+      setError(e?.data?.code === "CONFLICT" ? "Não foi possível enviar agora. Atualize a situação antes de pagar novamente." : "Falha ao enviar comprovante. Tente novamente ou fale com o ADM.");
       if (e?.data?.code === "UNAUTHORIZED" || e?.data?.code === "FORBIDDEN") setSessionError(true);
       if (e?.data?.code === "CONFLICT") setChecked(false);
     } finally { busy.current = false; setReading(false); }

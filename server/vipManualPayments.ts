@@ -118,15 +118,22 @@ export const vipManualPaymentsRouter = router({
   state: publicProcedure.input(sessionInput).mutation(async ({ input }) => {
     const session = await requireCustomerSession(input.cpToken);
     const db = await storage();
-    const row = rows<ReceiptRow & { membershipStatus: string | null; membershipExpiry: number | string | null }>(await db.execute(sql`SELECT r.id,r.amountCents,r.days,r.status,r.reviewNote,r.expiresAtMs,r.createdAt,r.reviewedAt,
-      vm.status AS membershipStatus,vm.expiresAtMs AS membershipExpiry
-      FROM customers c LEFT JOIN vipMemberships vm ON vm.customerId=c.id
-      LEFT JOIN vipManualReceipts r ON r.id=(SELECT MAX(rr.id) FROM vipManualReceipts rr WHERE rr.customerId=c.id)
-      WHERE c.phone=${session.phone} AND c.blocked=0 AND c.deletedAt IS NULL LIMIT 1`))[0];
-    if (!row) throw fail("FORBIDDEN", "Cliente não autorizado.");
-    const current = row.membershipStatus == null ? null : { status: row.membershipStatus, expiresAtMs: Number(row.membershipExpiry) };
-    const now = Date.now();
-    return { receipt: row.id == null ? null : summarize(row), membership: vipSubscriptionSnapshot(current, now), renewal: vipRenewalWindow(current, now) };
+    try {
+      return await db.transaction(async tx => {
+        const customer = rows<{ id: number }>(await tx.execute(sql`SELECT id FROM customers WHERE phone=${session.phone} AND blocked=0 AND deletedAt IS NULL LIMIT 1`))[0];
+        if (!customer) throw fail("FORBIDDEN", "Cliente não autorizado.");
+        const current = rows<{ status: string; expiresAtMs: number }>(await tx.execute(sql`SELECT status,expiresAtMs FROM vipMemberships WHERE customerId=${customer.id} LIMIT 1`))[0];
+        const receipt = rows<ReceiptRow>(await tx.execute(sql`SELECT id,amountCents,days,status,reviewNote,expiresAtMs,createdAt,reviewedAt FROM vipManualReceipts WHERE customerId=${customer.id} ORDER BY id DESC LIMIT 1`))[0];
+        const membership = current ? { status: current.status, expiresAtMs: Number(current.expiresAtMs) } : null;
+        const now = Date.now();
+        return { receipt: receipt ? summarize(receipt) : null, membership: vipSubscriptionSnapshot(membership, now), renewal: vipRenewalWindow(membership, now) };
+      }, { isolationLevel: "repeatable read" });
+    } catch (error) {
+      if (error instanceof TRPCError) throw error;
+      const e = error as { code?: string; cause?: { code?: string } };
+      console.warn("[VIP] Consulta de situação indisponível:", e.cause?.code || e.code || "UNKNOWN");
+      throw fail("SERVICE_UNAVAILABLE", "Não foi possível consultar sua assinatura. Tente novamente.");
+    }
   }),
   submit: publicProcedure.input(receiptInput).mutation(async ({ input }) => {
     const session = await requireCustomerSession(input.cpToken);
