@@ -1,3 +1,4 @@
+import { vipActiveNoticeHref } from "../shared/vipActiveNotice";
 import { describe, expect, it } from "vitest";
 import { readFileSync } from "node:fs";
 import { showVipReceiptOnPurchase, manualVipExpiry, vipRenewalWindow, vipSubscriptionSnapshot, effectiveVipCustomer, VIP_RENEWAL_WINDOW_MS, VIP_UNLIMITED_MS } from "../shared/vipManualPayment";
@@ -104,4 +105,17 @@ it("refreshes eligibility after conflict without treating old approved receipts 
  expect(ui).toContain("if (saved || conflict) void refreshRef.current(conflict)");
  expect(ui).toContain("if (!preserveError) setError");
  expect(ui).toContain("safeMessages.includes");
+});
+
+it("offers a manual WhatsApp notice only for active VIP with valid phone and validity", () => {
+ const now=Date.UTC(2026,11,16);
+ const c={active:true,phone:"(11) 99999-0001",name:"Cliente teste",expiresAtMs:now+30*86400000};
+ const href=vipActiveNoticeHref(c,now)!;
+ expect(href).toContain("https://wa.me/5511999990001?text=");
+ expect(decodeURIComponent(href)).toContain("Seu H2 VIP está ativo");
+ expect(vipActiveNoticeHref({...c,active:false},now)).toBeNull();
+ expect(vipActiveNoticeHref({...c,expiresAtMs:now},now)).toBeNull();
+ expect(vipActiveNoticeHref({...c,phone:"123"},now)).toBeNull();
+ expect(decodeURIComponent(vipActiveNoticeHref({...c,unlimited:true},now)!)).toContain("Sem vencimento");
+ expect(readFileSync("client/src/pages/AdminVip.tsx","utf8")).toContain("Avisar cliente — VIP ativo");
 });
