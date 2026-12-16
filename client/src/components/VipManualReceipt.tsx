@@ -30,14 +30,14 @@ export function VipManualReceipt({ quote, paymentContent, onMembership }: {
   const busy = useRef(false);
   const sequence = useRef(0);
   const lastMembership = useRef("");
-  const refreshRef = useRef<() => Promise<void>>(async () => {});
-  refreshRef.current = async () => {
+  const refreshRef = useRef<(preserveError?: boolean) => Promise<void>>(async () => {});
+  refreshRef.current = async (preserveError = false) => {
     if (token.length < 32 || busy.current) return;
     const request = ++sequence.current;
     try {
       const current = await latest.current({ cpToken: token });
       if (request !== sequence.current) return;
-      setSnapshot(current); setSessionError(false); setChecked(true); setError("");
+      setSnapshot(current); setSessionError(false); setChecked(true); if (!preserveError) setError("");
       notify.current?.(current.membership);
       const key = JSON.stringify(current.membership);
       if (key !== lastMembership.current) { lastMembership.current = key; void utils.vipMemberships.status.invalidate(); }
@@ -64,6 +64,7 @@ export function VipManualReceipt({ quote, paymentContent, onMembership }: {
     busy.current = true; ++sequence.current;
     setReading(true); setError("");
     let saved = false;
+    let conflict = false;
     try {
       const encoded = await new Promise<string>((resolve,reject) => {
         const reader = new FileReader();
@@ -72,15 +73,18 @@ export function VipManualReceipt({ quote, paymentContent, onMembership }: {
         reader.readAsDataURL(file);
       });
       const result = await send.mutateAsync({ cpToken: token, quote, proof: encoded });
+      if (result.status !== "pending") { conflict = true; setChecked(false); throw new Error("Unexpected non-pending receipt"); }
       setSnapshot(current => current ? { ...current, receipt: result } : current); setFile(null); setChecked(false); saved = true;
       toast.success(result.status === "pending" ? "Comprovante enviado para análise." : "Comprovante já registrado.");
       if (result.status === "approved") void utils.vipMemberships.status.invalidate();
     } catch (e: any) {
-      setError(e?.data?.code === "CONFLICT" ? "Não foi possível enviar agora. Atualize a situação antes de pagar novamente." : "Falha ao enviar comprovante. Tente novamente ou fale com o ADM.");
+      conflict = conflict || e?.data?.code === "CONFLICT";
+      const safeMessages = ["Comprovante já utilizado. Envie outro ou fale com o ADM.", "Já existe um comprovante em análise. Aguarde o ADM.", "Seu VIP não tem vencimento.", "A renovação VIP só é liberada nos 3 dias anteriores ao vencimento. Não pague antecipadamente.", "O valor, prazo ou PIX mudou. Se já pagou, fale com o ADM antes de pagar novamente.", "Comprovante já enviado. Atualize a situação."];
+      setError(conflict && safeMessages.includes(e?.message) ? e.message : conflict ? "Não foi possível enviar agora. Confira o arquivo ou fale com o ADM." : "Falha ao enviar comprovante. Tente novamente ou fale com o ADM.");
       if (e?.data?.code === "UNAUTHORIZED" || e?.data?.code === "FORBIDDEN") setSessionError(true);
-      if (e?.data?.code === "CONFLICT") setChecked(false);
+      if (conflict) setChecked(false);
     } finally { busy.current = false; setReading(false); }
-    if (saved) void refreshRef.current();
+    if (saved || conflict) void refreshRef.current(conflict);
   }
   if (token.length < 32 || sessionError) return <div className="mt-4 rounded-xl border border-amber-300/35 bg-amber-400/10 p-4 text-sm text-amber-100">
     <p className="font-bold">Entre na sua conta para enviar o comprovante.</p>

@@ -147,7 +147,7 @@ export const vipManualPaymentsRouter = router({
         if (!customer) throw fail("FORBIDDEN", "Cliente não autorizado.");
         const same = rows<ReceiptRow>(await tx.execute(sql`SELECT id,customerId,amountCents,days,status,reviewNote,expiresAtMs,createdAt,reviewedAt FROM vipManualReceipts WHERE proofHash=${proof.hash} LIMIT 1`))[0];
         if (same) {
-          if (Number(same.customerId) === Number(customer.id) && same.status !== "rejected") return summarize(same);
+          if (Number(same.customerId) === Number(customer.id) && same.status === "pending") return summarize(same);
           throw fail("CONFLICT", "Comprovante já utilizado. Envie outro ou fale com o ADM.");
         }
         const pending = rows<ReceiptRow>(await tx.execute(sql`SELECT id FROM vipManualReceipts WHERE pendingCustomerId=${customer.id} LIMIT 1`))[0];
