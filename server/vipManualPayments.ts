@@ -8,7 +8,7 @@ import { requireCustomerSession } from "./customerSession";
 import { getDb, getAllSettings, getActivePixAccount } from "./db";
 import { ensureVipMembershipInfrastructure } from "./routers/vipMemberships";
 import { parseBrazilMoney, formatBrazilMoney } from "../shared/vipPricing";
-import { VIP_RECEIPT_MAX_BYTES, VIP_RECEIPT_MAX_BASE64, VIP_RECEIPT_CHUNK_BYTES, manualVipExpiry, VIP_UNLIMITED_MS } from "../shared/vipManualPayment";
+import { VIP_RECEIPT_MAX_BYTES, VIP_RECEIPT_MAX_BASE64, VIP_RECEIPT_CHUNK_BYTES, manualVipExpiry, vipRenewalWindow, vipSubscriptionSnapshot } from "../shared/vipManualPayment";
 
 const sha256 = (data: Buffer | string) => createHash("sha256").update(data).digest("hex");
 const fail = (code: "BAD_REQUEST" | "CONFLICT" | "FORBIDDEN" | "NOT_FOUND" | "SERVICE_UNAVAILABLE", message: string) => new TRPCError({ code, message });
@@ -113,6 +113,21 @@ export const vipManualPaymentsRouter = router({
       WHERE c.phone=${session.phone} AND c.blocked=0 AND c.deletedAt IS NULL ORDER BY r.id DESC LIMIT 1`));
     return result[0] ? summarize(result[0]) : null;
   }),
+  // Keep mine for older clients. This authenticated snapshot includes current
+  // membership and the receipt history without deriving access from a receipt.
+  state: publicProcedure.input(sessionInput).mutation(async ({ input }) => {
+    const session = await requireCustomerSession(input.cpToken);
+    const db = await storage();
+    const row = rows<ReceiptRow & { membershipStatus: string | null; membershipExpiry: number | string | null }>(await db.execute(sql`SELECT r.id,r.amountCents,r.days,r.status,r.reviewNote,r.expiresAtMs,r.createdAt,r.reviewedAt,
+      vm.status AS membershipStatus,vm.expiresAtMs AS membershipExpiry
+      FROM customers c LEFT JOIN vipMemberships vm ON vm.customerId=c.id
+      LEFT JOIN vipManualReceipts r ON r.id=(SELECT MAX(rr.id) FROM vipManualReceipts rr WHERE rr.customerId=c.id)
+      WHERE c.phone=${session.phone} AND c.blocked=0 AND c.deletedAt IS NULL LIMIT 1`))[0];
+    if (!row) throw fail("FORBIDDEN", "Cliente não autorizado.");
+    const current = row.membershipStatus == null ? null : { status: row.membershipStatus, expiresAtMs: Number(row.membershipExpiry) };
+    const now = Date.now();
+    return { receipt: row.id == null ? null : summarize(row), membership: vipSubscriptionSnapshot(current, now), renewal: vipRenewalWindow(current, now) };
+  }),
   submit: publicProcedure.input(receiptInput).mutation(async ({ input }) => {
     const session = await requireCustomerSession(input.cpToken);
     const proof = await decodeManualVipProof(input.proof);
@@ -131,7 +146,12 @@ export const vipManualPaymentsRouter = router({
         const pending = rows<ReceiptRow>(await tx.execute(sql`SELECT id FROM vipManualReceipts WHERE pendingCustomerId=${customer.id} LIMIT 1`))[0];
         if (pending) throw fail("CONFLICT", "Já existe um comprovante em análise. Aguarde o ADM.");
         const current = rows<{ status: string; expiresAtMs: number }>(await tx.execute(sql`SELECT status,expiresAtMs FROM vipMemberships WHERE customerId=${customer.id} FOR UPDATE`))[0];
-        if (current?.status === "active" && Number(current.expiresAtMs) >= VIP_UNLIMITED_MS) throw fail("CONFLICT", "Seu VIP não tem vencimento.");
+        const renewal = vipRenewalWindow(current ? { status: current.status, expiresAtMs: Number(current.expiresAtMs) } : null, Date.now());
+        if (!renewal.allowed) {
+          if (renewal.reason === "unlimited") throw fail("CONFLICT", "Seu VIP não tem vencimento.");
+          if (renewal.reason === "early") throw fail("CONFLICT", "A renovação VIP só é liberada nos 3 dias anteriores ao vencimento. Não pague antecipadamente.");
+          throw fail("CONFLICT", "Não foi possível confirmar a validade do VIP. Fale com o ADM.");
+        }
         if (!plan.available || !plan.pix || !plan.quote || plan.quote !== input.quote)
           throw fail("CONFLICT", "O valor, prazo ou PIX mudou. Se já pagou, fale com o ADM antes de pagar novamente.");
         await tx.execute(sql`INSERT INTO vipManualReceipts (customerId,phone,amountCents,days,pixAccountId,pixFingerprint,status,pendingCustomerId,proofHash,mime,byteLength)

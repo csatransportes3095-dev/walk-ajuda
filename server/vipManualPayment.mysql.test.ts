@@ -10,6 +10,8 @@ vi.mock("./_core/customerEntryNotification", () => ({ notifyCustomerEntry: vi.fn
 vi.mock("./customerOtpAccess", () => ({ isCustomerOtpModeEnabled:()=>false, getVerifiedCustomerOtpSession:vi.fn() }));
 import { getDb, getAllSettings } from "./db";
 import { vipManualPaymentsRouter } from "./vipManualPayments";
+import { vipMembershipsRouter } from "./routers/vipMemberships";
+import { VIP_UNLIMITED_MS } from "../shared/vipManualPayment";
 
 const url=process.env.VIP_MANUAL_TEST_DATABASE_URL;
 describe.skipIf(!url)("VIP manual receipts with disposable MySQL and authenticated callers",()=>{
@@ -25,7 +27,7 @@ describe.skipIf(!url)("VIP manual receipts with disposable MySQL and authenticat
     if(location.hostname!=="127.0.0.1"||location.pathname!=="/vip_manual_test")throw new Error("Use disposable local CI database only");
     process.env.JWT_SECRET=secret;
     pool=createPool(url!);
-    await pool.query("CREATE TABLE customers (id INT PRIMARY KEY,phone VARCHAR(32) UNIQUE,name VARCHAR(128),customerNumber INT,blocked INT NOT NULL DEFAULT 0,deletedAt TIMESTAMP NULL) ENGINE=InnoDB");
+    await pool.query("CREATE TABLE customers (id INT PRIMARY KEY,phone VARCHAR(32) UNIQUE,name VARCHAR(128),customerNumber INT,profilePhotoUrl VARCHAR(512) NULL,blocked INT NOT NULL DEFAULT 0,deletedAt TIMESTAMP NULL) ENGINE=InnoDB");
     await pool.query("CREATE TABLE customerPasswordSessions (id INT AUTO_INCREMENT PRIMARY KEY, phone VARCHAR(32), token VARCHAR(255) UNIQUE, expiresAt TIMESTAMP NOT NULL) ENGINE=InnoDB");
     await pool.query("INSERT INTO customers(id,phone,name,customerNumber) VALUES (1,'11999990001','Cliente A',1),(2,'11999990002','Cliente B',2)");
     await pool.query("INSERT INTO customerPasswordSessions(phone,token,expiresAt) VALUES ('11999990001',?,DATE_ADD(NOW(), INTERVAL 1 DAY)),('11999990002',?,DATE_ADD(NOW(), INTERVAL 1 DAY))",[tokenA,tokenB]);
@@ -38,6 +40,7 @@ describe.skipIf(!url)("VIP manual receipts with disposable MySQL and authenticat
     expect(plan.available).toBe(true);expect(plan.amountCents).toBe(15000);
     await expect(client().submit({cpToken:"x".repeat(64),quote:plan.quote!,proof})).rejects.toThrow();
     await expect(client().submit({cpToken:tokenA,quote:plan.quote!,proof:Buffer.from("not a file").toString("base64")})).rejects.toThrow();
+    await expect(client().state({cpToken:"x".repeat(64)})).rejects.toThrow();
     await expect(client().adminList()).rejects.toThrow();
     await expect(client().adminProof({id:1})).rejects.toThrow();
     await expect(client().review({id:1,decision:"approve",confirmed:true})).rejects.toThrow();
@@ -48,6 +51,8 @@ describe.skipIf(!url)("VIP manual receipts with disposable MySQL and authenticat
     expect(a.id).toBe(b.id);expect(a.status).toBe("pending");
     const [count]=await pool.query("SELECT COUNT(*) n FROM vipMemberships");expect(Number((count as any)[0].n)).toBe(0);
     expect(await client().mine({cpToken:tokenB})).toBeNull();
+    expect(await client().state({cpToken:tokenB})).toMatchObject({receipt:null,membership:{status:"none",active:false},renewal:{allowed:true}});
+    expect(await client().state({cpToken:tokenA})).toMatchObject({receipt:{id:a.id,status:"pending"}});
     await expect(client().submit({cpToken:tokenB,quote:plan.quote!,proof})).rejects.toThrow();
     const other=(await sharp({create:{width:32,height:32,channels:3,background:"#123456"}}).png().toBuffer()).toString("base64");
     await expect(client().submit({cpToken:tokenA,quote:plan.quote!,proof:other})).rejects.toThrow();
@@ -60,15 +65,45 @@ describe.skipIf(!url)("VIP manual receipts with disposable MySQL and authenticat
     const attempts=await Promise.allSettled([admin().review({id:row.id,decision:"approve",confirmed:true}),admin().review({id:row.id,decision:"approve",confirmed:true})]);
     expect(attempts.filter(x=>x.status==="fulfilled")).toHaveLength(1);
     const [first]=await pool.query("SELECT expiresAtMs FROM vipMemberships WHERE customerId=1");
-    const expiry=Number((first as any)[0].expiresAtMs);
+    expect(Number((first as any)[0].expiresAtMs)).toBeGreaterThan(Date.now()+29*86400000);
     const newProof=(await sharp({create:{width:32,height:32,channels:3,background:"#224466"}}).png().toBuffer()).toString("base64");
     const plan=await client().plan();
+    expect(await client().state({cpToken:tokenA})).toMatchObject({receipt:{status:"approved"},renewal:{allowed:false,reason:"early"}});
+    await expect(client().submit({cpToken:tokenA,quote:plan.quote!,proof:newProof})).rejects.toThrow(/3 dias/);
+    const [blocked]=await pool.query("SELECT COUNT(*) n FROM vipManualReceipts WHERE customerId=1");
+    expect(Number((blocked as any)[0].n)).toBe(1);
+    expect(await client().submit({cpToken:tokenA,quote:plan.quote!,proof})).toMatchObject({id:row.id,status:"approved"});
+    await pool.query("UPDATE vipMemberships SET expiresAtMs=? WHERE customerId=1",[VIP_UNLIMITED_MS]);
+    expect(await client().state({cpToken:tokenA})).toMatchObject({renewal:{allowed:false,reason:"unlimited"}});
+    await expect(client().submit({cpToken:tokenA,quote:plan.quote!,proof:newProof})).rejects.toThrow(/vencimento/);
+    const nearExpiry=Date.now()+2*86400000;
+    await pool.query("UPDATE vipMemberships SET expiresAtMs=? WHERE customerId=1",[nearExpiry]);
+    expect(await client().state({cpToken:tokenA})).toMatchObject({renewal:{allowed:true}});
     const next=await client().submit({cpToken:tokenA,quote:plan.quote!,proof:newProof});
     await admin().review({id:next.id,decision:"approve",confirmed:true});
     const [second]=await pool.query("SELECT expiresAtMs FROM vipMemberships WHERE customerId=1");
-    expect(Number((second as any)[0].expiresAtMs)).toBe(expiry+30*86400000);
+    expect(Number((second as any)[0].expiresAtMs)).toBe(nearExpiry+30*86400000);
+    expect(await client().state({cpToken:tokenA})).toMatchObject({renewal:{allowed:false,reason:"early"}});
     const [history]=await pool.query("SELECT action FROM vipMembershipHistory WHERE customerId=1 ORDER BY id");
     expect((history as any[]).map(x=>x.action)).toEqual(["activate","renew"]);
+  });
+  it("reflects real ADM cancellation without deleting proof history and allows manual reactivation",async()=>{
+    const before=await client().state({cpToken:tokenA});
+    expect(before.membership.active).toBe(true);
+    await vipMembershipsRouter.createCaller(context(true)).cancel({customerId:1,notes:"Fixture cancel"});
+    const cancelled=await client().state({cpToken:tokenA});
+    expect(await vipMembershipsRouter.createCaller(context()).status({phone:"11999990001"})).toMatchObject({status:"cancelled",active:false});
+    expect(cancelled).toMatchObject({receipt:{id:before.receipt!.id,status:"approved"},membership:{status:"cancelled",active:false,expiresAtMs:null},renewal:{allowed:true}});
+    expect(await admin().adminProof({id:before.receipt!.id})).toHaveProperty("base64");
+    const plan=await client().plan();
+    const fresh=(await sharp({create:{width:33,height:33,channels:3,background:"#445566"}}).png().toBuffer()).toString("base64");
+    const receipt=await client().submit({cpToken:tokenA,quote:plan.quote!,proof:fresh});
+    expect(receipt.status).toBe("pending");
+    expect((await client().state({cpToken:tokenA})).membership.active).toBe(false);
+    await admin().review({id:receipt.id,decision:"approve",confirmed:true});
+    expect((await client().state({cpToken:tokenA})).membership.active).toBe(true);
+    await pool.query("UPDATE vipMemberships SET expiresAtMs=? WHERE customerId=1",[Date.now()-1000]);
+    expect(await client().state({cpToken:tokenA})).toMatchObject({membership:{status:"expired",active:false},renewal:{allowed:true}});
   });
   it("rejects a proof without granting VIP and refuses stale price or disabled plan",async()=>{
     const plan=await client().plan();

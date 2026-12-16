@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { readFileSync } from "node:fs";
-import { manualVipExpiry, VIP_UNLIMITED_MS } from "../shared/vipManualPayment";
+import { manualVipExpiry, vipRenewalWindow, vipSubscriptionSnapshot, effectiveVipCustomer, VIP_RENEWAL_WINDOW_MS, VIP_UNLIMITED_MS } from "../shared/vipManualPayment";
 
 describe("manual VIP receipt policy", () => {
   it("activates after review and preserves the remaining period when renewing", () => {
@@ -9,6 +9,27 @@ describe("manual VIP receipt policy", () => {
     expect(manualVipExpiry({ status:"active", startsAtMs:now-5*86400000, expiresAtMs:now+25*86400000 },30,now).expiresAtMs).toBe(now+55*86400000);
     expect(manualVipExpiry({status:"expired", startsAtMs:1, expiresAtMs:2},15,now).expiresAtMs).toBe(now+15*86400000);
     expect(() => manualVipExpiry({status:"active",startsAtMs:1,expiresAtMs:VIP_UNLIMITED_MS},30,now)).toThrow();
+  });
+  it("opens renewal at exactly 72 hours and blocks unlimited membership", () => {
+    const now=Date.UTC(2026,11,16,12);
+    const active=(remaining:number)=>({status:"active",expiresAtMs:now+remaining});
+    expect(vipRenewalWindow(active(VIP_RENEWAL_WINDOW_MS+1),now)).toEqual({allowed:false,reason:"early",opensAtMs:now+1});
+    expect(vipRenewalWindow(active(VIP_RENEWAL_WINDOW_MS),now).allowed).toBe(true);
+    expect(vipRenewalWindow(active(1),now).allowed).toBe(true);
+    expect(vipRenewalWindow(active(0),now).allowed).toBe(true);
+    expect(vipRenewalWindow({status:"expired",expiresAtMs:now-1},now).allowed).toBe(true);
+    expect(vipRenewalWindow({status:"cancelled",expiresAtMs:now+30*86400000},now).allowed).toBe(true);
+    expect(vipRenewalWindow(null,now).allowed).toBe(true);
+    expect(vipRenewalWindow({status:"active",expiresAtMs:VIP_UNLIMITED_MS},now).reason).toBe("unlimited");
+    expect(vipRenewalWindow({status:"active",expiresAtMs:NaN},now).allowed).toBe(false);
+  });
+  it("never restores a cancelled or expired subscription from cached VIP flags or past expiry", () => {
+    const now=Date.UTC(2026,11,16,12);
+    const cancelled=vipSubscriptionSnapshot({status:"cancelled",expiresAtMs:now+30*86400000},now);
+    expect(cancelled).toEqual({status:"cancelled",active:false,expiresAtMs:null,unlimited:false});
+    expect(effectiveVipCustomer(cancelled,true,true)).toBe(false);
+    expect(effectiveVipCustomer(vipSubscriptionSnapshot({status:"active",expiresAtMs:now-1},now),true,true)).toBe(false);
+    expect(effectiveVipCustomer(vipSubscriptionSnapshot(null,now),false,true)).toBe(true);
   });
   it("keeps the VIP payment and receipt review separate from automated product payments", () => {
     const service=readFileSync("server/vipManualPayments.ts","utf8");
@@ -32,5 +53,22 @@ describe("manual VIP receipt policy", () => {
     expect(adm).toContain("Aprovar e liberar VIP");
     expect(adm).toContain("Conferi o comprovante");
     expect(adm).toContain("Recusar comprovante");
+    expect(page).toContain('renewal?.allowed === true');
+    expect(page).toContain('{showPayment && quote &&');
+    expect(page).toContain('{showPayment && paymentContent}');
+    expect(page).toContain('vip-renewal-locked');
+    expect(page).toContain('Comprovante anterior aprovado — histórico');
+    expect(page).toContain('window.setInterval(onFocus, 30000)');
+    expect(readFileSync("client/src/pages/VipPage.tsx","utf8")).toContain("VIP sem assinatura");
+    expect(adm).toContain('open(row.id, "view")');
+    expect(adm).toContain('open(row.id, "download")');
+    expect(adm).toContain('Visualizar comprovante');
+    expect(adm).toContain('<img src={url}');
+    expect(adm).toContain('<iframe src={url}');
+    expect(adm).toContain('return () => URL.revokeObjectURL(objectUrl)');
+    const viewBranch=adm.slice(adm.indexOf('if (mode === "view")'),adm.indexOf('} else {',adm.indexOf('if (mode === "view")')));
+    expect(viewBranch).toContain("setPreview");
+    expect(viewBranch).not.toContain(".click()");
+    expect(adm).toContain("adminProof.useMutation");
   });
 });
