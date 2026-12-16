@@ -5,6 +5,7 @@ import { toast } from "sonner";
 import AdminHeader from "@/components/AdminHeader";
 import AdminVipInstallmentsPanel from "@/components/AdminVipInstallmentsPanel";
 import AdminVipReceivablesPanel from "@/components/AdminVipReceivablesPanel";
+import { normalizeVipStorefrontTheme, VIP_STOREFRONT_THEMES } from "@shared/vipStorefront";
 
 function money(value: string | number | null | undefined) {
   const raw = String(value ?? "").trim();
@@ -46,13 +47,15 @@ export default function AdminVip() {
   const [amountInput, setAmountInput] = useState("");
   const [expiryInput, setExpiryInput] = useState("");
   const [notesInput, setNotesInput] = useState("");
-  const [form, setForm] = useState({ enabled: true, price: "", days: "30", title: "H2 VIP", subtitle: "Pague menos nos modelos e categorias com benefício VIP.", benefit1: "Preços especiais em modelos e categorias selecionados", benefit2: "Acesso a opções exclusivas marcadas como SOMENTE VIP", benefit3: "O valor VIP aparece antes da compra para você comparar" });
+  const [form, setForm] = useState({ enabled: true, storefrontVisible: true, storefrontTheme: normalizeVipStorefrontTheme(undefined), price: "", days: "30", title: "H2 VIP", subtitle: "Pague menos nos modelos e categorias com benefício VIP.", benefit1: "Preços especiais em modelos e categorias selecionados", benefit2: "Acesso a opções exclusivas marcadas como SOMENTE VIP", benefit3: "O valor VIP aparece antes da compra para você comparar" });
   const [formInitialized, setFormInitialized] = useState(false);
 
   if (settings && !formInitialized) {
     setFormInitialized(true);
     setForm({
       enabled: settings.vip_membership_enabled !== "0",
+      storefrontVisible: settings.vip_storefront_visible !== "0",
+      storefrontTheme: normalizeVipStorefrontTheme(settings.vip_storefront_theme),
       price: settings.vip_membership_price || "",
       days: settings.vip_membership_days || "30",
       title: settings.vip_membership_title || "H2 VIP",
@@ -94,6 +97,8 @@ export default function AdminVip() {
   const saveConfig = () => {
     update.mutate({ settings: {
       vip_membership_enabled: form.enabled ? "1" : "0",
+      vip_storefront_visible: form.storefrontVisible ? "1" : "0",
+      vip_storefront_theme: normalizeVipStorefrontTheme(form.storefrontTheme),
       vip_membership_price: form.price.trim(),
       vip_membership_days: String(Math.max(1, Number(form.days || 30) || 30)),
       vip_membership_title: form.title.trim() || "H2 VIP",
@@ -202,6 +207,12 @@ export default function AdminVip() {
 
         {isLoading ? <div className="mt-6 rounded-2xl border border-white/10 bg-white/[0.03] p-6 text-slate-300">Carregando...</div> : <div className="mt-6 grid gap-5">
 <section className="rounded-2xl border border-amber-300/25 bg-amber-400/[0.05] p-5"><label className="flex cursor-pointer items-center justify-between gap-4"><div><p className="font-black">VIP disponível para contratação</p><p className="mt-1 text-xs text-slate-400">Desative para esconder o fluxo de pagamento.</p></div><input type="checkbox" checked={form.enabled} onChange={(e) => setForm((f) => ({ ...f, enabled: e.target.checked }))} className="h-5 w-5 accent-amber-400" /></label></section>
+<section className="grid gap-4 rounded-2xl border border-amber-300/25 bg-white/[0.03] p-5 sm:grid-cols-2">
+  <div><h2 className="font-black text-amber-200">Destaque VIP na vitrine</h2><p className="mt-1 text-xs leading-5 text-slate-400">Oferece a assinatura acima da busca, sem depender de produto. A contratação global desativada sempre oculta o destaque.</p></div>
+  <label className="flex items-center justify-between gap-3 rounded-xl border border-white/10 p-3 text-sm font-bold">Exibir destaque<input type="checkbox" checked={form.storefrontVisible} onChange={(e) => setForm((f) => ({ ...f, storefrontVisible: e.target.checked }))} className="h-5 w-5 accent-amber-400" /></label>
+  <label className="text-xs font-black uppercase tracking-wide text-slate-300 sm:col-span-2">Cor do destaque<select value={form.storefrontTheme} onChange={(e) => setForm((f) => ({ ...f, storefrontTheme: normalizeVipStorefrontTheme(e.target.value) }))} className={inputClass}>{VIP_STOREFRONT_THEMES.map((theme) => <option key={theme.id} value={theme.id}>{theme.label}</option>)}</select></label>
+  {!form.enabled && <p className="text-xs text-amber-200 sm:col-span-2">O destaque está oculto enquanto a contratação VIP estiver desativada.</p>}
+</section>
 <section className="grid gap-4 rounded-2xl border border-white/10 bg-white/[0.03] p-5 sm:grid-cols-2">
   <label className="text-xs font-black uppercase tracking-wide text-slate-300">Valor do VIP<input value={form.price} onChange={(e) => setForm((f) => ({ ...f, price: e.target.value }))} placeholder="Ex.: 29,90" className={inputClass} /></label>
   <label className="text-xs font-black uppercase tracking-wide text-slate-300">Duração em dias<input type="number" min="1" value={form.days} onChange={(e) => setForm((f) => ({ ...f, days: e.target.value }))} className={inputClass} /></label>

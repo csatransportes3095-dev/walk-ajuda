@@ -21,6 +21,7 @@ import VipInstallmentCheckoutBox, { type VipInstallmentCheckoutSelection } from 
 import { ColombiaBot } from "@/components/ColombiaBot";
 import { StorefrontProductCard, type StorefrontCatalogItem, type StorefrontWarrantyTier } from "@/components/StorefrontProductCard";
 import { StorefrontFilters } from "@/components/StorefrontFilters";
+import { VipStorefrontBanner } from "@/components/VipStorefrontBanner";
 import { getCatalogCategory, catalogCategoryAvailability } from "@/lib/storefrontCategories";
 import { QuestionAudioRecorder, type AudioDraft } from "@/components/QuestionAudioRecorder";
 import { uploadOrderFileReliably } from "@/lib/reliableOrderUpload";
@@ -1184,7 +1185,8 @@ export default function Home() {
   const dynamicDocs = selectedOption?.documents || [];
   const hasDynamicDocs = dynamicDocs.length > 0;
 
-  const { isVipCustomer } = useVipMembership();
+  const vipMembership = useVipMembership();
+  const { isVipCustomer } = vipMembership;
   // Valor efetivo usado na cobrança/pedido: aplica benefício VIP quando o cliente está ativo.
   const getPriceModelServiceValue = (model: OptionPriceModel | null | undefined): string => model ? sitePromoOverrides ? globalPromotionPrice(model, globalPromotion) : applyVipBenefitToPrice(model.price, model, isVipCustomer) : '';
   // Valor normal de referência: nunca recebe desconto VIP.
@@ -5646,6 +5648,13 @@ export default function Home() {
               </button>
             </div>
           )}
+
+          {/* H2 VIP: independent of the catalog, promotion, filters and featured products. */}
+          <VipStorefrontBanner
+            settings={settings}
+            membership={vipMembership}
+            returnTo={window.location.pathname + window.location.search}
+          />
 
           {(() => {
             const visibleProducts = (products || []).filter((product: Product) => {
