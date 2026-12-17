@@ -1145,12 +1145,31 @@ export const loanRouter = router({
       throw new TRPCError({ code: "FORBIDDEN", message: "Senha interna inválida ou não configurada." });
     }
     const db = await getDb() as any;
+    if (isSystemRestoreLocked()) throw new TRPCError({code:"PRECONDITION_FAILED",message:"Restauração em andamento."});
+    return db.transaction(async (tx: any) => {
+    const keys = await qRows(tx, drizzleSql`SELECT id,isActive FROM loanPixConfig ORDER BY id FOR UPDATE`);
+    if (input.id && !keys.some((k: any) => Number(k.id) === input.id)) throw new TRPCError({code:"NOT_FOUND",message:"Chave PIX não encontrada."});
+    const active = input.isActive === 1 ? 1 : 0;
+    if (active) await tx.execute(drizzleSql`UPDATE loanPixConfig SET isActive=0 WHERE isActive<>0`);
     if (input.id) {
-      await db.execute(drizzleSql`UPDATE loanPixConfig SET pixKey=${input.pixKey}, pixKeyType=${input.pixKeyType}, pixName=${input.pixName}, bankName=${input.bankName || null}, isActive=${input.isActive}, updatedAt=NOW() WHERE id=${input.id}`);
+      await tx.execute(drizzleSql`UPDATE loanPixConfig SET pixKey=${input.pixKey}, pixKeyType=${input.pixKeyType}, pixName=${input.pixName}, bankName=${input.bankName || null}, isActive=${active}, updatedAt=NOW() WHERE id=${input.id}`);
     } else {
-      await db.execute(drizzleSql`INSERT INTO loanPixConfig (pixKey, pixKeyType, pixName, bankName, isActive) VALUES (${input.pixKey}, ${input.pixKeyType}, ${input.pixName}, ${input.bankName || null}, ${input.isActive})`);
+      await tx.execute(drizzleSql`INSERT INTO loanPixConfig (pixKey, pixKeyType, pixName, bankName, isActive) VALUES (${input.pixKey}, ${input.pixKeyType}, ${input.pixName}, ${input.bankName || null}, ${active})`);
     }
     return { ok: true };
+    });
+  }),
+
+  activatePixConfig: adminProcedure.input(z.object({ id: z.number().int().positive(), editPassword: z.string().min(1) })).mutation(async ({ input }) => {
+    if (!isLoanEditPasswordValid(input.editPassword)) throw new TRPCError({code:"FORBIDDEN",message:"Senha interna inválida."});
+    if (isSystemRestoreLocked()) throw new TRPCError({code:"PRECONDITION_FAILED",message:"Restauração em andamento."});
+    const db = await getDb() as any;
+    return db.transaction(async (tx: any) => {
+      const keys = await qRows(tx, drizzleSql`SELECT id FROM loanPixConfig ORDER BY id FOR UPDATE`);
+      if (!keys.some((k: any) => Number(k.id) === input.id)) throw new TRPCError({code:"NOT_FOUND",message:"Chave PIX não encontrada."});
+      await tx.execute(drizzleSql`UPDATE loanPixConfig SET isActive=CASE WHEN id=${input.id} THEN 1 ELSE 0 END`);
+      return {ok:true};
+    });
   }),
 
   deletePixConfig: adminProcedure.input(z.object({ id: z.number(), editPassword: z.string().min(1) })).mutation(async ({ input }) => {
