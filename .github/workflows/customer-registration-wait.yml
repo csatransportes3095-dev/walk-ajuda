@@ -1,0 +1,51 @@
+name: Customer registration wait and approval
+on:
+  pull_request:
+    branches: [fix/h2ads-proxy-failover-20261213]
+    paths:
+      - 'server/customerOtpAccess.ts'
+      - 'server/customerRegistration*.ts'
+      - 'server/customerSessionPolicyMysql.test.ts'
+      - 'client/src/components/CustomerRegistrationWait.tsx'
+      - '.github/workflows/customer-registration-wait.yml'
+permissions:
+  contents: read
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    services:
+      mysql:
+        image: mysql:8.4
+        env:
+          MYSQL_ROOT_PASSWORD: isolated-session-policy-test
+          MYSQL_DATABASE: h2_customer_session_policy_test
+        ports: ['3306:3306']
+        options: >-
+          --health-cmd="mysqladmin ping -h 127.0.0.1 -pisolated-session-policy-test"
+          --health-interval=10s --health-timeout=5s --health-retries=12
+    env:
+      TZ: UTC
+      CUSTOMER_SESSION_POLICY_TEST_DB_URL: mysql://root:isolated-session-policy-test@127.0.0.1:3306/h2_customer_session_policy_test
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm exec vitest run --no-file-parallelism server/customerOtpAccess.test.ts server/customerOtpCutoverRoutes.test.ts server/customerSessionPolicy.test.ts server/customerSessionPolicyMysql.test.ts server/customerLoginEmailProof.test.ts server/customerSessionBridgeExpiry.test.ts
+      - name: Prepare production source
+        run: |
+          node --input-type=module <<'JS'
+          import fs from 'node:fs';
+          import { execFileSync } from 'node:child_process';
+          for (const match of fs.readFileSync('Dockerfile','utf8').matchAll(/&& node (scripts\/[^\s]+)/g)) {
+            if (!/^scripts\/[A-Za-z0-9._/-]+\.mjs$/.test(match[1])) throw new Error('Unexpected preparation path');
+            execFileSync(process.execPath,[match[1]],{stdio:'inherit'});
+          }
+          JS
+      - run: pnpm build

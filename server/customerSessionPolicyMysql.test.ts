@@ -10,10 +10,13 @@ import type { TrpcContext } from "./_core/context";
 const isolated = vi.hoisted(() => ({ db: null as any, delivery: vi.fn() }));
 vi.mock("./db", () => ({ getDb: async () => isolated.db }));
 vi.mock("./siteAccessCodeDelivery", () => ({ deliverOwnSiteCode: isolated.delivery }));
+const notices=vi.hoisted(()=>({send:vi.fn()}));
+vi.mock("./_core/sendMailDirect",()=>({sendMailDirect:notices.send}));
 import { ensureCustomerOtpTables, requestCustomerCode, verifyCustomerCode, redeemNewRegistrationProof,
-  getVerifiedCustomerOtpSession, revokeCustomerOtpSession } from "./customerOtpAccess";
+  getVerifiedCustomerOtpSession, revokeCustomerOtpSession, checkCustomerRegistrationWait } from "./customerOtpAccess";
 import { issueLoginEmailProof } from "./customerLoginEmailProof";
-import { ensureRegistrationReviewSchema } from "./customerRegistrationReview";
+import { ensureRegistrationReviewSchema, registerNewCustomerForReview, approveRegistration } from "./customerRegistrationReview";
+import { reconcileRegistrationReviewNotices } from "./customerRegistrationNotice";
 import { migrateCustomerLoginHistory } from "./customerLoginHistorySchema";
 import { requireCustomerSession } from "./customerSession";
 import { customerPasswordRouter } from "./routers/customerPassword";
@@ -98,7 +101,7 @@ describe.skipIf(!testUrl)("Customer session policy — isolated MySQL and real O
     for (const [name, value] of Object.entries({ JWT_SECRET: secret, H2_SITE_ACCESS_SECRET: secret, H2_CUSTOMER_OTP_V2_ENABLED: "true", RENDER: "false" })) vi.stubEnv(name, value);
     await query("DROP TRIGGER IF EXISTS session_policy_test_reject_update");
     await query("DROP TABLE IF EXISTS session_policy_test_hidden_settings");
-    for (const table of ["customerLoginHistory", "customerPasswordSessions", "customerOtpSessions", "customerOtpChallenges", "customerOtpLimits", "customerOtpUsedProofs", "customerRegistrationReviews", "customerRegistrationReviewConfig", "customers", "appSettings"]) await query(`DROP TABLE IF EXISTS ${table}`);
+    for (const table of ["customerLoginHistory", "customerPasswordSessions", "customerOtpSessions", "customerOtpChallenges", "customerOtpLimits", "customerOtpUsedProofs", "customerOtpRegistrationWait", "customerRegistrationNoticeOutbox", "customerRegistrationReviews", "customerRegistrationReviewConfig", "customers", "appSettings"]) await query(`DROP TABLE IF EXISTS ${table}`);
     await query("CREATE TABLE appSettings (id INT NOT NULL AUTO_INCREMENT PRIMARY KEY,`key` VARCHAR(128) NOT NULL UNIQUE,value TEXT NOT NULL,updatedAt TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP) ENGINE=InnoDB");
     await query(`CREATE TABLE customers (
       id INT NOT NULL PRIMARY KEY,phone VARCHAR(32) NOT NULL,email VARCHAR(320) NOT NULL,name VARCHAR(128) NOT NULL,
@@ -123,8 +126,9 @@ describe.skipIf(!testUrl)("Customer session policy — isolated MySQL and real O
     vi.restoreAllMocks(); vi.useFakeTimers({ toFake: ["Date"] });
     await query("SET time_zone = '+00:00'"); await clock(epoch);
     isolated.delivery.mockReset().mockResolvedValue({ channel: "smtp", messageId: "isolated-session-policy" });
+    notices.send.mockReset().mockResolvedValue(undefined);
     await query("DROP TRIGGER IF EXISTS session_policy_test_reject_update");
-    for (const table of ["customerLoginHistory", "customerPasswordSessions", "customerOtpSessions", "customerOtpChallenges", "customerOtpLimits", "customerOtpUsedProofs", "customerRegistrationReviews", "customers", "appSettings"]) await query(`DELETE FROM ${table}`);
+    for (const table of ["customerLoginHistory", "customerPasswordSessions", "customerOtpSessions", "customerOtpChallenges", "customerOtpLimits", "customerOtpUsedProofs", "customerOtpRegistrationWait", "customerRegistrationNoticeOutbox", "customerRegistrationReviews", "customers", "appSettings"]) await query(`DELETE FROM ${table}`);
     await query("UPDATE customerRegistrationReviewConfig SET mode='automatico',manualSince=NULL WHERE id=1");
     await query(`INSERT INTO customers (id,phone,email,name,cpf,cep,street,addressNumber,neighborhood,city,uf,profilePhotoUrl)
       VALUES (101,?,?,'Cliente sintético','90000000175','01000000','Rua de teste','1','Teste','São Paulo','SP','https://example.test/profile.png')`, [phone, email]);
@@ -311,6 +315,88 @@ describe.skipIf(!testUrl)("Customer session policy — isolated MySQL and real O
     const result = await redeemNewRegistrationProof(phone, proof);
     expect(result.success).toBe(true); if (!result.success) throw new Error("The rolled-back proof was not reusable");
     await assertLifetime(result.token, 720);
+  });
+
+  it("consumes a new registration proof once, denies normal sessions while pending, and promotes the same token without extending the original deadline",async()=>{
+    await admin().updateSessionPolicy({hours:48});
+    await query("UPDATE customerRegistrationReviewConfig SET mode='manual',manualSince=NOW() WHERE id=1");
+    expect(await registerNewCustomerForReview(101)).toBe("pending");
+    const proof=issueLoginEmailProof(phone,email);
+    const result=await redeemNewRegistrationProof(phone,proof);
+    expect(result).toMatchObject({success:true,pendingApproval:true});
+    if(!result.success)throw new Error("waiting issuance failed");
+    const token=result.token;
+    expect(await session(token)).toBeNull();
+    expect(await getVerifiedCustomerOtpSession(isolated.db,token)).toBeNull();
+    await expect(requireCustomerSession(token,phone)).rejects.toMatchObject({code:"UNAUTHORIZED"});
+    await expect(redeemNewRegistrationProof(phone,proof)).rejects.toMatchObject({code:"UNAUTHORIZED"});
+    const caller=combinedRouter.createCaller(context()).customerPassword;
+    await clock(epoch+12*hour);
+    expect(await caller.checkRegistrationWait({token})).toEqual({status:"pending",expiresAt:epoch+48*hour});
+    expect(await caller.checkRegistrationWait({token})).toEqual({status:"pending",expiresAt:epoch+48*hour});
+    expect(await caller.checkSession({token})).toMatchObject({valid:false});
+    expect((await counts()).customerLoginHistory).toBe(0);
+    await approveRegistration(101);
+    expect(await caller.checkRegistrationWait({token})).toMatchObject({status:"approved",phone});
+    await assertLifetime(token,48,epoch);
+    expect(await caller.checkRegistrationWait({token})).toMatchObject({status:"approved",phone});
+    expect((await counts()).customerLoginHistory).toBe(1);
+    await expect(requireCustomerSession(token,phone)).resolves.toEqual({phone});
+    await caller.logout({token});
+    expect(await caller.checkRegistrationWait({token})).toEqual({status:"invalid"});
+  });
+
+  it("accepts a pending customer's valid login code once and expires at the original deadline even after approval",async()=>{
+    await admin().updateSessionPolicy({hours:1});
+    await query("UPDATE customerRegistrationReviewConfig SET mode='manual',manualSince=NOW() WHERE id=1");
+    await registerNewCustomerForReview(101);
+    const code=await issue(), result=await verifyCustomerCode(phone,code);
+    expect(result).toMatchObject({success:true,pendingApproval:true});
+    if(!result.success)throw new Error("waiting issuance failed");
+    expect((await verifyCustomerCode(phone,code)).success).toBe(false);
+    await clock(epoch+hour-1);
+    expect(await checkCustomerRegistrationWait(result.token)).toEqual({status:"pending",expiresAt:epoch+hour});
+    await clock(epoch+hour);
+    await approveRegistration(101);
+    expect(await checkCustomerRegistrationWait(result.token)).toEqual({status:"invalid"});
+    expect(await session(result.token)).toBeNull();
+  });
+
+  it.each(["blocked","deletedAt","email","logout"])("rejects waiting credentials after %s",async(kind)=>{
+    await query("UPDATE customerRegistrationReviewConfig SET mode='manual',manualSince=NOW() WHERE id=1");
+    await registerNewCustomerForReview(101);
+    const result=await redeemNewRegistrationProof(phone,issueLoginEmailProof(phone,email));
+    if(!result.success)throw new Error("waiting issuance failed");
+    if(kind==="blocked")await query("UPDATE customers SET blocked=1 WHERE id=101");
+    else if(kind==="deletedAt")await query("UPDATE customers SET deletedAt=NOW() WHERE id=101");
+    else if(kind==="email")await query("UPDATE customers SET email='changed@example.test' WHERE id=101");
+    else await revokeCustomerOtpSession(isolated.db,result.token);
+    expect(await checkCustomerRegistrationWait(result.token)).toEqual({status:"invalid"});
+    expect(await session(result.token)).toBeNull();
+  });
+
+  it("queues a single review notice, retries a failed provider, and does not enqueue on status checks",async()=>{
+    await query("UPDATE customerRegistrationReviewConfig SET mode='manual',manualSince=NOW() WHERE id=1");
+    await query("INSERT INTO appSettings (\`key\`,value) VALUES ('contact_email','admin@example.test')");
+    await registerNewCustomerForReview(101);
+    await registerNewCustomerForReview(101);
+    const result=await redeemNewRegistrationProof(phone,issueLoginEmailProof(phone,email));
+    if(!result.success)throw new Error("waiting issuance failed");
+    await checkCustomerRegistrationWait(result.token);
+    await checkCustomerRegistrationWait(result.token);
+    expect(await query("SELECT customerId FROM customerRegistrationNoticeOutbox")).toHaveLength(1);
+    notices.send.mockRejectedValueOnce(new Error("synthetic transport unavailable"));
+    await reconcileRegistrationReviewNotices(isolated.db);
+    expect((await query("SELECT state FROM customerRegistrationNoticeOutbox"))[0].state).toBe("retry");
+    await reconcileRegistrationReviewNotices(isolated.db);
+    expect(notices.send).toHaveBeenCalledTimes(1);
+    await clock(epoch+5*60_000);
+    await reconcileRegistrationReviewNotices(isolated.db);
+    await reconcileRegistrationReviewNotices(isolated.db);
+    expect(notices.send).toHaveBeenCalledTimes(2);
+    expect(notices.send.mock.calls[1][0]).toMatchObject({to:"admin@example.test",subject:"H2 COLOMBIANO - NOVO CADASTRO EM ANÁLISE"});
+    expect(notices.send.mock.calls[1][0].html).toContain("https://h2colombiano.com/admin/customers");
+    expect((await query("SELECT state FROM customerRegistrationNoticeOutbox"))[0].state).toBe("accepted");
   });
 
   it("keeps the saved value when MySQL rejects an administrative update", async () => {

@@ -3,7 +3,7 @@ import type { Request } from "express";
 import { sql } from "drizzle-orm";
 import { TRPCError } from "@trpc/server";
 import { getDb } from "./db";
-import { getRegistrationReviewStatus } from "./customerRegistrationReview";
+import { getRegistrationReviewStatus, ensureRegistrationReviewSchema } from "./customerRegistrationReview";
 import { normalizeCustomerPhone, normalizeCustomerEmail } from "./customerAccess";
 import { emailBelongsToAnotherCustomer } from "./customerEmailOwnership";
 import { deliverOwnSiteCode } from "./siteAccessCodeDelivery";
@@ -90,6 +90,13 @@ export async function ensureCustomerOtpTables(db: any): Promise<void> {
       expiresAt BIGINT NOT NULL,
       KEY idx_customerOtpSessions_exp (expiresAt)
     ) ENGINE=InnoDB`);
+    // Waiting credentials never have a customerPasswordSessions row.
+    await db.execute(sql`CREATE TABLE IF NOT EXISTS customerOtpRegistrationWait (
+      tokenHash CHAR(64) NOT NULL PRIMARY KEY,
+      customerId INT NOT NULL, phoneKey CHAR(64) NOT NULL, emailKey CHAR(64) NOT NULL,
+      issuedAt BIGINT NOT NULL, expiresAt BIGINT NOT NULL,
+      KEY idx_registration_wait_exp (expiresAt)
+    ) ENGINE=InnoDB`);
     await db.execute(sql`CREATE TABLE IF NOT EXISTS customerOtpUsedProofs (
       nonceKey CHAR(64) NOT NULL PRIMARY KEY, usedAt BIGINT NOT NULL
     ) ENGINE=InnoDB`);
@@ -139,23 +146,75 @@ async function takeAttemptLimits(db: any, limits: Array<{scope:string;maximum:nu
   });
 }
 
-async function issueSession(tx: any, customer: any, now: number) {
+async function issueSession(tx: any, customer: any, now: number, waiting?: { token: string; issuedAt: number; expiresAt: number }) {
   const phone = normalizeCustomerPhone(customer.phone);
   const email = normalizeCustomerEmail(customer.email);
   if (!phone || !email) throw new TRPCError({ code: "UNAUTHORIZED", message: "Cadastro inválido." });
-  const sessionPolicy = await readCustomerSessionPolicy(tx);
-  const token = "h2otp_" + randomBytes(32).toString("hex");
+  const token = waiting?.token ?? ("h2otp_" + randomBytes(32).toString("hex"));
   // The existing TIMESTAMP column has second precision. Store one absolute
   // expiry in both tables, independent of the connection/driver time zone.
-  const expiresAtMs = Math.floor(now / 1000) * 1000 + sessionPolicy.hours * CUSTOMER_SESSION_HOUR_MS;
+  const issuedAt = waiting?.issuedAt ?? now;
+  const expiresAtMs = waiting?.expiresAt ?? (Math.floor(now / 1000) * 1000 + (await readCustomerSessionPolicy(tx)).hours * CUSTOMER_SESSION_HOUR_MS);
+  if (expiresAtMs <= now) throw new TRPCError({code:"UNAUTHORIZED",message:"Sessão expirada."});
   const phoneKey = digest("phone", phone), emailKey = digest("email", email);
   await tx.execute(sql`INSERT INTO customerPasswordSessions (phone,token,expiresAt,createdAt,lastAccessAt)
-    VALUES (${phone},${token},FROM_UNIXTIME(${expiresAtMs} / 1000),FROM_UNIXTIME(FLOOR(${now} / 1000)),FROM_UNIXTIME(FLOOR(${now} / 1000)))`);
+    VALUES (${phone},${token},FROM_UNIXTIME(${expiresAtMs} / 1000),FROM_UNIXTIME(FLOOR(${issuedAt} / 1000)),FROM_UNIXTIME(FLOOR(${now} / 1000)))`);
   await tx.execute(sql`INSERT INTO customerOtpSessions (tokenHash,customerId,phoneKey,emailKey,expiresAt)
     VALUES (${digest("session",token)},${Number(customer.id)},${phoneKey},${emailKey},${expiresAtMs})`);
   await recordCustomerOtpLogin(tx, { customerId: Number(customer.id), phone, token, loggedInAtMs: now });
   const profileUpdateFields = getMissingCustomerProfileFields(customer);
-  return { success: true as const, token, profileUpdateRequired: profileUpdateFields.length > 0, profileUpdateFields };
+  return { success: true as const, pendingApproval: false as const, token, profileUpdateRequired: profileUpdateFields.length > 0, profileUpdateFields };
+}
+
+/** A consumed OTP/proof authenticates identity, but never grants a pending account access. */
+async function issueVerifiedOrWaitingSession(tx:any, customer:any, now:number) {
+  if (await getRegistrationReviewStatus(tx,Number(customer.id)) === "approved")
+    return issueSession(tx,customer,now);
+  const phone=normalizeCustomerPhone(customer.phone), email=normalizeCustomerEmail(customer.email);
+  const policy=await readCustomerSessionPolicy(tx);
+  const token="h2otp_"+randomBytes(32).toString("hex");
+  const expiresAt=Math.floor(now/1000)*1000+policy.hours*CUSTOMER_SESSION_HOUR_MS;
+  await tx.execute(sql`INSERT INTO customerOtpRegistrationWait
+    (tokenHash,customerId,phoneKey,emailKey,issuedAt,expiresAt)
+    VALUES (${digest("session",token)},${Number(customer.id)},${digest("phone",phone)},${digest("email",email)},${now},${expiresAt})`);
+  return {success:true as const,pendingApproval:true as const,token,profileUpdateRequired:false,profileUpdateFields:[] as string[]};
+}
+
+/** This is the ONLY endpoint that accepts a waiting credential. No sliding expiry.
+ * Promotion consumes the waiting record and creates the ordinary session atomically.
+ * Lost responses may read the already-promoted session, never recreate a revoked one.
+ */
+export async function checkCustomerRegistrationWait(tokenInput:string) {
+  requireOtpMigrationEnabled();
+  const token=String(tokenInput||"").trim();
+  if (!isToken(token)) return {status:"invalid" as const};
+  const db=await getDb() as any;
+  if (!db) throw new TRPCError({code:"SERVICE_UNAVAILABLE",message:"Serviço indisponível."});
+  await ensureCustomerOtpTables(db);
+  await ensureRegistrationReviewSchema(db);
+  const tokenHash=digest("session",token);
+  return db.transaction(async(tx:any)=>{
+    const [wait]=await rows(tx,sql`SELECT w.*,c.phone FROM customerOtpRegistrationWait w
+      INNER JOIN customers c ON c.id=w.customerId WHERE w.tokenHash=${tokenHash} LIMIT 1 FOR UPDATE`);
+    if (!wait) {
+      const active=await getVerifiedCustomerOtpSession(tx,token);
+      return active ? {status:"approved" as const,phone:active.phone,profileUpdateRequired:getMissingCustomerProfileFields(active).length>0}
+        : {status:"invalid" as const};
+    }
+    const now=Date.now();
+    const phone=normalizeCustomerPhone(wait.phone);
+    const customer=Number(wait.expiresAt)>now ? await uniqueCustomer(tx,phone) : null;
+    if (!customer || Number(customer.id)!==Number(wait.customerId) ||
+        wait.phoneKey!==digest("phone",phone) || wait.emailKey!==digest("email",normalizeCustomerEmail(customer.email))) {
+      await tx.execute(sql`DELETE FROM customerOtpRegistrationWait WHERE tokenHash=${tokenHash}`);
+      return {status:"invalid" as const};
+    }
+    if (await getRegistrationReviewStatus(tx,Number(customer.id))!=="approved")
+      return {status:"pending" as const,expiresAt:Number(wait.expiresAt)};
+    const promoted=await issueSession(tx,customer,now,{token,issuedAt:Number(wait.issuedAt),expiresAt:Number(wait.expiresAt)});
+    await tx.execute(sql`DELETE FROM customerOtpRegistrationWait WHERE tokenHash=${tokenHash}`);
+    return {status:"approved" as const,phone,profileUpdateRequired:promoted.profileUpdateRequired};
+  });
 }
 
 export async function requestCustomerCode(phoneInput: string, request: Request, channel: "email" | "whatsapp" | "both" = "email"): Promise<{
@@ -297,6 +356,7 @@ export async function verifyCustomerCode(phoneInput: string, code: string) {
   const db = await getDb() as any;
   if (!db) throw new TRPCError({ code:"SERVICE_UNAVAILABLE",message:"Serviço indisponível." });
   await ensureCustomerOtpTables(db);
+  await ensureRegistrationReviewSchema(db);
   const key=digest("phone",phone), now=Date.now();
   return db.transaction(async (tx: any) => {
     const [challenge] = await rows(tx,sql`SELECT * FROM customerOtpChallenges WHERE phoneKey=${key} FOR UPDATE`);
@@ -309,11 +369,9 @@ export async function verifyCustomerCode(phoneInput: string, code: string) {
     if (!customer || Number(challenge.customerId)!==Number(customer.id) ||
         String(challenge.emailKey)!==digest("email",normalizeCustomerEmail(customer.email)))
       return { success:false as const,message:"Cadastro alterado. Solicite outro código." };
-    if (await getRegistrationReviewStatus(tx,Number(customer.id)) !== "approved")
-      return { success:false as const,message:"Seu cadastro está aguardando aprovação do administrador." };
     await tx.execute(sql`UPDATE customerOtpChallenges SET usedAt=${now},
       codeDigest='',expiresAt=0 WHERE phoneKey=${key}`);
-    return issueSession(tx,customer,now);
+    return issueVerifiedOrWaitingSession(tx,customer,now);
   });
 }
 
@@ -326,19 +384,18 @@ export async function redeemNewRegistrationProof(phoneInput:string,proofToken:st
   const db=await getDb() as any;
   if(!db) throw new TRPCError({code:"SERVICE_UNAVAILABLE",message:"Serviço indisponível."});
   await ensureCustomerOtpTables(db);
+  await ensureRegistrationReviewSchema(db);
   const now=Date.now();
   return db.transaction(async (tx:any)=>{
     const customer=await uniqueCustomer(tx,phone);
     if (!customer || normalizeCustomerEmail(customer.email)!==proof.email)
       throw new TRPCError({code:"UNAUTHORIZED",message:"Confirme o e-mail cadastrado novamente."});
-    if (await getRegistrationReviewStatus(tx,Number(customer.id)) !== "approved")
-      return { success:false as const, pendingApproval:true as const, message:"Cadastro recebido. Aguarde a aprovação do administrador." };
     const nonceKey=digest("proof",proof.nonce);
     const consumed=await tx.execute(sql`INSERT IGNORE INTO customerOtpUsedProofs (nonceKey,usedAt)
       VALUES (${nonceKey},${now})`);
     if (Number(consumed?.[0]?.affectedRows || 0)!==1)
       throw new TRPCError({code:"UNAUTHORIZED",message:"Código já utilizado. Confirme novamente."});
-    return issueSession(tx,customer,now);
+    return issueVerifiedOrWaitingSession(tx,customer,now);
   });
 }
 
@@ -412,6 +469,9 @@ export async function revokeCustomerOtpSession(db:any, tokenInput:string) {
   const token=String(tokenInput||"").trim();
   if (!isToken(token)) return;
   await ensureCustomerOtpTables(db);
-  await db.execute(sql`DELETE FROM customerOtpSessions WHERE tokenHash=${digest("session",token)}`);
-  await db.execute(sql`DELETE FROM customerPasswordSessions WHERE token=${token}`);
+  await db.transaction(async(tx:any)=>{
+    await tx.execute(sql`DELETE FROM customerOtpRegistrationWait WHERE tokenHash=${digest("session",token)}`);
+    await tx.execute(sql`DELETE FROM customerOtpSessions WHERE tokenHash=${digest("session",token)}`);
+    await tx.execute(sql`DELETE FROM customerPasswordSessions WHERE token=${token}`);
+  });
 }

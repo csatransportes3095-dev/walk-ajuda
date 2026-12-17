@@ -4,7 +4,7 @@ import { deliverIncompleteCustomerLoginCode } from "../incompleteCustomerLoginDe
 
 import { createHash, randomBytes, randomInt, timingSafeEqual } from "crypto";
 import { issueLoginEmailProof, assertLoginEmailProof } from "../customerLoginEmailProof";
-import { requestCustomerCode, verifyCustomerCode, redeemNewRegistrationProof, isCustomerOtpModeEnabled, getVerifiedCustomerOtpSession, renewVerifiedCustomerOtpSession, revokeCustomerOtpSession, ensureCustomerOtpTables } from "../customerOtpAccess";
+import { requestCustomerCode, verifyCustomerCode, redeemNewRegistrationProof, checkCustomerRegistrationWait, isCustomerOtpModeEnabled, getVerifiedCustomerOtpSession, renewVerifiedCustomerOtpSession, revokeCustomerOtpSession, ensureCustomerOtpTables } from "../customerOtpAccess";
 import { isH2AutoApkOtpReady } from "../h2-auto-otp-apk";
 import { validSiteCode } from "../../shared/siteAccessCodePolicy";
 import { getAdminJwtSecret } from "../adminJwt";
@@ -228,6 +228,9 @@ export const customerPasswordRouter = router({
   verifyCustomerCode: publicProcedure
     .input(z.object({ phone: z.string().min(10).max(32), code: z.string().regex(/^\d{6}$/) }))
     .mutation(async ({ input }) => verifyCustomerCode(input.phone, input.code)),
+  checkRegistrationWait: publicProcedure
+    .input(z.object({token:z.string().max(255)}))
+    .query(async ({input})=>checkCustomerRegistrationWait(input.token)),
   finishRegistrationWithoutPassword: publicProcedure
     .input(z.object({ phone: z.string().min(10).max(32), emailVerificationToken: z.string().min(75).max(1500) }))
     .mutation(async ({ input }) => redeemNewRegistrationProof(input.phone, input.emailVerificationToken)),
