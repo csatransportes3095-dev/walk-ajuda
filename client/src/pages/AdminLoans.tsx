@@ -4072,7 +4072,10 @@ function PixTab() {
   const { data: configs = [], isLoading } = trpc.loans.getPixConfig.useQuery();
   const [showForm, setShowForm] = useState(false);
   const [form, setForm] = useState({ pixKey: "", pixKeyType: "cpf", pixName: "", bankName: "" });
-  const [passwordAction, setPasswordAction] = useState<"openSave" | "save" | "delete" | null>(null);
+  const [passwordAction, setPasswordAction] = useState<"openSave" | "save" | "delete" | "activate" | null>(null);
+  const [activateId, setActivateId] = useState<number | null>(null);
+  const activeKeys = (configs as any[]).filter(c => Number(c.isActive) === 1);
+  const activate = trpc.loans.activatePixConfig.useMutation({onSuccess: async () => {setPasswordAction(null);setActivateId(null);await Promise.all([utils.loans.getPixConfig.invalidate(),utils.loans.getClientLoanInfo.invalidate()]);toast.success("Chave PIX ativa atualizada.");},onError: e => toast.error(e.message)});
   const [deleteId, setDeleteId] = useState<number | null>(null);
   const set = (k: string, v: string) => setForm((p) => ({ ...p, [k]: v }));
 
@@ -4090,7 +4093,9 @@ function PixTab() {
       setShowForm(true);
       setPasswordAction(null);
     } else if (passwordAction === "save") {
-      save.mutate({ ...form, pixKeyType: form.pixKeyType as any, editPassword: password });
+      save.mutate({ ...form, pixKeyType: form.pixKeyType as any, isActive: activeKeys.length === 0 ? 1 : 0, editPassword: password });
+    } else if (passwordAction === "activate" && activateId !== null) {
+      activate.mutate({id:activateId,editPassword:password});
     } else if (passwordAction === "delete" && deleteId !== null) {
       if (confirm("Remover esta chave PIX?")) del.mutate({ id: deleteId, editPassword: password });
       else { setPasswordAction(null); setDeleteId(null); }
@@ -4145,18 +4150,22 @@ function PixTab() {
 
       {isLoading && <div className="text-center py-8"><RefreshCw className="w-5 h-5 animate-spin mx-auto text-muted-foreground" /></div>}
 
+      {activeKeys.length > 1 && <p className="text-sm text-amber-400">Há mais de uma chave marcada como ativa. Selecione a chave desejada para manter apenas uma.</p>}
       <div className="space-y-2">
         {(configs as any[]).map((c) => (
-          <Card key={c.id} className="p-3 bg-card/60 border-border">
+          <Card key={c.id} className={"p-3 " + (Number(c.isActive) === 1 ? "border-emerald-500/70 bg-emerald-500/10" : "bg-card/60 border-border")}>
             <div className="flex items-center justify-between gap-3">
               <div>
-                <p className="font-medium font-mono">{c.pixKey}</p>
+                <p className="font-medium font-mono break-all">{c.pixKey}</p>
+                <p className={Number(c.isActive) === 1 ? "text-xs font-bold text-emerald-400" : "text-xs text-muted-foreground"}>{Number(c.isActive) === 1 ? "ATIVO" : "INATIVO"}</p>
                 <p className="text-xs text-muted-foreground">{c.pixName}{c.bankName ? ` · ${c.bankName}` : ""} · {c.pixKeyType.toUpperCase()}</p>
               </div>
+              <div className="flex flex-wrap items-center gap-2 justify-end">
+              {(Number(c.isActive) !== 1 || activeKeys.length > 1) && <Button size="sm" disabled={activate.isPending || save.isPending || del.isPending} onClick={() => {setActivateId(c.id);setPasswordAction("activate");}}>Ativar esta chave</Button>}
               <Button size="icon" variant="ghost" className="h-8 w-8 text-red-400 hover:text-red-300"
                 onClick={() => { setDeleteId(c.id); setPasswordAction("delete"); }}>
                 <XCircle className="w-4 h-4" />
-              </Button>
+              </Button></div>
             </div>
           </Card>
         ))}
@@ -4199,10 +4208,10 @@ function PixTab() {
 
       <AdminActionPasswordDialog
         open={passwordAction !== null}
-        description={passwordAction === "openSave" ? "Digite a senha para abrir o cadastro de uma chave PIX." : passwordAction === "delete" ? "Digite a senha para excluir esta chave PIX." : "Digite a senha para cadastrar esta chave PIX."}
+        description={passwordAction === "activate" ? "Digite a senha interna para ativar esta chave PIX e desativar as demais." : passwordAction === "openSave" ? "Digite a senha para abrir o cadastro de uma chave PIX." : passwordAction === "delete" ? "Digite a senha para excluir esta chave PIX." : "Digite a senha para cadastrar esta chave PIX."}
         onCancel={() => { setPasswordAction(null); setDeleteId(null); }}
         onConfirm={confirmPixAction}
-        isPending={save.isPending || del.isPending}
+        isPending={save.isPending || del.isPending || activate.isPending}
       />
     </div>
   );

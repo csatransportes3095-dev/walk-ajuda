@@ -1,0 +1,3 @@
+import {it,expect} from "vitest";
+import {readFileSync} from "node:fs";
+it("isolates manual loan key selection and protects activation",()=>{const s=readFileSync("server/routers/loans.ts","utf8");const b=s.slice(s.indexOf("  activatePixConfig:"),s.indexOf("  deletePixConfig:"));expect(b).toContain("adminProcedure");expect(b).toContain("isLoanEditPasswordValid");expect(b).toContain("FOR UPDATE");expect(b).toContain("UPDATE loanPixConfig SET isActive=CASE WHEN");expect(b).not.toMatch(/DELETE|loanInstallments|ValidraPay/);const c=readFileSync("client/src/pages/AdminLoans.tsx","utf8");expect(c).toContain("Ativar esta chave");expect(c).toContain('setPasswordAction("activate")');expect(c).toContain("activeKeys.length > 1");});
