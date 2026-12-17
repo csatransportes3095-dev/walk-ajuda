@@ -1,0 +1,34 @@
+name: H2ADS administrative deletion view
+on:
+  pull_request:
+    branches: [fix/h2ads-proxy-failover-20261213]
+    paths:
+      - 'shared/h2adsAdminDeletionView.ts'
+      - 'server/h2adsAdminDeletionView.test.ts'
+      - 'server/routers/h2ads.ts'
+      - 'client/src/pages/H2Ads.tsx'
+      - '.github/workflows/h2ads-admin-deletion-view.yml'
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Protect operational deletion and proxy files
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: git diff --exit-code "$BASE_SHA" HEAD -- workers/windows server/h2ads.ts server/h2adsDeletionState.ts server/h2adsOrderWorkerAssignment.ts server/h2adsProxyPool.ts server/h2adsProxySecurity.ts server/h2adsProxyValidation.ts server/h2adsProxyActivation.ts server/h2adsIpHistory.ts server/h2adsAutoProvisioning.ts server/h2adsBoundedSelection.ts server/h2adsWorkerRevision.ts drizzle
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - name: Test administrative deletion and existing protections
+        run: pnpm exec vitest run server/h2adsAdminDeletionView.test.ts server/h2adsProxyPoolCleanup.test.ts server/h2adsRouter.test.ts server/h2adsProxyImportHealth.test.ts
+      - run: pnpm build
