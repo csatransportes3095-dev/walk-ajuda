@@ -33,7 +33,7 @@ import {
   updateH2AdsInstance,
 } from "../h2ads";
 import { adminProcedure } from "../_core/trpc";
-import { assertH2AdsInstanceNotDeleting } from "../h2adsDeletionState";
+import { assertH2AdsInstanceNotDeleting, getH2AdsInstanceDeletionIds } from "../h2adsDeletionState";
 import { decryptH2AdsProxy, encryptH2AdsProxy, H2ADS_PROXY_ROTATION_MINUTES_MAX, H2ADS_PROXY_ROTATION_MINUTES_MIN, isH2AdsProxyEncryptionReady, parseH2AdsProxyInput, proxyCredentialSummary, type H2AdsProxyMode } from "../h2adsProxySecurity";
 import { classifyH2AdsRouteFailure, getH2AdsRouteMismatches, validateH2AdsProxyRoute } from "../h2adsProxyValidation";
 import { h2AdsOrderLinkRouterPart } from "../h2adsOrderLinkRouter";
@@ -197,7 +197,13 @@ async function requireConfigurableInstance(instanceId: number) {
 
 export const h2AdsRouter = {
   ...h2AdsOrderLinkRouterPart,
-  listDashboard: adminProcedure.query(async () => listH2AdsDashboard()),
+  // Expose the durable deletion fence to the administrative view without
+  // removing any operational record or changing the cleanup workflow.
+  listDashboard: adminProcedure.query(async () => {
+    const dashboard = await listH2AdsDashboard();
+    const pendingDeletionInstanceIds = await getH2AdsInstanceDeletionIds();
+    return { ...dashboard, pendingDeletionInstanceIds };
+  }),
   autoRefreshPolicy: adminProcedure
     .input(z.object({ instanceId: z.number().int().positive() }).strict())
     .query(async ({ input }) => {
