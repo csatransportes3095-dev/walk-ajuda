@@ -1,6 +1,7 @@
 import { and, eq, inArray } from "drizzle-orm";
 import {
   h2AdsBrowserWorkers,
+  h2AdsInstanceWorkerAssignments,
   h2AdsInstanceBrowserRuns,
   h2AdsProxyPool,
   h2AdsWorkerBrowserCommands,
@@ -348,10 +349,17 @@ function selectionFailureResult(
 
 async function provisionValidatedProxy(
   instanceId: number,
-  browserAlreadyOpen: boolean
+  browserAlreadyOpen: boolean,
+  initialWorkerId?: number
 ): Promise<H2AdsAutoProvisionResult> {
   const selection = await selectAndValidateProxy(instanceId);
-  if (!selection.selected) return selectionFailureResult(instanceId, selection);
+  if (!selection.selected) {
+    const result = selectionFailureResult(instanceId, selection);
+    return initialWorkerId === undefined ? result : {
+      ...result, workerId: initialWorkerId,
+      message: result.message + " WALK1 já atribuído; preparação aguardando proxy aprovado.",
+    };
+  }
 
   const { candidate, value } = selection.selected;
   const observed = value.observed;
@@ -406,7 +414,11 @@ async function provisionValidatedProxy(
     };
   }
 
-  await assignH2AdsInstanceWorkerPortable(instanceId, worker.id);
+  if (initialWorkerId !== undefined && worker.id !== initialWorkerId) {
+    return { status: "worker_unavailable", instanceId, proxyPoolId: candidate.id,
+      workerId: initialWorkerId, message: "O cadastro do WALK1 mudou durante a validação. A atribuição original foi preservada." };
+  }
+  if (initialWorkerId === undefined) await assignH2AdsInstanceWorkerPortable(instanceId, worker.id);
   await requestH2AdsBrowserPreparation(instanceId);
 
   return {
@@ -442,9 +454,13 @@ function coalesceH2AdsInstanceOperation(
 export async function autoProvisionH2AdsInstance(
   instanceId: number
 ): Promise<H2AdsAutoProvisionResult> {
-  return coalesceH2AdsInstanceOperation(instanceId, () =>
-    provisionValidatedProxy(instanceId, false)
-  );
+  return coalesceH2AdsInstanceOperation(instanceId, async () => {
+    // Creation and Worker assignment are independent from network validation.
+    // An assignment never queues preparation or starts a browser.
+    const worker = await resolveWalk1Worker();
+    if (worker) await assignH2AdsInstanceWorkerPortable(instanceId, worker.id);
+    return provisionValidatedProxy(instanceId, false, worker?.id);
+  });
 }
 
 export async function rotateH2AdsInstanceProxy(
@@ -489,6 +505,27 @@ export async function rotateH2AdsInstanceProxy(
 
     return provisionValidatedProxy(instanceId, browserAlreadyOpen);
   });
+}
+
+export async function assignWalk1ToUnassignedH2AdsInstance(instanceId: number) {
+  const db = await requireDb();
+  const worker = await resolveWalk1Worker();
+  if (!worker) throw new Error("Worker WALK1 ativo não encontrado.");
+  const [existing] = await db.select({workerId:h2AdsInstanceWorkerAssignments.workerId})
+    .from(h2AdsInstanceWorkerAssignments).where(eq(h2AdsInstanceWorkerAssignments.instanceId,instanceId)).limit(1);
+  if (existing) {
+    if (existing.workerId !== worker.id) throw new Error("A instância já possui outro Worker. A atribuição foi preservada.");
+    return {workerId:worker.id,online:worker.online};
+  }
+  const [run] = await db.select({id:h2AdsInstanceBrowserRuns.id})
+    .from(h2AdsInstanceBrowserRuns).where(eq(h2AdsInstanceBrowserRuns.instanceId,instanceId)).limit(1);
+  if (run) throw new Error("A instância possui histórico operacional. Revise a atribuição no H2ADS.");
+  await db.insert(h2AdsInstanceWorkerAssignments).values({instanceId,workerId:worker.id})
+    .onDuplicateKeyUpdate({set:{instanceId}});
+  const [assigned] = await db.select({workerId:h2AdsInstanceWorkerAssignments.workerId})
+    .from(h2AdsInstanceWorkerAssignments).where(eq(h2AdsInstanceWorkerAssignments.instanceId,instanceId)).limit(1);
+  if (assigned?.workerId !== worker.id) throw new Error("A atribuição mudou. Nenhum Worker existente foi substituído.");
+  return {workerId:worker.id,online:worker.online};
 }
 
 export async function getH2AdsAutoWorkerStatus() {
