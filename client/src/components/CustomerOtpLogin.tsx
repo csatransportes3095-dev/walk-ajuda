@@ -1,4 +1,5 @@
 import { buildWhatsappMessageUrl } from "@shared/whatsappUrl";
+import { beginPendingCustomerRegistration } from "./CustomerRegistrationWaitingGate";
 import { useEffect, useState } from "react";
 import { flushSync } from "react-dom";
 import { H2AutoLoginEmailNotice } from "./H2AutoLoginEmailNotice";
@@ -330,6 +331,13 @@ export function CustomerOtpLogin({ title = "Acesso H2 Colombiano", initialPhone 
       }
       if (!result.token) {
         toast.error("Não foi possível confirmar o acesso.");
+        return;
+      }
+      if (result.pendingApproval) {
+        beginPendingCustomerRegistration(result.token);
+        clearOtpDraft();
+        setEmailNoticeAt(0);
+        toast.success("Identidade confirmada. Cadastro em análise.");
         return;
       }
       // Only the server can issue the session after consuming a valid code.

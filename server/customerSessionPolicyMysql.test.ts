@@ -11,9 +11,9 @@ const isolated = vi.hoisted(() => ({ db: null as any, delivery: vi.fn() }));
 vi.mock("./db", () => ({ getDb: async () => isolated.db }));
 vi.mock("./siteAccessCodeDelivery", () => ({ deliverOwnSiteCode: isolated.delivery }));
 import { ensureCustomerOtpTables, requestCustomerCode, verifyCustomerCode, redeemNewRegistrationProof,
-  getVerifiedCustomerOtpSession, revokeCustomerOtpSession } from "./customerOtpAccess";
+  getVerifiedCustomerOtpSession, revokeCustomerOtpSession, checkCustomerRegistrationSession } from "./customerOtpAccess";
 import { issueLoginEmailProof } from "./customerLoginEmailProof";
-import { ensureRegistrationReviewSchema } from "./customerRegistrationReview";
+import { ensureRegistrationReviewSchema, approveRegistration } from "./customerRegistrationReview";
 import { migrateCustomerLoginHistory } from "./customerLoginHistorySchema";
 import { requireCustomerSession } from "./customerSession";
 import { customerPasswordRouter } from "./routers/customerPassword";
@@ -98,7 +98,7 @@ describe.skipIf(!testUrl)("Customer session policy — isolated MySQL and real O
     for (const [name, value] of Object.entries({ JWT_SECRET: secret, H2_SITE_ACCESS_SECRET: secret, H2_CUSTOMER_OTP_V2_ENABLED: "true", RENDER: "false" })) vi.stubEnv(name, value);
     await query("DROP TRIGGER IF EXISTS session_policy_test_reject_update");
     await query("DROP TABLE IF EXISTS session_policy_test_hidden_settings");
-    for (const table of ["customerLoginHistory", "customerPasswordSessions", "customerOtpSessions", "customerOtpChallenges", "customerOtpLimits", "customerOtpUsedProofs", "customerRegistrationReviews", "customerRegistrationReviewConfig", "customers", "appSettings"]) await query(`DROP TABLE IF EXISTS ${table}`);
+    for (const table of ["customerLoginHistory", "customerPasswordSessions", "customerOtpSessions", "customerOtpChallenges", "customerOtpLimits", "customerOtpUsedProofs", "customerOtpPendingSessions", "customerRegistrationReviews", "customerRegistrationReviewConfig", "customers", "appSettings"]) await query(`DROP TABLE IF EXISTS ${table}`);
     await query("CREATE TABLE appSettings (id INT NOT NULL AUTO_INCREMENT PRIMARY KEY,`key` VARCHAR(128) NOT NULL UNIQUE,value TEXT NOT NULL,updatedAt TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP) ENGINE=InnoDB");
     await query(`CREATE TABLE customers (
       id INT NOT NULL PRIMARY KEY,phone VARCHAR(32) NOT NULL,email VARCHAR(320) NOT NULL,name VARCHAR(128) NOT NULL,
@@ -124,7 +124,7 @@ describe.skipIf(!testUrl)("Customer session policy — isolated MySQL and real O
     await query("SET time_zone = '+00:00'"); await clock(epoch);
     isolated.delivery.mockReset().mockResolvedValue({ channel: "smtp", messageId: "isolated-session-policy" });
     await query("DROP TRIGGER IF EXISTS session_policy_test_reject_update");
-    for (const table of ["customerLoginHistory", "customerPasswordSessions", "customerOtpSessions", "customerOtpChallenges", "customerOtpLimits", "customerOtpUsedProofs", "customerRegistrationReviews", "customers", "appSettings"]) await query(`DELETE FROM ${table}`);
+    for (const table of ["customerLoginHistory", "customerPasswordSessions", "customerOtpSessions", "customerOtpChallenges", "customerOtpLimits", "customerOtpUsedProofs", "customerOtpPendingSessions", "customerRegistrationReviews", "customers", "appSettings"]) await query(`DELETE FROM ${table}`);
     await query("UPDATE customerRegistrationReviewConfig SET mode='automatico',manualSince=NULL WHERE id=1");
     await query(`INSERT INTO customers (id,phone,email,name,cpf,cep,street,addressNumber,neighborhood,city,uf,profilePhotoUrl)
       VALUES (101,?,?,'Cliente sintético','90000000175','01000000','Rua de teste','1','Teste','São Paulo','SP','https://example.test/profile.png')`, [phone, email]);
@@ -311,6 +311,68 @@ describe.skipIf(!testUrl)("Customer session policy — isolated MySQL and real O
     const result = await redeemNewRegistrationProof(phone, proof);
     expect(result.success).toBe(true); if (!result.success) throw new Error("The rolled-back proof was not reusable");
     await assertLifetime(result.token, 720);
+  });
+
+
+  it("keeps confirmed new registrations pending without exposing a protected session, then promotes the same token", async () => {
+    await admin().updateSessionPolicy({hours:1});
+    await query("INSERT INTO customerRegistrationReviews (customerId,status) VALUES (101,'pending')");
+    const proof=issueLoginEmailProof(phone,email);
+    const result=await redeemNewRegistrationProof(phone,proof);
+    expect(result).toMatchObject({success:true,pendingApproval:true});
+    if(!result.success)throw new Error("fixture");
+    const token=result.token;
+    expect(await counts()).toEqual({customerPasswordSessions:0,customerOtpSessions:0,customerLoginHistory:0,customerOtpUsedProofs:1});
+    expect(await checkCustomerRegistrationSession(token)).toEqual({status:"pending",expiresAtMs:epoch+hour});
+    await expect(requireCustomerSession(token,phone)).rejects.toMatchObject({code:"UNAUTHORIZED"});
+    expect(await getVerifiedCustomerOtpSession(isolated.db,token)).toBeNull();
+    await expect(redeemNewRegistrationProof(phone,proof)).rejects.toMatchObject({code:"UNAUTHORIZED"});
+    await clock(epoch+hour/2);
+    expect(await checkCustomerRegistrationSession(token)).toEqual({status:"pending",expiresAtMs:epoch+hour});
+    await approveRegistration(101);
+    expect(await checkCustomerRegistrationSession(token)).toMatchObject({status:"approved",phone});
+    await assertLifetime(token,1,epoch);
+    expect(await requireCustomerSession(token,phone)).toEqual({phone});
+    expect(await checkCustomerRegistrationSession(token)).toMatchObject({status:"approved",phone});
+    expect((await counts()).customerLoginHistory).toBe(1);
+    expect(isolated.delivery).not.toHaveBeenCalled();
+    expect(await query("SELECT * FROM customerOtpPendingSessions")).toHaveLength(0);
+    await clock(epoch+hour);
+    expect(await checkCustomerRegistrationSession(token)).toEqual({status:"invalid"});
+  });
+
+  it("consumes an existing pending customer's OTP once and does not extend the waiting deadline",async()=>{
+    await admin().updateSessionPolicy({hours:1});
+    await query("INSERT INTO customerRegistrationReviews (customerId,status) VALUES (101,'pending')");
+    const code=await issue(),result=await verifyCustomerCode(phone,code);
+    expect(result).toMatchObject({success:true,pendingApproval:true});
+    if(!result.success)throw new Error("fixture");
+    expect((await verifyCustomerCode(phone,code)).success).toBe(false);
+    await clock(epoch+hour);
+    await approveRegistration(101);
+    expect(await checkCustomerRegistrationSession(result.token)).toEqual({status:"invalid"});
+    expect(await getVerifiedCustomerOtpSession(isolated.db,result.token)).toBeNull();
+    expect((await counts()).customerPasswordSessions).toBe(0);
+  });
+
+  it("invalidates blocked, identity-changed and logged-out waiting credentials",async()=>{
+    await query("INSERT INTO customerRegistrationReviews (customerId,status) VALUES (101,'pending')");
+    const issueWaiting=async()=>{const result=await redeemNewRegistrationProof(phone,issueLoginEmailProof(phone,email));if(!result.success)throw new Error("fixture");return result.token;};
+    const first=await issueWaiting();
+    await query("UPDATE customers SET blocked=1 WHERE id=101");
+    expect(await checkCustomerRegistrationSession(first)).toEqual({status:"invalid"});
+    await query("UPDATE customers SET blocked=0 WHERE id=101");
+    const second=await issueWaiting();
+    await query("UPDATE customers SET email='changed@example.test' WHERE id=101");
+    expect(await checkCustomerRegistrationSession(second)).toEqual({status:"invalid"});
+    await query("UPDATE customers SET email=? WHERE id=101",[email]);
+    const third=await issueWaiting();
+    await revokeCustomerOtpSession(isolated.db,third);
+    await approveRegistration(101);
+    for(const token of [first,second,third]){
+      expect(await checkCustomerRegistrationSession(token)).toEqual({status:"invalid"});
+      expect(await getVerifiedCustomerOtpSession(isolated.db,token)).toBeNull();
+    }
   });
 
   it("keeps the saved value when MySQL rejects an administrative update", async () => {

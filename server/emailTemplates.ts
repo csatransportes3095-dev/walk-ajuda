@@ -374,16 +374,17 @@ export function emailCadastroFinalizadoAdmin(opts: {
   email?: string;
   cpf?: string;
   extra?: string;
+  pendingApproval?: boolean;
 }): string {
-  const { siteTitle, siteDomain, siteBaseUrl, name, phone, service, email, cpf, extra } = opts;
+  const { siteTitle, siteDomain, siteBaseUrl, name, phone, service, email, cpf, extra, pendingApproval } = opts;
   const branding = resolveBranding({ siteTitle, siteDomain, siteBaseUrl });
 
   const rows = [
-    infoRow('Nome:', `<strong>${name}</strong>`),
-    infoRow('Telefone:', phone),
+    infoRow('Nome:', `<strong>${pendingApproval ? nl2br(name) : name}</strong>`),
+    infoRow('Telefone:', pendingApproval ? nl2br(phone) : phone),
     ...(service ? [infoRow('Serviço:', service)] : []),
-    ...(email ? [infoRow('E-mail:', email)] : []),
-    ...(cpf ? [infoRow('CPF:', cpf)] : []),
+    ...(!pendingApproval && email ? [infoRow('E-mail:', email)] : []),
+    ...(!pendingApproval && cpf ? [infoRow('CPF:', cpf)] : []),
   ];
 
   const extraBlock = extra ? `
@@ -394,7 +395,7 @@ export function emailCadastroFinalizadoAdmin(opts: {
 
   const content = `
     <div style="background:#0a1020;border:1px solid #3b82f640;border-radius:8px;padding:10px 16px;margin-bottom:20px;text-align:center;">
-      <span style="color:#3b82f6;font-size:13px;font-weight:700;"> CADASTRO FINALIZADO</span>
+      <span style="color:#3b82f6;font-size:13px;font-weight:700;"> ${pendingApproval ? "CADASTRO AGUARDANDO APROVAÇÃO" : "CADASTRO FINALIZADO"}</span>
     </div>
 
     <table cellpadding="0" cellspacing="0" style="width:100%;background:#0a0a18;border:1px solid #1e1e3a;border-radius:8px;margin-bottom:16px;">
@@ -402,7 +403,8 @@ export function emailCadastroFinalizadoAdmin(opts: {
     </table>
     ${extraBlock}
 
-    ${ctaButton('Ver no Painel', withBaseUrl(branding.siteBaseUrl, '/admin'))}
+    ${pendingApproval ? '<p style="color:#f59e0b;font-size:14px;">Existe um cadastro novo aguardando liberação manual. Confira os dados no painel administrativo. O e-mail não aprova o cadastro.</p>' : ''}
+    ${ctaButton(pendingApproval ? 'Analisar cadastro' : 'Ver no Painel', withBaseUrl(branding.siteBaseUrl, pendingApproval ? '/admin/customers' : '/admin'))}
   `;
 
   return baseLayout(content, branding);

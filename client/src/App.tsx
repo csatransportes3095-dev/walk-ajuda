@@ -134,6 +134,7 @@ import Tutorial from "./pages/Tutorial";
 import ClientReferrals from "./pages/ClientReferrals";
 import PasswordGate from "./components/PasswordGate";
 import { CustomerOtpSiteGate } from "./components/CustomerOtpSiteGate";
+import { CustomerRegistrationWaitingGate, usePendingCustomerRegistration } from "./components/CustomerRegistrationWaitingGate";
 import AdminPWABanner from "./components/AdminPWABanner";
 import InstallWall from "./components/InstallWall";
 import CustomerRouteSecurityMonitor from "./components/CustomerRouteSecurityMonitor";
@@ -454,6 +455,7 @@ function ClientInstallGate({ children }: { children: React.ReactNode }) {
 
 function AppContent() {
   const [location] = useLocation();
+  const pendingRegistration = usePendingCustomerRegistration();
   const isGeradorChassiRoute = isChassisAdminPath(location);
   const isVehicleUsageAdminRoute = location.toLowerCase() === "/adm/placa";
   const isAdminRoute = (location.toUpperCase() === "/ADIMIN/ANDROID" || location === "/android" || location === "/android/") || location.startsWith("/admin") || location.toLowerCase() === "/adm" || location.toLowerCase().startsWith("/adm/") || isGeradorChassiRoute || isVehicleUsageAdminRoute || location.toLowerCase() === "/transpostes";
@@ -620,6 +622,13 @@ function AppContent() {
   // Admin e H2 Ads continuam fora deste gate para permitir controle operacional.
   if (showMaintenanceManifest && maintenanceManifest) {
     return <MaintenanceManifestGate config={maintenanceManifest} />;
+  }
+
+  // Shared registration waiting manifest, before the site's and modules' own
+  // login components. Admin, H2ADS, independent portals and public token links
+  // keep their existing authentication. No protected child mounts while waiting.
+  if (pendingRegistration && !isResellerRoute && !isLocadoraRoute) {
+    return <CustomerRegistrationWaitingGate key={pendingRegistration.token} pending={pendingRegistration} />;
   }
 
   // Recreational demo, subject to the existing site gateway and maintenance gate.

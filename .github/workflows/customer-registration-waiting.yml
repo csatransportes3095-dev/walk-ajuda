@@ -1,0 +1,49 @@
+name: General registration waiting session validation
+on:
+  pull_request:
+    branches: [fix/h2ads-proxy-failover-20261213]
+    paths:
+      - 'server/customerOtpAccess.ts'
+      - 'server/routers/customerPassword.ts'
+      - 'server/customerSessionPolicyMysql.test.ts'
+      - 'server/customerRegistrationWaiting.test.ts'
+      - 'server/routers.ts'
+      - 'server/emailTemplates.ts'
+      - 'client/src/App.tsx'
+      - 'client/src/components/CustomerRegistrationWaitingGate.tsx'
+      - 'client/src/components/CustomerOtpLogin.tsx'
+      - 'client/src/components/PasswordGate.tsx'
+      - '.github/workflows/customer-registration-waiting.yml'
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    services:
+      mysql:
+        image: mysql:8.4
+        env:
+          MYSQL_ROOT_PASSWORD: isolated-session-policy-test
+          MYSQL_DATABASE: h2_customer_session_policy_test
+        ports: ['3306:3306']
+        options: >-
+          --health-cmd="mysqladmin ping -h 127.0.0.1 -pisolated-session-policy-test"
+          --health-interval=10s --health-timeout=5s --health-retries=12
+    env:
+      TZ: UTC
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - name: Isolated MySQL and customer authentication regressions
+        env:
+          CUSTOMER_SESSION_POLICY_TEST_DB_URL: mysql://root:isolated-session-policy-test@127.0.0.1:3306/h2_customer_session_policy_test
+        run: pnpm exec vitest run --no-file-parallelism server/customerSessionPolicyMysql.test.ts server/customerSessionPolicy.test.ts server/customerSessionBridgeExpiry.test.ts server/customerOtpAccess.test.ts server/customerOtpCutoverRoutes.test.ts server/customerRegistrationWaiting.test.ts
+      - run: pnpm build

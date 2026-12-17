@@ -3006,9 +3006,10 @@ export const appRouter = router({
             await sendMailDirect({
               from: '"H2 COLOMBIANO" <h2@h2colombiano.com>',
               to: emailTo,
-              subject: `âÅ“"¦ Cadastro finalizado — ${safeInput.name} (${safeInput.phone})`,
+              subject: reviewStatus === "pending" ? "H2 — Cadastro aguardando aprovação do ADM" : `Cadastro finalizado — ${safeInput.name} (${safeInput.phone})`,
               html: emailCadastroFinalizadoAdmin({
                 ...(await getEmailBranding()),
+                pendingApproval: reviewStatus === "pending",
                 name: safeInput.name,
                 phone: safeInput.phone,
                 service: undefined,

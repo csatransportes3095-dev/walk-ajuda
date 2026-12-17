@@ -3,7 +3,7 @@ import type { Request } from "express";
 import { sql } from "drizzle-orm";
 import { TRPCError } from "@trpc/server";
 import { getDb } from "./db";
-import { getRegistrationReviewStatus } from "./customerRegistrationReview";
+import { ensureRegistrationReviewSchema, getRegistrationReviewStatus } from "./customerRegistrationReview";
 import { normalizeCustomerPhone, normalizeCustomerEmail } from "./customerAccess";
 import { emailBelongsToAnotherCustomer } from "./customerEmailOwnership";
 import { deliverOwnSiteCode } from "./siteAccessCodeDelivery";
@@ -90,6 +90,14 @@ export async function ensureCustomerOtpTables(db: any): Promise<void> {
       expiresAt BIGINT NOT NULL,
       KEY idx_customerOtpSessions_exp (expiresAt)
     ) ENGINE=InnoDB`);
+    // A waiting token must never exist in a table accepted by protected or legacy routes.
+    // It becomes the existing central session exactly once after ADM approval.
+    await db.execute(sql`CREATE TABLE IF NOT EXISTS customerOtpPendingSessions (
+      tokenHash CHAR(64) NOT NULL PRIMARY KEY, customerId INT NOT NULL,
+      phoneKey CHAR(64) NOT NULL, emailKey CHAR(64) NOT NULL,
+      expiresAt BIGINT NOT NULL, confirmedAt BIGINT NOT NULL,
+      KEY idx_customerOtpPending_exp (expiresAt)
+    ) ENGINE=InnoDB`);
     await db.execute(sql`CREATE TABLE IF NOT EXISTS customerOtpUsedProofs (
       nonceKey CHAR(64) NOT NULL PRIMARY KEY, usedAt BIGINT NOT NULL
     ) ENGINE=InnoDB`);
@@ -139,7 +147,7 @@ async function takeAttemptLimits(db: any, limits: Array<{scope:string;maximum:nu
   });
 }
 
-async function issueSession(tx: any, customer: any, now: number) {
+async function issueSession(tx: any, customer: any, now: number, pendingApproval = false) {
   const phone = normalizeCustomerPhone(customer.phone);
   const email = normalizeCustomerEmail(customer.email);
   if (!phone || !email) throw new TRPCError({ code: "UNAUTHORIZED", message: "Cadastro inválido." });
@@ -149,13 +157,20 @@ async function issueSession(tx: any, customer: any, now: number) {
   // expiry in both tables, independent of the connection/driver time zone.
   const expiresAtMs = Math.floor(now / 1000) * 1000 + sessionPolicy.hours * CUSTOMER_SESSION_HOUR_MS;
   const phoneKey = digest("phone", phone), emailKey = digest("email", email);
+  if (pendingApproval) {
+    await tx.execute(sql`DELETE FROM customerOtpPendingSessions WHERE expiresAt<=${now}`);
+    await tx.execute(sql`INSERT INTO customerOtpPendingSessions
+      (tokenHash,customerId,phoneKey,emailKey,expiresAt,confirmedAt)
+      VALUES (${digest("session",token)},${Number(customer.id)},${phoneKey},${emailKey},${expiresAtMs},${now})`);
+    return { success: true as const, token, pendingApproval: true, profileUpdateRequired: false, profileUpdateFields: [] as string[] };
+  }
   await tx.execute(sql`INSERT INTO customerPasswordSessions (phone,token,expiresAt,createdAt,lastAccessAt)
     VALUES (${phone},${token},FROM_UNIXTIME(${expiresAtMs} / 1000),FROM_UNIXTIME(FLOOR(${now} / 1000)),FROM_UNIXTIME(FLOOR(${now} / 1000)))`);
   await tx.execute(sql`INSERT INTO customerOtpSessions (tokenHash,customerId,phoneKey,emailKey,expiresAt)
     VALUES (${digest("session",token)},${Number(customer.id)},${phoneKey},${emailKey},${expiresAtMs})`);
   await recordCustomerOtpLogin(tx, { customerId: Number(customer.id), phone, token, loggedInAtMs: now });
   const profileUpdateFields = getMissingCustomerProfileFields(customer);
-  return { success: true as const, token, profileUpdateRequired: profileUpdateFields.length > 0, profileUpdateFields };
+  return { success: true as const, token, pendingApproval: false, profileUpdateRequired: profileUpdateFields.length > 0, profileUpdateFields };
 }
 
 export async function requestCustomerCode(phoneInput: string, request: Request, channel: "email" | "whatsapp" | "both" = "email"): Promise<{
@@ -297,6 +312,7 @@ export async function verifyCustomerCode(phoneInput: string, code: string) {
   const db = await getDb() as any;
   if (!db) throw new TRPCError({ code:"SERVICE_UNAVAILABLE",message:"Serviço indisponível." });
   await ensureCustomerOtpTables(db);
+  await ensureRegistrationReviewSchema(db);
   const key=digest("phone",phone), now=Date.now();
   return db.transaction(async (tx: any) => {
     const [challenge] = await rows(tx,sql`SELECT * FROM customerOtpChallenges WHERE phoneKey=${key} FOR UPDATE`);
@@ -309,11 +325,10 @@ export async function verifyCustomerCode(phoneInput: string, code: string) {
     if (!customer || Number(challenge.customerId)!==Number(customer.id) ||
         String(challenge.emailKey)!==digest("email",normalizeCustomerEmail(customer.email)))
       return { success:false as const,message:"Cadastro alterado. Solicite outro código." };
-    if (await getRegistrationReviewStatus(tx,Number(customer.id)) !== "approved")
-      return { success:false as const,message:"Seu cadastro está aguardando aprovação do administrador." };
+    const pendingApproval = await getRegistrationReviewStatus(tx,Number(customer.id)) !== "approved";
     await tx.execute(sql`UPDATE customerOtpChallenges SET usedAt=${now},
       codeDigest='',expiresAt=0 WHERE phoneKey=${key}`);
-    return issueSession(tx,customer,now);
+    return issueSession(tx,customer,now,pendingApproval);
   });
 }
 
@@ -326,19 +341,19 @@ export async function redeemNewRegistrationProof(phoneInput:string,proofToken:st
   const db=await getDb() as any;
   if(!db) throw new TRPCError({code:"SERVICE_UNAVAILABLE",message:"Serviço indisponível."});
   await ensureCustomerOtpTables(db);
+  await ensureRegistrationReviewSchema(db);
   const now=Date.now();
   return db.transaction(async (tx:any)=>{
     const customer=await uniqueCustomer(tx,phone);
     if (!customer || normalizeCustomerEmail(customer.email)!==proof.email)
       throw new TRPCError({code:"UNAUTHORIZED",message:"Confirme o e-mail cadastrado novamente."});
-    if (await getRegistrationReviewStatus(tx,Number(customer.id)) !== "approved")
-      return { success:false as const, pendingApproval:true as const, message:"Cadastro recebido. Aguarde a aprovação do administrador." };
+    const pendingApproval = await getRegistrationReviewStatus(tx,Number(customer.id)) !== "approved";
     const nonceKey=digest("proof",proof.nonce);
     const consumed=await tx.execute(sql`INSERT IGNORE INTO customerOtpUsedProofs (nonceKey,usedAt)
       VALUES (${nonceKey},${now})`);
     if (Number(consumed?.[0]?.affectedRows || 0)!==1)
       throw new TRPCError({code:"UNAUTHORIZED",message:"Código já utilizado. Confirme novamente."});
-    return issueSession(tx,customer,now);
+    return issueSession(tx,customer,now,pendingApproval);
   });
 }
 
@@ -408,10 +423,73 @@ export async function renewVerifiedCustomerOtpSession(db:any, tokenInput:string)
   return getVerifiedCustomerOtpSession(db, token);
 }
 
+
+/** Only this endpoint accepts a waiting token. No protected session exists until
+ * approval; promotion consumes the marker atomically and preserves its deadline.
+ * Repeated polls (including another tab or a lost response) are idempotent. */
+export async function checkCustomerRegistrationSession(tokenInput: string): Promise<
+  { status: "invalid" } | { status: "pending"; expiresAtMs: number } |
+  { status: "approved"; phone: string; profileUpdateRequired: boolean; profileUpdateFields: string[] }
+> {
+  requireOtpMigrationEnabled();
+  const token = String(tokenInput || "").trim();
+  if (!isToken(token)) return {status:"invalid"};
+  const db = await getDb() as any;
+  if (!db) throw new TRPCError({code:"SERVICE_UNAVAILABLE",message:"Não foi possível consultar o cadastro."});
+  await ensureCustomerOtpTables(db);
+  await ensureRegistrationReviewSchema(db);
+  const tokenHash = digest("session",token);
+  const approved = (customer:any) => {
+    const fields = getMissingCustomerProfileFields(customer);
+    return {status:"approved" as const,phone:normalizeCustomerPhone(customer.phone),profileUpdateRequired:fields.length>0,profileUpdateFields:fields};
+  };
+  return db.transaction(async (tx:any) => {
+    const [waiting] = await rows(tx,sql`SELECT * FROM customerOtpPendingSessions WHERE tokenHash=${tokenHash} FOR UPDATE`);
+    if (!waiting) {
+      const verified = await getVerifiedCustomerOtpSession(tx,token);
+      return verified ? approved(verified) : {status:"invalid" as const};
+    }
+    const [customer] = await rows(tx,sql`SELECT id,phone,email,blocked,deletedAt,name,cpf,cep,street,addressNumber,neighborhood,city,uf,profilePhotoUrl
+      FROM customers WHERE id=${Number(waiting.customerId)} FOR UPDATE`);
+    const phone = normalizeCustomerPhone(customer?.phone), email = normalizeCustomerEmail(customer?.email);
+    const expiresAtMs = Number(waiting.expiresAt);
+    const now = Date.now();
+    if (!customer || customer.deletedAt || Number(customer.blocked||0)!==0 ||
+        !phone || !email || waiting.phoneKey!==digest("phone",phone) || waiting.emailKey!==digest("email",email) ||
+        !Number.isSafeInteger(expiresAtMs) || expiresAtMs<=now) {
+      await tx.execute(sql`DELETE FROM customerOtpPendingSessions WHERE tokenHash=${tokenHash}`);
+      return {status:"invalid" as const};
+    }
+    // Recheck unique ownership; a changed/shared identity cannot be promoted.
+    const current = await uniqueCustomer(tx,phone);
+    if (!current || Number(current.id)!==Number(customer.id)) {
+      await tx.execute(sql`DELETE FROM customerOtpPendingSessions WHERE tokenHash=${tokenHash}`);
+      return {status:"invalid" as const};
+    }
+    if (await getRegistrationReviewStatus(tx,Number(customer.id)) !== "approved")
+      return {status:"pending" as const,expiresAtMs};
+    if (expiresAtMs<=Date.now()) {
+      await tx.execute(sql`DELETE FROM customerOtpPendingSessions WHERE tokenHash=${tokenHash}`);
+      return {status:"invalid" as const};
+    }
+    await tx.execute(sql`INSERT INTO customerPasswordSessions (phone,token,expiresAt,createdAt,lastAccessAt)
+      VALUES (${phone},${token},FROM_UNIXTIME(${expiresAtMs}/1000),FROM_UNIXTIME(FLOOR(${Number(waiting.confirmedAt)}/1000)),NOW())`);
+    await tx.execute(sql`INSERT INTO customerOtpSessions (tokenHash,customerId,phoneKey,emailKey,expiresAt)
+      VALUES (${tokenHash},${Number(customer.id)},${waiting.phoneKey},${waiting.emailKey},${expiresAtMs})`);
+    await recordCustomerOtpLogin(tx,{customerId:Number(customer.id),phone,token,loggedInAtMs:now});
+    await tx.execute(sql`DELETE FROM customerOtpPendingSessions WHERE tokenHash=${tokenHash}`);
+    return approved(customer);
+  });
+}
+
 export async function revokeCustomerOtpSession(db:any, tokenInput:string) {
   const token=String(tokenInput||"").trim();
   if (!isToken(token)) return;
   await ensureCustomerOtpTables(db);
-  await db.execute(sql`DELETE FROM customerOtpSessions WHERE tokenHash=${digest("session",token)}`);
-  await db.execute(sql`DELETE FROM customerPasswordSessions WHERE token=${token}`);
+  await db.transaction(async (tx:any) => {
+    // Same lock order as promotion: logout cannot race a pending activation.
+    await tx.execute(sql`DELETE FROM customerOtpPendingSessions WHERE tokenHash=${digest("session",token)}`);
+    await tx.execute(sql`DELETE FROM customerOtpSessions WHERE tokenHash=${digest("session",token)}`);
+    await tx.execute(sql`DELETE FROM customerPasswordSessions WHERE token=${token}`);
+  });
 }

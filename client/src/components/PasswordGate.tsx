@@ -1,4 +1,5 @@
 import { LowMemoryCamera } from "@/components/LowMemoryCamera";
+import { beginPendingCustomerRegistration } from "./CustomerRegistrationWaitingGate";
 import { encodeWhatsappMessage } from "@shared/whatsappMessageText";
 import { useState, useEffect, useRef, useMemo } from "react";
 import { ESTADOS_BR, CIDADES_POR_UF } from "@/lib/brasilData";
@@ -727,8 +728,14 @@ export default function PasswordGate({ children, registrationOnly = false }: Pas
           return;
         }
         if (checked.exists) {
-          toast.info("Este telefone já possui cadastro. Entre pelo login.");
-          navigate("/login");
+          const created = await finishRegistration.mutateAsync({phone:getPhoneDigits(clientPhone),emailVerificationToken:result.verificationToken});
+          if (!created.success || !created.token) throw new Error("Não foi possível confirmar o acesso.");
+          sessionStorage.removeItem(LOGIN_EMAIL_PROOF_STORAGE_KEY);
+          sessionStorage.removeItem("h2_new_registration_phone");
+          if (created.pendingApproval) { beginPendingCustomerRegistration(created.token,"/login"); return; }
+          localStorage.setItem(CP_TOKEN_KEY,created.token);
+          localStorage.setItem(SESSION_PHONE_KEY,getPhoneDigits(clientPhone));
+          window.location.assign(created.profileUpdateRequired ? "/atualizarcadastro" : "/login");
           return;
         }
         setCustomerExists(false);
@@ -954,18 +961,17 @@ export default function PasswordGate({ children, registrationOnly = false }: Pas
           setResolvedPhone(getPhoneDigits(regPhone));
         }
         if (registrationOnly) {
-          if (result.reviewStatus === "pending") {
-            sessionStorage.removeItem(LOGIN_EMAIL_PROOF_STORAGE_KEY);
-            sessionStorage.removeItem("h2_new_registration_phone");
-            setGateStep("registration_pending");
-            return;
-          }
           const created = await finishRegistration.mutateAsync({
             phone: clientPhoneDigits, emailVerificationToken,
           });
           if (!created.success || !created.token) {
-            if ("pendingApproval" in created && created.pendingApproval) { setGateStep("registration_pending"); return; }
             throw new Error("Cadastro salvo, mas não foi possível liberar o acesso por e-mail.");
+          }
+          if (created.pendingApproval) {
+            beginPendingCustomerRegistration(created.token, "/login");
+            sessionStorage.removeItem(LOGIN_EMAIL_PROOF_STORAGE_KEY);
+            sessionStorage.removeItem("h2_new_registration_phone");
+            return;
           }
           localStorage.setItem(CP_TOKEN_KEY, created.token);
           localStorage.setItem(SESSION_PHONE_KEY, clientPhoneDigits);
