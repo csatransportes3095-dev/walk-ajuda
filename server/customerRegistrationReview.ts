@@ -5,6 +5,7 @@
  */
 import { sql } from "drizzle-orm";
 import { getDb } from "./db";
+import {ensureRegistrationNoticeTable,queueRegistrationReviewNotice} from "./customerRegistrationNotice";
 
 export type RegistrationReviewMode = "automatico" | "manual";
 export type RegistrationReviewStatus = "pending" | "approved";
@@ -34,6 +35,7 @@ export async function ensureRegistrationReviewSchema(db: any): Promise<void> {
         updatedAt TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
         INDEX idx_registration_reviews_status (status,createdAt)
       )`);
+      await ensureRegistrationNoticeTable(db);
       await db.execute(sql`INSERT IGNORE INTO customerRegistrationReviewConfig (id,mode)
         VALUES (1,'automatico')`);
     })().catch(err => { schemaReady = null; throw err; });
@@ -82,6 +84,7 @@ export async function registerNewCustomerForReview(customerId: number): Promise<
       VALUES (${customerId},${pending ? 'pending' : 'approved'},
         ${pending ? null : 'Liberação automática'},${pending ? null : new Date()})
       ON DUPLICATE KEY UPDATE customerId=customerId`);
+    if(pending) await queueRegistrationReviewNotice(tx,customerId);
     return pending ? "pending" : "approved";
   });
 }

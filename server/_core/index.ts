@@ -30,6 +30,7 @@ import { registerUnifiedCustomerSessionRoutes } from "../unifiedCustomerSessionR
 import { appRouter } from "../routers";
 import { reconcileDailyLoanLateFees, startLoanPixRecoveryWorker } from "../routers/loans";
 import { startLoanAdminEmailWorker } from "../loans/adminEmailOutbox";
+import {startRegistrationReviewNoticeWorker} from "../customerRegistrationNotice";
 import { createContext } from "./context";
 import { isAdminJwtValid } from "./trpc";
 import { serveStatic, setupVite } from "./vite";
@@ -754,6 +755,7 @@ async function startServer() {
       photoRepairDelay.unref?.();
     }
     // Notificações de empréstimos: filas persistentes e reenvio sem alterar pagamentos.
+    startRegistrationReviewNoticeWorker();
     startLoanAdminEmailWorker();
     startLoanPixRecoveryWorker();
     // In-process caller reuses the original procedure; there is no HTTP

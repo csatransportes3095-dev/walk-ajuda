@@ -1,3 +1,4 @@
+import { persistRegistrationWait } from "./CustomerRegistrationWait";
 import { LowMemoryCamera } from "@/components/LowMemoryCamera";
 import { encodeWhatsappMessage } from "@shared/whatsappMessageText";
 import { useState, useEffect, useRef, useMemo } from "react";
@@ -954,18 +955,18 @@ export default function PasswordGate({ children, registrationOnly = false }: Pas
           setResolvedPhone(getPhoneDigits(regPhone));
         }
         if (registrationOnly) {
-          if (result.reviewStatus === "pending") {
-            sessionStorage.removeItem(LOGIN_EMAIL_PROOF_STORAGE_KEY);
-            sessionStorage.removeItem("h2_new_registration_phone");
-            setGateStep("registration_pending");
-            return;
-          }
           const created = await finishRegistration.mutateAsync({
             phone: clientPhoneDigits, emailVerificationToken,
           });
           if (!created.success || !created.token) {
-            if ("pendingApproval" in created && created.pendingApproval) { setGateStep("registration_pending"); return; }
             throw new Error("Cadastro salvo, mas não foi possível liberar o acesso por e-mail.");
+          }
+          if (created.pendingApproval) {
+            persistRegistrationWait(created.token);
+            sessionStorage.removeItem(LOGIN_EMAIL_PROOF_STORAGE_KEY);
+            sessionStorage.removeItem("h2_new_registration_phone");
+            window.location.replace("/login");
+            return;
           }
           localStorage.setItem(CP_TOKEN_KEY, created.token);
           localStorage.setItem(SESSION_PHONE_KEY, clientPhoneDigits);

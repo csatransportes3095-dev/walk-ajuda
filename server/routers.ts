@@ -2993,8 +2993,9 @@ export const appRouter = router({
           // for qualificada no primeiro pedido elegível, nunca no simples cadastro.
         }
         
-        // Notificação: finalização do cadastro — enviado em segundo plano para não bloquear
-        void (async () => {
+        // O modo manual possui aviso próprio persistido na fila de aprovação.
+        // O e-mail de cadastro finalizado é mantido apenas para liberação automática.
+        if (reviewStatus === "approved") void (async () => {
           try {
             const emailTo = await getSetting('contact_email') || 'h2@h2colombiano.com';
             const transporter = nodemailer.createTransport({

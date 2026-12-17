@@ -137,6 +137,7 @@ import { CustomerOtpSiteGate } from "./components/CustomerOtpSiteGate";
 import AdminPWABanner from "./components/AdminPWABanner";
 import InstallWall from "./components/InstallWall";
 import CustomerRouteSecurityMonitor from "./components/CustomerRouteSecurityMonitor";
+import { useCustomerRegistrationWait } from "./components/CustomerRegistrationWait";
 import { usePWA } from "./hooks/usePWA";
 import WhatsAppFloat from "./components/WhatsAppFloat";
 import { useAdminAuth } from "./hooks/useAdminAuth";
@@ -485,6 +486,9 @@ function AppContent() {
   const isLocadoraRoute = location === "/locadora" || location === "/locadora/";
   const isJacareRoute = (() => { try { return /^\/jacar[ée]\/?$/i.test(decodeURIComponent(location)); } catch { return false; } })();
   const isLocadoraBrandRoute = location === "/locadora" || location.startsWith("/locadora/") || location.startsWith("/admin/locadora");
+  // The general customer waiting screen covers every shared customer route;
+  // independently authenticated administrative and signed public routes stay independent.
+  const registrationWait=useCustomerRegistrationWait(!isAdminRoute && !isH2AdsRoute && !isSimilarityRoute && !isDirectPublicTokenRoute && !isResellerRoute && !isLocadoraRoute);
   const useCustomH2Identity = isH2BrowserIdentityPath(location) && !isAdminRoute && !isH2AdsRoute && !isSimilarityRoute;
   const identityQuery = trpc.browserIdentity.get.useQuery(undefined,{enabled:useCustomH2Identity,staleTime:30_000,refetchOnWindowFocus:true,retry:1});
   const maintenanceManifestQuery = trpc.maintenanceManifest.get.useQuery(undefined, {
@@ -621,6 +625,8 @@ function AppContent() {
   if (showMaintenanceManifest && maintenanceManifest) {
     return <MaintenanceManifestGate config={maintenanceManifest} />;
   }
+
+  if (registrationWait) return registrationWait;
 
   // Recreational demo, subject to the existing site gateway and maintenance gate.
   if (isJacareRoute) return <JacareDemo />;

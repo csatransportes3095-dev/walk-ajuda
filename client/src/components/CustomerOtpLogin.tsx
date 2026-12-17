@@ -1,3 +1,4 @@
+import { persistRegistrationWait } from "./CustomerRegistrationWait";
 import { buildWhatsappMessageUrl } from "@shared/whatsappUrl";
 import { useEffect, useState } from "react";
 import { flushSync } from "react-dom";
@@ -330,6 +331,12 @@ export function CustomerOtpLogin({ title = "Acesso H2 Colombiano", initialPhone 
       }
       if (!result.token) {
         toast.error("Não foi possível confirmar o acesso.");
+        return;
+      }
+      if (result.pendingApproval) {
+        persistRegistrationWait(result.token);
+        clearOtpDraft();
+        window.location.reload();
         return;
       }
       // Only the server can issue the session after consuming a valid code.
