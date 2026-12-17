@@ -39,7 +39,8 @@ import { classifyH2AdsRouteFailure, getH2AdsRouteMismatches, validateH2AdsProxyR
 import { h2AdsOrderLinkRouterPart } from "../h2adsOrderLinkRouter";
 import { listH2AdsOrderLinks, setH2AdsOrderLink } from "../h2adsOrderLink";
 import { assignH2AdsInstanceWorkerPortable } from "../h2adsProfilePortability";
-import { autoProvisionH2AdsInstance, getH2AdsAutoWorkerStatus, rotateH2AdsInstanceProxy } from "../h2adsAutoProvisioning";
+import { getH2AdsAutoWorkerStatus, rotateH2AdsInstanceProxy } from "../h2adsAutoProvisioning";
+import { provisionH2AdsOrderInstance, assignWalk1ToUnassignedH2AdsInstance } from "../h2adsOrderWorkerAssignment";
 import { deleteUnusedH2AdsProxyPool, importH2AdsProxyPool, listH2AdsProxyPool } from "../h2adsProxyPool";
 import { h2AdsMobileBridge, h2AdsMobileRemoteEnabled } from "../h2adsMobileRemoteBridge";
 import { h2AdsRemoteOwnerForOpenInstance } from "../h2adsMobileRemoteOwner";
@@ -333,6 +334,12 @@ export const h2AdsRouter = {
     return { success: true };
   }),
 
+  assignWalk1Unassigned: adminProcedure.input(h2AdsPrepareBrowserSchema).mutation(async ({input})=>{
+    await requireConfigurableInstance(input.instanceId);
+    try {return {success:true,...(await assignWalk1ToUnassignedH2AdsInstance(input.instanceId))};}
+    catch(error){throw new TRPCError({code:"CONFLICT",message:error instanceof Error?error.message:"Não foi possível atribuir WALK1."});}
+  }),
+
   prepareBrowser: adminProcedure.input(h2AdsPrepareBrowserSchema).mutation(async ({ input }) => {
     await requireConfigurableInstance(input.instanceId);
     try {
@@ -461,7 +468,7 @@ export const h2AdsRouter = {
     }
 
     try {
-      const provision = await autoProvisionH2AdsInstance(id);
+      const provision = await provisionH2AdsOrderInstance(id);
       return { success: true, id, provision };
     } catch (error) {
       const message = error instanceof Error ? error.message : "Instância criada, mas a preparação automática não foi concluída.";

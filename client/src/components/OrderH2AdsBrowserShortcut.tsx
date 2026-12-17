@@ -34,6 +34,7 @@ export default function OrderH2AdsBrowserShortcut({ registrationId, subOrderInde
   const closeBrowser = trpc.h2Ads.closeBrowser.useMutation();
   const validateProxy = trpc.h2Ads.validateProxy.useMutation();
   const prepareBrowser = trpc.h2Ads.prepareBrowser.useMutation();
+  const assignWalk1Unassigned = trpc.h2Ads.assignWalk1Unassigned.useMutation();
   const recoverStalledPreparation = trpc.h2Ads.recoverStalledPreparation.useMutation();
   const updateInstance = trpc.h2Ads.updateInstance.useMutation();
   const setOrderLink = trpc.h2Ads.setOrderLink.useMutation();
@@ -88,6 +89,8 @@ export default function OrderH2AdsBrowserShortcut({ registrationId, subOrderInde
   const networkProfile = shortcut ? (dashboard?.networkProfiles ?? []).find(profile => profile.instanceId === shortcut.instanceId) : undefined;
   const linkedAssignment = shortcut ? (dashboard?.instanceWorkerAssignments ?? []).find(assignment => assignment.instanceId === shortcut.instanceId) : undefined;
   const linkedWorker = linkedAssignment ? (dashboard?.browserWorkers ?? []).find(worker => worker.id === linkedAssignment.workerId) : undefined;
+  const walk1 = (dashboard?.browserWorkers ?? []).find(worker=>worker.status==="active" && worker.name.trim().toLocaleLowerCase("pt-BR")==="walk1");
+  const canAssignWalk1 = Boolean(shortcut && linkedInstance?.status !== "archived" && !linkedAssignment && !linkedRun && walk1);
   const proxyConfigured = shortcut ? (dashboard?.proxyCredentialStatuses ?? []).some(item => item.instanceId === shortcut.instanceId) : false;
   const preparationStalled = Boolean(linkedRun && isH2AdsPreparationStalled(linkedRun.state, linkedRun.lastChangedAt));
   const preparationRecoverable = preparationStalled || (linkedRun?.state === "blocked" && linkedRun.lastErrorCategory === "preparation_timeout");
@@ -113,7 +116,7 @@ export default function OrderH2AdsBrowserShortcut({ registrationId, subOrderInde
     groups: (dashboard?.groups ?? []) as any[],
   });
 
-  const pending = launchBrowser.isPending || closeBrowser.isPending || validateProxy.isPending || prepareBrowser.isPending || recoverStalledPreparation.isPending || updateInstance.isPending || setOrderLink.isPending || createInstanceLinkedOrderAuto.isPending || rotateProxyAuto.isPending || deleteInstance.isPending;
+  const pending = assignWalk1Unassigned.isPending || launchBrowser.isPending || closeBrowser.isPending || validateProxy.isPending || prepareBrowser.isPending || recoverStalledPreparation.isPending || updateInstance.isPending || setOrderLink.isPending || createInstanceLinkedOrderAuto.isPending || rotateProxyAuto.isPending || deleteInstance.isPending;
 
   const refresh = async () => {
     await Promise.all([
@@ -167,7 +170,7 @@ export default function OrderH2AdsBrowserShortcut({ registrationId, subOrderInde
       });
       const provision = created.provision;
       if (provision.status === "preparing") toast.success("Instância criada. Proxy + WALK1 configurados e preparação enviada.");
-      else if (provision.status === "awaiting_proxy") toast.warning("Instância criada, mas a fila de proxies está vazia.");
+      else if (provision.status === "awaiting_proxy") toast.warning(provision.message);
       else if (provision.status === "worker_unavailable") toast.warning(provision.message);
       else toast.error(provision.message);
       setNewNote("");
@@ -216,6 +219,19 @@ export default function OrderH2AdsBrowserShortcut({ registrationId, subOrderInde
       await refresh();
     } catch (error) {
       toast.error(error instanceof Error ? error.message : "Não foi possível fechar o browser H2ADS.");
+    }
+  };
+
+  const assignWalk1 = async (event: MouseEvent<HTMLButtonElement>) => {
+    event.stopPropagation();
+    if (!shortcut || !canAssignWalk1 || pending) return;
+    try {
+      const result=await assignWalk1Unassigned.mutateAsync({instanceId:shortcut.instanceId});
+      toast.success(result.online?"WALK1 atribuído. A preparação ainda exige rota aprovada.":"WALK1 atribuído, mas está offline.");
+      await refresh();
+    } catch(error) {
+      toast.error(error instanceof Error?error.message:"Não foi possível atribuir WALK1.");
+      await refresh();
     }
   };
 
@@ -543,11 +559,16 @@ export default function OrderH2AdsBrowserShortcut({ registrationId, subOrderInde
         <span className={readyToOpen ? "text-emerald-300" : "text-amber-200"}>{browserStage}</span>
         <span>INSTÂNCIA #{shortcut.instanceId}</span>
         <span>PROXY: {proxyConfigured ? networkProfile?.healthStatus === "healthy" ? "VALIDADO" : "PENDENTE" : "AUSENTE"}</span>
-        <span>WORKER: {linkedWorker?.connectionStatus === "online" ? "ONLINE" : linkedWorker ? "OFFLINE" : "NÃO ATRIBUÍDO"}</span>
+        <span>WORKER: {linkedWorker ? linkedWorker.name+" — "+(linkedWorker.connectionStatus==="online"?"ONLINE":linkedWorker.connectionStatus==="revoked"?"REVOGADO":"OFFLINE") : "NÃO ATRIBUÍDO"}</span>
+        {!linkedAssignment && <span>WALK1: {walk1 ? walk1.connectionStatus==="online"?"DISPONÍVEL":"OFFLINE" : "NÃO ENCONTRADO"}</span>}
         <span>PERFIL: {linkedAssignment?.profileState === "local_only" || linkedAssignment?.profileState === "snapshot_ready" ? "PRONTO" : "PENDENTE"}</span>
         <span>COMANDO: {preparationStalled ? "EXPIRADO" : shortcut.state === "preparing" ? "EM EXECUÇÃO" : shortcut.state === "queued" ? "NA FILA" : "SEM PENDÊNCIA"}</span>
         {linkedRun?.lastErrorCategory && <span>FALHA: {linkedRun.lastErrorCategory}</span>}
       </div>
+      {canAssignWalk1 && <button type="button" onClick={assignWalk1} disabled={pending}
+        className="inline-flex min-h-9 items-center gap-1.5 rounded-lg border border-cyan-400/40 bg-cyan-400/10 px-3 py-2 text-[11px] font-black text-cyan-100 disabled:opacity-40">
+        <RefreshCw className="h-4 w-4"/>ATRIBUIR WALK1
+      </button>}
       {preparationStalled && <div role="status" className="w-full rounded-lg border border-amber-400/30 bg-amber-500/[0.08] px-3 py-2 text-left text-[11px] font-bold text-amber-100">
         Preparação expirada. Use RECUPERAR PREPARAÇÃO. Não crie outra instância nem troque o proxy.
       </div>}
