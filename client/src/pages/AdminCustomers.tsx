@@ -2,6 +2,7 @@ import { matchesAdminCpf, matchesAdminGeneralSearch } from "@shared/adminCustome
 import { createCustomerSaveGate, reconcileConfirmedProfilePhoto, replaceConfirmedProfilePhoto } from "@/lib/confirmedProfilePhotoSave";
 import { ProfilePhotoRecovery } from "@/components/ProfilePhotoRecovery";
 import CustomerLoginHistory from "@/components/CustomerLoginHistory";
+import AdminReferrerContact from "@/components/AdminReferrerContact";
 import { useEffect, useMemo, useState } from "react";
 import { trpc } from "@/lib/trpc";
 import { toast } from "sonner";
@@ -25,6 +26,7 @@ type Customer = {
   uf: string | null;
   referredBy: string | null;
   referredByPhone: string | null;
+  resolvedReferrerName?: string | null;
   profilePhotoUrl: string | null;
   lastAccessAt: number | Date | null;
   createdAt: number | Date;
@@ -46,6 +48,15 @@ type Customer = {
   vipDaysLeft?: number;
   vipUnlimited?: boolean;
 };
+
+// Read only the existing referral declaration; never infer a number from a name.
+function CustomerReferrerRow({customer:c,compact=false}:{customer:Customer;compact?:boolean}) {
+  const name=c.referredBy === "Não informou" ? "" : String(c.referredBy || c.resolvedReferrerName || "").trim();
+  const label=name ? `Indicado por: ${name}`
+    : c.referredByPhone ? "Indicador informado:"
+    : c.referredBy === "Não informou" ? "Indicação: Não informou" : "Indicação: Não respondeu";
+  return <AdminReferrerContact label={label} phone={c.referredByPhone} hasName={!!name} compact={compact} />;
+}
 
 // Apenas os objetos R2 recuperados precisam ignorar a cópia antiga marcada como imutável no navegador.
 // A URL persistida em profilePhotoUrl nunca é alterada.
@@ -1608,6 +1619,7 @@ export default function AdminCustomers() {
                     <span className="min-w-0 truncate text-slate-200">📱 {c.phone}</span>
                     {c.city && <span className="max-w-[42%] truncate text-slate-400">📍 {c.city}{c.uf ? `/${c.uf}` : ''}</span>}
                   </div>
+                  <CustomerReferrerRow customer={c} compact />
                   <button type="button" onClick={() => toggleCustomerDetails(c.id)} className="mt-2 w-full rounded-lg border border-white/10 bg-white/[0.04] px-2 py-1.5 text-[10px] font-bold text-cyan-100 transition hover:bg-cyan-500/10">
                     {expandedCustomerIds.has(c.id) ? 'Ocultar detalhes' : 'Ver dados e controles'}
                   </button>
@@ -1678,18 +1690,7 @@ export default function AdminCustomers() {
                       {(c as any).cep && <p>CEP: {(c as any).cep}</p>}
                     </div>
                   )}
-                  <p className="text-xs flex items-center gap-1.5" style={{ color: c.referredBy === 'Não informou' ? '#f87171' : (c.referredBy || (c as any).resolvedReferrerName || c.referredByPhone) ? '#4ade80' : '#6b7280' }}>
-                    <span>👤</span>
-                    {c.referredBy === 'Não informou'
-                      ? 'Indicação: Não informou'
-                      : c.referredBy
-                        ? `Indicado por: ${c.referredBy}`
-                        : (c as any).resolvedReferrerName
-                          ? `Indicado por: ${(c as any).resolvedReferrerName}`
-                          : c.referredByPhone
-                            ? `Indicador informado: ${String(c.referredByPhone).replace(/(\d{2})(\d{5})(\d{4})/, '($1) $2-$3')}`
-                            : 'Indicação: Não respondeu'}
-                  </p>
+                  <CustomerReferrerRow customer={c} />
                   <p className="text-xs text-muted-foreground flex items-center gap-1.5">
                     <span>📅</span> <span className="text-muted-foreground/70">Cadastro:</span> {formatDateBR(c.createdAt, true)}
                   </p>
