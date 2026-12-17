@@ -1,0 +1,34 @@
+name: H2ADS proxy import health
+on:
+  pull_request:
+    branches: [fix/h2ads-proxy-failover-20261213]
+    paths:
+      - 'server/h2adsProxyImportHealth*.ts'
+      - 'shared/h2adsProxyImportPolicy.ts'
+      - 'server/routers/h2ads.ts'
+      - 'client/src/pages/H2Ads.tsx'
+      - '.github/workflows/h2ads-proxy-import-health.yml'
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Verify unchanged protected H2ADS files
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: git diff --exit-code "$BASE_SHA" HEAD -- workers/windows server/h2ads.ts server/h2adsDeletionState.ts server/h2adsOrderWorkerAssignment.ts server/h2adsProxyPool.ts server/h2adsProxySecurity.ts server/h2adsProxyValidation.ts server/h2adsProxyActivation.ts server/h2adsIpHistory.ts server/h2adsAutoProvisioning.ts server/h2adsBoundedSelection.ts server/h2adsWorkerRevision.ts drizzle
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - name: Validate import, route verification, preparation and cleanup
+        run: pnpm exec vitest run server/h2adsProxyImportHealth.test.ts server/h2adsProxyValidation.test.ts server/h2adsProxyPoolCleanup.test.ts server/h2adsAutoProvisioning.test.ts server/h2adsOrderWorkerAssignment.test.ts server/h2adsBoundedSelection.test.ts server/h2adsProxyActivation.test.ts server/h2adsProxyRejection.test.ts server/h2adsRouter.test.ts
+      - run: pnpm build

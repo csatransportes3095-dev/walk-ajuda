@@ -11,6 +11,7 @@ import H2AdsSavedLinksSidebar from "@/components/H2AdsSavedLinksSidebar";
 import H2AdsSavedLinks from "@/components/H2AdsSavedLinks";
 import { H2ADS_NAME_MIN_LENGTH, validateH2AdsName } from "@shared/h2adsValidation";
 import { parseH2AdsProxyInput, type H2AdsProxyMode, type H2AdsProxyProtocol } from "@shared/h2adsProxyInput";
+import { H2ADS_PROXY_IMPORT_BATCH_SIZE, H2ADS_PROXY_IMPORT_MAX_LINES, type H2AdsImportHealthCounts } from "@shared/h2adsProxyImportPolicy";
 import { buildH2AdsAppointmentByInstance, h2AdsAppointmentSortValue, matchesH2AdsScheduleFilter, type H2AdsAppointmentLike, type H2AdsOrderLinkLike, type H2AdsScheduleFilter } from "@shared/h2adsSchedule";
 
 const H2ADS_LOGO = "https://files.manuscdn.com/user_upload_by_module/session_file/310519663911003862/NUtvqlTplGBXXVCr.png";
@@ -196,6 +197,9 @@ export default function H2Ads() {
   const [scheduleFilter, setScheduleFilter] = useState<H2AdsScheduleFilter>("all");
   const [proxyPoolText, setProxyPoolText] = useState("");
   const [proxyPoolProtocol, setProxyPoolProtocol] = useState<H2AdsProxyProtocol>("http");
+  const [proxyImportRunning, setProxyImportRunning] = useState(false);
+  const proxyImportBusy = useRef(false);
+  const [proxyImportProgress, setProxyImportProgress] = useState<(H2AdsImportHealthCounts & { done: number; total: number; interrupted: boolean }) | null>(null);
 
   const groups = dashboard.data?.groups ?? [];
   const instances = dashboard.data?.instances ?? [];
@@ -365,29 +369,48 @@ export default function H2Ads() {
   const closeRouteEditor = () => { setNetworkForm(null); setProxyConfig(""); setProxyProtocol("http"); setProxyMode("fixed"); setProxyRotationMinutes(""); setShowNewRoute(false); };
 
   const addProxyPool = async () => {
-    if (!proxyPoolText.trim()) {
-      toast.error("Cole um ou mais proxies, um por linha.");
-      return;
-    }
+    if (proxyImportBusy.current || deleteUnusedProxyPool.isPending) return;
+    const rawLines=proxyPoolText.split(/\r?\n/).map(line=>line.trim()).filter(Boolean);
+    if (!rawLines.length) { toast.error("Cole um ou mais proxies, um por linha."); return; }
+    if (rawLines.length > H2ADS_PROXY_IMPORT_MAX_LINES) { toast.error("Adicione no máximo 1000 proxies por vez."); return; }
+    if (proxyPoolText.length > 2_000_000) { toast.error("O lote excede o tamanho permitido."); return; }
+    const lines=[...new Set(rawLines)];
+    const protocol=proxyPoolProtocol;
+    const retryLines:string[]=[];
+    let offset=0;
+    let progress={done:rawLines.length-lines.length,total:rawLines.length,added:0,duplicates:rawLines.length-lines.length,invalid:0,failed:0,inconclusive:0,interrupted:false};
+    proxyImportBusy.current=true;
+    setProxyImportRunning(true);
+    setProxyImportProgress(progress);
     try {
-      const result = await importProxyPool.mutateAsync({
-        proxies: proxyPoolText,
-        proxyProtocol: proxyPoolProtocol,
-      });
-      if (result.added > 0) setProxyPoolText("");
-      const parts = [
-        `${result.added} adicionado(s)`,
-        result.duplicates ? `${result.duplicates} repetido(s)` : null,
-        result.invalid ? `${result.invalid} inválido(s)` : null,
-      ].filter(Boolean);
-      toast.success(parts.join(" · "));
-      await proxyPool.refetch();
-    } catch (error) {
-      toast.error(errorText(error, "Não foi possível adicionar proxies à fila."));
+      for (;offset<lines.length;offset+=H2ADS_PROXY_IMPORT_BATCH_SIZE) {
+        const batch=lines.slice(offset,offset+H2ADS_PROXY_IMPORT_BATCH_SIZE);
+        const result=await importProxyPool.mutateAsync({proxies:batch.join("\n"),proxyProtocol:protocol});
+        for (const index of result.retryIndices) {
+          if (Number.isInteger(index) && index>=0 && index<batch.length) retryLines.push(batch[index]);
+        }
+        progress={...progress,done:progress.done+batch.length,added:progress.added+result.added,
+          duplicates:progress.duplicates+result.duplicates,invalid:progress.invalid+result.invalid,
+          failed:progress.failed+result.failed,inconclusive:progress.inconclusive+result.inconclusive};
+        setProxyImportProgress(progress);
+      }
+      const message=`${progress.added} aprovados e adicionados · ${progress.failed} rejeitados · ${progress.inconclusive} inconclusivos · ${progress.duplicates} repetidos · ${progress.invalid} inválidos`;
+      if (progress.added && !progress.failed && !progress.inconclusive && !progress.invalid) toast.success(message);
+      else toast.warning(message);
+    } catch {
+      retryLines.push(...lines.slice(offset));
+      setProxyImportProgress({...progress,interrupted:true});
+      toast.error("Validação interrompida. Os resultados confirmados foram preservados; confira as linhas restantes antes de tentar novamente.");
+    } finally {
+      setProxyPoolText(retryLines.join("\n"));
+      setProxyImportRunning(false);
+      proxyImportBusy.current=false;
+      void proxyPool.refetch();
     }
   };
 
   const removeUnusedProxies = async () => {
+    if (proxyImportBusy.current) return;
     const counts = proxyPool.data?.counts;
     const candidates = (counts?.available ?? 0) + (counts?.used ?? 0)
       + (counts?.failed ?? 0) + (counts?.disabled ?? 0);
@@ -678,24 +701,37 @@ Isso encerra somente os browsers abertos. Grupos, clientes vinculados, proxies e
           <div>
             <textarea
               value={proxyPoolText}
+              disabled={proxyImportRunning}
               onChange={event => setProxyPoolText(event.target.value)}
               placeholder={"proxy1.exemplo.com:1234:usuario:senha\nproxy2.exemplo.com:1234:usuario:senha"}
               className="min-h-40 w-full rounded-2xl border border-white/10 bg-black/25 px-4 py-3 font-mono text-xs leading-6 text-white outline-none placeholder:text-slate-600 focus:border-cyan-400/50"
               spellCheck={false}
             />
             <div className="mt-3 flex flex-col gap-2 sm:flex-row">
-              <select value={proxyPoolProtocol} onChange={event => setProxyPoolProtocol(event.target.value as H2AdsProxyProtocol)} className="h-11 rounded-xl border border-white/10 bg-black/25 px-3 text-xs font-black text-white">
+              <select value={proxyPoolProtocol} disabled={proxyImportRunning} onChange={event => setProxyPoolProtocol(event.target.value as H2AdsProxyProtocol)} className="h-11 rounded-xl border border-white/10 bg-black/25 px-3 text-xs font-black text-white">
                 <option value="http">HTTP</option>
                 <option value="https">HTTPS</option>
                 <option value="socks5">SOCKS5</option>
               </select>
-              <button type="button" onClick={() => void addProxyPool()} disabled={importProxyPool.isPending || deleteUnusedProxyPool.isPending || !proxyPoolText.trim() || !encryptionReady} className="h-11 rounded-xl bg-cyan-500 px-5 text-sm font-black text-white transition hover:brightness-110 disabled:cursor-not-allowed disabled:opacity-40">
-                {importProxyPool.isPending ? "ADICIONANDO..." : "ADICIONAR À FILA"}
+              <button type="button" onClick={() => void addProxyPool()} disabled={proxyImportRunning || importProxyPool.isPending || deleteUnusedProxyPool.isPending || !proxyPoolText.trim() || !encryptionReady} className="h-11 rounded-xl bg-cyan-500 px-5 text-sm font-black text-white transition hover:brightness-110 disabled:cursor-not-allowed disabled:opacity-40">
+                {proxyImportRunning ? "VALIDANDO..." : "TESTAR E ADICIONAR À FILA"}
               </button>
-              <button type="button" onClick={() => void removeUnusedProxies()} disabled={deleteUnusedProxyPool.isPending || importProxyPool.isPending || proxyPool.isLoading || proxyPool.isError || !encryptionReady || ((proxyPool.data?.counts.available ?? 0) + (proxyPool.data?.counts.used ?? 0) + (proxyPool.data?.counts.failed ?? 0) + (proxyPool.data?.counts.disabled ?? 0)) === 0} className="inline-flex h-11 items-center justify-center gap-2 rounded-xl border border-rose-400/40 bg-rose-500/10 px-4 text-xs font-black text-rose-200 transition hover:bg-rose-500/20 disabled:cursor-not-allowed disabled:opacity-40">
+              <button type="button" onClick={() => void removeUnusedProxies()} disabled={proxyImportRunning || deleteUnusedProxyPool.isPending || importProxyPool.isPending || proxyPool.isLoading || proxyPool.isError || !encryptionReady || ((proxyPool.data?.counts.available ?? 0) + (proxyPool.data?.counts.used ?? 0) + (proxyPool.data?.counts.failed ?? 0) + (proxyPool.data?.counts.disabled ?? 0)) === 0} className="inline-flex h-11 items-center justify-center gap-2 rounded-xl border border-rose-400/40 bg-rose-500/10 px-4 text-xs font-black text-rose-200 transition hover:bg-rose-500/20 disabled:cursor-not-allowed disabled:opacity-40">
                 <Trash2 className="h-4 w-4" /> {deleteUnusedProxyPool.isPending ? "EXCLUINDO..." : "EXCLUIR NÃO USADAS"}
               </button>
             </div>
+            <p className="mt-2 text-xs text-slate-400">Somente rotas aprovadas no teste de conectividade entram na fila. A criação da instância continuará verificando a rota novamente.</p>
+            {proxyImportProgress && <div role="status" className="mt-3 space-y-2 rounded-xl border border-white/10 bg-black/20 p-3 text-xs">
+              <div className="flex justify-between gap-2"><strong>{proxyImportRunning ? "TESTANDO PROXIES" : proxyImportProgress.interrupted ? "VALIDAÇÃO INTERROMPIDA" : "VALIDAÇÃO CONCLUÍDA"}</strong><span>{proxyImportProgress.done}/{proxyImportProgress.total}</span></div>
+              <progress className="h-2 w-full accent-cyan-400" value={proxyImportProgress.done} max={proxyImportProgress.total}/>
+              <div className="flex flex-wrap gap-3">
+                <span className="text-emerald-300">APROVADOS / ADICIONADOS: {proxyImportProgress.added}</span>
+                <span className="text-rose-300">REJEITADOS: {proxyImportProgress.failed}</span>
+                <span className="text-amber-300">INCONCLUSIVOS: {proxyImportProgress.inconclusive}</span>
+                <span>REPETIDOS: {proxyImportProgress.duplicates}</span><span>INVÁLIDOS: {proxyImportProgress.invalid}</span>
+              </div>
+              {!proxyImportRunning && (proxyImportProgress.inconclusive>0 || proxyImportProgress.interrupted) && <p className="text-amber-200">As linhas inconclusivas ou sem resposta confirmada ficaram no campo para nova tentativa. A proteção contra duplicatas continua ativa.</p>}
+            </div>}
           </div>
           <aside className="rounded-2xl border border-[#148CFF]/20 bg-[#148CFF]/[0.05] p-4">
             <p className="text-[10px] font-black uppercase tracking-[0.16em] text-[#8CC8FF]">Automação</p>

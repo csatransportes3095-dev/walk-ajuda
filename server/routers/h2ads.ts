@@ -41,7 +41,8 @@ import { listH2AdsOrderLinks, setH2AdsOrderLink } from "../h2adsOrderLink";
 import { assignH2AdsInstanceWorkerPortable } from "../h2adsProfilePortability";
 import { getH2AdsAutoWorkerStatus, rotateH2AdsInstanceProxy } from "../h2adsAutoProvisioning";
 import { provisionH2AdsOrderInstance, assignWalk1ToUnassignedH2AdsInstance } from "../h2adsOrderWorkerAssignment";
-import { deleteUnusedH2AdsProxyPool, importH2AdsProxyPool, listH2AdsProxyPool } from "../h2adsProxyPool";
+import { deleteUnusedH2AdsProxyPool, listH2AdsProxyPool } from "../h2adsProxyPool";
+import { importVerifiedH2AdsProxyPool } from "../h2adsProxyImportHealth";
 import { h2AdsMobileBridge, h2AdsMobileRemoteEnabled } from "../h2adsMobileRemoteBridge";
 import { h2AdsRemoteOwnerForOpenInstance } from "../h2adsMobileRemoteOwner";
 
@@ -305,7 +306,7 @@ export const h2AdsRouter = {
       throw new TRPCError({ code: "PRECONDITION_FAILED", message: "A chave segura de proxy não está disponível no ambiente." });
     }
     try {
-      return { success: true, ...(await importH2AdsProxyPool(input)) };
+      return { success: true, ...(await importVerifiedH2AdsProxyPool(input)) };
     } catch (error) {
       const message = error instanceof Error ? error.message : "Não foi possível adicionar proxies à fila.";
       throw new TRPCError({ code: "BAD_REQUEST", message });
