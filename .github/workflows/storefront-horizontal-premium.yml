@@ -1,0 +1,54 @@
+name: Vitrine horizontal premium
+on:
+  pull_request:
+    branches: [fix/h2ads-proxy-failover-20261213]
+    paths:
+      - 'client/index.html'
+      - 'client/src/components/StorefrontProductCard.tsx'
+      - 'client/src/components/StorefrontTextFit.css'
+      - 'client/public/storefront-exact-layout.css'
+      - 'shared/storefrontWarrantyLabel.ts'
+      - 'server/storefrontHorizontalPremium.test.ts'
+      - 'tests/storefront-horizontal-premium/**'
+      - '.github/workflows/storefront-horizontal-premium.yml'
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Preserve commercial and operational files
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: git diff --exit-code "$BASE_SHA" HEAD -- server/routers.ts server/db.ts server/routers client/src/pages/Home.tsx client/src/components/ColombiaBot.tsx workers drizzle
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm exec vitest run server/storefrontHorizontalPremium.test.ts server/vipPricing.test.ts
+      - run: pnpm build
+      - name: Build the real card with production styles
+        run: pnpm exec vite build --config tests/storefront-horizontal-premium/vite.config.ts
+      - name: Install the isolated browser runner
+        run: |
+          npm install --prefix "$RUNNER_TEMP/storefront-browser" --ignore-scripts --no-audit --no-fund --save-exact playwright@1.56.1
+          node "$RUNNER_TEMP/storefront-browser/node_modules/playwright/cli.js" install --with-deps chromium
+      - name: Validate responsive layout and customer interactions
+        env:
+          STOREFRONT_BROWSER: ${{ runner.temp }}/storefront-browser/node_modules/playwright
+        run: node tests/storefront-horizontal-premium/browser.mjs
+      - name: Save screenshots and browser results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: storefront-horizontal-premium
+          path: artifacts/storefront-horizontal-premium
+          if-no-files-found: ignore
+          retention-days: 14
