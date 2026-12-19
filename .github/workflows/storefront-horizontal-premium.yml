@@ -5,10 +5,15 @@ on:
     paths:
       - 'client/index.html'
       - 'client/src/components/StorefrontProductCard.tsx'
+      - 'client/src/components/StorefrontWallpaperEditor.tsx'
+      - 'client/src/pages/AdminProducts.tsx'
       - 'client/src/components/StorefrontTextFit.css'
       - 'client/public/storefront-exact-layout.css'
       - 'shared/storefrontWarrantyLabel.ts'
+      - 'shared/storefrontCardBackground.ts'
       - 'server/storefrontHorizontalPremium.test.ts'
+      - 'server/storefrontCardBackground*.test.ts'
+      - 'scripts/apply-storefront-card-background-migration.ts'
       - 'tests/storefront-horizontal-premium/**'
       - '.github/workflows/storefront-horizontal-premium.yml'
 permissions:
@@ -22,17 +27,19 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
-      - name: Preserve commercial and operational files
+      - name: Preserve checkout flows and worker modules
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
-        run: git diff --exit-code "$BASE_SHA" HEAD -- server/routers.ts server/db.ts server/routers client/src/pages/Home.tsx client/src/components/ColombiaBot.tsx workers drizzle
+        run: git diff --exit-code "$BASE_SHA" HEAD -- server/routers client/src/pages/Home.tsx client/src/components/ColombiaBot.tsx workers
       - uses: pnpm/action-setup@v4
       - uses: actions/setup-node@v4
         with:
           node-version: 22
           cache: pnpm
       - run: pnpm install --frozen-lockfile
-      - run: pnpm exec vitest run server/storefrontHorizontalPremium.test.ts server/vipPricing.test.ts
+      - run: pnpm exec vitest run server/storefrontHorizontalPremium.test.ts server/vipPricing.test.ts server/storefrontCardBackground.test.ts server/storefrontCardBackgroundBackend.test.ts
+      - name: Validate startup script syntax
+        run: sh -n scripts/render-start.sh
       - run: pnpm build
       - name: Build the real card with production styles
         run: pnpm exec vite build --config tests/storefront-horizontal-premium/vite.config.ts

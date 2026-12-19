@@ -30,6 +30,10 @@ run_boot_step "db-migrate-admin-authenticator-vault" pnpm run db:migrate:admin-a
 run_boot_step "db-migrate-admin-authenticator-order-links" pnpm run db:migrate:admin-authenticator-order-links
 run_boot_step "db-migrate-option-card-appearance" pnpm run db:migrate:option-card-appearance
 run_boot_step "db-migrate-product-badge-appearance" pnpm exec tsx scripts/apply-product-badge-appearance-migration.ts
+if ! run_boot_step "db-migrate-storefront-card-background" pnpm exec tsx scripts/apply-storefront-card-background-migration.ts; then
+  echo "[BOOT-DIAG] Fundo dos cards não foi preparado; servidor não será iniciado com colunas ausentes." >&2
+  exit 1
+fi
 run_boot_step "db-migrate-auto-schedule-options" pnpm exec tsx scripts/apply-auto-schedule-option-migration.ts
 run_boot_step "db-migrate-customer-address" pnpm exec tsx scripts/apply-customer-address-migration.ts
 run_boot_step "db-migrate-email-generator-history" pnpm exec tsx scripts/apply-email-generator-history-global-20260915.ts

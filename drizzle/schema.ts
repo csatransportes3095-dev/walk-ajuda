@@ -105,6 +105,8 @@ export const products = mysqlTable("products", {
   showYearField: int("showYearField").notNull().default(0),
   cardColor: varchar("cardColor", { length: 32 }),
   cardBgColor: varchar("cardBgColor", { length: 32 }),
+  cardBackgroundImageUrl: text("cardBackgroundImageUrl"),
+  cardBackgroundOpacity: int("cardBackgroundOpacity"),
   cardTextColor: varchar("cardTextColor", { length: 32 }),
   cardBtnColor: varchar("cardBtnColor", { length: 32 }),
   badgeBgColor: varchar("badgeBgColor", { length: 32 }),
@@ -152,6 +154,9 @@ export const productOptions = mysqlTable("productOptions", {
   // Aparência opcional da opção na vitrine; vazia = herda o produto pai.
   cardBorderColor: varchar("cardBorderColor", { length: 32 }),
   cardBgColor: varchar("cardBgColor", { length: 32 }),
+  // NULL herda o produto; URL vazia desativa a imagem somente nesta opção.
+  cardBackgroundImageUrl: text("cardBackgroundImageUrl"),
+  cardBackgroundOpacity: int("cardBackgroundOpacity"),
   cardTextColor: varchar("cardTextColor", { length: 32 }),
   cardButtonColor: varchar("cardButtonColor", { length: 32 }),
   cardAccentColor: varchar("cardAccentColor", { length: 32 }),

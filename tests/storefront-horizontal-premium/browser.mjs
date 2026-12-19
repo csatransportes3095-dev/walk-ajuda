@@ -3,6 +3,7 @@ import { createServer } from "node:http";
 import { readFile, mkdir, writeFile } from "node:fs/promises";
 import { createRequire } from "node:module";
 import path from "node:path";
+import { runWallpaperScenarios } from "./wallpaper.browser.mjs";
 
 const require = createRequire(import.meta.url);
 const browserModule = process.env.STOREFRONT_BROWSER || "playwright";
@@ -261,12 +262,13 @@ try {
     await geometry(page);
     await shot("conteudo-longo");
   });
+  await runWallpaperScenarios({ browser, origin, artifacts, results, geometry });
 } finally {
   await browser.close();
   await new Promise(resolve => server.close(resolve));
   await writeFile(path.join(artifacts, "report.json"), JSON.stringify({
     generatedAt: new Date().toISOString(),
-    note: "Actual component and production CSS rendered in Chromium; isolated catalog fixtures plus an explicitly dated public catalog snapshot. No actual checkout or production write. External network is blocked. The real Poppins fonts and public product image are served locally; body sans-serif fallback is retained as in the production HTML.",
+    note: "Actual storefront and ADM components with production CSS rendered in Chromium; isolated catalog fixtures plus an explicitly dated public catalog snapshot. ADM APIs and image uploads are intercepted with in-memory fixtures; no actual checkout or production write. External network is blocked. The real Poppins fonts and public product image are served locally; body sans-serif fallback is retained as in the production HTML.",
     results,
   }, null, 2) + "\n");
 }
