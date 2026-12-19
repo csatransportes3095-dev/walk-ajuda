@@ -1,6 +1,6 @@
 # Vitrine horizontal: navegador e capturas
 
-Este ambiente monta o `StorefrontProductCard` de produção com os CSS do `main.tsx` e os quatro CSS públicos carregados pelo `client/index.html`. A grade externa mantém o comportamento vigente: uma coluna abaixo de 1024 px e quatro colunas em desktop. Não inicia o servidor da aplicação nem acessa banco de dados, autenticação, pedidos ou pagamentos.
+Este ambiente monta o `StorefrontProductCard` de produção com o bundle CSS efetivamente compilado pelo build da aplicação e os quatro CSS públicos carregados pelo `client/index.html`. A configuração resolve a entrada CSS pelo `dist/public/index.html` e valida utilitários essenciais antes de construir o harness; não executa um scan Tailwind isolado com candidatos incompletos. A grade externa mantém o comportamento vigente: uma coluna abaixo de 1024 px e quatro colunas em desktop. Não inicia o servidor da aplicação nem acessa banco de dados, autenticação, pedidos ou pagamentos.
 
 O hook VIP é substituído apenas pelo alias deste Vite de teste. O componente usa sua função real `requestProductManifest`; o harness responde ao evento com um diálogo simulado de aceitar/recusar e registra os argumentos dos callbacks. O navegador bloqueia todas as requisições externas.
 
@@ -9,6 +9,7 @@ O hook VIP é substituído apenas pelo alias deste Vite de teste. O componente u
 Na raiz do repositório, com as dependências do lockfile já instaladas:
 
 ```sh
+pnpm build
 pnpm exec vite build --config tests/storefront-horizontal-premium/vite.config.ts
 STOREFRONT_BROWSER=/caminho/do/modulo/playwright node tests/storefront-horizontal-premium/browser.mjs
 ```

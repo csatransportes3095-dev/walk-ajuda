@@ -2,16 +2,11 @@ import { useEffect, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { StorefrontProductCard, type StorefrontCatalogItem, type StorefrontPriceModel, type StorefrontWarrantyTier } from "@/components/StorefrontProductCard";
 import type { ProductManifestRequest } from "@/lib/productManifest";
-import type { GlobalPromotionConfig } from "@shared/globalPromotion";
+import { globalPromotionWindow, type GlobalPromotionConfig } from "@shared/globalPromotion";
 import realCatalog from "./real-catalog.json";
 import publicProductIcon from "./assets/uber-card-public.png";
 import "./assets/poppins-local.css";
-import "@/index.css";
-import "@/welcome-neon-refresh.css";
-import "@/admin-loans-mobile-fix.css";
-import "@/h2-welcome-reference-top.css";
-import "@/h2-welcome-mobile-car-fix.css";
-import "@/h2-footer-mobile-fix.css";
+import "@storefront/production.css";
 
 type TestAction = { action: "buy" | "cart"; tierId: number | null; modelId: number | null };
 declare global {
@@ -88,14 +83,18 @@ if (scenario === "real") {
 let globalPromotion: GlobalPromotionConfig | undefined = scenario === "real" ? realCatalog.globalPromotion as GlobalPromotionConfig : undefined;
 if (scenario === "global-active" || scenario === "global-scheduled") {
   const active = scenario === "global-active";
+  const brazilMinute = (timestamp: number) => new Date(timestamp - 3 * 60 * 60 * 1000).toISOString().slice(0, 16) + ":00-03:00";
   globalPromotion = {
     active: true, type: "percentage", value: 10, revision: "isolated-fixture", updatedAt: null,
     schedule: {
       mode: "period",
-      startAt: new Date(now + (active ? -86_400_000 : 86_400_000)).toISOString(),
-      endAt: new Date(now + 172_800_000).toISOString(),
+      startAt: brazilMinute(now + (active ? -86_400_000 : 86_400_000)),
+      endAt: brazilMinute(now + 172_800_000),
     },
   };
+  if (globalPromotionWindow(globalPromotion, now).status !== (active ? "active" : "scheduled")) {
+    throw new Error(`Invalid promotion test fixture: ${scenario}`);
+  }
 }
 
 window.storefrontTest = { actions: [], manifests: [], updateWarranty: () => {} };
@@ -128,7 +127,8 @@ function Harness() {
     <p className="mb-3 text-xs leading-relaxed text-slate-200">{scenario === "real"
       ? "PRÉVIA DO CÓDIGO · Catálogo público consultado em 19/12/2026. Nenhuma compra real."
       : "VALIDAÇÃO ISOLADA · Dados e preços fictícios. Nenhuma compra ou cobrança real."}</p>
-    <div data-testid="fixture-grid" className={scenario === "grid" ? "grid grid-cols-1 gap-4 sm:grid-cols-2 lg:!grid-cols-3 xl:!grid-cols-3 2xl:!grid-cols-3" : "mx-auto max-w-[430px]"}>
+    <div data-testid="fixture-grid" className={scenario === "grid" ? "grid grid-cols-1 gap-4 sm:grid-cols-2 lg:!grid-cols-3 xl:!grid-cols-3 2xl:!grid-cols-3" : "mx-auto"}
+      style={scenario === "grid" ? undefined : { maxWidth: 430 }}>
       {items.map((entry) => <StorefrontProductCard key={entry.option.id} item={entry} globalPromotion={globalPromotion}
         onBuy={(tier, priceModel) => record("buy", tier, priceModel)} onAddToCart={(tier, priceModel) => record("cart", tier, priceModel)} />)}
     </div>
