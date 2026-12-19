@@ -2,6 +2,7 @@ import { CalendarDays, CarFront, Check, ChevronDown, ChevronUp, CircleAlert, Cro
 import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import "./StorefrontTextFit.css";
 import { resolveStorefrontWarrantyLabel, splitStorefrontWarrantyLabel, storefrontWarrantyAcceptanceKey } from "@shared/storefrontWarrantyLabel";
+import { resolveStorefrontCardBackground, type StorefrontCardBackground } from "@shared/storefrontCardBackground";
 import { resolveProductBadgeAppearance } from "@/lib/productBadgeAppearance";
 import { requestProductManifest } from "@/lib/productManifest";
 import { useVipMembership } from "@/hooks/useVipMembership";
@@ -64,6 +65,8 @@ export type StorefrontOption = {
   cardTextColor?: string | null;
   cardButtonColor?: string | null;
   cardAccentColor?: string | null;
+  cardBackgroundImageUrl?: string | null;
+  cardBackgroundOpacity?: number | null;
 };
 
 export type StorefrontProduct = {
@@ -78,6 +81,8 @@ export type StorefrontProduct = {
   badgeBgColor?: string | null; badgeTextColor?: string | null; badgeBorderColor?: string | null;
   badgeSize?: string | null; badgeAlign?: string | null;
   deliveryDays?: string | null;
+  cardBackgroundImageUrl?: string | null;
+  cardBackgroundOpacity?: number | null;
 };
 
 export type StorefrontCatalogItem = {
@@ -85,6 +90,17 @@ export type StorefrontCatalogItem = {
   option: StorefrontOption;
   category: string;
 };
+
+function StorefrontCardWallpaper({ background }: { background: StorefrontCardBackground }) {
+  const [failedUrl, setFailedUrl] = useState<string | null>(null);
+  if (!background.imageUrl || failedUrl === background.imageUrl) return null;
+  return <img src={background.imageUrl} alt="" aria-hidden="true"
+    data-testid="storefront-card-wallpaper" data-wallpaper-source={background.source}
+    loading="lazy" decoding="async" draggable={false}
+    onError={() => setFailedUrl(background.imageUrl)}
+    className="pointer-events-none absolute inset-0 -z-10 h-full w-full select-none object-cover object-center"
+    style={{ opacity: background.opacity }} />;
+}
 
 function asMoney(value: string | null | undefined) {
   const normalized = String(value || "").trim();
@@ -294,6 +310,7 @@ function StorefrontProductCardComponent({
   const detailsId = `product-details-${item.product.id}-${item.option.id}`;
   const productPill = item.product.name.toUpperCase();
   const badge = resolveProductBadgeAppearance(item.product);
+  const background = resolveStorefrontCardBackground(item.product, item.option);
   // Primeiro mostra a página VIP; quando o plano estiver indisponível, o contato com o ADM aparece lá.
   const vipHref = typeof window !== "undefined"
     ? `/vip?${new URLSearchParams({
@@ -335,7 +352,8 @@ function StorefrontProductCardComponent({
 
   return (
     <article data-testid="storefront-horizontal-card" data-storefront-layout="horizontal" data-promo-active={hasActivePromotion || sitePromoActive ? "true" : "false"}
-      className="h2-text-fit storefront-mobile-performance relative min-w-0 flex h-full flex-col overflow-hidden rounded-2xl border border-[#7855bb] bg-[#080d1b] text-white">
+      className="h2-text-fit storefront-mobile-performance relative isolate min-w-0 flex h-full flex-col overflow-hidden rounded-2xl border border-[#7855bb] bg-[#080d1b] text-white">
+      <StorefrontCardWallpaper key={background.imageUrl || "none"} background={background} />
       {(hasActivePromotion || sitePromoActive) && <div className="flex flex-wrap items-center justify-center gap-2 bg-[#f4bd46] px-3 py-2 text-center text-sm font-bold text-[#392000]">
         <Flame aria-hidden="true" className="h-4 w-4 shrink-0" />
         <span>OFERTA ESPECIAL{bannerDiscount > 0 ? ` · ${bannerDiscount}% OFF` : maxPromotionDiscount > 0 ? ` · ATÉ ${maxPromotionDiscount}% OFF` : ""}</span>

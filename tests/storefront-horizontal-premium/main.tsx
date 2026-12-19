@@ -3,6 +3,8 @@ import { createRoot } from "react-dom/client";
 import { StorefrontProductCard, type StorefrontCatalogItem, type StorefrontPriceModel, type StorefrontWarrantyTier } from "@/components/StorefrontProductCard";
 import type { ProductManifestRequest } from "@/lib/productManifest";
 import { globalPromotionWindow, type GlobalPromotionConfig } from "@shared/globalPromotion";
+import type { StorefrontCardBackgroundFields } from "@shared/storefrontCardBackground";
+import { AdminWallpaperHarness } from "./adminHarness";
 import realCatalog from "./real-catalog.json";
 import publicProductIcon from "./assets/uber-card-public.png";
 import "./assets/poppins-local.css";
@@ -15,6 +17,7 @@ declare global {
       actions: TestAction[];
       manifests: Omit<ProductManifestRequest, "resolve">[];
       updateWarranty: (label: string) => void;
+      updateBackground: (scope: "product" | "option", fields: StorefrontCardBackgroundFields) => void;
     };
   }
 }
@@ -79,6 +82,10 @@ if (scenario === "real") {
   // The same public product icon is stored locally to avoid external network in tests.
   item.product = { ...item.product, iconUrl: publicProductIcon };
 }
+if (scenario === "wallpaper" || scenario === "wallpaper-broken") {
+  item.product = { ...item.product, cardBackgroundImageUrl: `https://assets.fixture.invalid/${scenario === "wallpaper-broken" ? "missing" : "wallpaper-a"}.png`, cardBackgroundOpacity: 20 };
+  item.option = { ...item.option, cardBackgroundImageUrl: null, cardBackgroundOpacity: null };
+}
 
 let globalPromotion: GlobalPromotionConfig | undefined = scenario === "real" ? realCatalog.globalPromotion as GlobalPromotionConfig : undefined;
 if (scenario === "global-active" || scenario === "global-scheduled") {
@@ -97,7 +104,7 @@ if (scenario === "global-active" || scenario === "global-scheduled") {
   }
 }
 
-window.storefrontTest = { actions: [], manifests: [], updateWarranty: () => {} };
+window.storefrontTest = { actions: [], manifests: [], updateWarranty: () => {}, updateBackground: () => {} };
 
 function Harness() {
   const [current, setCurrent] = useState(item);
@@ -107,6 +114,7 @@ function Harness() {
     window.storefrontTest.updateWarranty = (label) => setCurrent((prev) => ({ ...prev, option: {
       ...prev.option, priceModels: prev.option.priceModels?.map((entry, index) => index === 0 ? { ...entry, label } : entry),
     } }));
+    window.storefrontTest.updateBackground = (scope, fields) => setCurrent((prev) => ({ ...prev, [scope]: { ...prev[scope], ...fields } }));
     const listener = (event: Event) => {
       const detail = (event as CustomEvent<ProductManifestRequest>).detail;
       const { resolve: _resolve, ...record } = detail;
@@ -146,4 +154,4 @@ function Harness() {
   </main>;
 }
 
-createRoot(document.getElementById("root")!).render(<Harness />);
+createRoot(document.getElementById("root")!).render(scenario === "admin-wallpaper" ? <AdminWallpaperHarness /> : <Harness />);

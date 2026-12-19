@@ -53,6 +53,7 @@ import { adCampaignsRouter } from "./routers/adCampaigns";
 import { globalPromotionRouter } from "./routers/globalPromotion";
 import { hasActiveProductPromotion, isPromotionWithoutCommission, REFERRAL_PROMOTION_LABEL } from "../shared/referralPromotionPolicy";
 import { parseGlobalPromotionConfig, globalPromotionOverridesIndividual, calculateGlobalPromotionPrice, globalPromotionPrice } from "../shared/globalPromotion";
+import { isAllowedStorefrontBackgroundImageUrl } from "../shared/storefrontCardBackground";
 import { optionPriceModelsRouter, checkOptionPriceModelCheckoutAccess, cloneOptionPriceModelsComplete } from "./routers/optionPriceModels";
 import { vipMembershipsRouter, getVipMembershipSnapshotMap, isVipMemberByPhone } from "./routers/vipMemberships";
 import { vipInstallmentsRouter } from "./routers/vipInstallments";
@@ -481,6 +482,13 @@ async function withResolvedRaffleWinnerPhoto<T extends any>(raffle: T): Promise<
   }
 }
 
+const storefrontCardBackgroundInput = {
+  cardBackgroundImageUrl: z.string().trim().max(2048)
+    .refine(value => value === "" || isAllowedStorefrontBackgroundImageUrl(value), "Use uma URL HTTP(S) sem credenciais ou um caminho local válido para a imagem.")
+    .nullable().optional(),
+  cardBackgroundOpacity: z.number().int().min(0).max(100).nullable().optional(),
+};
+
 export const appRouter = router({
   siteSecurity: siteSecurityRouter,
   jacareDemo: jacareDemoRouter,
@@ -857,6 +865,7 @@ export const appRouter = router({
         showYearField: z.boolean().optional(), sortOrder: z.number().optional(),
         cardColor: z.string().optional(),
         cardBgColor: z.string().optional(),
+        ...storefrontCardBackgroundInput,
         cardTextColor: z.string().optional(),
         cardBtnColor: z.string().optional(),
       }))
@@ -879,6 +888,7 @@ export const appRouter = router({
         requireVehicle2016: z.number().optional(), isPdfOnly: z.number().optional(),
         showYearField: z.number().optional(), cardColor: z.string().nullable().optional(),
         cardBgColor: z.string().nullable().optional(),
+        ...storefrontCardBackgroundInput,
         cardTextColor: z.string().nullable().optional(),
         cardBtnColor: z.string().nullable().optional(),
         badgeBgColor: z.string().regex(/^#[0-9a-fA-F]{6}$/).nullable().optional(),
@@ -1011,6 +1021,7 @@ export const appRouter = router({
         docCustomName: z.string().optional(),
         cardBorderColor: z.string().nullable().optional(),
         cardBgColor: z.string().nullable().optional(),
+        ...storefrontCardBackgroundInput,
         cardTextColor: z.string().nullable().optional(),
         cardButtonColor: z.string().nullable().optional(),
         cardAccentColor: z.string().nullable().optional(),
@@ -1046,6 +1057,7 @@ export const appRouter = router({
         promoEndsAt: z.number().nullable().optional(), // timestamp ms UTC
         cardBorderColor: z.string().nullable().optional(),
         cardBgColor: z.string().nullable().optional(),
+        ...storefrontCardBackgroundInput,
         cardTextColor: z.string().nullable().optional(),
         cardButtonColor: z.string().nullable().optional(),
         cardAccentColor: z.string().nullable().optional(),

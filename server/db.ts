@@ -522,6 +522,7 @@ export async function createProduct(data: {
   requireCondutaxi?: boolean; requireVehicle2016?: boolean; isPdfOnly?: boolean;
   showYearField?: boolean; sortOrder?: number; cardColor?: string;
   cardBgColor?: string; cardTextColor?: string; cardBtnColor?: string;
+  cardBackgroundImageUrl?: string | null; cardBackgroundOpacity?: number | null;
 }): Promise<Product> {
   const db = await getDb();
   if (!db) throw new Error('Database not available');
@@ -537,6 +538,8 @@ export async function createProduct(data: {
     showYearField: data.showYearField ? 1 : 0,
     cardColor: data.cardColor || null,
     cardBgColor: data.cardBgColor || null,
+    cardBackgroundImageUrl: data.cardBackgroundImageUrl ?? null,
+    cardBackgroundOpacity: data.cardBackgroundOpacity ?? null,
     cardTextColor: data.cardTextColor || null,
     cardBtnColor: data.cardBtnColor || null,
     isActive: 1, sortOrder: data.sortOrder || 0,
@@ -564,6 +567,7 @@ export async function updateProduct(id: number, data: Partial<{
   requireProfilePhoto: number; requireCarDocument: number; requireAlvara: number;
   requireCondutaxi: number; requireVehicle2016: number; isPdfOnly: number;
   showYearField: number; cardColor: string | null; cardBgColor: string | null;
+  cardBackgroundImageUrl: string | null; cardBackgroundOpacity: number | null;
   cardTextColor: string | null; cardBtnColor: string | null; isActive: number; sortOrder: number;
   badgeBgColor: string | null; badgeTextColor: string | null; badgeBorderColor: string | null;
   badgeSize: string | null; badgeAlign: string | null;
@@ -640,6 +644,7 @@ export async function cloneProductComplete(sourceProductId: number): Promise<Com
       requireAlvara: source.requireAlvara, requireCondutaxi: source.requireCondutaxi,
       requireVehicle2016: source.requireVehicle2016, isPdfOnly: source.isPdfOnly,
       showYearField: source.showYearField, cardColor: source.cardColor, cardBgColor: source.cardBgColor,
+      cardBackgroundImageUrl: source.cardBackgroundImageUrl, cardBackgroundOpacity: source.cardBackgroundOpacity,
       cardTextColor: source.cardTextColor, cardBtnColor: source.cardBtnColor, isActive: 0,
       badgeBgColor: source.badgeBgColor, badgeTextColor: source.badgeTextColor,
       badgeBorderColor: source.badgeBorderColor, badgeSize: source.badgeSize, badgeAlign: source.badgeAlign,
@@ -660,6 +665,7 @@ export async function cloneProductComplete(sourceProductId: number): Promise<Com
         commissionValue: option.commissionValue, description: option.description,
         resellerDiscount: option.resellerDiscount, promoEndsAt: option.promoEndsAt,
         cardBorderColor: option.cardBorderColor, cardBgColor: option.cardBgColor,
+        cardBackgroundImageUrl: option.cardBackgroundImageUrl, cardBackgroundOpacity: option.cardBackgroundOpacity,
         cardTextColor: option.cardTextColor, cardButtonColor: option.cardButtonColor,
         cardAccentColor: option.cardAccentColor,
       });
@@ -718,6 +724,7 @@ export async function createProductOption(data: {
   requireProfilePhoto?: boolean; requireCarDocument?: boolean; requireAlvara?: boolean;
   requireCondutaxi?: boolean; requireVehicle2016?: boolean; isPdfOnly?: boolean;
   showYearField?: boolean; docNameMode?: string; docCustomName?: string;
+  cardBackgroundImageUrl?: string | null; cardBackgroundOpacity?: number | null;
   autoScheduleEnabled?: boolean;
 }): Promise<ProductOption> {
   const db = await getDb();
@@ -736,6 +743,8 @@ export async function createProductOption(data: {
     showYearField: data.showYearField ? 1 : 0,
     docNameMode: data.docNameMode || 'none',
     docCustomName: data.docCustomName || '',
+    cardBackgroundImageUrl: data.cardBackgroundImageUrl ?? null,
+    cardBackgroundOpacity: data.cardBackgroundOpacity ?? null,
     autoScheduleEnabled: data.autoScheduleEnabled ? 1 : 0,
   });
   const inserted = await db.select().from(productOptions).where(eq(productOptions.id, Number(result[0].insertId))).limit(1);
@@ -747,6 +756,7 @@ export async function updateProductOption(id: number, data: Partial<{
   requireProfilePhoto: number; requireCarDocument: number; requireAlvara: number;
   requireCondutaxi: number; requireVehicle2016: number; isPdfOnly: number;
   showYearField: number; docNameMode: string; docCustomName: string;
+  cardBackgroundImageUrl: string | null; cardBackgroundOpacity: number | null;
   warranty: string; commissionValue: number; description: string;
   promoEndsAt: number | null;
   autoScheduleEnabled: number;

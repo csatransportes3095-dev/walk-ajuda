@@ -5,6 +5,7 @@ import { toast } from "sonner";
 import { Plus, Trash2, Edit2, ChevronDown, ChevronUp, GripVertical, Eye, EyeOff, Save, X, HelpCircle, DollarSign, Package, ImagePlus, Loader2, FileText, Settings2, Palette, Gift, Volume2, Upload, Headphones, Copy } from "lucide-react";
 import AdminHeader from "@/components/AdminHeader";
 import ProductManifestEditor from "@/components/ProductManifestEditor";
+import StorefrontWallpaperEditor, { type StorefrontWallpaperDraft } from "@/components/StorefrontWallpaperEditor";
 import React from "react";
 
 const whiteInputStyle: React.CSSProperties = {
@@ -62,6 +63,7 @@ type OptionType = {
   warrantyTiers?: WarrantyTierType[];
   cardBorderColor?: string | null; cardBgColor?: string | null; cardTextColor?: string | null;
   cardButtonColor?: string | null; cardAccentColor?: string | null;
+  cardBackgroundImageUrl?: string | null; cardBackgroundOpacity?: number | null;
   autoScheduleEnabled?: number;
 };
 
@@ -71,11 +73,16 @@ type ProductWithRelations = {
   requireAlvara: number; requireCondutaxi: number; requireVehicle2016: number;
   isPdfOnly: number; showYearField: number; cardColor: string | null;
   cardBgColor: string | null; cardTextColor: string | null; cardBtnColor: string | null;
+  cardBackgroundImageUrl?: string | null; cardBackgroundOpacity?: number | null;
   badgeBgColor?: string | null; badgeTextColor?: string | null; badgeBorderColor?: string | null;
   badgeSize?: string | null; badgeAlign?: string | null;
   isActive: number; sortOrder: number;
   options: OptionType[];
 };
+
+function wallpaperDraft(source: Partial<StorefrontWallpaperDraft> = {}): StorefrontWallpaperDraft {
+  return { cardBackgroundImageUrl: source.cardBackgroundImageUrl ?? null, cardBackgroundOpacity: source.cardBackgroundOpacity ?? null };
+}
 
 const PRESET_COLORS = [
   { label: 'Roxo', value: '#7c3aed' },
@@ -352,13 +359,14 @@ function QuestionFlowEditor({ question, questions, save }: {
   </div>;
 }
 
-function OptionCard({ opt, productId, onUpdate, onAutoScheduleChange, onDelete, allProducts, isFirst, isLast, onMoveUp, onMoveDown }: {
-  opt: OptionType; productId: number;
+function OptionCard({ opt, product, productId, onUpdate, onAutoScheduleChange, onDelete, allProducts, isFirst, isLast, onMoveUp, onMoveDown, saving = false }: {
+  opt: OptionType; product: ProductWithRelations; productId: number;
   onUpdate: (data: any) => void; onDelete: () => void;
   onAutoScheduleChange: (enabled: boolean) => Promise<any>;
   allProducts?: ProductWithRelations[];
   isFirst?: boolean; isLast?: boolean;
   onMoveUp?: () => void; onMoveDown?: () => void;
+  saving?: boolean;
 }) {
   const utils = trpc.useUtils();
   const [expanded, setExpanded] = useState(false);
@@ -380,9 +388,12 @@ function OptionCard({ opt, productId, onUpdate, onAutoScheduleChange, onDelete, 
   const [cardTextColor, setCardTextColor] = useState((opt as any).cardTextColor || '');
   const [cardButtonColor, setCardButtonColor] = useState((opt as any).cardButtonColor || '');
   const [cardAccentColor, setCardAccentColor] = useState((opt as any).cardAccentColor || '');
+  const [wallpaper, setWallpaper] = useState<StorefrontWallpaperDraft>(() => wallpaperDraft(opt));
+  const [wallpaperUploading, setWallpaperUploading] = useState(false);
   const [autoScheduleEnabled, setAutoScheduleEnabled] = useState(Number((opt as any).autoScheduleEnabled || 0) === 1);
   const [autoScheduleSaving, setAutoScheduleSaving] = useState(false);
   const [dirty, setDirty] = useState(false);
+  useEffect(() => { setWallpaper(wallpaperDraft(opt)); }, [opt.id, opt.cardBackgroundImageUrl, opt.cardBackgroundOpacity]);
 
   // Tiers de garantia
   const [newTierType, setNewTierType] = useState('corridas');
@@ -571,6 +582,7 @@ function OptionCard({ opt, productId, onUpdate, onAutoScheduleChange, onDelete, 
   };
 
   const handleSave = () => {
+    if (wallpaperUploading || saving) return;
     const commissionCents = Math.round(parseFloat(commissionValue.replace(',', '.') || '0') * 100);
     onUpdate({
       id: opt.id,
@@ -588,6 +600,7 @@ function OptionCard({ opt, productId, onUpdate, onAutoScheduleChange, onDelete, 
       cardTextColor: cardTextColor || null,
       cardButtonColor: cardButtonColor || null,
       cardAccentColor: cardAccentColor || null,
+      ...wallpaper,
       // Regras operacionais sao salvas SOMENTE pelo botao dedicado.
     });
     setDirty(false);
@@ -721,7 +734,7 @@ function OptionCard({ opt, productId, onUpdate, onAutoScheduleChange, onDelete, 
 
       {/* Expanded: Config + Docs + Questions */}
       {expanded && (
-        <div className="border-t border-gray-700/20 p-3 space-y-4">
+        <div data-testid="storefront-option-edit-form" className="border-t border-gray-700/20 p-3 space-y-4">
           <ProductManifestEditor storageKey={`option_manifest_${opt.id}`} scopeLabel={`Acao / Opcao: ${opt.label}`} />
           <OptionPriceModelsEditor optionId={opt.id} />
 
@@ -857,6 +870,11 @@ function OptionCard({ opt, productId, onUpdate, onAutoScheduleChange, onDelete, 
               </div>
             </div>
 
+            <StorefrontWallpaperEditor key={`option-wallpaper-${opt.id}`} scope="option" value={wallpaper}
+              onChange={next => { setWallpaper(next); markDirty(); }} product={product}
+              option={{ ...opt, label, price, originalPrice, description, warranty, promoEndsAt: promoEndsAt ? new Date(promoEndsAt).getTime() : null }}
+              onUploadingChange={setWallpaperUploading} disabled={saving} />
+
             {/* Garantia */}
             <div>
               <label className="text-xs text-emerald-400 font-bold block mb-1">🛡️ Garantia (opcional)</label>
@@ -870,7 +888,7 @@ function OptionCard({ opt, productId, onUpdate, onAutoScheduleChange, onDelete, 
             </div>
 
             {/* BOTÃO SALVAR - SEMPRE VISÍVEL */}
-            <Button onClick={handleSave} size="sm" className={`w-full text-white text-xs ${dirty ? 'bg-green-600 hover:bg-green-700 animate-pulse' : 'bg-green-700/50 hover:bg-green-700'}`}>
+            <Button onClick={handleSave} disabled={wallpaperUploading || saving} size="sm" className={`w-full text-white text-xs ${dirty ? 'bg-green-600 hover:bg-green-700 animate-pulse' : 'bg-green-700/50 hover:bg-green-700'}`}>
               <Save className="w-3 h-3 mr-1" /> {dirty ? 'SALVAR ALTERAÇÕES' : 'Salvar'}
             </Button>
           </div>
@@ -1589,6 +1607,8 @@ export default function AdminProducts() {
   const [newCardBgColor, setNewCardBgColor] = useState("");
   const [newCardTextColor, setNewCardTextColor] = useState("");
   const [newCardBtnColor, setNewCardBtnColor] = useState("");
+  const [newWallpaper, setNewWallpaper] = useState<StorefrontWallpaperDraft>(() => wallpaperDraft());
+  const [newWallpaperUploading, setNewWallpaperUploading] = useState(false);
 
   // Edit product form
   const [editName, setEditName] = useState("");
@@ -1598,6 +1618,9 @@ export default function AdminProducts() {
   const [editCardBgColor, setEditCardBgColor] = useState("");
   const [editCardTextColor, setEditCardTextColor] = useState("");
   const [editCardBtnColor, setEditCardBtnColor] = useState("");
+  const [editWallpaper, setEditWallpaper] = useState<StorefrontWallpaperDraft>(() => wallpaperDraft());
+  const [editWallpaperUploading, setEditWallpaperUploading] = useState(false);
+  const [editWallpaperSession, setEditWallpaperSession] = useState(0);
   const [editBadgeBgColor, setEditBadgeBgColor] = useState("");
   const [editBadgeTextColor, setEditBadgeTextColor] = useState("");
   const [editBadgeBorderColor, setEditBadgeBorderColor] = useState("");
@@ -1614,6 +1637,12 @@ export default function AdminProducts() {
   const [newOptType, setNewOptType] = useState("standard");
   const [newOptDocNameMode, setNewOptDocNameMode] = useState("none");
   const [newOptDocCustomName, setNewOptDocCustomName] = useState("");
+  const [newOptWallpaper, setNewOptWallpaper] = useState<StorefrontWallpaperDraft>(() => wallpaperDraft());
+  const [newOptWallpaperUploading, setNewOptWallpaperUploading] = useState(false);
+  useEffect(() => {
+    setNewOptWallpaper(wallpaperDraft());
+    setNewOptWallpaperUploading(false);
+  }, [expandedProduct]);
 
   // Drag-and-drop state
   const [draggedId, setDraggedId] = useState<number | null>(null);
@@ -1682,10 +1711,11 @@ export default function AdminProducts() {
   const deleteOptMut = trpc.productOptions.delete.useMutation({ onSuccess: () => { utils.products.list.invalidate(); toast.success("Opção excluída!"); } });
   const reorderOptMut = trpc.productOptions.reorder.useMutation({ onSuccess: () => utils.products.list.invalidate() });
 
-  const resetCreateForm = () => { setNewName(""); setNewDesc(""); setNewButtonText("COMPRAR"); setNewCardColor(""); setNewCardBgColor(""); setNewCardTextColor(""); setNewCardBtnColor(""); };
+  const resetCreateForm = () => { setNewName(""); setNewDesc(""); setNewButtonText("COMPRAR"); setNewCardColor(""); setNewCardBgColor(""); setNewCardTextColor(""); setNewCardBtnColor(""); setNewWallpaper(wallpaperDraft()); setNewWallpaperUploading(false); };
   const resetOptForm = () => {
     setNewOptLabel(""); setNewOptBasePrice(""); setNewOptPrice(""); setNewOptPromoEndsAt(""); setNewOptType("standard");
     setNewOptDocNameMode("none"); setNewOptDocCustomName("");
+    setNewOptWallpaper(wallpaperDraft()); setNewOptWallpaperUploading(false);
   };
 
   const startEdit = (p: ProductWithRelations) => {
@@ -1693,6 +1723,8 @@ export default function AdminProducts() {
     setEditButtonText(p.buttonText || "COMPRAR"); setEditCardColor(p.cardColor || "");
     setEditCardBgColor(p.cardBgColor || ""); setEditCardTextColor(p.cardTextColor || "");
     setEditCardBtnColor(p.cardBtnColor || "");
+    setEditWallpaper(wallpaperDraft(p)); setEditWallpaperUploading(false);
+    setEditWallpaperSession(session => session + 1);
     setEditBadgeBgColor(p.badgeBgColor || "");
     setEditBadgeTextColor(p.badgeTextColor || "");
     setEditBadgeBorderColor(p.badgeBorderColor || "");
@@ -1724,7 +1756,7 @@ export default function AdminProducts() {
       <div className="max-w-4xl mx-auto p-4 space-y-4">
         {/* Create Form */}
         {showCreateForm && (
-          <div className="bg-[#111128] border border-purple-500/30 rounded-xl p-5 space-y-4">
+          <div data-testid="storefront-product-create-form" className="bg-[#111128] border border-purple-500/30 rounded-xl p-5 space-y-4">
             <h3 className="text-lg font-bold text-purple-400">Criar Novo Card de Serviço</h3>
             <p className="text-xs text-gray-400">Documentos e perguntas são configurados individualmente em cada opção de compra (após criar o card).</p>
             <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
@@ -1756,8 +1788,11 @@ export default function AdminProducts() {
                 <div className="text-[10px] font-bold text-center py-1 rounded" style={{ backgroundColor: newCardBtnColor || '#f3f4f6', color: newCardBtnColor ? '#000000' : '#000000' }}>BOTÃO</div>
               </div>
             </div>
+            <StorefrontWallpaperEditor key="new-product-wallpaper" scope="product" value={newWallpaper} onChange={setNewWallpaper}
+              product={{ id: 0, name: newName, description: newDesc || null, iconUrl: null, cardColor: newCardColor || null, cardBgColor: newCardBgColor || null, cardTextColor: newCardTextColor || null, cardBtnColor: newCardBtnColor || null }}
+              onUploadingChange={setNewWallpaperUploading} disabled={createMut.isPending} />
             <div className="flex gap-2">
-              <Button onClick={() => { if (!newName.trim()) { toast.error("Nome obrigatório"); return; } createMut.mutate({ name: newName, description: newDesc || undefined, buttonText: newButtonText, cardColor: newCardColor || undefined, cardBgColor: newCardBgColor || undefined, cardTextColor: newCardTextColor || undefined, cardBtnColor: newCardBtnColor || undefined }); }} disabled={createMut.isPending} className="bg-green-600 hover:bg-green-700 text-white">
+              <Button onClick={() => { if (newWallpaperUploading || createMut.isPending) return; if (!newName.trim()) { toast.error("Nome obrigatório"); return; } createMut.mutate({ name: newName, description: newDesc || undefined, buttonText: newButtonText, cardColor: newCardColor || undefined, cardBgColor: newCardBgColor || undefined, cardTextColor: newCardTextColor || undefined, cardBtnColor: newCardBtnColor || undefined, ...newWallpaper }); }} disabled={createMut.isPending || newWallpaperUploading} className="bg-green-600 hover:bg-green-700 text-white">
                 {createMut.isPending ? "Criando..." : "Criar Card"}
               </Button>
               <Button onClick={() => { setShowCreateForm(false); resetCreateForm(); }} variant="outline" className="text-white border-gray-600 hover:bg-white/10">Cancelar</Button>
@@ -1862,7 +1897,7 @@ export default function AdminProducts() {
 
                 {/* Edit Form */}
                 {editingProduct === product.id && (
-                  <div className="border-t border-purple-500/20 p-4 bg-[#0d0d22] space-y-4">
+                  <div data-testid="storefront-product-edit-form" className="border-t border-purple-500/20 p-4 bg-[#0d0d22] space-y-4">
                     <h4 className="text-sm font-bold text-purple-400">Editar Card</h4>
                     <div>
                       <label className="text-xs text-gray-400 block mb-2">Foto do Card</label>
@@ -1887,6 +1922,10 @@ export default function AdminProducts() {
                         <div className="text-[9px] font-bold text-center py-0.5 rounded mt-1" style={{ backgroundColor: editCardBtnColor || '#f3f4f6', color: '#000' }}>BOTÃO</div>
                       </div>
                     </div>
+                    <StorefrontWallpaperEditor key={`edit-product-wallpaper-${product.id}-${editWallpaperSession}`} scope="product" value={editWallpaper} onChange={setEditWallpaper}
+                      product={{ ...product, name: editName, description: editDesc || null, cardColor: editCardColor || null, cardBgColor: editCardBgColor || null, cardTextColor: editCardTextColor || null, cardBtnColor: editCardBtnColor || null, badgeBgColor: editBadgeBgColor || null, badgeTextColor: editBadgeTextColor || null, badgeBorderColor: editBadgeBorderColor || null, badgeSize: editBadgeSize || null, badgeAlign: editBadgeAlign || null, deliveryDays: editDeliveryDays || null }}
+                      option={product.options.find(option => option.isActive === 1) || product.options[0]}
+                      onUploadingChange={setEditWallpaperUploading} disabled={updateMut.isPending} />
                     <div className="bg-black/30 rounded-lg border border-cyan-400/40 p-3 space-y-3">
                       <p className="text-xs font-bold text-cyan-200 flex items-center gap-1"><Palette className="w-3 h-3" /> Selo do produto na vitrine (card pequeno e grande)</p>
                       <p className="text-[11px] text-gray-400">Personalize somente o selo do cabeçalho, sem mudar o nome do produto. Limpar restaura o padrão.</p>
@@ -1942,9 +1981,10 @@ export default function AdminProducts() {
                     </div>
                     <div className="flex gap-2">
                       <Button onClick={() => {
+                        if (editWallpaperUploading || updateMut.isPending) return;
                         const discountVal = editResellerDiscount.trim() !== '' ? parseFloat(editResellerDiscount) : null;
-                        updateMut.mutate({ id: product.id, name: editName, description: editDesc || null, buttonText: editButtonText, cardColor: editCardColor || null, cardBgColor: editCardBgColor || null, cardTextColor: editCardTextColor || null, cardBtnColor: editCardBtnColor || null, badgeBgColor: editBadgeBgColor || null, badgeTextColor: editBadgeTextColor || null, badgeBorderColor: editBadgeBorderColor || null, badgeSize: editBadgeSize || null, badgeAlign: editBadgeAlign || null, resellerDiscount: discountVal !== null && !isNaN(discountVal) ? discountVal : null, deliveryDays: editDeliveryDays.trim() || null } as any);
-                      }} className="bg-green-600 hover:bg-green-700 text-white text-sm"><Save className="w-3 h-3 mr-1" /> Salvar Card</Button>
+                        updateMut.mutate({ id: product.id, name: editName, description: editDesc || null, buttonText: editButtonText, cardColor: editCardColor || null, cardBgColor: editCardBgColor || null, cardTextColor: editCardTextColor || null, cardBtnColor: editCardBtnColor || null, badgeBgColor: editBadgeBgColor || null, badgeTextColor: editBadgeTextColor || null, badgeBorderColor: editBadgeBorderColor || null, badgeSize: editBadgeSize || null, badgeAlign: editBadgeAlign || null, resellerDiscount: discountVal !== null && !isNaN(discountVal) ? discountVal : null, deliveryDays: editDeliveryDays.trim() || null, ...editWallpaper } as any);
+                      }} disabled={updateMut.isPending || editWallpaperUploading} className="bg-green-600 hover:bg-green-700 text-white text-sm"><Save className="w-3 h-3 mr-1" /> Salvar Card</Button>
                       <Button onClick={() => setEditingProduct(null)} variant="outline" className="text-white border-gray-600 hover:bg-white/10 text-sm"><X className="w-3 h-3 mr-1" /> Cancelar</Button>
                     </div>
                   </div>
@@ -1970,7 +2010,9 @@ export default function AdminProducts() {
                             <OptionCard
                               key={opt.id}
                               opt={opt}
+                              product={product}
                               productId={product.id}
+                              saving={updateOptMut.isPending && updateOptMut.variables?.id === opt.id}
                               onUpdate={(data) => updateOptMut.mutate(data)}
                               onAutoScheduleChange={(enabled) => updateAutoScheduleMut.mutateAsync({
                                 id: opt.id,
@@ -2000,7 +2042,7 @@ export default function AdminProducts() {
                       )}
 
                       {/* Criar nova opção */}
-                      <div className="bg-black/20 border border-dashed border-green-500/30 rounded-lg p-3 space-y-3">
+                      <div data-testid="storefront-option-create-form" className="bg-black/20 border border-dashed border-green-500/30 rounded-lg p-3 space-y-3">
                         <p className="text-xs text-green-400 font-bold">+ Nova Opção de Compra</p>
                         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2 items-end">
                           <div className="col-span-1"><label className="text-xs text-gray-400 block mb-1">Nome da Opção</label><input value={newOptLabel} onChange={e => setNewOptLabel(e.target.value)} placeholder="Ex: Nome Aleatório" style={whiteInputStyle} /></div>
@@ -2034,7 +2076,12 @@ export default function AdminProducts() {
 
                         <p className="text-[10px] text-gray-500">Cada opção de compra é independente. Dentro dela você pode cadastrar várias categorias de preço acima.</p>
 
+                        <StorefrontWallpaperEditor key={`new-option-wallpaper-${product.id}`} scope="option" value={newOptWallpaper} onChange={setNewOptWallpaper} product={product}
+                          option={{ id: 0, label: newOptLabel, price: newOptPrice.trim() || newOptBasePrice, originalPrice: newOptPrice.trim() ? newOptBasePrice : null, questions: [], documents: [] }}
+                          onUploadingChange={setNewOptWallpaperUploading} disabled={createOptMut.isPending} />
+
                         <Button onClick={() => {
+                          if (newOptWallpaperUploading || createOptMut.isPending) return;
                           if (!newOptLabel.trim() || !newOptBasePrice.trim()) { toast.error("Preencha o nome da opção e o valor principal"); return; }
                           createOptMut.mutate({
                             productId: product.id, label: newOptLabel,
@@ -2044,8 +2091,9 @@ export default function AdminProducts() {
                             type: newOptType, sortOrder: product.options.length,
                             docNameMode: newOptDocNameMode,
                             docCustomName: newOptDocNameMode === 'custom' ? newOptDocCustomName : '',
+                            ...newOptWallpaper,
                           });
-                        }} className="bg-green-600 hover:bg-green-700 text-white text-sm w-full" disabled={createOptMut.isPending}>
+                        }} className="bg-green-600 hover:bg-green-700 text-white text-sm w-full" disabled={createOptMut.isPending || newOptWallpaperUploading}>
                           <Plus className="w-3 h-3 mr-1" /> {createOptMut.isPending ? "Criando..." : "Criar Opção"}
                         </Button>
                       </div>
