@@ -202,14 +202,26 @@ export async function closeLoanAdminEntity(db: any, id: number, actor: string, r
   },{isolationLevel:"read committed"});
 }
 
-export async function readLoanAdminArchiveIds(db: any, kind: ArchiveKind): Promise<Set<number>> {
+export async function readLoanAdminArchiveIds(db: any, kind: ArchiveKind, entityIds?: readonly number[]): Promise<Set<number>> {
+  if (entityIds?.length === 0) return new Set<number>();
   await ensureLoanAdminArchiveStorage(db);
+  const scope = entityIds ? sql` AND a.entity_id IN (${sql.join(entityIds.map(id => sql`${id}`), sql`, `)})` : sql``;
   const found = kind === "loan"
     ? await rows(db, sql`SELECT a.entity_id FROM loan_admin_archives a JOIN loans l ON l.id=a.entity_id
-        WHERE a.entity_kind='loan' AND a.restored_at IS NULL AND ${safeLoan}`)
+        WHERE a.entity_kind='loan' AND a.restored_at IS NULL AND ${safeLoan}${scope}`)
     : await rows(db, sql`SELECT a.entity_id FROM loan_admin_archives a JOIN loanClients lc ON lc.id=a.entity_id
-        WHERE a.entity_kind='client' AND a.restored_at IS NULL AND ${safeClient}`);
+        WHERE a.entity_kind='client' AND a.restored_at IS NULL AND ${safeClient}${scope}`);
   return new Set(found.map(row => Number(row.entity_id)));
+}
+
+/** Customer visibility uses the existing ADM archive policy. Only already-owned
+ * contract rows are passed here. Ordinary cancellations and paid records remain. */
+export async function filterCustomerVisibleLoans<T extends { id: number | string }>(db: any, ownedLoans: readonly T[]): Promise<T[]> {
+  if (!ownedLoans.length) return [];
+  const ids = Array.from(new Set(ownedLoans.map(row => Number(row.id))));
+  if (ids.some(id => !Number.isSafeInteger(id) || id <= 0)) throw new Error("invalid_owned_loan_id");
+  const archived = await readLoanAdminArchiveIds(db, "loan", ids);
+  return ownedLoans.filter(row => !archived.has(Number(row.id)));
 }
 
 export async function archiveLoanAdminEntity(db: any, kind: ArchiveKind, id: number, actor: string) {
