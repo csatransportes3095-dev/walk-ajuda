@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { Plus, Trash2, Save, RefreshCw } from 'lucide-react';
+import { Plus, Trash2, Save, RefreshCw, ShieldCheck } from 'lucide-react';
 import { toast } from 'sonner';
 import { trpc } from '@/lib/trpc';
 import { OrderLoginCopyButton } from '@/components/OrderLoginCopyButton';
@@ -24,28 +24,37 @@ const asDraft = (row: Partial<Record<keyof Draft, string | null>>): Draft => ({
 });
 
 function AdditionalLoginCard({
-  registrationId, id, displayOrder, initial, hasAuthenticatorQr, onDeleted,
+  registrationId, id, displayOrder, initial, hasAuthenticatorQr, autoExpand, onDeleted,
 }: {
   registrationId: number; id: number; displayOrder: number; initial: Draft;
-  hasAuthenticatorQr: boolean; onDeleted: () => void;
+  hasAuthenticatorQr: boolean; autoExpand: boolean; onDeleted: () => void;
 }) {
   const utils = trpc.useUtils();
   const [draft, setDraft] = useState(initial);
   const [pendingQr, setPendingQr] = useState<PendingQr>(undefined);
   const [dirty, setDirty] = useState(false);
-  const [expanded, setExpanded] = useState(false);
+  const [expanded, setExpanded] = useState(autoExpand);
+  useEffect(() => { if (autoExpand) setExpanded(true); }, [autoExpand]);
+  const [savedAuthCode, setSavedAuthCode] = useState(initial.authCode);
+  const authenticatorChanged = draft.authCode !== savedAuthCode || pendingQr !== undefined;
+  const loginTitle = draft.label.trim() || 'Login ' + displayOrder;
   const [now, setNow] = useState(() => Date.now());
   const setField = (key: Field, value: string) => {
     setDraft(prev => ({ ...prev, [key]: value }));
     setDirty(true);
   };
   const save = trpc.loginData.saveAdditional.useMutation({
-    onSuccess: async () => {
+    onSuccess: async (_result, variables) => {
+      await Promise.all([
+        utils.loginData.listAdditional.invalidate({ registrationId }),
+        utils.loginData.getAdditionalQrForAdmin.invalidate({ registrationId, id }),
+        utils.loginData.getAdditionalAuthenticatorCodeForAdmin.invalidate({ registrationId, id }),
+      ]);
+      setSavedAuthCode(variables.authCode ?? '');
+      setDraft(prev => ({ ...prev, authCode: variables.authCode ?? '' }));
       setDirty(false);
       setPendingQr(undefined);
-      await utils.loginData.listAdditional.invalidate({ registrationId });
-      await utils.loginData.getAdditionalQrForAdmin.invalidate({ registrationId, id });
-      toast.success('Login ' + displayOrder + ' salvo.');
+      toast.success('Dados e autenticador do ' + loginTitle + ' salvos.');
     },
     onError: error => toast.error(error.message || 'Falha ao salvar este login.'),
   });
@@ -59,7 +68,7 @@ function AdditionalLoginCard({
   });
   const code = trpc.loginData.getAdditionalAuthenticatorCodeForAdmin.useQuery(
     { registrationId, id },
-    { enabled: expanded, refetchInterval: expanded ? 5000 : false, staleTime: 0 },
+    { enabled: expanded && !authenticatorChanged && Boolean(savedAuthCode), refetchInterval: expanded && !authenticatorChanged && savedAuthCode ? 5000 : false, staleTime: 0 },
   );
   useEffect(() => {
     if (!expanded) return;
@@ -90,9 +99,9 @@ function AdditionalLoginCard({
   return (
     <div className="rounded-xl border border-violet-400/30 bg-violet-500/[0.04] p-3 space-y-3" data-additional-login={id}>
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <button type="button" onClick={() => setExpanded(v => !v)}
+        <button type="button" aria-expanded={expanded} onClick={() => setExpanded(v => !v)}
           className="flex items-center gap-2 text-sm font-black text-violet-200">
-          🔐 {draft.label || 'Login ' + displayOrder} {dirty && <span className="text-xs text-amber-300">• Não salvo</span>}
+          🔐 {loginTitle} {dirty && <span className="text-xs text-amber-300">• Não salvo</span>}
           <span className="text-xs text-white/50">{expanded ? 'Recolher' : 'Editar'}</span>
         </button>
         <button type="button" disabled={busy} onClick={() => {
@@ -102,7 +111,7 @@ function AdditionalLoginCard({
         </button>
       </div>
       {expanded && (
-        <div className="space-y-3">
+        <fieldset disabled={busy} className="min-w-0 space-y-3">
           <label className="block text-xs text-white/60">Identificação do cartão
             <input value={draft.label} onChange={e => setField('label', e.target.value)}
               maxLength={80} className="mt-1 w-full rounded-lg border border-white/15 bg-background px-3 py-2 text-sm" />
@@ -135,44 +144,52 @@ function AdditionalLoginCard({
               </label>
             ))}
             <OrderLoginCnhField value={draft.cnhCode} onChange={v => setField('cnhCode', v)} />
-            <label className="min-w-0 text-xs text-white/60">Código autenticador
-              <div className="mt-1 flex gap-1">
-                <input value={draft.authCode} onChange={e => setField('authCode', e.target.value.toUpperCase().replace(/[\s-]/g, ''))}
-                  className="min-w-0 flex-1 rounded-lg border border-white/15 bg-background px-3 py-2 font-mono text-xs text-white" />
-                <OrderLoginCopyButton value={draft.authCode} label="Autenticador" />
-              </div>
-            </label>
           </div>
           <OrderLoginGlobalGroup legacyLink={draft.loginGroupLink} />
           <label className="block text-xs text-white/60">Texto / Instruções para o cliente
             <textarea rows={3} value={draft.loginNotes} onChange={e => setField('loginNotes', e.target.value)}
               className="mt-1 w-full rounded-lg border border-white/15 bg-background px-3 py-2 text-xs text-white" />
           </label>
-          <div className="rounded-xl border border-red-500/30 bg-red-950/20 p-3">
-            <p className="mb-2 text-xs font-bold text-red-200">AUTENTICADOR DESTE LOGIN</p>
-            <p className="mb-2 text-[11px] text-white/50">A chave e o QR deste cartão são independentes do Login 1.</p>
-            {code.data?.code && <p className="mb-2 font-mono text-xl font-bold tracking-widest text-cyan-200">{code.data.code} <span className="text-xs text-cyan-200/60">({seconds}s)</span></p>}
+          <section aria-label={"Autenticador de " + loginTitle} data-testid="additional-login-authenticator" className="space-y-3 rounded-xl border border-emerald-400/35 bg-emerald-950/20 p-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <h4 className="flex min-w-0 items-center gap-2 break-words text-sm font-bold text-emerald-200"><ShieldCheck className="h-5 w-5 shrink-0" /> Autenticador de {loginTitle}</h4>
+              <span role="status" className={`text-xs font-semibold ${authenticatorChanged ? 'text-amber-300' : 'text-emerald-300'}`}>{authenticatorChanged ? 'Alterações não salvas' : savedAuthCode || hasAuthenticatorQr ? 'Configuração salva' : 'Não configurado'}</span>
+            </div>
+            <p className="text-xs text-white/60">Configuração independente. Salvar este cartão não modifica o autenticador dos outros logins. Use somente contas cuja administração esteja autorizada.</p>
+            <label className="min-w-0 text-xs text-white/60">Chave do autenticador deste login
+              <div className="mt-1 flex gap-1">
+                <input type="password" autoComplete="off" spellCheck={false} aria-label={"Chave do autenticador de " + loginTitle} value={draft.authCode} onChange={e => setField('authCode', e.target.value.toUpperCase().replace(/[\s-]/g, ''))}
+                  className="min-w-0 flex-1 rounded-lg border border-white/15 bg-background px-3 py-2 font-mono text-xs text-white" />
+                <OrderLoginCopyButton value={draft.authCode} label="Autenticador" />
+              </div>
+            </label>
+
+            {!authenticatorChanged && !save.isPending && !code.isFetching && code.data?.code && seconds > 0 && <p className="font-mono text-xl font-bold tracking-widest text-cyan-200">{code.data.code} <span className="text-xs text-cyan-200/60">({seconds}s)</span></p>}
+            {authenticatorChanged && <p className="text-xs text-amber-200">Salve este login para atualizar sua configuração.</p>}
             <AuthenticatorQrAdminField registrationId={registrationId} additionalLoginId={id}
               authenticatorSecret={draft.authCode} hasExistingQr={hasAuthenticatorQr}
               pendingValue={pendingQr} onPendingValueChange={v => { setPendingQr(v); setDirty(true); }} disabled={busy} />
-          </div>
+          </section>
           <button type="button" disabled={busy || !cnhCodeSchema.safeParse(draft.cnhCode).success}
             onClick={submit} className="flex w-full items-center justify-center gap-2 rounded-lg bg-lime-600 px-4 py-3 text-sm font-black text-white disabled:opacity-50">
             {save.isPending ? <RefreshCw className="h-4 w-4 animate-spin" /> : <Save className="h-4 w-4" />}
-            {save.isPending ? 'Salvando...' : 'Salvar dados deste login'}
+            {save.isPending ? 'Salvando...' : 'Salvar dados e autenticador de ' + loginTitle}
           </button>
-        </div>
+        </fieldset>
       )}
     </div>
   );
 }
 
 export function OrderAdditionalLoginsAdmin({ registrationId }: { registrationId: number }) {
-  const utils = trpc.useUtils();
+  const [newLoginIds, setNewLoginIds] = useState<number[]>([]);
   const list = trpc.loginData.listAdditional.useQuery({ registrationId }, { enabled: registrationId > 0, staleTime: 0 });
   const create = trpc.loginData.createAdditional.useMutation({
-    onSuccess: async () => {
-      await utils.loginData.listAdditional.invalidate({ registrationId });
+    onMutate: () => new Set(list.data?.map(row => row.id) ?? []),
+    onSuccess: async (_result, _variables, previousIds) => {
+      const refreshed = await list.refetch();
+      if (refreshed.isError) { toast.error('Login criado, mas não foi possível atualizar a lista. Reabra o pedido.'); return; }
+      setNewLoginIds(prev => [...prev, ...(refreshed.data ?? []).filter(row => !previousIds?.has(row.id)).map(row => row.id)]);
       toast.success('Novo login criado. Preencha e salve os dados.');
     },
     onError: error => toast.error(error.message || 'Não foi possível criar login.'),
@@ -192,7 +209,7 @@ export function OrderAdditionalLoginsAdmin({ registrationId }: { registrationId:
       {list.isLoading && <p className="text-xs text-white/50">Carregando logins...</p>}
       {list.data?.map(row => (
         <AdditionalLoginCard key={row.id} registrationId={registrationId} id={row.id}
-          displayOrder={row.displayOrder} initial={asDraft(row)} hasAuthenticatorQr={row.hasAuthenticatorQr}
+          displayOrder={row.displayOrder} initial={asDraft(row)} hasAuthenticatorQr={row.hasAuthenticatorQr} autoExpand={newLoginIds.includes(row.id)}
           onDeleted={() => void list.refetch()} />
       ))}
     </section>
