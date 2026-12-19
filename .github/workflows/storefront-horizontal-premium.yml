@@ -1,0 +1,32 @@
+name: Vitrine horizontal premium
+on:
+  pull_request:
+    branches: [fix/h2ads-proxy-failover-20261213]
+    paths:
+      - 'client/src/components/StorefrontProductCard.tsx'
+      - 'shared/storefrontWarrantyLabel.ts'
+      - 'server/storefrontHorizontalPremium.test.ts'
+      - '.github/workflows/storefront-horizontal-premium.yml'
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Preserve commercial and operational files
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: git diff --exit-code "$BASE_SHA" HEAD -- server/routers.ts server/db.ts server/routers client/src/pages/Home.tsx client/src/components/ColombiaBot.tsx workers drizzle
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm exec vitest run server/storefrontHorizontalPremium.test.ts
+      - run: pnpm build
