@@ -9,7 +9,7 @@ import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
 import { toast } from "sonner";
 import { LoanPixDialog } from "@/components/LoanPixDialog";
-import { summarizeCustomerInstallments } from "@shared/loanCustomerPresentation";
+import { summarizeCustomerInstallments, loanReviewKey } from "@shared/loanCustomerPresentation";
 import {highlightDate,highlightToday,highlightPaid,highlightTime,selectHighlights} from "@/lib/loanInstallmentHighlights";
 import {
   Banknote, Clock, CheckCircle2, XCircle, AlertTriangle, ChevronDown, ChevronUp,
@@ -495,6 +495,7 @@ export function LoansTab({ token }: LoansTabProps) {
   const [expandedLoan, setExpandedLoan] = useState<number | null>(null);
   const [pixTarget,setPixTarget]=useState<{id:number;number:number}|null>(null);
   const [requestOpen, setRequestOpen] = useState(false);
+  const [reviewAcceptedKey, setReviewAcceptedKey] = useState<string | null>(null);
   const [historyOpen, setHistoryOpen] = useState(false);
   const [showReceivePix, setShowReceivePix] = useState(false);
   const [showPayPix, setShowPayPix] = useState(false);
@@ -513,27 +514,23 @@ export function LoansTab({ token }: LoansTabProps) {
   const [parceladoEnabled, setParceladoEnabled] = useState(false);
   const [parceladoSelecionado, setParceladoSelecionado] = useState<number | null>(null);
   const [parceladoConfirm, setParceladoConfirm] = useState(false);
-  const [parceladoPrimeiroVenc, setParceladoPrimeiroVenc] = useState(() => {
-    const d = new Date(); d.setDate(d.getDate() + 30);
-    return d.toISOString().slice(0, 10);
-  });
-
   useEffect(() => {
-    const v = parseFloat(requestAmount);
-    if (v > 0 && paymentType !== 'parcelado') {
-      const t = setTimeout(() => { setSimAmount(v); setSimEnabled(true); }, 700);
-      return () => clearTimeout(t);
-    } else {
-      setSimEnabled(false);
-      setSimAmount(0);
-    }
-    if (v > 0 && paymentType === 'parcelado') {
-      const t = setTimeout(() => { setParceladoAmount(v); setParceladoEnabled(true); setParceladoSelecionado(null); setParceladoConfirm(false); }, 700);
-      return () => clearTimeout(t);
-    } else if (paymentType === 'parcelado') {
-      setParceladoEnabled(false); setParceladoAmount(0);
-    }
-  }, [requestAmount, paymentType, workDays]);
+    setReviewAcceptedKey(null);
+    setSimEnabled(false);
+    setParceladoEnabled(false);
+    setParceladoSelecionado(null);
+    setParceladoConfirm(false);
+    const v = Number(requestAmount);
+    if (!requestOpen || !Number.isFinite(v) || v <= 0) return;
+    const t = setTimeout(() => {
+      if (paymentType === "parcelado") {
+        setParceladoAmount(v); setParceladoEnabled(true);
+      } else {
+        setSimAmount(v); setSimEnabled(true);
+      }
+    }, 700);
+    return () => clearTimeout(t);
+  }, [requestOpen, requestAmount, paymentType, workDays]);
 
   const normalPaymentType = paymentType === "parcelado" ? "diario" : paymentType;
   const simQuery = trpc.loans.simulateLoan.useQuery(
@@ -639,7 +636,7 @@ export function LoansTab({ token }: LoansTabProps) {
   };
 
   const handleRequest = () => {
-    if (paymentType === 'parcelado') return;
+    if (paymentType === 'parcelado' || !normalReviewKey || reviewAcceptedKey !== normalReviewKey || requestMutation.isPending) return;
     const v = parseFloat(requestAmount);
     if (!v || v <= 0) { toast.error("Informe um valor válido"); return; }
     if (v > Number(client?.creditLimit || 0)) { toast.error("O valor solicitado excede o seu limite disponível."); return; }
@@ -736,7 +733,13 @@ export function LoansTab({ token }: LoansTabProps) {
   const activeLoans = (loans as any[]).filter((l) => !["pago", "cancelado", "reprovado"].includes(l.status));
   const hasActive = activeLoans.length > 0;
   const hasReleasedLoan = activeLoans.some((l) => l.status !== "pendente" && !(l.status === "aprovado" && !l.pixSentAt));
-  const sim = simQuery.data;
+  const requestedValue = Number(requestAmount);
+  const requestEligible = !hasActive && requestOpen && Number.isFinite(requestedValue) && requestedValue > 0 && requestedValue <= Number(client.creditLimit || 0) && allowedTypes.includes(paymentType);
+  const sim = requestEligible && paymentType !== 'parcelado' && simEnabled && simAmount === requestedValue && simQuery.isSuccess && !simQuery.isFetching ? simQuery.data : undefined;
+  const normalReviewKey = loanReviewKey(requestedValue, paymentType, workDays, sim ?? null);
+  const parceladoFresh = requestEligible && paymentType === 'parcelado' && parceladoEnabled && parceladoAmount === requestedValue && simParceladoQuery.isSuccess && !simParceladoQuery.isFetching;
+  const parceladoOption = parceladoFresh ? simParceladoQuery.data?.opcoes.find((op: any) => op.parcelas === parceladoSelecionado) : null;
+  const parceladoReviewKey = parceladoOption ? loanReviewKey(requestedValue, 'parcelado', 'mensal', { installments: parceladoOption.parcelas, perInstallment: parceladoOption.valorParcela, totalAmount: parceladoOption.valorTotal, dueDate: '30 dias após liberação' }) : null;
   const rejectedLoans = (loans as any[]).filter((l) => l.status === "reprovado").slice(0, 3);
   // O empréstimo atual vem sempre antes de históricos quitados, mesmo que existam registros antigos.
   const clientLoanPriority: Record<string, number> = { pendente: 0, aprovado: 1, aguardando_pagamento: 2, em_analise: 3, pago: 4, cancelado: 5 };
@@ -1126,7 +1129,7 @@ export function LoansTab({ token }: LoansTabProps) {
       )}
 
       {/* Dialog: Solicitar */}
-      <Dialog open={requestOpen} onOpenChange={setRequestOpen}>
+      <Dialog open={requestOpen} onOpenChange={open => {setRequestOpen(open);setReviewAcceptedKey(null);}}>
         <DialogContent className="max-w-sm max-h-[calc(100dvh-1rem)] overflow-y-auto p-0 gap-0">
           <DialogHeader className="px-5 pt-5 pb-3">
             <DialogTitle className="flex items-center gap-2">
@@ -1164,13 +1167,13 @@ export function LoansTab({ token }: LoansTabProps) {
                   placeholder="0,00"
                   className="h-14 border-0 bg-transparent px-0 text-2xl font-black text-white shadow-none placeholder:text-muted-foreground/45 focus-visible:ring-0"
                   value={requestAmount}
-                  onChange={(e) => setRequestAmount(e.target.value)}
+                  onChange={(e) => {setReviewAcceptedKey(null);setRequestAmount(e.target.value);}}
                   min={1}
                   max={parseFloat(client.creditLimit)}
                   aria-label="Valor que deseja solicitar"
                 />
               </div>
-              <div className="grid grid-cols-4 gap-2">
+              <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
                 {([0.25, 0.5, 0.75, 1] as const).map((percent) => {
                   const amount = Number(client.creditLimit || 0) * percent;
                   const label = percent === 1 ? 'Limite total' : `${Math.round(percent * 100)}%`;
@@ -1178,7 +1181,7 @@ export function LoansTab({ token }: LoansTabProps) {
                     <button
                       key={percent}
                       type="button"
-                      onClick={() => setRequestAmount(amount.toFixed(2))}
+                      onClick={() => {setReviewAcceptedKey(null);setRequestAmount(amount.toFixed(2));}}
                       disabled={amount <= 0}
                       className={`min-h-14 rounded-xl border px-1 py-2 text-center transition-all active:scale-95 disabled:cursor-not-allowed disabled:opacity-40 ${percent === 1 ? 'border-emerald-400/50 bg-emerald-500/15 text-emerald-200 hover:bg-emerald-500/25' : 'border-violet-400/30 bg-violet-500/10 text-violet-200 hover:border-violet-300/60 hover:bg-violet-500/20'}`}
                     >
@@ -1194,7 +1197,7 @@ export function LoansTab({ token }: LoansTabProps) {
               <Label>Modo de pagamento</Label>
               <div className={`grid gap-2 ${allowedTypes.length === 1 ? "grid-cols-1" : allowedTypes.length === 2 ? "grid-cols-2" : "grid-cols-3"}`}>
                 {allowedTypes.map((m) => (
-                  <button key={m} onClick={() => setPaymentType(m)}
+                  <button key={m} onClick={() => {setReviewAcceptedKey(null);setPaymentType(m);}}
                     className={`rounded-xl border p-2.5 text-xs font-bold transition-all ${paymentType === m ? "border-violet-500 bg-violet-500/20 text-violet-300" : "border-border/50 text-muted-foreground hover:border-violet-500/40"}`}>
                     {PAYMENT_LABELS[m]}
                   </button>
@@ -1206,10 +1209,10 @@ export function LoansTab({ token }: LoansTabProps) {
                 <Label>Dias de pagamento</Label>
                 <div className="grid grid-cols-2 gap-2">
                   {(["seg_sab", "seg_dom"] as const).map((d) => (
-                    <button key={d} onClick={() => setWorkDays(d)}
+                    <button key={d} onClick={() => {setReviewAcceptedKey(null);setWorkDays(d);}}
                       className={`rounded-xl border p-2.5 text-xs font-bold transition-all flex flex-col items-center gap-1 ${workDays === d ? "border-violet-500 bg-violet-500/20 text-violet-300" : "border-border/50 text-muted-foreground hover:border-violet-500/40"}`}>
                       <Calendar className="w-3.5 h-3.5" />
-                      {d === "seg_sab" ? "Seg – Sáb (20x)" : "Seg – Dom (25x)"}
+                      {d === "seg_sab" ? "Segunda a sábado" : "Segunda a domingo"}
                     </button>
                   ))}
                 </div>
@@ -1217,9 +1220,9 @@ export function LoansTab({ token }: LoansTabProps) {
             )}
 
             {/* Simulação para modos normais */}
-            {simEnabled && paymentType !== 'parcelado' && (
+            {requestAmount && paymentType !== 'parcelado' && (
               <div className="rounded-xl border border-violet-500/30 bg-violet-500/5 p-3 space-y-2">
-                {simQuery.isLoading ? (
+                {!simEnabled || simAmount !== requestedValue || simQuery.isFetching ? (
                   <div className="flex items-center gap-2 text-xs text-muted-foreground">
                     <RefreshCw className="w-3.5 h-3.5 animate-spin" /> Calculando...
                   </div>
@@ -1227,31 +1230,35 @@ export function LoansTab({ token }: LoansTabProps) {
                   <p className="text-xs text-red-400">{simQuery.error?.message}</p>
                 ) : sim ? (
                   <>
-                    <p className="text-xs font-black text-violet-300 uppercase tracking-wide">Simulação</p>
+                    <p className="text-sm font-black text-violet-300 uppercase tracking-wide">Revise sua simulação</p>
                     <div className="grid grid-cols-2 gap-x-4 gap-y-1.5">
                       <span className="text-xs text-muted-foreground">Parcelas</span><span className="text-sm font-bold text-right">{sim.installments}x</span>
                       <span className="text-xs text-muted-foreground">Por parcela</span><span className="text-sm font-bold text-right text-violet-300">{fmt(sim.perInstallment)}</span>
-                      <span className="text-xs text-muted-foreground">Total a pagar</span><span className="text-sm font-bold text-right">{fmt(sim.totalAmount)}</span>
+                      <span className="text-xs text-muted-foreground">Valor solicitado</span><span className="text-sm font-bold text-right">{fmt(requestedValue)}</span>
+                      <span className="text-xs text-muted-foreground">Custo adicional previsto</span><span className="text-sm font-bold text-right">{fmt(sim.totalAmount - requestedValue)}</span>
+                      <span className="text-sm font-bold">Total a pagar</span><span className="text-lg font-black text-right text-emerald-300">{fmt(sim.totalAmount)}</span>
                       <span className="text-xs text-muted-foreground">Último venc.</span><span className="text-sm font-bold text-right">{fmtDate(sim.dueDate)}</span>
                     </div>
+                    <p className="text-xs text-slate-300">Simulação sujeita à análise e à data real de liberação.</p>
+                    <label className="flex items-start gap-2 rounded-lg border border-violet-400/30 p-3 text-sm"><input type="checkbox" className="mt-0.5 h-5 w-5 shrink-0 accent-violet-500" checked={!!normalReviewKey && reviewAcceptedKey===normalReviewKey} disabled={!normalReviewKey} onChange={e => setReviewAcceptedKey(e.target.checked ? normalReviewKey : null)} /><span>Revisei o valor, o número de parcelas e o total a pagar.</span></label>
                   </>
                 ) : null}
               </div>
             )}
 
             {/* Parcelado: escolha de parcelas */}
-            {paymentType === 'parcelado' && parceladoEnabled && !parceladoConfirm && (
+            {paymentType === 'parcelado' && requestAmount && !parceladoConfirm && (
               <div className="space-y-3">
-                {simParceladoQuery.isLoading ? (
+                {!parceladoEnabled || parceladoAmount !== requestedValue || simParceladoQuery.isFetching ? (
                   <div className="flex items-center gap-2 text-xs text-muted-foreground"><RefreshCw className="w-3.5 h-3.5 animate-spin" /> Calculando opções...</div>
                 ) : simParceladoQuery.isError ? (
                   <p className="text-xs text-red-400">{simParceladoQuery.error?.message}</p>
-                ) : simParceladoQuery.data?.opcoes?.length ? (
+                ) : parceladoFresh && simParceladoQuery.data?.opcoes?.length ? (
                   <>
                     <Label>Escolha o parcelamento</Label>
                     <div className="space-y-2 max-h-48 overflow-y-auto pr-1">
                       {simParceladoQuery.data.opcoes.map((op: any) => (
-                        <button key={op.parcelas} onClick={() => setParceladoSelecionado(op.parcelas)}
+                        <button key={op.parcelas} onClick={() => {setParceladoSelecionado(op.parcelas);setReviewAcceptedKey(null);}}
                           className={`w-full rounded-xl border p-3 text-left transition-all ${
                             parceladoSelecionado === op.parcelas
                               ? 'border-violet-500 bg-violet-500/20'
@@ -1270,7 +1277,7 @@ export function LoansTab({ token }: LoansTabProps) {
                           <Clock className="w-4 h-4 text-amber-400 shrink-0" />
                           <p className="text-xs text-amber-300">Após aprovação, o PIX será enviado em até 24h. O primeiro vencimento será 30 dias após a liberação.</p>
                         </div>
-                        <Button className="w-full bg-violet-600 hover:bg-violet-700" onClick={() => setParceladoConfirm(true)}>
+                        <Button disabled={!parceladoReviewKey} className="w-full bg-violet-600 hover:bg-violet-700" onClick={() => {setParceladoConfirm(true);setReviewAcceptedKey(null);}}>
                           Ver resumo da solicitação
                         </Button>
                       </div>
@@ -1281,39 +1288,33 @@ export function LoansTab({ token }: LoansTabProps) {
             )}
 
             {/* Parcelado: tela de confirmação */}
-            {paymentType === 'parcelado' && parceladoConfirm && parceladoSelecionado && simParceladoQuery.data && (() => {
-              const op = simParceladoQuery.data.opcoes.find((o: any) => o.parcelas === parceladoSelecionado);
-              if (!op) return null;
-              const diasFreq = 30;
-              const datas: string[] = [];
-              for (let i = 0; i < op.parcelas; i++) {
-                const d = new Date(parceladoPrimeiroVenc + 'T12:00:00');
-                d.setDate(d.getDate() + i * diasFreq);
-                datas.push(d.toLocaleDateString('pt-BR'));
-              }
+            {paymentType === 'parcelado' && parceladoConfirm && parceladoOption && (() => {
+              const op = parceladoOption;
               return (
                 <div className="rounded-xl border border-violet-500/30 bg-violet-500/5 p-4 space-y-3">
                   <p className="text-sm font-black text-violet-300 uppercase tracking-wide">Resumo da Solicitação</p>
                   <div className="space-y-2">
                     <div className="flex justify-between text-sm"><span className="text-muted-foreground">Valor solicitado</span><span className="font-bold">{fmt(parseFloat(requestAmount))}</span></div>
                     <div className="flex justify-between text-sm"><span className="text-muted-foreground">Parcelamento</span><span className="font-bold text-violet-300">{op.parcelas}x de {fmt(op.valorParcela)}</span></div>
-                    <div className="flex justify-between text-sm"><span className="text-muted-foreground">Valor total</span><span className="font-bold">{fmt(op.valorTotal)}</span></div>
+                    <div className="flex flex-wrap justify-between gap-2 text-sm"><span className="text-muted-foreground">Custo adicional previsto</span><span className="font-bold">{fmt(op.valorTotal-requestedValue)}</span></div>
+                    <div className="flex flex-wrap justify-between gap-2 text-sm"><span className="font-bold">Total a pagar</span><span className="text-xl font-black text-emerald-300">{fmt(op.valorTotal)}</span></div>
                     <div className="flex justify-between text-sm"><span className="text-muted-foreground">Frequência</span><span className="font-bold">Mensal</span></div>
                   </div>
                   <div className="flex items-center gap-2 bg-amber-500/10 border border-amber-500/20 rounded-xl px-3 py-2">
                     <Clock className="w-4 h-4 text-amber-400 shrink-0" />
                     <p className="text-xs text-amber-300">Após aprovação, o PIX será enviado em até 24h. O 1º vencimento será 30 dias após a liberação.</p>
                   </div>
+                  <label className="flex items-start gap-2 rounded-lg border border-violet-400/30 p-3 text-sm"><input type="checkbox" className="mt-0.5 h-5 w-5 shrink-0 accent-violet-500" checked={!!parceladoReviewKey && reviewAcceptedKey===parceladoReviewKey} disabled={!parceladoReviewKey} onChange={e => setReviewAcceptedKey(e.target.checked ? parceladoReviewKey : null)} /><span>Revisei o valor, o número de parcelas e o total a pagar.</span></label>
                   <Button
                     onClick={() => {
-                      if (!parceladoSelecionado) { toast.error('Selecione o parcelamento'); return; }
+                      if (!parceladoSelecionado || !parceladoReviewKey || reviewAcceptedKey !== parceladoReviewKey || requestParceladoMutation.isPending) return;
                       requestParceladoMutation.mutate({ token, amount: parseFloat(requestAmount), parcelas: parceladoSelecionado, frequencia: 'mensal' });
                     }}
-                    disabled={!requestAmount || !parceladoSelecionado || requestParceladoMutation.isPending}
+                    disabled={!parceladoReviewKey || reviewAcceptedKey !== parceladoReviewKey || requestParceladoMutation.isPending}
                     className="w-full bg-violet-600 hover:bg-violet-700">
                     {requestParceladoMutation.isPending ? 'Enviando...' : <><Send className="w-4 h-4 mr-1" /> Confirmar Solicitação</>}
                   </Button>
-                  <button onClick={() => setParceladoConfirm(false)} className="text-xs text-muted-foreground underline w-full text-center">Voltar e alterar</button>
+                  <button onClick={() => {setParceladoConfirm(false);setReviewAcceptedKey(null);}} className="text-xs text-muted-foreground underline w-full text-center">Voltar e alterar</button>
                 </div>
               );
             })()}
@@ -1325,9 +1326,9 @@ export function LoansTab({ token }: LoansTabProps) {
           <DialogFooter className="sticky bottom-0 z-30 flex-row gap-2 border-t border-violet-500/25 bg-[#0b0a16]/98 px-5 pt-3 pb-[calc(env(safe-area-inset-bottom)+5rem)] sm:pb-3 backdrop-blur-md">
             <Button variant="outline" onClick={() => setRequestOpen(false)} className="h-12 flex-1">Cancelar</Button>
             {paymentType !== 'parcelado' && (
-              <Button onClick={handleRequest} disabled={!requestAmount || parseFloat(requestAmount) <= 0 || requestMutation.isPending}
-                className="h-12 flex-1 bg-violet-600 hover:bg-violet-700">
-                {requestMutation.isPending ? "Enviando..." : <><Send className="w-4 h-4 mr-1" /> Solicitar</>}
+              <Button onClick={handleRequest} disabled={!normalReviewKey || reviewAcceptedKey !== normalReviewKey || requestMutation.isPending}
+                className="min-h-12 h-auto min-w-0 flex-1 whitespace-normal bg-violet-600 hover:bg-violet-700">
+                {requestMutation.isPending ? "Enviando..." : <><Send className="w-4 h-4 mr-1" /> Confirmar solicitação</>}
               </Button>
             )}
           </DialogFooter>
