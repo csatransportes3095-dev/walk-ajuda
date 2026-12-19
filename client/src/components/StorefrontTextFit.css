@@ -14,7 +14,7 @@
 @container (max-width: 270px) {
   .h2-text-fit__prices { grid-template-columns: minmax(0,1fr) !important; }
   .h2-text-fit__prices > div:last-child { justify-self: start; }
-  .h2-text-fit__actions { grid-template-columns: minmax(0,1fr); }
+  .h2-text-fit:not([data-storefront-layout="horizontal"]) .h2-text-fit__actions { grid-template-columns: minmax(0,1fr); }
 }
 
 /* No celular a rasterização de vários backdrop-blurs grandes retarda a rolagem. */

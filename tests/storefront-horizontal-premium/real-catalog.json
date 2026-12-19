@@ -1,0 +1,101 @@
+{
+  "source": "https://h2colombiano.com",
+  "retrievedAt": "2026-12-19T04:49:29.610418+00:00",
+  "item": {
+    "product": {
+      "id": 1,
+      "name": "UBER CARRO",
+      "description": "✅ CONTA UBER CARRO\n\n✅ Solicite sua conta com rapidez.\n\n✅ Prazo de entrega: 3 a 5 dias úteis.\n\n✅ Acompanhamento do início ao fim.\n\n✅ Ao comprar, você aceita as regras.",
+      "iconUrl": "https://midia.h2colombiano.com/product-images/card-1-gupg5283.png",
+      "cardColor": null,
+      "cardBgColor": null,
+      "cardTextColor": null,
+      "cardBtnColor": null,
+      "deliveryDays": null,
+      "badgeBgColor": "#fbff00",
+      "badgeTextColor": "#000000",
+      "badgeBorderColor": "#ff0000",
+      "badgeSize": "large",
+      "badgeAlign": "right"
+    },
+    "option": {
+      "id": 3090001,
+      "label": "NOME -ALEATÓRIO",
+      "price": "",
+      "originalPrice": "",
+      "description": "",
+      "warranty": "",
+      "promoEndsAt": 1788393540000,
+      "warrantyTiers": [],
+      "cardBgColor": null,
+      "cardTextColor": null,
+      "cardBorderColor": null,
+      "cardButtonColor": null,
+      "cardAccentColor": null,
+      "priceModels": [
+        {
+          "id": 150001,
+          "optionId": 3090001,
+          "label": "50 CORRIDAS OU 15 DIAS",
+          "price": "600",
+          "originalPrice": "",
+          "promoStartsAt": null,
+          "promoEndsAt": null,
+          "sortOrder": 0,
+          "isActive": 1,
+          "vipAccessMode": "all",
+          "vipDiscountType": "fixed",
+          "vipDiscountValue": 0,
+          "vipHighlight": 0,
+          "vipHighlightText": null,
+          "selectorLabel": "SELECIONA PRODUTO ABAIXO"
+        },
+        {
+          "id": 30013,
+          "optionId": 3090001,
+          "label": "101 CORRIDAS OU 31 DIAS",
+          "price": "800",
+          "originalPrice": "",
+          "promoStartsAt": null,
+          "promoEndsAt": null,
+          "sortOrder": 1,
+          "isActive": 1,
+          "vipAccessMode": "all",
+          "vipDiscountType": "fixed",
+          "vipDiscountValue": 0,
+          "vipHighlight": 0,
+          "vipHighlightText": null,
+          "selectorLabel": "SELECIONA PRODUTO ABAIXO"
+        },
+        {
+          "id": 30014,
+          "optionId": 3090001,
+          "label": "300 CORRIDAS OU 90 DIAS",
+          "price": "990",
+          "originalPrice": "",
+          "promoStartsAt": null,
+          "promoEndsAt": null,
+          "sortOrder": 2,
+          "isActive": 1,
+          "vipAccessMode": "all",
+          "vipDiscountType": "fixed",
+          "vipDiscountValue": 0,
+          "vipHighlight": 0,
+          "vipHighlightText": null,
+          "selectorLabel": "SELECIONA PRODUTO ABAIXO"
+        }
+      ],
+      "questions": [],
+      "documents": []
+    },
+    "category": "Uber"
+  },
+  "globalPromotion": {
+    "active": false,
+    "type": "fixed",
+    "value": 50,
+    "revision": "430854f7-a063-4a8e-b61d-d8f061aa46b7",
+    "updatedAt": "2026-11-03T04:20:21.347Z",
+    "schedule": null
+  }
+}

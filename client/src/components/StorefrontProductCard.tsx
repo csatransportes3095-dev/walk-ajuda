@@ -1,7 +1,7 @@
 import { CalendarDays, CarFront, Check, ChevronDown, ChevronUp, CircleAlert, Crown, Flame, Info, Lock, ShieldCheck, ShoppingCart, Tag, Timer, Zap } from "lucide-react";
-import { memo, useEffect, useMemo, useState } from "react";
+import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import "./StorefrontTextFit.css";
-import { splitStorefrontWarrantyLabel, storefrontWarrantyAcceptanceKey } from "@shared/storefrontWarrantyLabel";
+import { resolveStorefrontWarrantyLabel, splitStorefrontWarrantyLabel, storefrontWarrantyAcceptanceKey } from "@shared/storefrontWarrantyLabel";
 import { resolveProductBadgeAppearance } from "@/lib/productBadgeAppearance";
 import { requestProductManifest } from "@/lib/productManifest";
 import { useVipMembership } from "@/hooks/useVipMembership";
@@ -270,11 +270,27 @@ function StorefrontProductCardComponent({
   const promotionCountdown = formatCountdown(activePromotionEndsAt, nowMs);
 
   const warrantyLabel = selectedTier?.warrantyLabel || (selectedTier ? `${selectedTier.warrantyValue} ${selectedTier.warrantyType}` : item.option.warranty);
-  const selectedWarrantyLabel = requiresPriceModelSelection ? selectedPriceModel?.label : warrantyLabel;
+  const selectedWarrantyLabel = requiresPriceModelSelection
+    ? resolveStorefrontWarrantyLabel(selectedPriceModel?.label, item.option.warranty)
+    : warrantyLabel;
+  const warrantyParts = splitStorefrontWarrantyLabel(selectedWarrantyLabel);
   const warrantyAcceptanceKey = storefrontWarrantyAcceptanceKey(item.option.id, selectedPriceModel?.id ?? null, selectedTier?.id ?? null, selectedWarrantyLabel);
   const warrantyAccepted = warrantyAcceptanceKey === null || warrantyAcceptedKey === warrantyAcceptanceKey;
   const actionDisabled = !warrantyAccepted || (requiresPriceModelSelection && !selectedPriceModel) || Boolean(selectedPriceModel && isVipOnlyLocked(selectedPriceModel, isVipCustomer));
-  useEffect(() => { setWarrantyAcceptedKey(null); }, [warrantyAcceptanceKey]);
+  useEffect(() => { setWarrantyAcceptedKey(null); setManifestAcceptedKey(null); }, [warrantyAcceptanceKey]);
+  const actionContext = JSON.stringify([item.option.id, selectedTier?.id, selectedPriceModel?.id, selectedWarrantyLabel, effectivePrice, effectiveOriginalPrice, vipAdjustedModelPrice, isVipCustomer]);
+  const currentAction = useRef({ revision: 0, disabled: actionDisabled });
+  const pendingAction = useRef(false);
+  useLayoutEffect(() => {
+    currentAction.current = { revision: currentAction.current.revision + 1, disabled: actionDisabled };
+    return () => {
+      currentAction.current = { revision: currentAction.current.revision + 1, disabled: true };
+    };
+  }, [actionContext, actionDisabled]);
+  const selectedPromotionActive = selectedPriceModel
+    ? Boolean(promotionByModel.get(selectedPriceModel.id)?.active)
+    : selectedTier ? discount > 0 : optionPromotionActive;
+  const bannerDiscount = sitePromoActive || selectedPromotionActive ? discount : 0;
   const detailsId = `product-details-${item.product.id}-${item.option.id}`;
   const productPill = item.product.name.toUpperCase();
   const badge = resolveProductBadgeAppearance(item.product);
@@ -296,26 +312,33 @@ function StorefrontProductCardComponent({
 
   const runProtectedAction = async (action: "buy" | "cart") => {
     if (actionDisabled) return;
+    if (pendingAction.current) return;
     if (selectedPriceModel && isVipOnlyLocked(selectedPriceModel, isVipCustomer)) return;
-    const key = selectedPriceModel ? `price:${selectedPriceModel.id}` : `base:${item.option.id}:${selectedTier?.id ?? ""}`;
-    if (manifestAcceptedKey !== key) {
-      const manifestKeys = selectedPriceModel
-        ? [`price_model_manifest_${selectedPriceModel.id}`, `option_manifest_${item.option.id}`]
-        : [`option_manifest_${item.option.id}`];
-      const accepted = await requestProductManifest(manifestKeys, key, selectedPriceModel?.label || item.option.label);
-      if (!accepted) return;
-      setManifestAcceptedKey(key);
+    const revision = currentAction.current.revision;
+    pendingAction.current = true;
+    try {
+      const key = selectedPriceModel ? `price:${selectedPriceModel.id}` : `base:${item.option.id}:${selectedTier?.id ?? ""}`;
+      if (manifestAcceptedKey !== key) {
+        const manifestKeys = selectedPriceModel
+          ? [`price_model_manifest_${selectedPriceModel.id}`, `option_manifest_${item.option.id}`]
+          : [`option_manifest_${item.option.id}`];
+        const accepted = await requestProductManifest(manifestKeys, key, selectedPriceModel?.label || item.option.label);
+        if (!accepted || currentAction.current.disabled || currentAction.current.revision !== revision) return;
+        setManifestAcceptedKey(key);
+      }
+      if (action === "buy") onBuy(selectedTier, selectedPriceModel);
+      else onAddToCart(selectedTier, selectedPriceModel);
+    } finally {
+      pendingAction.current = false;
     }
-    if (action === "buy") onBuy(selectedTier, selectedPriceModel);
-    else onAddToCart(selectedTier, selectedPriceModel);
   };
 
   return (
-    <article data-testid="storefront-horizontal-card" data-promo-active={hasActivePromotion || sitePromoActive ? "true" : "false"}
+    <article data-testid="storefront-horizontal-card" data-storefront-layout="horizontal" data-promo-active={hasActivePromotion || sitePromoActive ? "true" : "false"}
       className="h2-text-fit storefront-mobile-performance relative min-w-0 flex h-full flex-col overflow-hidden rounded-2xl border border-[#7855bb] bg-[#080d1b] text-white">
       {(hasActivePromotion || sitePromoActive) && <div className="flex flex-wrap items-center justify-center gap-2 bg-[#f4bd46] px-3 py-2 text-center text-sm font-bold text-[#392000]">
         <Flame aria-hidden="true" className="h-4 w-4 shrink-0" />
-        <span>OFERTA ESPECIAL{discount > 0 ? ` · ${discount}% OFF` : maxPromotionDiscount > 0 ? ` · ATÉ ${maxPromotionDiscount}% OFF` : ""}</span>
+        <span>OFERTA ESPECIAL{bannerDiscount > 0 ? ` · ${bannerDiscount}% OFF` : maxPromotionDiscount > 0 ? ` · ATÉ ${maxPromotionDiscount}% OFF` : ""}</span>
         {promotionCountdown && <span className="inline-flex items-center gap-1 text-xs"><Timer className="h-3.5 w-3.5" />{promotionCountdown}</span>}
       </div>}
       {scheduleCountdownEnd && <GlobalPromotionTimer endsAt={scheduleCountdownEnd} />}
@@ -364,7 +387,7 @@ function StorefrontProductCardComponent({
           <p className="mb-2 flex items-center gap-2 text-sm font-bold text-amber-300"><CircleAlert className="h-4 w-4 shrink-0" />O QUE VENCER PRIMEIRO</p>
           <label className="flex cursor-pointer items-start gap-2 text-sm leading-snug text-amber-100">
             <input type="checkbox" checked={warrantyAccepted} onChange={(event) => setWarrantyAcceptedKey(event.target.checked ? warrantyAcceptanceKey : null)} className="mt-0.5 h-5 w-5 shrink-0 accent-violet-500" />
-            <span>Estou ciente de que a garantia termina quando o primeiro limite de corridas ou dias for atingido.</span>
+            <span>Estou ciente de que a garantia termina em <strong>{warrantyParts.title} ou {warrantyParts.subtitle}</strong>, assim que um desses limites for atingido.</span>
           </label>
         </div>}
 
@@ -408,7 +431,8 @@ function StorefrontProductCardComponent({
           {detailsOpen && <div id={detailsId} className="mt-2 space-y-2 rounded-lg border border-white/10 bg-white/5 p-3 text-sm leading-relaxed text-slate-200">
             <p><strong>Produto:</strong> {item.product.name}</p><p><strong>Opção:</strong> {item.option.label}</p><p><strong>Categoria:</strong> {item.category}</p>
             {item.product.deliveryDays && <p><strong>Prazo:</strong> {item.product.deliveryDays}</p>}
-            {(selectedPriceModel?.label || warrantyLabel) && <p><strong>Garantia:</strong> {selectedPriceModel?.label || warrantyLabel}</p>}
+            {selectedPriceModel && <p><strong>Categoria selecionada:</strong> {selectedPriceModel.label}</p>}
+            {selectedWarrantyLabel && <p><strong>Garantia:</strong> {selectedWarrantyLabel}</p>}
             <p className="whitespace-pre-wrap break-words">{item.option.description || item.product.description || shortText(null)}</p>
           </div>}
         </div>

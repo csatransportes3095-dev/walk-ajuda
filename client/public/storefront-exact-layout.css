@@ -9,7 +9,7 @@ div.grid:has(> article button[aria-controls^="product-details-"]) {
 }
 
 /* Cada produto ocupa apenas a propria celula da vitrine. */
-article:has(button[aria-controls^="product-details-"]) {
+article:not([data-storefront-layout="horizontal"]):has(button[aria-controls^="product-details-"]) {
   grid-column: auto !important;
   width: 100% !important;
   max-width: none !important;
@@ -17,32 +17,32 @@ article:has(button[aria-controls^="product-details-"]) {
   margin-inline: 0 !important;
 }
 
-/* As tres garantias permanecem lado a lado dentro do produto. */
-article:has(button[aria-controls^="product-details-"]) div.grid:has(> button[aria-pressed]) {
+/* Layout legado: as tres garantias lado a lado. O card horizontal controla suas linhas. */
+article:not([data-storefront-layout="horizontal"]):has(button[aria-controls^="product-details-"]) div.grid:has(> button[aria-pressed]) {
   grid-template-columns: repeat(3, minmax(0, 1fr)) !important;
   align-items: stretch !important;
   gap: 8px !important;
 }
 
 /* Selecionaveis mais quadrados e compactos. */
-article:has(button[aria-controls^="product-details-"]) div.grid:has(> button[aria-pressed]) > button {
+article:not([data-storefront-layout="horizontal"]):has(button[aria-controls^="product-details-"]) div.grid:has(> button[aria-pressed]) > button {
   min-height: 148px !important;
   padding: 22px 7px 10px !important;
   border-radius: 16px !important;
 }
 
 /* Remove os textos auxiliares longos dos selecionaveis. */
-article:has(button[aria-controls^="product-details-"]) button[aria-pressed] [class*="max-w-[120px]"] {
+article:not([data-storefront-layout="horizontal"]):has(button[aria-controls^="product-details-"]) button[aria-pressed] [class*="max-w-[120px]"] {
   display: none !important;
 }
 
 /* O texto lateral do resumo disputava espaco com o preco em cards estreitos. */
-article:has(button[aria-controls^="product-details-"]) [class*="max-w-[190px]"] {
+article:not([data-storefront-layout="horizontal"]):has(button[aria-controls^="product-details-"]) [class*="max-w-[190px]"] {
   display: none !important;
 }
 
 /* Preco nunca invade outro texto/bloco. */
-article:has(button[aria-controls^="product-details-"]) p[class*="text-teal-300"] {
+article:not([data-storefront-layout="horizontal"]):has(button[aria-controls^="product-details-"]) p[class*="text-teal-300"] {
   overflow-wrap: anywhere !important;
   word-break: normal !important;
 }
@@ -55,7 +55,7 @@ article:has(button[aria-controls^="product-details-"]) p[class*="text-teal-300"]
 /* ================= PROMOCAO =================
    O componente marca o card com data-promo-active=true antes de qualquer clique.
    O CSS apenas reforca o contorno; nao cria selo duplicado. */
-article[data-promo-active="true"] {
+article[data-promo-active="true"]:not([data-storefront-layout="horizontal"]) {
   border-color: rgba(250, 204, 21, 0.95) !important;
   box-shadow:
     0 0 0 1px rgba(250, 204, 21, 0.30),
@@ -64,7 +64,7 @@ article[data-promo-active="true"] {
 }
 
 /* Preco anterior mais visivel quando a opcao selecionada estiver em promocao. */
-article[data-promo-active="true"] p.line-through {
+article[data-promo-active="true"]:not([data-storefront-layout="horizontal"]) p.line-through {
   color: #fca5a5 !important;
   font-size: 12px !important;
   font-weight: 800 !important;
@@ -72,17 +72,17 @@ article[data-promo-active="true"] p.line-through {
   text-decoration-thickness: 2px !important;
 }
 
-article[data-promo-active="true"] p[class*="text-teal-300"] {
+article[data-promo-active="true"]:not([data-storefront-layout="horizontal"]) p[class*="text-teal-300"] {
   color: #5eead4 !important;
   text-shadow: 0 0 12px rgba(45, 212, 191, 0.55), 0 0 28px rgba(45, 212, 191, 0.25) !important;
 }
 
 @media (max-width: 639px) {
-  article:has(button[aria-controls^="product-details-"]) div.grid:has(> button[aria-pressed]) {
+  article:not([data-storefront-layout="horizontal"]):has(button[aria-controls^="product-details-"]) div.grid:has(> button[aria-pressed]) {
     gap: 7px !important;
   }
 
-  article:has(button[aria-controls^="product-details-"]) div.grid:has(> button[aria-pressed]) > button {
+  article:not([data-storefront-layout="horizontal"]):has(button[aria-controls^="product-details-"]) div.grid:has(> button[aria-pressed]) > button {
     min-width: 0 !important;
     min-height: 146px !important;
     padding: 21px 6px 10px !important;
@@ -96,17 +96,17 @@ article[data-promo-active="true"] p[class*="text-teal-300"] {
     gap: 14px !important;
   }
 
-  article:has(button[aria-controls^="product-details-"]) div.grid:has(> button[aria-pressed]) > button {
+  article:not([data-storefront-layout="horizontal"]):has(button[aria-controls^="product-details-"]) div.grid:has(> button[aria-pressed]) > button {
     min-height: 142px !important;
     padding: 20px 5px 9px !important;
     border-radius: 15px !important;
   }
 
-  article:has(button[aria-controls^="product-details-"]) {
+  article:not([data-storefront-layout="horizontal"]):has(button[aria-controls^="product-details-"]) {
     text-wrap: pretty;
   }
 
-  article:has(button[aria-controls^="product-details-"]) h3 {
+  article:not([data-storefront-layout="horizontal"]):has(button[aria-controls^="product-details-"]) h3 {
     font-size: 18px !important;
     line-height: 1.08 !important;
     letter-spacing: -0.02em !important;
@@ -114,25 +114,25 @@ article[data-promo-active="true"] p[class*="text-teal-300"] {
     word-break: normal !important;
   }
 
-  article:has(button[aria-controls^="product-details-"]) > div:nth-of-type(2) p {
+  article:not([data-storefront-layout="horizontal"]):has(button[aria-controls^="product-details-"]) > div:nth-of-type(2) p {
     font-size: 11px !important;
     line-height: 1.35 !important;
     overflow-wrap: anywhere !important;
     word-break: normal !important;
   }
 
-  article:has(button[aria-controls^="product-details-"]) > div:nth-of-type(3) > div > div:first-child p:first-child {
+  article:not([data-storefront-layout="horizontal"]):has(button[aria-controls^="product-details-"]) > div:nth-of-type(3) > div > div:first-child p:first-child {
     font-size: 17px !important;
     line-height: 1.06 !important;
     letter-spacing: -0.02em !important;
   }
 
-  article:has(button[aria-controls^="product-details-"]) > div:nth-of-type(3) > div > div:first-child p:nth-child(2) {
+  article:not([data-storefront-layout="horizontal"]):has(button[aria-controls^="product-details-"]) > div:nth-of-type(3) > div > div:first-child p:nth-child(2) {
     font-size: 10px !important;
     line-height: 1.3 !important;
   }
 
-  article:has(button[aria-controls^="product-details-"]) button[aria-pressed] > span.block:not(:empty) {
+  article:not([data-storefront-layout="horizontal"]):has(button[aria-controls^="product-details-"]) button[aria-pressed] > span.block:not(:empty) {
     font-size: 11px !important;
     line-height: 1.12 !important;
     letter-spacing: -0.01em !important;
@@ -141,17 +141,17 @@ article[data-promo-active="true"] p[class*="text-teal-300"] {
     white-space: normal !important;
   }
 
-  article:has(button[aria-controls^="product-details-"]) button[aria-pressed] > span.absolute {
+  article:not([data-storefront-layout="horizontal"]):has(button[aria-controls^="product-details-"]) button[aria-pressed] > span.absolute {
     font-size: 7px !important;
     line-height: 1 !important;
   }
 
-  article:has(button[aria-controls^="product-details-"]) p.text-white {
+  article:not([data-storefront-layout="horizontal"]):has(button[aria-controls^="product-details-"]) p.text-white {
     overflow-wrap: anywhere !important;
     word-break: normal !important;
   }
 
-  article:has(button[aria-controls^="product-details-"]) button:not([aria-pressed]) {
+  article:not([data-storefront-layout="horizontal"]):has(button[aria-controls^="product-details-"]) button:not([aria-pressed]) {
     font-size: 13px !important;
     line-height: 1.1 !important;
     white-space: normal !important;

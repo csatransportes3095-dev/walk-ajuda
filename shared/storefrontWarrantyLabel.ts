@@ -14,3 +14,10 @@ export function storefrontWarrantyAcceptanceKey(optionId: number, modelId: numbe
   if (!splitStorefrontWarrantyLabel(label).dual) return null;
   return JSON.stringify([optionId, modelId, tierId, label]);
 }
+
+/** A category name does not replace the warranty configured on its option. */
+export function resolveStorefrontWarrantyLabel(modelLabel: string | null | undefined, optionWarranty: string | null | undefined): string {
+  const label = String(modelLabel || "").trim();
+  const describesCoverage = /\bgarantia\b|\b\d+\s*(?:corridas?|dias?)\b/i.test(label);
+  return describesCoverage ? label : String(optionWarranty || "").trim();
+}
