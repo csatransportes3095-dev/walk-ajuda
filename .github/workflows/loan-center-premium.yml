@@ -1,0 +1,54 @@
+name: Central de Emprestimos Premium
+on:
+  pull_request:
+    branches: [fix/h2ads-proxy-failover-20261213]
+    paths:
+      - 'client/src/pages/EmprestimoPage.tsx'
+      - 'client/src/pages/LoansTab.tsx'
+      - 'client/src/components/LoanPremiumShell.tsx'
+      - 'client/src/lib/loanInstallmentHighlights.ts'
+      - 'client/public/loan-wallpaper.webp'
+      - 'shared/loanCustomerPresentation.ts'
+      - 'server/loanCustomerPresentation.test.ts'
+      - 'tests/loan-center-premium/**'
+      - '.github/workflows/loan-center-premium.yml'
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Preservar motor financeiro e outros sistemas
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: git diff --exit-code "$BASE_SHA" HEAD -- server/routers server/loans server/db.ts server/_core workers drizzle scripts client/src/pages/AdminLoans.tsx client/src/components/LoanPixDialog.tsx
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - name: Testes de regras e regressao
+        run: pnpm exec vitest run server/loanCustomerPresentation.test.ts server/loanClientDisplay.test.ts server/loanInstallmentFocus.test.ts server/loanRouteRegistrationSync.test.ts server/dailyLateFeeIntegration.test.ts server/loans/loanInstallmentHighlights.test.ts server/loans/lateFee.test.ts server/loans/parcelado.test.ts server/loans/paymentQuote.test.ts server/loans/paymentMode.test.ts server/loans/loanPixView.test.ts
+      - run: pnpm build
+      - run: pnpm exec vite build --config tests/loan-center-premium/vite.config.ts
+      - name: Preparar Chromium isolado
+        run: |
+          npm install --prefix "$RUNNER_TEMP/loan-browser" --ignore-scripts --no-audit --no-fund --save-exact playwright@1.56.1
+          node "$RUNNER_TEMP/loan-browser/node_modules/playwright/cli.js" install --with-deps chromium
+      - name: Validar a tela real com dados ficticios e sem transacoes
+        env:
+          LOAN_BROWSER: ${{ runner.temp }}/loan-browser/node_modules/playwright
+        run: node tests/loan-center-premium/browser.mjs
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: central-emprestimos-premium
+          path: artifacts/loan-center-premium
+          if-no-files-found: warn
+          retention-days: 14

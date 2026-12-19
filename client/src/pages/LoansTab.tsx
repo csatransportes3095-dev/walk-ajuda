@@ -9,6 +9,7 @@ import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
 import { toast } from "sonner";
 import { LoanPixDialog } from "@/components/LoanPixDialog";
+import { summarizeCustomerInstallments, loanReviewKey } from "@shared/loanCustomerPresentation";
 import {highlightDate,highlightToday,highlightPaid,highlightTime,selectHighlights} from "@/lib/loanInstallmentHighlights";
 import {
   Banknote, Clock, CheckCircle2, XCircle, AlertTriangle, ChevronDown, ChevronUp,
@@ -17,7 +18,7 @@ import {
   ShieldAlert, CircleDollarSign, CheckCheck, Timer, UsersRound
 } from "lucide-react";
 
-interface LoansTabProps { token: string; }
+interface LoansTabProps { token: string; standalone?: boolean; }
 
 // ─── helpers ────────────────────────────────────────────────────────────────
 
@@ -27,7 +28,8 @@ function fmt(val: any) {
 
 function fmtDate(d: string | null | undefined) {
   if (!d) return "—";
-  const s = String(d).slice(0, 10);
+  const s = highlightDate(d);
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(s)) return "—";
   const [y, m, day] = s.split("-");
   return `${day}/${m}/${y}`;
 }
@@ -53,9 +55,10 @@ function fmtDateTimeSP(value: string | null | undefined) {
 
 function daysUntil(dateStr: string | null | undefined): number | null {
   if (!dateStr) return null;
-  const todayStr = new Date().toISOString().slice(0, 10);
+  const todayStr = highlightToday();
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(highlightDate(dateStr))) return null;
   const [ty, tm, td] = todayStr.split("-").map(Number);
-  const [dy, dm, dd] = String(dateStr).slice(0, 10).split("-").map(Number);
+  const [dy, dm, dd] = highlightDate(dateStr).split("-").map(Number);
   const today = Date.UTC(ty, tm - 1, td);
   const due = Date.UTC(dy, dm - 1, dd);
   return Math.round((due - today) / 86400000);
@@ -99,7 +102,7 @@ function DatesPanel({ loan, installments }: { loan: any; installments: any[] }) 
   const sorted = [...installments].sort((a, b) => String(a.dueDate).localeCompare(String(b.dueDate)));
   const firstInst = sorted[0];
   const lastInst = sorted[sorted.length - 1];
-  const nextPending = sorted.find((i) => ["pendente", "atrasado"].includes(i.status));
+  const nextPending = sorted.find((i) => ["pendente", "atrasado", "em_analise", "aguardando_confirmacao", "recusado"].includes(i.status));
   const nextDays = daysUntil(nextPending?.dueDate);
   const isUrgent = nextDays !== null && nextDays <= 2 && nextDays >= 0;
   const isOverdueNext = nextDays !== null && nextDays < 0;
@@ -112,7 +115,7 @@ function DatesPanel({ loan, installments }: { loan: any; installments: any[] }) 
         <span className="text-xs font-bold text-violet-300 uppercase tracking-wider">Datas do Empréstimo</span>
       </div>
 
-      <div className="p-4 grid grid-cols-3 gap-3">
+      <div className="grid grid-cols-1 gap-2 p-3 sm:grid-cols-3">
         {/* Primeira parcela */}
         <div className="flex flex-col items-center text-center gap-1 bg-white/5 rounded-xl p-3">
           <div className="w-8 h-8 rounded-full bg-blue-500/20 flex items-center justify-center mb-1">
@@ -155,7 +158,7 @@ function DatesPanel({ loan, installments }: { loan: any; installments: any[] }) 
             </>
           ) : (
             <>
-              <span className="text-sm font-bold text-emerald-400">Quitado!</span>
+              <span className="text-sm font-bold text-emerald-400">Nenhum vencimento em aberto</span>
               <CheckCheck className="w-4 h-4 text-emerald-400" />
             </>
           )}
@@ -177,54 +180,21 @@ function DatesPanel({ loan, installments }: { loan: any; installments: any[] }) 
 
 // ─── ProgressPanel ──────────────────────────────────────────────────────────
 
-function ProgressPanel({ paidCount, totalCount, totalAmount }: { paidCount: number; totalCount: number; totalAmount: number }) {
-  const pct = totalCount > 0 ? Math.round((paidCount / totalCount) * 100) : 0;
-  const paidAmt = totalAmount * (paidCount / Math.max(totalCount, 1));
-  const remaining = totalAmount - paidAmt;
-
-  return (
-    <div className="rounded-2xl border border-white/5 bg-gradient-to-br from-slate-800/60 to-slate-900/80 p-4 mb-3">
-      <div className="flex items-center justify-between mb-3">
-        <div className="flex items-center gap-2">
-          <TrendingUp className="w-4 h-4 text-violet-400" />
-          <span className="text-xs font-bold text-violet-300 uppercase tracking-wider">Progresso</span>
-        </div>
-        <span className="text-sm font-black text-foreground">{paidCount}/{totalCount} parcelas</span>
-      </div>
-
-      {/* Barra de progresso */}
-      <div className="relative h-4 bg-white/10 rounded-full overflow-hidden mb-1">
-        <div
-          className="absolute inset-y-0 left-0 rounded-full transition-all duration-700"
-          style={{
-            width: `${pct}%`,
-            background: pct === 100
-              ? "linear-gradient(90deg, #10b981, #34d399)"
-              : pct > 60
-              ? "linear-gradient(90deg, #7c3aed, #a78bfa)"
-              : "linear-gradient(90deg, #6d28d9, #8b5cf6)",
-          }}
-        />
-        {pct > 10 && (
-          <span className="absolute inset-0 flex items-center justify-center text-xs font-black text-white drop-shadow">
-            {pct}%
-          </span>
-        )}
-      </div>
-      {pct <= 10 && <div className="text-right text-xs font-bold text-muted-foreground mb-2">{pct}%</div>}
-
-      <div className="grid grid-cols-2 gap-2 mt-3">
-        <div className="rounded-xl bg-emerald-500/10 border border-emerald-500/20 p-3 text-center">
-          <p className="text-xs text-muted-foreground mb-1">✅ Já paguei</p>
-          <p className="text-base font-black text-emerald-400">{fmt(paidAmt)}</p>
-        </div>
-        <div className="rounded-xl bg-red-500/10 border border-red-500/20 p-3 text-center">
-          <p className="text-xs text-muted-foreground mb-1">⏳ Falta pagar</p>
-          <p className="text-base font-black text-red-400">{fmt(remaining)}</p>
-        </div>
-      </div>
+function ProgressPanel({ installments, stale }: { installments: any[]; stale: boolean }) {
+  const totals = summarizeCustomerInstallments(installments);
+  return <section aria-label="Resumo financeiro" data-testid="loan-financial-summary" className="mb-4 space-y-3 rounded-xl border border-[#58428a] bg-[#141b30] p-4">
+    <p className="text-xs font-bold uppercase tracking-wide text-violet-300">Saldo das parcelas em aberto</p>
+    <p className="break-words text-3xl font-black tabular-nums text-white">{totals.outstanding === null ? "Indisponível" : fmt(totals.outstanding)}</p>
+    <p className="text-xs text-slate-300">Soma das parcelas retornadas pelo sistema, com taxas calculadas na consulta. Não é uma cotação de quitação antecipada.</p>
+    {stale && <p role="status" className="text-xs text-amber-300">Última consulta disponível. Confirme o valor atualizado ao pagar.</p>}
+    <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[#37405a] pt-3">
+      <div className="min-w-0"><p className="text-xs text-slate-300">Pagamentos registrados</p><p className="break-words font-black text-emerald-300">{totals.paid === null ? "Valor incompleto" : fmt(totals.paid)}</p></div>
+      <p className="text-sm font-bold text-violet-200">{totals.paidCount} quitada(s) · {totals.openCount} em aberto</p>
     </div>
-  );
+    {totals.progress !== null && <><div role="progressbar" aria-label="Parcelas integralmente quitadas" aria-valuenow={totals.progress} aria-valuemin={0} aria-valuemax={100} className="h-2 overflow-hidden rounded-full bg-[#30394f]"><div className="h-full rounded-full bg-emerald-400" style={{width: `${totals.progress}%`}} /></div><p className="text-xs text-slate-300">{totals.progress}% das parcelas integrais quitadas</p></>}
+    {totals.interestCycles > 0 && <p className="text-xs text-amber-200">{totals.interestCycles} ciclo(s) com juros pagos e dívida renovada. Não contam como parcelas integralmente quitadas.</p>}
+    {totals.pendingReview > 0 && <p className="text-xs text-violet-200">{totals.pendingReview} parcela(s) aguardando confirmação; ainda incluídas no saldo.</p>}
+  </section>;
 }
 
 // ─── LateFeePanel ───────────────────────────────────────────────────────────
@@ -272,7 +242,7 @@ function LateFeePanel({ config, installmentAmount, paymentType }: { config: any;
               <span className="text-lg">🌙</span>
               <div>
                 <span className="text-xs font-black text-red-300">Às 23:59 e depois:</span>
-                <span className="text-xs text-red-200 ml-1">será cobrado somente o maior valor entre R$ {fixedFeeAfter20.toFixed(2)} e o valor da parcela</span>
+                <span className="text-xs text-red-200 ml-1">taxa diária pelo maior valor entre {fmt(fixedFeeAfter20)} e {Number(config.fee_after_midnight_pct || 0)}% do valor original da parcela. As taxas dos dias encerrados permanecem acumuladas; um novo ciclo começa no dia seguinte.</span>
                 {exMid && <span className="text-xs text-red-300 font-bold ml-1">(parcela vira {fmt(exMid)})</span>}
               </div>
             </div>
@@ -280,7 +250,7 @@ function LateFeePanel({ config, installmentAmount, paymentType }: { config: any;
         </div>
         <div className="bg-amber-500/10 border border-amber-500/30 rounded-xl px-3 py-2 flex items-center gap-2">
           <span className="text-base">💡</span>
-          <p className="text-xs text-amber-300 font-medium">Pague cedo para evitar cobranças adicionais!</p>
+          <p className="text-xs text-amber-300 font-medium">Horários de Brasília. Consulte o valor atualizado da parcela antes de pagar.</p>
         </div>
       </div>
     </div>
@@ -333,7 +303,7 @@ function InstallmentTimeline({
               : isRecused
               ? "bg-red-500 border-red-400"
               : isOverdueInst
-              ? "bg-red-600 border-red-500 shadow-red-500/40 shadow-md animate-pulse"
+              ? "bg-red-600 border-red-500 shadow-red-500/40 shadow-md"
               : isNext
               ? "bg-violet-500 border-violet-400 shadow-violet-500/40 shadow-md"
               : isUrgentInst
@@ -377,7 +347,7 @@ function InstallmentTimeline({
                           isUrgentInst ? "text-amber-300" :
                           "text-foreground"
                         }`}>
-                          {fmt(isInterestPaid ? inst.paidAmount ?? 0 : inst.amount)}
+                          {isPaid && inst.paidAmount == null ? "Valor não registrado" : fmt(isPaid ? inst.paidAmount : inst.amount)}
                         </span>
                         {isInterestPaid && <span className="text-xs font-semibold text-amber-400">JUROS PAGOS — dívida renovada</span>}
                         {isNext && !isOverdueInst && (
@@ -386,7 +356,7 @@ function InstallmentTimeline({
                           </span>
                         )}
                         {isOverdueInst && (
-                          <span className="text-xs bg-red-500/30 text-red-300 px-2 py-0.5 rounded-full font-bold border border-red-500/40 animate-pulse">
+                          <span className="text-xs bg-red-500/30 text-red-300 px-2 py-0.5 rounded-full font-bold border border-red-500/40">
                             ATRASADA
                           </span>
                         )}
@@ -483,13 +453,13 @@ export function LoanInstallmentHighlights({installments,now=new Date(),...action
   const today=highlightToday(now);
   const {due,overdue,next,last,undated}=selectHighlights(installments,today);
   const renderCard=(inst:any,label:string)=>{
-    const paid=highlightPaid(inst),interest=inst.status==="pago_juros",analysis=inst.status==="em_analise";
+    const paid=highlightPaid(inst),interest=inst.status==="pago_juros",analysis=inst.status==="em_analise"||inst.status==="aguardando_confirmacao";
     const date=highlightDate(inst.dueDate);
     const days=Math.round((Date.parse(date+"T00:00:00Z")-Date.parse(today+"T00:00:00Z"))/86400000);
-    const tone=paid?"border-emerald-500/60 bg-emerald-950/50 text-emerald-300":analysis?"border-violet-500/50 bg-violet-950/40 text-violet-300":"border-red-500/50 bg-red-950/40 text-red-300";
+    const tone=paid?"border-emerald-500/40 bg-[#10251f] text-emerald-300":analysis?"border-violet-500/50 bg-[#221d39] text-violet-300":days<0||inst.status==="recusado"?"border-red-500/50 bg-[#321c26] text-red-300":days===0?"border-amber-500/50 bg-[#292116] text-amber-300":"border-[#344057] bg-[#131c2e] text-violet-200";
     return <article key={inst.id} data-testid="loan-highlight-card" data-tone={paid?"paid":analysis?"analysis":"open"} className={`min-w-0 rounded-xl border p-3 space-y-1.5 ${tone}`}>
       <div className="flex items-center justify-between gap-2"><span className="text-xs font-black uppercase tracking-wide">{label}{last?.id===inst.id&&label!=="Última parcela paga"?" · Última paga":""}</span>{paid?<CheckCircle2 className="w-5 h-5 shrink-0"/>:<Clock className="w-4 h-4 shrink-0"/>}</div>
-      <div className="flex flex-wrap items-center justify-between gap-2"><span className="text-sm font-bold text-foreground">Parcela nº {inst.installmentNumber}</span><span className="text-lg font-black">{fmt(paid?(inst.paidAmount??(interest?0:inst.amount)):inst.amount)}</span></div>
+      <div className="flex flex-wrap items-center justify-between gap-2"><span className="text-sm font-bold text-foreground">Parcela nº {inst.installmentNumber}</span><span className="text-lg font-black">{paid && inst.paidAmount == null ? "Valor não registrado" : fmt(paid ? inst.paidAmount : inst.amount)}</span></div>
       <p className="text-xs text-muted-foreground">Vencimento: {fmtDate(date)}{!paid&&Number.isFinite(days)?" · "+(days<0?Math.abs(days)+" dia(s) de atraso":days===0?"hoje":days===1?"amanhã":days+" dias"):""}</p>
       {paid&&<p className="text-xs font-semibold">{interest?"Juros pagos em":"Pago em"} {highlightTime(inst.paidAt)}</p>}
       <p className="text-xs font-bold">{paid?(interest?"Juros pagos — dívida renovada":"Pagamento confirmado"):analysis?"Comprovante em análise":inst.status==="recusado"?"Comprovante recusado":days<0?"Atrasada":days===0?"Vence hoje":"A vencer"}</p>
@@ -510,6 +480,7 @@ function LoanInstallmentsSection({loan,token,isExpanded,showHighlights,children,
   const q=trpc.loans.getClientInstallments.useQuery({token,loanId:Number(loan.id)},{enabled:showHighlights||isExpanded,refetchOnMount:"always",refetchOnWindowFocus:true,refetchInterval:showHighlights||isExpanded?15000:false});
   const installments=q.data&&Number(q.data.loan.id)===Number(loan.id)?q.data.installments as any[]:null;
   return <>
+    {installments && (showHighlights || isExpanded) && !["cancelado", "reprovado"].includes(loan.status) && <ProgressPanel installments={installments} stale={q.isError} />}
     {showHighlights&&installments&&<LoanInstallmentHighlights installments={installments} {...actions}/>}
     {showHighlights&&!installments&&<p className="mb-3 text-xs text-muted-foreground">{q.isError?"Não foi possível carregar os destaques.":"Carregando parcelas em destaque..."}</p>}
     {children}
@@ -520,10 +491,14 @@ function LoanInstallmentsSection({loan,token,isExpanded,showHighlights,children,
 
 // ─── Main Component ──────────────────────────────────────────────────────────
 
-export function LoansTab({ token }: LoansTabProps) {
+export function LoansTab({ token, standalone = false }: LoansTabProps) {
   const [expandedLoan, setExpandedLoan] = useState<number | null>(null);
   const [pixTarget,setPixTarget]=useState<{id:number;number:number}|null>(null);
   const [requestOpen, setRequestOpen] = useState(false);
+  const [reviewAcceptedKey, setReviewAcceptedKey] = useState<string | null>(null);
+  const [historyOpen, setHistoryOpen] = useState(false);
+  const [showReceivePix, setShowReceivePix] = useState(false);
+  const [showPayPix, setShowPayPix] = useState(false);
   const [requestAmount, setRequestAmount] = useState("");
   const [paymentType, setPaymentType] = useState<LoanPaymentType>("diario");
   const [workDays, setWorkDays] = useState<"seg_sab" | "seg_dom">("seg_sab");
@@ -539,27 +514,23 @@ export function LoansTab({ token }: LoansTabProps) {
   const [parceladoEnabled, setParceladoEnabled] = useState(false);
   const [parceladoSelecionado, setParceladoSelecionado] = useState<number | null>(null);
   const [parceladoConfirm, setParceladoConfirm] = useState(false);
-  const [parceladoPrimeiroVenc, setParceladoPrimeiroVenc] = useState(() => {
-    const d = new Date(); d.setDate(d.getDate() + 30);
-    return d.toISOString().slice(0, 10);
-  });
-
   useEffect(() => {
-    const v = parseFloat(requestAmount);
-    if (v > 0 && paymentType !== 'parcelado') {
-      const t = setTimeout(() => { setSimAmount(v); setSimEnabled(true); }, 700);
-      return () => clearTimeout(t);
-    } else {
-      setSimEnabled(false);
-      setSimAmount(0);
-    }
-    if (v > 0 && paymentType === 'parcelado') {
-      const t = setTimeout(() => { setParceladoAmount(v); setParceladoEnabled(true); setParceladoSelecionado(null); setParceladoConfirm(false); }, 700);
-      return () => clearTimeout(t);
-    } else if (paymentType === 'parcelado') {
-      setParceladoEnabled(false); setParceladoAmount(0);
-    }
-  }, [requestAmount, paymentType, workDays]);
+    setReviewAcceptedKey(null);
+    setSimEnabled(false);
+    setParceladoEnabled(false);
+    setParceladoSelecionado(null);
+    setParceladoConfirm(false);
+    const v = Number(requestAmount);
+    if (!requestOpen || !Number.isFinite(v) || v <= 0) return;
+    const t = setTimeout(() => {
+      if (paymentType === "parcelado") {
+        setParceladoAmount(v); setParceladoEnabled(true);
+      } else {
+        setSimAmount(v); setSimEnabled(true);
+      }
+    }, 700);
+    return () => clearTimeout(t);
+  }, [requestOpen, requestAmount, paymentType, workDays]);
 
   const normalPaymentType = paymentType === "parcelado" ? "diario" : paymentType;
   const simQuery = trpc.loans.simulateLoan.useQuery(
@@ -665,7 +636,7 @@ export function LoansTab({ token }: LoansTabProps) {
   };
 
   const handleRequest = () => {
-    if (paymentType === 'parcelado') return;
+    if (paymentType === 'parcelado' || !normalReviewKey || reviewAcceptedKey !== normalReviewKey || requestMutation.isPending) return;
     const v = parseFloat(requestAmount);
     if (!v || v <= 0) { toast.error("Informe um valor válido"); return; }
     if (v > Number(client?.creditLimit || 0)) { toast.error("O valor solicitado excede o seu limite disponível."); return; }
@@ -673,6 +644,9 @@ export function LoansTab({ token }: LoansTabProps) {
     if (!pixComplete) {
       toast.error("Complete sua chave PIX para recebimento antes de solicitar.");
       setRequestOpen(false);
+      setPixKeyInput(client?.client_pix_key || "");
+      setPixNameInput(client?.client_pix_name || "");
+      setPixBankInput((client as any)?.client_pix_bank || "");
       setEditingPix(true);
       return;
     }
@@ -755,7 +729,6 @@ export function LoansTab({ token }: LoansTabProps) {
     { slug: 'ouro', icon: '🥇', label: 'Ouro', benefit: `${Number(h2ScoreProfiles.find((profile) => profile.slug === 'ouro')?.interestRate || 0)}%` },
     { slug: 'diamante', icon: '💎', label: 'Diamante', benefit: 'Pagamento semanal' },
   ];
-  const nextInstallment = (data as any).nextInstallment;
   const allowedTypes: LoanPaymentType[] = (client.allowedPaymentTypes || "diario")
     .split(",").map((t: string) => t.trim())
     .filter((t: string): t is LoanPaymentType => ["diario", "semanal", "quinzenal", "mensal", "parcelado"].includes(t));
@@ -763,20 +736,191 @@ export function LoansTab({ token }: LoansTabProps) {
   const activeLoans = (loans as any[]).filter((l) => !["pago", "cancelado", "reprovado"].includes(l.status));
   const hasActive = activeLoans.length > 0;
   const hasReleasedLoan = activeLoans.some((l) => l.status !== "pendente" && !(l.status === "aprovado" && !l.pixSentAt));
-  const sim = simQuery.data;
+  const requestedValue = Number(requestAmount);
+  const requestEligible = !hasActive && requestOpen && Number.isFinite(requestedValue) && requestedValue > 0 && requestedValue <= Number(client.creditLimit || 0) && allowedTypes.includes(paymentType);
+  const sim = requestEligible && paymentType !== 'parcelado' && simEnabled && simAmount === requestedValue && simQuery.isSuccess && !simQuery.isFetching ? simQuery.data : undefined;
+  const normalReviewKey = loanReviewKey(requestedValue, paymentType, workDays, sim ?? null);
+  const parceladoFresh = requestEligible && paymentType === 'parcelado' && parceladoEnabled && parceladoAmount === requestedValue && simParceladoQuery.isSuccess && !simParceladoQuery.isFetching;
+  const parceladoOption = parceladoFresh ? simParceladoQuery.data?.opcoes.find((op: any) => op.parcelas === parceladoSelecionado) : null;
+  const parceladoReviewKey = parceladoOption ? loanReviewKey(requestedValue, 'parcelado', 'mensal', { installments: parceladoOption.parcelas, perInstallment: parceladoOption.valorParcela, totalAmount: parceladoOption.valorTotal, dueDate: '30 dias após liberação' }) : null;
   const rejectedLoans = (loans as any[]).filter((l) => l.status === "reprovado").slice(0, 3);
   // O empréstimo atual vem sempre antes de históricos quitados, mesmo que existam registros antigos.
   const clientLoanPriority: Record<string, number> = { pendente: 0, aprovado: 1, aguardando_pagamento: 2, em_analise: 3, pago: 4, cancelado: 5 };
   const visibleLoans = [...(loans as any[])]
     .filter((l) => l.status !== "reprovado")
     .sort((a, b) => {
+      const historyOrder = Number(["pago","cancelado"].includes(a.status)) - Number(["pago","cancelado"].includes(b.status));
+      if (historyOrder !== 0) return historyOrder;
       const priority = (clientLoanPriority[a.status] ?? 9) - (clientLoanPriority[b.status] ?? 9);
       if (priority !== 0) return priority;
       return String(b.createdAt || "").localeCompare(String(a.createdAt || ""));
     });
 
+  const renderLoanCards = (items: any[]) => (<div className="space-y-4">{items.map((loan: any, index: number) => {
+            const isHistoryLoan = ["pago", "cancelado"].includes(loan.status);
+            const isPaidLoan = loan.status === "pago";
+            const isFirstHistory = isHistoryLoan && !items.slice(0, index).some((item: any) => ["pago", "cancelado"].includes(item.status));
+            const isFirstCurrent = index === 0 && !isHistoryLoan;
+            const isExpanded = expandedLoan === loan.id;
+            const isPreRelease = loan.status === "pendente" || (loan.status === "aprovado" && !loan.pixSentAt);
+            const plannedReleaseAt = loan.plannedReleaseAt || null;
+            const showSendProof = manualReceiptEnabled && !["pago", "cancelado", "reprovado"].includes(loan.status) && !!loan.pixSentAt;
+            const paidCount = parseInt(loan.paidInstallments || 0);
+            const totalCount = parseInt(loan.totalInstallments || 1);
+
+            return (
+              <div key={loan.id} className="space-y-2">
+                {isFirstCurrent && (
+                  <div className="px-1 pt-1">
+                    <p className="text-xs font-black uppercase tracking-wider text-violet-300">Empréstimo atual</p>
+                    <p className="text-xs text-muted-foreground">Acompanhe a solicitação, liberação e parcelas em aberto.</p>
+                  </div>
+                )}
+                {isFirstHistory && (
+                  <div className="mt-6 border-t border-white/10 px-1 pt-5">
+                    <p className="text-xs font-black uppercase tracking-wider text-emerald-300">Histórico de empréstimos</p>
+                    <p className="text-xs text-muted-foreground">Empréstimos quitados ou cancelados ficam somente nesta área.</p>
+                  </div>
+                )}
+                <div data-testid={isHistoryLoan ? "loan-history-card" : "loan-current-card"} className={`min-w-0 overflow-hidden rounded-2xl border ${
+                loan.isOverdue ? "border-red-500/50" :
+                isPaidLoan ? "border-emerald-400/50" :
+                loan.status === "pendente" ? "border-blue-500/30" :
+                "border-[#58428a]"
+              }`}>
+                {/* Faixa de cor no topo */}
+                <div className={`w-full ${isPaidLoan ? "h-2" : "h-1.5"} ${
+                  loan.isOverdue ? "bg-gradient-to-r from-red-600 to-red-400" :
+                  isPaidLoan ? "bg-gradient-to-r from-emerald-700 via-lime-400 to-emerald-500" :
+                  loan.status === "pendente" ? "bg-gradient-to-r from-blue-600 to-blue-400" :
+                  "bg-gradient-to-r from-violet-600 to-violet-400"
+                }`} />
+
+                <div className={`${isPaidLoan ? "bg-[#10251f]" : "bg-[#10182d]"} min-w-0 p-3 sm:p-4`}>
+
+                  {/* Banner de quitação: visual exclusivo para não confundir com empréstimo ativo */}
+                  {isPaidLoan && (
+                    <div className="mb-4 flex items-center gap-3 rounded-2xl border-2 border-emerald-400/60 bg-emerald-500/15 px-4 py-3 shadow-lg shadow-emerald-500/10">
+                      <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full bg-emerald-400 text-emerald-950 shadow-lg shadow-emerald-400/40">
+                        <CheckCheck className="h-6 w-6" />
+                      </div>
+                      <div className="min-w-0 flex-1">
+                        <p className="text-base font-black tracking-wide text-emerald-300">EMPRÉSTIMO QUITADO</p>
+                        <p className="text-xs font-medium text-emerald-100/80">Todas as parcelas foram pagas. Não há cobrança pendente.</p>
+                      </div>
+                      <span className="rounded-full border border-emerald-300/50 bg-emerald-400/20 px-2.5 py-1 text-[10px] font-black uppercase text-emerald-200">100% pago</span>
+                    </div>
+                  )}
+
+                  {/* Solicitação antes da liberação: sem cobrança ativa */}
+                  {loan.status === "pendente" && (
+                    <div className="mb-4 rounded-xl border border-blue-500/30 bg-blue-500/10 px-3 py-3">
+                      <div className="flex items-start gap-2">
+                        <Clock className="mt-0.5 h-4 w-4 shrink-0 text-blue-400" />
+                        <div>
+                          <p className="text-sm font-black text-blue-200">Solicitação em análise — aguardando aprovação.</p>
+                          <p className="mt-1 text-xs leading-relaxed text-blue-100/75">Nenhuma parcela está ativa neste momento. O prazo de pagamento só começa depois da confirmação do PIX.</p>
+                          <p className="mt-2 text-xs font-bold text-blue-100/70">A previsão de liberação será calculada após a aprovação.</p>
+                        </div>
+                      </div>
+                    </div>
+                  )}
+                  {/* Empréstimo aprovado, aguardando a transferência PIX pelo ADM */}
+                  {loan.status === "aprovado" && !loan.pixSentAt && (
+                    <div className="mb-4 rounded-xl border border-amber-500/30 bg-amber-500/10 px-3 py-3">
+                      <div className="flex items-start gap-2">
+                        <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-amber-300" />
+                        <div>
+                          <p className="text-sm font-black text-amber-200">Solicitação aprovada ✅</p>
+                          <p className="mt-1 text-xs leading-relaxed text-amber-100/75">Aguardando a liberação do PIX. As parcelas ainda não estão ativas.</p>
+                          <p className="mt-2 text-xs font-bold text-amber-100/80">✅ Aprovado em: <span className="font-black text-amber-200">{fmtDateTimeSP(loan.approvedAt)}</span></p>
+                          <p className="mt-1 text-xs font-black text-amber-200">🕐 Previsão de liberação (24h após aprovação): {fmtDateTimeSP(plannedReleaseAt)}</p>
+                        </div>
+                      </div>
+                    </div>
+                  )}
+                  {loan.status === "aprovado" && loan.pixSentAt && (
+                    <div className="flex items-center gap-2 bg-emerald-500/10 border border-emerald-500/20 rounded-xl px-3 py-2 mb-4">
+                      <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
+                      <p className="text-xs text-emerald-300 font-medium">PIX liberado. Seu empréstimo está ativo e as parcelas já estão disponíveis.</p>
+                    </div>
+                  )}
+
+                  {/* Status + valores principais */}
+                  <div className="mb-4 flex flex-wrap items-start justify-between gap-2">
+                    <StatusBadge status={loan.status} isOverdue={loan.isOverdue} />
+                    <div className="text-right">
+                      <p className="text-xs text-muted-foreground">{isPreRelease ? "Total previsto c/ juros" : "Total contratado"}</p>
+                      <p className={`text-xl font-black ${isPaidLoan ? "text-emerald-300" : "text-yellow-400"}`}>{fmt(loan.totalAmount)}</p>
+                    </div>
+                  </div>
+
+                  {/* Grid de informações */}
+                  <div className="grid grid-cols-2 gap-3 mb-4">
+                    <div className="bg-white/5 rounded-xl p-3">
+                      <p className="text-xs text-muted-foreground mb-1">💰 Solicitado</p>
+                      <p className="text-base font-bold">{fmt(loan.amount)}</p>
+                    </div>
+                    {!isPreRelease && (
+                      <div className="bg-white/5 rounded-xl p-3">
+                        <p className="text-xs text-muted-foreground mb-1">📅 Vencimento final</p>
+                        <p className={`text-base font-bold ${loan.isOverdue ? "text-red-400" : ""}`}>{fmtDate(loan.dueDate)}</p>
+                      </div>
+                    )}
+                    {isPreRelease ? (
+                      <div className="col-span-2 rounded-xl border border-cyan-500/25 bg-cyan-500/10 p-3">
+                        <p className="text-xs font-bold text-cyan-100/75 mb-1">🕐 Previsão automática de liberação</p>
+                        <p className="text-base font-black text-cyan-200">{fmtDateTimeSP(plannedReleaseAt)}</p>
+                        <p className="mt-1 text-[11px] text-cyan-100/65">24 horas após a aprovação da solicitação.</p>
+                      </div>
+                    ) : loan.releaseDate ? (
+                      <div className="bg-emerald-500/8 border border-emerald-500/20 rounded-xl p-3">
+                        <p className="text-xs text-muted-foreground mb-1">🟢 Liberação real</p>
+                        <p className="text-base font-bold text-emerald-400">{fmtDate(loan.releaseDate)}</p>
+                      </div>
+                    ) : null}
+                    <div className="bg-white/5 rounded-xl p-3">
+                      <p className="text-xs text-muted-foreground mb-1">📋 Modo</p>
+                      <p className="text-sm font-bold capitalize">
+                        {PAYMENT_LABELS[loan.paymentType] || loan.paymentType}
+                        {loan.workDays === "seg_sab" ? " · Seg–Sáb" : loan.workDays === "seg_dom" ? " · Seg–Dom" : ""}
+                      </p>
+                    </div>
+                    {!isPreRelease && (
+                      <div className="bg-white/5 rounded-xl p-3">
+                        <p className="text-xs text-muted-foreground mb-1">🔢 Parcelas</p>
+                        <p className="text-base font-bold">{paidCount}/{totalCount}</p>
+                      </div>
+                    )}
+                  </div>
+
+                  {/* Progresso financeiro só depois da liberação */}
+
+                  {!isPreRelease && <LoanInstallmentsSection loan={loan} token={token} isExpanded={isExpanded} showHighlights={!isHistoryLoan && !!loan.pixSentAt}
+                    showSendProof={showSendProof} showAutomaticPix={automaticReceiptEnabled && !["pago","cancelado","reprovado","pendente"].includes(loan.status) && !!loan.pixSentAt}
+                    onUpload={setUploadInstallmentId} onPix={(id,number)=>setPixTarget({id,number})}>
+                  <button type="button" aria-expanded={isExpanded} onClick={() => setExpandedLoan(isExpanded ? null : loan.id)}
+                    className="flex min-h-12 w-full items-center justify-center gap-2 rounded-xl border border-violet-400/40 bg-[#262040] px-3 py-3 text-center text-sm font-bold text-violet-200 hover:bg-violet-900/60">
+                    {isExpanded ? "Ocultar parcelas" : isPaidLoan ? "Ver parcelas quitadas" : "Ver todas as parcelas"}
+                    {isExpanded ? <ChevronUp className="h-4 w-4 shrink-0" /> : <ChevronDown className="h-4 w-4 shrink-0" />}
+                  </button>
+                  </LoanInstallmentsSection>}
+
+                  {/* Regras de atraso dentro do empréstimo ativo */}
+                  {lateFeeConfig?.enabled && !isPreRelease && !["pago", "cancelado", "reprovado"].includes(loan.status) && (
+                    <LateFeePanel config={lateFeeConfig} paymentType={loan.paymentType} />
+                  )}
+
+
+                </div>
+              </div>
+              </div>
+            );
+          })}</div>);
+
   return (
-    <div className="space-y-4 pb-12">
+    <div data-testid="loan-center-content" className="min-w-0 space-y-4 pb-12">
+      {!standalone && <h2 className="text-xl font-black text-foreground">Meus Empréstimos</h2>}
 
       {/* Aviso de solicitação enviada */}
       {submitted && (
@@ -804,50 +948,30 @@ export function LoansTab({ token }: LoansTabProps) {
         </div>
       ))}
 
-      {/* Header */}
-      <div className="flex items-center justify-between">
-        <div>
-          <h2 className="text-xl font-black">Meus Empréstimos</h2>
-          <div className="flex items-center gap-1.5 mt-0.5">
-            <Wallet className="w-3.5 h-3.5 text-green-400" />
-            <span className="text-sm text-muted-foreground">Limite disponível: <span className="text-green-400 font-bold">{fmt(client.creditLimit)}</span></span>
-          </div>
-        </div>
-        {!hasActive && (
-          <button
-            onClick={() => setRequestOpen(true)}
-            className="flex items-center gap-2 bg-gradient-to-r from-violet-600 to-violet-700 hover:from-violet-500 hover:to-violet-600 text-white font-bold px-4 py-2.5 rounded-xl shadow-lg shadow-violet-500/30 transition-all active:scale-95"
-          >
-            <Zap className="w-4 h-4" /> Solicitar
-          </button>
-        )}
-      </div>
+      {!hasActive && <section className="space-y-3 rounded-2xl border border-[#58428a] bg-[#141b30] p-4">
+        <p className="text-xs font-bold uppercase tracking-wide text-violet-300">Limite disponível</p>
+        <p className="break-words text-3xl font-black tabular-nums text-emerald-300">{fmt(client.creditLimit)}</p>
+        <p className="text-sm text-slate-300">Você não possui empréstimo ativo. Consulte as condições antes de solicitar.</p>
+        <button type="button" disabled={Number(client.creditLimit || 0) <= 0 || !allowedTypes.length} onClick={() => setRequestOpen(true)} className="flex min-h-12 w-full items-center justify-center gap-2 rounded-xl bg-white px-3 py-3 text-sm font-black text-[#171127] disabled:opacity-50"><Zap className="h-4 w-4" /> SIMULAR EMPRÉSTIMO</button>
+      </section>}
 
+      {activeLoans.length > 0 && renderLoanCards(visibleLoans.filter(l => !["pago","cancelado"].includes(l.status)))}
+      {hasActive && <p className="px-1 text-xs text-slate-300">Limite de crédito cadastrado: <strong className="text-emerald-300">{fmt(client.creditLimit)}</strong>. Não é saldo devedor nem valor liberado.</p>}
       {/* ─── H2 SCORE PERMANENTE DO CLIENTE ─────────────────────────────── */}
-      <div className="rounded-2xl overflow-hidden border border-cyan-500/30 bg-gradient-to-br from-cyan-950/45 to-slate-900/80">
-          <div className="px-4 py-2.5 bg-cyan-500/10 border-b border-cyan-500/20 flex items-center justify-between gap-3">
-            <span className="text-xs font-black text-cyan-100 uppercase tracking-wider">H2 SCORE — SEU NÍVEL</span>
-            <span className="text-xs font-bold text-cyan-200">Benefícios no próximo empréstimo</span>
-          </div>
-          <div className="p-4 space-y-3">
+      <details className="group rounded-2xl border border-[#6c758a] bg-[#171e30]">
+          <summary className="flex min-h-16 cursor-pointer list-none items-center gap-3 p-3 focus-visible:outline focus-visible:outline-violet-300 [&::-webkit-details-marker]:hidden">
+            <span className={`grid h-12 w-12 shrink-0 place-items-center rounded-xl border text-2xl ${h2CurrentTone.background} ${h2CurrentTone.border}`}>{h2Level.icon}</span>
+            <span className="min-w-0 flex-1"><span className="block text-sm font-black text-white">H2 SCORE · {h2Level.label.toUpperCase()}</span><span className="block text-xs text-slate-300">{h2Level.nextLevel ? `Faltam ${h2Level.pointsToNext} pontos para ${h2Level.nextLevel}` : "Nível máximo"}</span></span>
+            <span className="shrink-0 text-right"><span className="block text-2xl font-black text-violet-200">{h2TotalPoints}</span><span className="text-xs text-slate-300">pontos</span></span><ChevronDown className="h-4 w-4 shrink-0 text-violet-300 group-open:rotate-180" />
+          </summary>
+          <div className="space-y-3 border-t border-white/10 p-3">
 
-            <div className="flex items-center justify-between gap-3">
-              <div className="flex items-center gap-3 min-w-0">
-                <div className={`relative w-20 h-20 sm:w-24 sm:h-24 rounded-[1.35rem] flex flex-col items-center justify-center shadow-xl border-2 shrink-0 overflow-hidden ${h2CurrentTone.background} ${h2CurrentTone.border}`} aria-label={`${h2TotalPoints} pontos H2 Score`}>
-                  <span className={`absolute inset-2 rounded-2xl border opacity-30 animate-ping ${h2CurrentTone.border}`} aria-hidden="true" />
-                  <span className="absolute top-1.5 right-2 text-base leading-none drop-shadow" aria-hidden="true">{h2Level.icon}</span>
-                  <span className={`relative text-3xl sm:text-4xl leading-none font-black tracking-tight animate-pulse ${h2CurrentTone.text}`}>{h2TotalPoints}</span>
-                  <span className={`relative mt-1 text-[10px] sm:text-[11px] leading-none font-black tracking-[0.12em] ${h2CurrentTone.text}`}>PONTOS</span>
-                </div>
-                <div className="min-w-0"><p className={`font-black text-base sm:text-lg ${h2CurrentTone.text}`}>NÍVEL {h2Level.label.toUpperCase()}</p><p className="text-xs text-cyan-100/70 mt-0.5">{h2Level.nextLevel ? `Faltam ${h2Level.pointsToNext} pontos para ${String(h2Level.nextLevel).toUpperCase()}.` : 'Você alcançou o nível máximo.'}</p></div>
-              </div>
-            </div>
             <div className="h-3 overflow-hidden rounded-full bg-slate-950/80"><div className="h-full rounded-full bg-gradient-to-r from-amber-600 via-yellow-300 to-cyan-300 transition-all duration-300" style={{ width: `${Math.min(100, Math.max(0, h2TotalPoints))}%` }} /></div>
-            <div className="grid grid-cols-4 gap-1 text-center">
+            <div className="grid grid-cols-2 gap-2 text-center sm:grid-cols-4">
               {h2ProgressLevels.map((level) => {
                 const achieved = h2LevelRank[h2Level.slug] >= h2LevelRank[level.slug];
                 const tone = h2ToneByLevel[level.slug];
-                return <div key={level.slug} className={`rounded-lg border px-1 py-1.5 transition-opacity ${achieved ? `${tone.border} ${tone.background} ${tone.text}` : 'border-white/10 bg-white/[0.02] text-slate-500 opacity-55'}`}><p className="text-sm leading-none">{level.icon}</p><p className="mt-1 text-[8px] font-black uppercase">{level.label}</p><p className="mt-0.5 text-[9px] font-bold leading-tight">{level.benefit}</p></div>;
+                return <div key={level.slug} className={`rounded-lg border px-1 py-1.5 transition-opacity ${achieved ? `${tone.border} ${tone.background} ${tone.text}` : 'border-white/10 bg-white/[0.02] text-slate-500 opacity-55'}`}><p className="text-sm leading-none">{level.icon}</p><p className="mt-1 break-words text-xs font-bold uppercase">{level.label}</p><p className="mt-0.5 break-words text-xs font-bold leading-tight">{level.benefit}</p></div>;
               })}
             </div>
 
@@ -875,41 +999,8 @@ export function LoansTab({ token }: LoansTabProps) {
             {h2NearPromotion && <div className="rounded-xl border border-amber-300/40 bg-amber-400/10 px-3 py-2 text-xs text-amber-50"><strong>🔥 FALTAM APENAS {h2Level.pointsToNext} PONTOS!</strong><p className="mt-0.5 text-amber-100/85">Você está perto de alcançar {h2Level.nextLevel} e melhorar as condições do seu próximo empréstimo.</p></div>}
             <div className="rounded-xl border border-emerald-400/25 bg-emerald-500/8 px-3 py-3"><p className="text-xs font-black text-emerald-100">🎯 PAGUE EM DIA E PAGUE MENOS</p><p className="mt-1 text-[11px] leading-relaxed text-emerald-50/80">Envie seus comprovantes dentro do prazo, acumule pontos e conquiste taxas menores no próximo empréstimo.</p></div>
 
-            {/* Próxima parcela */}
-            {nextInstallment && (() => {
-              const days = daysUntil(nextInstallment.dueDate);
-              const isLate = days !== null && days < 0;
-              const isToday = days === 0;
-              const isUrgent = days !== null && days <= 2 && days >= 0;
-              return (
-                <div className={`rounded-xl p-3 border ${
-                  isLate ? 'bg-red-500/10 border-red-500/30' :
-                  isUrgent ? 'bg-amber-500/10 border-amber-500/30' :
-                  'bg-violet-500/10 border-violet-500/20'
-                } flex items-center justify-between gap-3`}>
-                  <div className="flex items-center gap-2">
-                    <Calendar className={`w-4 h-4 ${isLate ? 'text-red-400' : isUrgent ? 'text-amber-400' : 'text-violet-400'}`} />
-                    <div>
-                      <p className="text-xs text-muted-foreground">Próxima parcela</p>
-                      <p className={`text-sm font-black ${
-                        isLate ? 'text-red-300' : isUrgent ? 'text-amber-300' : 'text-violet-300'
-                      }`}>{fmtDate(nextInstallment.dueDate)}</p>
-                    </div>
-                  </div>
-                  <div className="text-right">
-                    <p className="text-base font-black text-foreground">{fmt(nextInstallment.amount)}</p>
-                    <p className={`text-xs font-bold ${
-                      isLate ? 'text-red-400' : isUrgent ? 'text-amber-400' : 'text-muted-foreground'
-                    }`}>
-                      {isLate ? `${Math.abs(days!)}d em atraso` : isToday ? 'HOJE' : days === 1 ? 'amanhã' : `${days} dias`}
-                    </p>
-                  </div>
-                </div>
-              );
-            })()}
-
           </div>
-      </div>
+        </details>
 
       {/* Quem indicou — somente leitura, vindo do cadastro principal */}
       <section className="relative overflow-hidden rounded-2xl border-2 border-fuchsia-400/55 bg-gradient-to-br from-fuchsia-950/75 via-violet-950/65 to-slate-950/85 p-4 shadow-[0_12px_34px_rgba(192,38,211,0.18)] backdrop-blur-xl">
@@ -943,7 +1034,7 @@ export function LoansTab({ token }: LoansTabProps) {
 
       {/* Chave PIX do cliente */}
       {(() => {
-        const hasPixKey = !!client?.client_pix_key;
+        const hasPixKey = !!(client?.client_pix_key && client?.client_pix_name && (client as any)?.client_pix_bank);
         return (
           <div className={`relative overflow-hidden rounded-2xl border-2 p-4 shadow-[0_12px_34px_rgba(16,185,129,0.16)] backdrop-blur-xl ${hasPixKey ? "border-emerald-300/65 bg-gradient-to-br from-emerald-950/85 via-teal-950/70 to-slate-950/90" : "border-amber-300/65 bg-gradient-to-br from-amber-950/80 via-orange-950/60 to-slate-950/90"}`}>
             <div className="pointer-events-none absolute -right-8 -top-8 h-24 w-24 rounded-full bg-emerald-300/15 blur-2xl" aria-hidden="true" />
@@ -960,7 +1051,8 @@ export function LoansTab({ token }: LoansTabProps) {
                   <div className="space-y-2">
                     <div className="rounded-xl border-2 border-emerald-200/40 bg-black/30 p-3 shadow-inner shadow-emerald-500/10">
                       <p className="mb-1 text-[10px] font-black uppercase tracking-[0.14em] text-emerald-200/80">Chave cadastrada</p>
-                      <p className="break-all font-mono text-base font-black tracking-wide text-white">{client.client_pix_key}</p>
+                      <p className="break-all font-mono text-sm font-bold text-white">{showReceivePix ? client.client_pix_key : "••••••••"}</p>
+                  <button type="button" onClick={() => setShowReceivePix(v => !v)} className="mt-2 min-h-10 rounded-lg px-2 text-sm font-semibold text-emerald-200">{showReceivePix ? "Ocultar chave" : "Mostrar chave de recebimento"}</button>
                     </div>
                     <div className="flex flex-wrap items-center gap-2">
                       <button onClick={() => copyPixKey(client.client_pix_key, "recebimento")} className="inline-flex items-center gap-1.5 rounded-xl border border-emerald-200/55 bg-emerald-400/25 px-3 py-2 text-xs font-black text-emerald-50 shadow-lg shadow-emerald-500/15 transition-all hover:bg-emerald-400/35 active:scale-95" aria-label="Copiar chave PIX de recebimento">
@@ -1012,7 +1104,8 @@ export function LoansTab({ token }: LoansTabProps) {
           <div className="relative space-y-2">
             <div className="rounded-xl border-2 border-cyan-200/55 bg-black/35 p-3 shadow-inner shadow-cyan-500/10">
               <p className="mb-1 text-[10px] font-black uppercase tracking-[0.14em] text-cyan-200/80">Chave PIX</p>
-              <p className="break-all font-mono text-base font-black tracking-wide text-white">{pixConfig.pixKey}</p>
+              <p className="break-all font-mono text-sm font-bold text-white">{showPayPix ? pixConfig.pixKey : "••••••••"}</p>
+              <button type="button" onClick={() => setShowPayPix(v => !v)} className="mt-2 min-h-10 rounded-lg px-2 text-sm font-semibold text-cyan-200">{showPayPix ? "Ocultar chave" : "Mostrar chave para pagamento"}</button>
             </div>
             <button onClick={() => copyPixKey(pixConfig.pixKey, "pagamento")} className="flex w-full items-center justify-center gap-2 rounded-xl border-2 border-cyan-100/70 bg-cyan-400 px-4 py-3 text-sm font-black text-slate-950 shadow-lg shadow-cyan-400/25 transition-all hover:bg-cyan-300 active:scale-[0.98]" aria-label="Copiar chave PIX para pagamento">
               {copiedPix === "pagamento" ? <CheckCheck className="h-4 w-4" /> : <Copy className="h-4 w-4" />}
@@ -1030,229 +1123,18 @@ export function LoansTab({ token }: LoansTabProps) {
         </div>
       )}
 
-      {/* Lista de empréstimos */}
-      {visibleLoans.length === 0 ? (
-        <div className="flex flex-col items-center justify-center py-16 text-center gap-5">
-          <div className="relative w-24 h-24">
-            <div className="absolute inset-0 rounded-full bg-violet-500/10 border-2 border-violet-500/20 animate-pulse" />
-            <div className="absolute inset-0 flex items-center justify-center">
-              <Banknote className="w-12 h-12 text-violet-400/50" />
-            </div>
-          </div>
-          <div>
-            <p className="text-lg font-black text-foreground">Nenhum empréstimo ativo</p>
-            <p className="text-sm text-muted-foreground mt-1">Solicite agora com aprovação rápida</p>
-          </div>
-          <button onClick={() => setRequestOpen(true)}
-            className="flex items-center gap-2 bg-gradient-to-r from-violet-600 to-violet-700 text-white font-bold px-8 py-3 rounded-2xl shadow-xl shadow-violet-500/30 transition-all active:scale-95 text-base">
-            <Zap className="w-5 h-5" /> Solicitar Empréstimo
-          </button>
-        </div>
-      ) : (
-        <div className="space-y-4">
-          {visibleLoans.map((loan: any, index: number) => {
-            const isHistoryLoan = ["pago", "cancelado"].includes(loan.status);
-            const isPaidLoan = loan.status === "pago";
-            const isFirstHistory = isHistoryLoan && !visibleLoans.slice(0, index).some((item: any) => ["pago", "cancelado"].includes(item.status));
-            const isFirstCurrent = index === 0 && !isHistoryLoan;
-            const isExpanded = expandedLoan === loan.id;
-            const isPreRelease = loan.status === "pendente" || (loan.status === "aprovado" && !loan.pixSentAt);
-            const plannedReleaseAt = loan.plannedReleaseAt || null;
-            const showSendProof = manualReceiptEnabled && !["pago", "cancelado", "reprovado"].includes(loan.status) && !!loan.pixSentAt;
-            const paidCount = parseInt(loan.paidInstallments || 0);
-            const totalCount = parseInt(loan.totalInstallments || 1);
-            const totalAmt = parseFloat(loan.totalAmount || 0);
 
-            return (
-              <div key={loan.id} className="space-y-2">
-                {isFirstCurrent && (
-                  <div className="px-1 pt-1">
-                    <p className="text-xs font-black uppercase tracking-wider text-violet-300">Empréstimo atual</p>
-                    <p className="text-xs text-muted-foreground">Acompanhe a solicitação, liberação e parcelas em aberto.</p>
-                  </div>
-                )}
-                {isFirstHistory && (
-                  <div className="mt-6 border-t border-white/10 px-1 pt-5">
-                    <p className="text-xs font-black uppercase tracking-wider text-emerald-300">Histórico de empréstimos</p>
-                    <p className="text-xs text-muted-foreground">Empréstimos quitados ou cancelados ficam somente nesta área.</p>
-                  </div>
-                )}
-                <div className={`rounded-2xl border-2 overflow-hidden transition-all ${
-                loan.isOverdue ? "border-red-500/50 shadow-red-500/10 shadow-xl" :
-                isPaidLoan ? "border-emerald-400/80 shadow-2xl shadow-emerald-500/20 ring-1 ring-emerald-400/30" :
-                loan.status === "pendente" ? "border-blue-500/30" :
-                "border-violet-500/30 shadow-violet-500/10 shadow-xl"
-              }`}>
-                {/* Faixa de cor no topo */}
-                <div className={`w-full ${isPaidLoan ? "h-2" : "h-1.5"} ${
-                  loan.isOverdue ? "bg-gradient-to-r from-red-600 to-red-400" :
-                  isPaidLoan ? "bg-gradient-to-r from-emerald-700 via-lime-400 to-emerald-500" :
-                  loan.status === "pendente" ? "bg-gradient-to-r from-blue-600 to-blue-400" :
-                  "bg-gradient-to-r from-violet-600 to-violet-400"
-                }`} />
-
-                <div className={`${isPaidLoan ? "bg-gradient-to-br from-emerald-950/80 via-teal-950/55 to-slate-900/90" : "bg-gradient-to-br from-slate-800/40 to-slate-900/80"} p-4`}>
-
-                  {/* Banner de quitação: visual exclusivo para não confundir com empréstimo ativo */}
-                  {isPaidLoan && (
-                    <div className="mb-4 flex items-center gap-3 rounded-2xl border-2 border-emerald-400/60 bg-emerald-500/15 px-4 py-3 shadow-lg shadow-emerald-500/10">
-                      <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full bg-emerald-400 text-emerald-950 shadow-lg shadow-emerald-400/40">
-                        <CheckCheck className="h-6 w-6" />
-                      </div>
-                      <div className="min-w-0 flex-1">
-                        <p className="text-base font-black tracking-wide text-emerald-300">EMPRÉSTIMO QUITADO</p>
-                        <p className="text-xs font-medium text-emerald-100/80">Todas as parcelas foram pagas. Não há cobrança pendente.</p>
-                      </div>
-                      <span className="rounded-full border border-emerald-300/50 bg-emerald-400/20 px-2.5 py-1 text-[10px] font-black uppercase text-emerald-200">100% pago</span>
-                    </div>
-                  )}
-
-                  {/* Solicitação antes da liberação: sem cobrança ativa */}
-                  {loan.status === "pendente" && (
-                    <div className="mb-4 rounded-xl border border-blue-500/30 bg-blue-500/10 px-3 py-3">
-                      <div className="flex items-start gap-2">
-                        <Clock className="mt-0.5 h-4 w-4 shrink-0 animate-pulse text-blue-400" />
-                        <div>
-                          <p className="text-sm font-black text-blue-200">Solicitação em análise — aguardando aprovação.</p>
-                          <p className="mt-1 text-xs leading-relaxed text-blue-100/75">Nenhuma parcela está ativa neste momento. O prazo de pagamento só começa depois da confirmação do PIX.</p>
-                          <p className="mt-2 text-xs font-bold text-blue-100/70">A previsão de liberação será calculada após a aprovação.</p>
-                        </div>
-                      </div>
-                    </div>
-                  )}
-                  {/* Empréstimo aprovado, aguardando a transferência PIX pelo ADM */}
-                  {loan.status === "aprovado" && !loan.pixSentAt && (
-                    <div className="mb-4 rounded-xl border border-amber-500/30 bg-amber-500/10 px-3 py-3">
-                      <div className="flex items-start gap-2">
-                        <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-amber-300" />
-                        <div>
-                          <p className="text-sm font-black text-amber-200">Solicitação aprovada ✅</p>
-                          <p className="mt-1 text-xs leading-relaxed text-amber-100/75">Aguardando a liberação do PIX. As parcelas ainda não estão ativas.</p>
-                          <p className="mt-2 text-xs font-bold text-amber-100/80">✅ Aprovado em: <span className="font-black text-amber-200">{fmtDateTimeSP(loan.approvedAt)}</span></p>
-                          <p className="mt-1 text-xs font-black text-amber-200">🕐 Previsão de liberação (24h após aprovação): {fmtDateTimeSP(plannedReleaseAt)}</p>
-                        </div>
-                      </div>
-                    </div>
-                  )}
-                  {loan.status === "aprovado" && loan.pixSentAt && (
-                    <div className="flex items-center gap-2 bg-emerald-500/10 border border-emerald-500/20 rounded-xl px-3 py-2 mb-4">
-                      <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
-                      <p className="text-xs text-emerald-300 font-medium">PIX liberado. Seu empréstimo está ativo e as parcelas já estão disponíveis.</p>
-                    </div>
-                  )}
-
-                  {/* Status + valores principais */}
-                  <div className="flex items-start justify-between gap-2 mb-4">
-                    <StatusBadge status={loan.status} isOverdue={loan.isOverdue} />
-                    <div className="text-right">
-                      <p className="text-xs text-muted-foreground">{isPaidLoan ? "Total quitado" : isPreRelease ? "Total previsto c/ juros" : "Total c/ juros"}</p>
-                      <p className={`text-xl font-black ${isPaidLoan ? "text-emerald-300" : "text-yellow-400"}`}>{fmt(loan.totalAmount)}</p>
-                    </div>
-                  </div>
-
-                  {/* Grid de informações */}
-                  <div className="grid grid-cols-2 gap-3 mb-4">
-                    <div className="bg-white/5 rounded-xl p-3">
-                      <p className="text-xs text-muted-foreground mb-1">💰 Solicitado</p>
-                      <p className="text-base font-bold">{fmt(loan.amount)}</p>
-                    </div>
-                    {!isPreRelease && (
-                      <div className="bg-white/5 rounded-xl p-3">
-                        <p className="text-xs text-muted-foreground mb-1">📅 Vencimento final</p>
-                        <p className={`text-base font-bold ${loan.isOverdue ? "text-red-400" : ""}`}>{fmtDate(loan.dueDate)}</p>
-                      </div>
-                    )}
-                    {isPreRelease ? (
-                      <div className="col-span-2 rounded-xl border border-cyan-500/25 bg-cyan-500/10 p-3">
-                        <p className="text-xs font-bold text-cyan-100/75 mb-1">🕐 Previsão automática de liberação</p>
-                        <p className="text-base font-black text-cyan-200">{fmtDateTimeSP(plannedReleaseAt)}</p>
-                        <p className="mt-1 text-[11px] text-cyan-100/65">24 horas após a aprovação da solicitação.</p>
-                      </div>
-                    ) : loan.releaseDate ? (
-                      <div className="bg-emerald-500/8 border border-emerald-500/20 rounded-xl p-3">
-                        <p className="text-xs text-muted-foreground mb-1">🟢 Liberação real</p>
-                        <p className="text-base font-bold text-emerald-400">{fmtDate(loan.releaseDate)}</p>
-                      </div>
-                    ) : null}
-                    <div className="bg-white/5 rounded-xl p-3">
-                      <p className="text-xs text-muted-foreground mb-1">📋 Modo</p>
-                      <p className="text-sm font-bold capitalize">
-                        {PAYMENT_LABELS[loan.paymentType] || loan.paymentType}
-                        {loan.workDays === "seg_sab" ? " · Seg–Sáb" : loan.workDays === "seg_dom" ? " · Seg–Dom" : ""}
-                      </p>
-                    </div>
-                    {!isPreRelease && (
-                      <div className="bg-white/5 rounded-xl p-3">
-                        <p className="text-xs text-muted-foreground mb-1">🔢 Parcelas</p>
-                        <p className="text-base font-bold">{paidCount}/{totalCount}</p>
-                      </div>
-                    )}
-                  </div>
-
-                  {/* Progresso financeiro só depois da liberação */}
-                  {!isPreRelease && <ProgressPanel paidCount={paidCount} totalCount={totalCount} totalAmount={totalAmt} />}
-
-                  {!isPreRelease && <LoanInstallmentsSection loan={loan} token={token} isExpanded={isExpanded} showHighlights={!isHistoryLoan && !!loan.pixSentAt}
-                    showSendProof={showSendProof} showAutomaticPix={automaticReceiptEnabled && !["pago","cancelado","reprovado","pendente"].includes(loan.status) && !!loan.pixSentAt}
-                    onUpload={setUploadInstallmentId} onPix={(id,number)=>setPixTarget({id,number})}>
-                  <button
-                    onClick={() => setExpandedLoan(isExpanded ? null : loan.id)}
-                    className={`w-full flex items-center justify-center gap-3 py-4 rounded-xl border font-bold text-sm transition-all active:scale-95 relative overflow-hidden ${
-                      isPaidLoan
-                        ? (isExpanded ? "border-emerald-400/70 bg-emerald-500/25 text-emerald-100" : "border-emerald-400/50 bg-gradient-to-r from-emerald-950/80 via-teal-900/60 to-emerald-950/80 text-emerald-200 hover:bg-emerald-500/20")
-                        : (isExpanded ? "border-violet-500/60 bg-violet-500/25 text-violet-200" : "border-violet-500/40 bg-gradient-to-r from-violet-900/40 via-purple-900/30 to-violet-900/40 text-violet-200 hover:bg-violet-500/20")
-                    }`}
-                  >
-                    {!isExpanded && !isPaidLoan && (
-                      <span className="flex items-end gap-[3px] h-7">
-                        <span className="eq-bar eq-bar-1" style={{height:"8px",background:"rgba(167,139,250,0.9)"}}></span>
-                        <span className="eq-bar eq-bar-2" style={{height:"14px",background:"rgba(192,132,252,0.9)"}}></span>
-                        <span className="eq-bar eq-bar-3" style={{height:"20px",background:"rgba(216,180,254,1)"}}></span>
-                        <span className="eq-bar eq-bar-4" style={{height:"10px",background:"rgba(192,132,252,0.9)"}}></span>
-                        <span className="eq-bar eq-bar-5" style={{height:"16px",background:"rgba(167,139,250,0.9)"}}></span>
-                        <span className="eq-bar eq-bar-6" style={{height:"6px",background:"rgba(139,92,246,0.8)"}}></span>
-                        <span className="eq-bar eq-bar-7" style={{height:"12px",background:"rgba(167,139,250,0.9)"}}></span>
-                      </span>
-                    )}
-                    <span className="flex items-center gap-2">
-                      {isExpanded ? <ChevronUp className="w-4 h-4" /> : <ChevronDown className="w-4 h-4" />}
-                      {isExpanded ? "Ocultar parcelas" : isPaidLoan ? "Ver parcelas quitadas" : "Ver todas as parcelas"}
-                    </span>
-                    {!isExpanded && !isPaidLoan && (
-                      <span className="flex items-end gap-[3px] h-7">
-                        <span className="eq-bar eq-bar-7" style={{height:"12px",background:"rgba(167,139,250,0.9)"}}></span>
-                        <span className="eq-bar eq-bar-6" style={{height:"6px",background:"rgba(139,92,246,0.8)"}}></span>
-                        <span className="eq-bar eq-bar-5" style={{height:"16px",background:"rgba(167,139,250,0.9)"}}></span>
-                        <span className="eq-bar eq-bar-4" style={{height:"10px",background:"rgba(192,132,252,0.9)"}}></span>
-                        <span className="eq-bar eq-bar-3" style={{height:"20px",background:"rgba(216,180,254,1)"}}></span>
-                        <span className="eq-bar eq-bar-2" style={{height:"14px",background:"rgba(192,132,252,0.9)"}}></span>
-                        <span className="eq-bar eq-bar-1" style={{height:"8px",background:"rgba(167,139,250,0.9)"}}></span>
-                      </span>
-                    )}
-                  </button>
-                  </LoanInstallmentsSection>}
-
-                  {/* Regras de atraso dentro do empréstimo ativo */}
-                  {lateFeeConfig?.enabled && !isPreRelease && !["pago", "cancelado", "reprovado"].includes(loan.status) && (
-                    <LateFeePanel config={lateFeeConfig} installmentAmount={totalAmt / Math.max(totalCount, 1)} paymentType={loan.paymentType} />
-                  )}
-
-
-                </div>
-              </div>
-              </div>
-            );
-          })}
-        </div>
-      )}
-
+      {visibleLoans.some(l => ["pago","cancelado"].includes(l.status)) && <section className="rounded-xl border border-[#344057] bg-[#131c2e] p-3">
+        <button type="button" aria-expanded={historyOpen} onClick={() => setHistoryOpen(v => !v)} className="flex min-h-12 w-full items-center gap-2 text-left text-sm font-bold text-white"><ClipboardCheck className="h-5 w-5 shrink-0 text-violet-300" /><span className="min-w-0 flex-1">Histórico de empréstimos</span>{historyOpen ? <ChevronUp className="h-4 w-4" /> : <ChevronDown className="h-4 w-4" />}</button>
+        {historyOpen && <div className="space-y-3 pt-2">{renderLoanCards(visibleLoans.filter(l => ["pago","cancelado"].includes(l.status)))}</div>}
+      </section>}
       {/* Regras de atraso — destaque */}
-      {lateFeeConfig?.enabled && !hasActive && (
+      {lateFeeConfig?.enabled && !hasActive && allowedTypes.includes("diario") && (
         <LateFeePanel config={lateFeeConfig} paymentType="diario" />
       )}
 
       {/* Dialog: Solicitar */}
-      <Dialog open={requestOpen} onOpenChange={setRequestOpen}>
+      <Dialog open={requestOpen} onOpenChange={open => {setRequestOpen(open);setReviewAcceptedKey(null);}}>
         <DialogContent className="max-w-sm max-h-[calc(100dvh-1rem)] overflow-y-auto p-0 gap-0">
           <DialogHeader className="px-5 pt-5 pb-3">
             <DialogTitle className="flex items-center gap-2">
@@ -1290,13 +1172,13 @@ export function LoansTab({ token }: LoansTabProps) {
                   placeholder="0,00"
                   className="h-14 border-0 bg-transparent px-0 text-2xl font-black text-white shadow-none placeholder:text-muted-foreground/45 focus-visible:ring-0"
                   value={requestAmount}
-                  onChange={(e) => setRequestAmount(e.target.value)}
+                  onChange={(e) => {setReviewAcceptedKey(null);setRequestAmount(e.target.value);}}
                   min={1}
                   max={parseFloat(client.creditLimit)}
                   aria-label="Valor que deseja solicitar"
                 />
               </div>
-              <div className="grid grid-cols-4 gap-2">
+              <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
                 {([0.25, 0.5, 0.75, 1] as const).map((percent) => {
                   const amount = Number(client.creditLimit || 0) * percent;
                   const label = percent === 1 ? 'Limite total' : `${Math.round(percent * 100)}%`;
@@ -1304,12 +1186,12 @@ export function LoansTab({ token }: LoansTabProps) {
                     <button
                       key={percent}
                       type="button"
-                      onClick={() => setRequestAmount(amount.toFixed(2))}
+                      onClick={() => {setReviewAcceptedKey(null);setRequestAmount(amount.toFixed(2));}}
                       disabled={amount <= 0}
                       className={`min-h-14 rounded-xl border px-1 py-2 text-center transition-all active:scale-95 disabled:cursor-not-allowed disabled:opacity-40 ${percent === 1 ? 'border-emerald-400/50 bg-emerald-500/15 text-emerald-200 hover:bg-emerald-500/25' : 'border-violet-400/30 bg-violet-500/10 text-violet-200 hover:border-violet-300/60 hover:bg-violet-500/20'}`}
                     >
-                      <span className="block text-[10px] font-black uppercase leading-none">{label}</span>
-                      <span className="mt-1 block text-[10px] font-semibold leading-none opacity-80">{fmt(amount)}</span>
+                      <span className="block text-xs font-bold uppercase leading-tight">{label}</span>
+                      <span className="mt-1 block break-words text-xs font-semibold leading-tight opacity-80">{fmt(amount)}</span>
                     </button>
                   );
                 })}
@@ -1320,7 +1202,7 @@ export function LoansTab({ token }: LoansTabProps) {
               <Label>Modo de pagamento</Label>
               <div className={`grid gap-2 ${allowedTypes.length === 1 ? "grid-cols-1" : allowedTypes.length === 2 ? "grid-cols-2" : "grid-cols-3"}`}>
                 {allowedTypes.map((m) => (
-                  <button key={m} onClick={() => setPaymentType(m)}
+                  <button key={m} type="button" aria-pressed={paymentType===m} onClick={() => {setReviewAcceptedKey(null);setPaymentType(m);}}
                     className={`rounded-xl border p-2.5 text-xs font-bold transition-all ${paymentType === m ? "border-violet-500 bg-violet-500/20 text-violet-300" : "border-border/50 text-muted-foreground hover:border-violet-500/40"}`}>
                     {PAYMENT_LABELS[m]}
                   </button>
@@ -1332,10 +1214,10 @@ export function LoansTab({ token }: LoansTabProps) {
                 <Label>Dias de pagamento</Label>
                 <div className="grid grid-cols-2 gap-2">
                   {(["seg_sab", "seg_dom"] as const).map((d) => (
-                    <button key={d} onClick={() => setWorkDays(d)}
+                    <button key={d} type="button" aria-pressed={workDays===d} onClick={() => {setReviewAcceptedKey(null);setWorkDays(d);}}
                       className={`rounded-xl border p-2.5 text-xs font-bold transition-all flex flex-col items-center gap-1 ${workDays === d ? "border-violet-500 bg-violet-500/20 text-violet-300" : "border-border/50 text-muted-foreground hover:border-violet-500/40"}`}>
                       <Calendar className="w-3.5 h-3.5" />
-                      {d === "seg_sab" ? "Seg – Sáb (20x)" : "Seg – Dom (25x)"}
+                      {d === "seg_sab" ? "Segunda a sábado" : "Segunda a domingo"}
                     </button>
                   ))}
                 </div>
@@ -1343,9 +1225,9 @@ export function LoansTab({ token }: LoansTabProps) {
             )}
 
             {/* Simulação para modos normais */}
-            {simEnabled && paymentType !== 'parcelado' && (
+            {requestAmount && paymentType !== 'parcelado' && (
               <div className="rounded-xl border border-violet-500/30 bg-violet-500/5 p-3 space-y-2">
-                {simQuery.isLoading ? (
+                {!simEnabled || simAmount !== requestedValue || simQuery.isFetching ? (
                   <div className="flex items-center gap-2 text-xs text-muted-foreground">
                     <RefreshCw className="w-3.5 h-3.5 animate-spin" /> Calculando...
                   </div>
@@ -1353,31 +1235,35 @@ export function LoansTab({ token }: LoansTabProps) {
                   <p className="text-xs text-red-400">{simQuery.error?.message}</p>
                 ) : sim ? (
                   <>
-                    <p className="text-xs font-black text-violet-300 uppercase tracking-wide">Simulação</p>
+                    <p className="text-sm font-black text-violet-300 uppercase tracking-wide">Revise sua simulação</p>
                     <div className="grid grid-cols-2 gap-x-4 gap-y-1.5">
                       <span className="text-xs text-muted-foreground">Parcelas</span><span className="text-sm font-bold text-right">{sim.installments}x</span>
                       <span className="text-xs text-muted-foreground">Por parcela</span><span className="text-sm font-bold text-right text-violet-300">{fmt(sim.perInstallment)}</span>
-                      <span className="text-xs text-muted-foreground">Total a pagar</span><span className="text-sm font-bold text-right">{fmt(sim.totalAmount)}</span>
+                      <span className="text-xs text-muted-foreground">Valor solicitado</span><span className="text-sm font-bold text-right">{fmt(requestedValue)}</span>
+                      <span className="text-xs text-muted-foreground">Custo adicional previsto</span><span className="text-sm font-bold text-right">{fmt(sim.totalAmount - requestedValue)}</span>
+                      <span className="text-sm font-bold">Total a pagar</span><span className="text-lg font-black text-right text-emerald-300">{fmt(sim.totalAmount)}</span>
                       <span className="text-xs text-muted-foreground">Último venc.</span><span className="text-sm font-bold text-right">{fmtDate(sim.dueDate)}</span>
                     </div>
+                    <p className="text-xs text-slate-300">Simulação sujeita à análise e à data real de liberação.</p>
+                    <label className="flex items-start gap-2 rounded-lg border border-violet-400/30 p-3 text-sm"><input type="checkbox" className="mt-0.5 h-5 w-5 shrink-0 accent-violet-500" checked={!!normalReviewKey && reviewAcceptedKey===normalReviewKey} disabled={!normalReviewKey} onChange={e => setReviewAcceptedKey(e.target.checked ? normalReviewKey : null)} /><span>Revisei o valor, o número de parcelas e o total a pagar.</span></label>
                   </>
                 ) : null}
               </div>
             )}
 
             {/* Parcelado: escolha de parcelas */}
-            {paymentType === 'parcelado' && parceladoEnabled && !parceladoConfirm && (
+            {paymentType === 'parcelado' && requestAmount && !parceladoConfirm && (
               <div className="space-y-3">
-                {simParceladoQuery.isLoading ? (
+                {!parceladoEnabled || parceladoAmount !== requestedValue || simParceladoQuery.isFetching ? (
                   <div className="flex items-center gap-2 text-xs text-muted-foreground"><RefreshCw className="w-3.5 h-3.5 animate-spin" /> Calculando opções...</div>
                 ) : simParceladoQuery.isError ? (
                   <p className="text-xs text-red-400">{simParceladoQuery.error?.message}</p>
-                ) : simParceladoQuery.data?.opcoes?.length ? (
+                ) : parceladoFresh && simParceladoQuery.data?.opcoes?.length ? (
                   <>
                     <Label>Escolha o parcelamento</Label>
                     <div className="space-y-2 max-h-48 overflow-y-auto pr-1">
                       {simParceladoQuery.data.opcoes.map((op: any) => (
-                        <button key={op.parcelas} onClick={() => setParceladoSelecionado(op.parcelas)}
+                        <button key={op.parcelas} type="button" aria-pressed={parceladoSelecionado===op.parcelas} onClick={() => {setParceladoSelecionado(op.parcelas);setReviewAcceptedKey(null);}}
                           className={`w-full rounded-xl border p-3 text-left transition-all ${
                             parceladoSelecionado === op.parcelas
                               ? 'border-violet-500 bg-violet-500/20'
@@ -1396,7 +1282,7 @@ export function LoansTab({ token }: LoansTabProps) {
                           <Clock className="w-4 h-4 text-amber-400 shrink-0" />
                           <p className="text-xs text-amber-300">Após aprovação, o PIX será enviado em até 24h. O primeiro vencimento será 30 dias após a liberação.</p>
                         </div>
-                        <Button className="w-full bg-violet-600 hover:bg-violet-700" onClick={() => setParceladoConfirm(true)}>
+                        <Button disabled={!parceladoReviewKey} className="w-full bg-violet-600 hover:bg-violet-700" onClick={() => {setParceladoConfirm(true);setReviewAcceptedKey(null);}}>
                           Ver resumo da solicitação
                         </Button>
                       </div>
@@ -1407,39 +1293,37 @@ export function LoansTab({ token }: LoansTabProps) {
             )}
 
             {/* Parcelado: tela de confirmação */}
-            {paymentType === 'parcelado' && parceladoConfirm && parceladoSelecionado && simParceladoQuery.data && (() => {
-              const op = simParceladoQuery.data.opcoes.find((o: any) => o.parcelas === parceladoSelecionado);
-              if (!op) return null;
-              const diasFreq = 30;
-              const datas: string[] = [];
-              for (let i = 0; i < op.parcelas; i++) {
-                const d = new Date(parceladoPrimeiroVenc + 'T12:00:00');
-                d.setDate(d.getDate() + i * diasFreq);
-                datas.push(d.toLocaleDateString('pt-BR'));
-              }
+            {paymentType === 'parcelado' && parceladoConfirm && parceladoOption && (() => {
+              const op = parceladoOption;
               return (
                 <div className="rounded-xl border border-violet-500/30 bg-violet-500/5 p-4 space-y-3">
                   <p className="text-sm font-black text-violet-300 uppercase tracking-wide">Resumo da Solicitação</p>
                   <div className="space-y-2">
                     <div className="flex justify-between text-sm"><span className="text-muted-foreground">Valor solicitado</span><span className="font-bold">{fmt(parseFloat(requestAmount))}</span></div>
                     <div className="flex justify-between text-sm"><span className="text-muted-foreground">Parcelamento</span><span className="font-bold text-violet-300">{op.parcelas}x de {fmt(op.valorParcela)}</span></div>
-                    <div className="flex justify-between text-sm"><span className="text-muted-foreground">Valor total</span><span className="font-bold">{fmt(op.valorTotal)}</span></div>
+                    <div className="flex flex-wrap justify-between gap-2 text-sm"><span className="text-muted-foreground">Custo adicional previsto</span><span className="font-bold">{fmt(op.valorTotal-requestedValue)}</span></div>
+                    <div className="flex flex-wrap justify-between gap-2 text-sm"><span className="font-bold">Total a pagar</span><span className="text-xl font-black text-emerald-300">{fmt(op.valorTotal)}</span></div>
                     <div className="flex justify-between text-sm"><span className="text-muted-foreground">Frequência</span><span className="font-bold">Mensal</span></div>
                   </div>
                   <div className="flex items-center gap-2 bg-amber-500/10 border border-amber-500/20 rounded-xl px-3 py-2">
                     <Clock className="w-4 h-4 text-amber-400 shrink-0" />
                     <p className="text-xs text-amber-300">Após aprovação, o PIX será enviado em até 24h. O 1º vencimento será 30 dias após a liberação.</p>
                   </div>
+                  <label className="flex items-start gap-2 rounded-lg border border-violet-400/30 p-3 text-sm"><input type="checkbox" className="mt-0.5 h-5 w-5 shrink-0 accent-violet-500" checked={!!parceladoReviewKey && reviewAcceptedKey===parceladoReviewKey} disabled={!parceladoReviewKey} onChange={e => setReviewAcceptedKey(e.target.checked ? parceladoReviewKey : null)} /><span>Revisei o valor, o número de parcelas e o total a pagar.</span></label>
                   <Button
                     onClick={() => {
-                      if (!parceladoSelecionado) { toast.error('Selecione o parcelamento'); return; }
+                      if (!parceladoSelecionado || !parceladoReviewKey || reviewAcceptedKey !== parceladoReviewKey || requestParceladoMutation.isPending) return;
+                      if (!client.client_pix_key || !client.client_pix_name || !(client as any).client_pix_bank) {
+                        toast.error("Complete sua chave PIX para recebimento antes de solicitar.");
+                        setPixKeyInput(client.client_pix_key || ""); setPixNameInput(client.client_pix_name || ""); setPixBankInput((client as any).client_pix_bank || ""); setEditingPix(true); setRequestOpen(false); return;
+                      }
                       requestParceladoMutation.mutate({ token, amount: parseFloat(requestAmount), parcelas: parceladoSelecionado, frequencia: 'mensal' });
                     }}
-                    disabled={!requestAmount || !parceladoSelecionado || requestParceladoMutation.isPending}
+                    disabled={!parceladoReviewKey || reviewAcceptedKey !== parceladoReviewKey || requestParceladoMutation.isPending}
                     className="w-full bg-violet-600 hover:bg-violet-700">
                     {requestParceladoMutation.isPending ? 'Enviando...' : <><Send className="w-4 h-4 mr-1" /> Confirmar Solicitação</>}
                   </Button>
-                  <button onClick={() => setParceladoConfirm(false)} className="text-xs text-muted-foreground underline w-full text-center">Voltar e alterar</button>
+                  <button onClick={() => {setParceladoConfirm(false);setReviewAcceptedKey(null);}} className="text-xs text-muted-foreground underline w-full text-center">Voltar e alterar</button>
                 </div>
               );
             })()}
@@ -1451,9 +1335,9 @@ export function LoansTab({ token }: LoansTabProps) {
           <DialogFooter className="sticky bottom-0 z-30 flex-row gap-2 border-t border-violet-500/25 bg-[#0b0a16]/98 px-5 pt-3 pb-[calc(env(safe-area-inset-bottom)+5rem)] sm:pb-3 backdrop-blur-md">
             <Button variant="outline" onClick={() => setRequestOpen(false)} className="h-12 flex-1">Cancelar</Button>
             {paymentType !== 'parcelado' && (
-              <Button onClick={handleRequest} disabled={!requestAmount || parseFloat(requestAmount) <= 0 || requestMutation.isPending}
-                className="h-12 flex-1 bg-violet-600 hover:bg-violet-700">
-                {requestMutation.isPending ? "Enviando..." : <><Send className="w-4 h-4 mr-1" /> Solicitar</>}
+              <Button onClick={handleRequest} disabled={!normalReviewKey || reviewAcceptedKey !== normalReviewKey || requestMutation.isPending}
+                className="min-h-12 h-auto min-w-0 flex-1 whitespace-normal bg-violet-600 hover:bg-violet-700">
+                {requestMutation.isPending ? "Enviando..." : <><Send className="w-4 h-4 mr-1" /> Confirmar solicitação</>}
               </Button>
             )}
           </DialogFooter>

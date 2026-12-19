@@ -5,6 +5,7 @@ import { GastosLoginPage } from './GastosLoginPage';
 import { trpc } from '@/lib/trpc';
 import { PostLoginReferralManifest } from '@/components/PostLoginReferralManifest';
 import { useLocation } from 'wouter';
+import { LoanPremiumShell } from '@/components/LoanPremiumShell';
 
 const TOKEN_KEY = 'gastos_token';
 const CLIENT_ID_KEY = 'gastos_clientId';
@@ -150,14 +151,8 @@ export function EmprestimoPage() {
   if (!manifestCompleted) return <PostLoginReferralManifest token={token || ''} route="emprestimo" onComplete={() => setManifestCompleted(true)} />;
 
   return (
-    <div className="min-h-screen bg-background">
-      <div className="max-w-2xl mx-auto px-4 py-6">
-        <div className="flex items-center justify-between mb-6">
-          <div><h1 className="text-xl font-bold text-foreground">💳 Empréstimos</h1>{clientName && <p className="text-sm text-muted-foreground">Olá, {clientName}</p>}</div>
-          <button onClick={handleLogout} className="text-xs text-muted-foreground hover:text-foreground underline">Sair</button>
-        </div>
-        <LoansTab token={token || ''} />
-      </div>
-    </div>
+    <LoanPremiumShell clientName={clientName} onLogout={handleLogout}>
+      <LoansTab token={token || ''} standalone />
+    </LoanPremiumShell>
   );
 }
