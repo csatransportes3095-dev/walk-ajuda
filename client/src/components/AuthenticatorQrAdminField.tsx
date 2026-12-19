@@ -59,7 +59,7 @@ export function AuthenticatorQrAdminField({ registrationId, additionalLoginId, a
 
   const acceptFile = async (file?: File | null) => {
     setError(null);
-    if (!file) return;
+    if (disabled || !file) return;
     if (!ACCEPTED.has(file.type)) {
       setError('Envie somente imagens PNG, JPG/JPEG ou WebP.');
       return;
@@ -77,6 +77,7 @@ export function AuthenticatorQrAdminField({ registrationId, additionalLoginId, a
   };
 
   const handlePaste = (event: React.ClipboardEvent<HTMLDivElement>) => {
+    if (disabled) return;
     const item = Array.from(event.clipboardData.items).find(candidate => candidate.type.startsWith('image/'));
     if (!item) return;
     event.preventDefault();
@@ -108,7 +109,7 @@ export function AuthenticatorQrAdminField({ registrationId, additionalLoginId, a
   };
 
   const requestDelete = () => {
-    if (window.confirm('Remover o QR Code do autenticador deste cliente?')) {
+    if (!disabled && window.confirm(additionalLoginId ? 'Remover somente o QR Code deste login adicional?' : 'Remover o QR Code do autenticador deste cliente?')) {
       setError(null);
       onPendingValueChange(null);
     }
@@ -118,7 +119,7 @@ export function AuthenticatorQrAdminField({ registrationId, additionalLoginId, a
     <div className="rounded-xl border border-lime-500/25 bg-lime-500/[0.035] p-3 space-y-2.5">
       <div>
         <p className="text-xs font-semibold text-lime-300 flex items-center gap-1.5"><ImagePlus className="w-3.5 h-3.5" /> QR CODE / IMAGEM DO AUTENTICADOR</p>
-        <p className="text-[11px] text-muted-foreground mt-0.5">Dado protegido. Cole, arraste ou selecione a imagem; ela só será salva ao clicar em <strong>Salvar Dados de Login</strong>.</p>
+        <p className="text-[11px] text-muted-foreground mt-0.5">Dado protegido. Cole, arraste ou selecione a imagem; ela só será salva ao clicar em <strong>{additionalLoginId ? 'Salvar dados e autenticador deste login' : 'Salvar Dados de Login'}</strong>.</p>
       </div>
 
       {previewData ? (
@@ -157,12 +158,13 @@ export function AuthenticatorQrAdminField({ registrationId, additionalLoginId, a
           tabIndex={0}
           role="button"
           aria-label="Adicionar QR Code do autenticador"
+          aria-disabled={disabled}
           onPaste={handlePaste}
           onDrop={event => { event.preventDefault(); setIsDragging(false); void acceptFile(event.dataTransfer.files?.[0]); }}
           onDragOver={event => { event.preventDefault(); setIsDragging(true); }}
           onDragLeave={() => setIsDragging(false)}
-          onClick={() => fileInputRef.current?.click()}
-          onKeyDown={event => { if (event.key === 'Enter' || event.key === ' ') fileInputRef.current?.click(); }}
+          onClick={() => { if (!disabled) fileInputRef.current?.click(); }}
+          onKeyDown={event => { if (!disabled && (event.key === 'Enter' || event.key === ' ')) { event.preventDefault(); fileInputRef.current?.click(); } }}
           className={`rounded-lg border border-dashed p-4 text-center transition-colors ${isDragging ? 'border-lime-300 bg-lime-500/15' : 'border-lime-400/35 bg-black/10 hover:bg-lime-500/10'} ${disabled ? 'pointer-events-none opacity-50' : ''}`}
         >
           <ImagePlus className="w-6 h-6 text-lime-300 mx-auto mb-1.5" />
