@@ -1,0 +1,13 @@
+import React from "react";
+import {createRoot} from "react-dom/client";
+import {QueryClient,QueryClientProvider} from "@tanstack/react-query";
+import {httpLink} from "@trpc/client";
+import superjson from "superjson";
+import {trpc} from "@/lib/trpc";
+import {Toaster} from "sonner";
+import {LoansTab} from "@/pages/LoansTab";
+import {LoanPremiumShell} from "@/components/LoanPremiumShell";
+import "@loan/production.css";
+const qc=new QueryClient({defaultOptions:{queries:{retry:false},mutations:{retry:false}}});
+const client=trpc.createClient({links:[httpLink({url:window.location.origin+"/mock-trpc",transformer:superjson})]});
+createRoot(document.getElementById("root")!).render(<trpc.Provider client={client} queryClient={qc}><QueryClientProvider client={qc}><LoanPremiumShell clientName="Cliente de teste" onLogout={()=>{}}><LoansTab token="visual-test-token" standalone/><Toaster/></LoanPremiumShell></QueryClientProvider></trpc.Provider>);

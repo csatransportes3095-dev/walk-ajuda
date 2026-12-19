@@ -18,7 +18,7 @@ import {
   ShieldAlert, CircleDollarSign, CheckCheck, Timer, UsersRound
 } from "lucide-react";
 
-interface LoansTabProps { token: string; }
+interface LoansTabProps { token: string; standalone?: boolean; }
 
 // ─── helpers ────────────────────────────────────────────────────────────────
 
@@ -185,7 +185,7 @@ function ProgressPanel({ installments, stale }: { installments: any[]; stale: bo
   return <section aria-label="Resumo financeiro" data-testid="loan-financial-summary" className="mb-4 space-y-3 rounded-xl border border-[#58428a] bg-[#141b30] p-4">
     <p className="text-xs font-bold uppercase tracking-wide text-violet-300">Saldo das parcelas em aberto</p>
     <p className="break-words text-3xl font-black tabular-nums text-white">{totals.outstanding === null ? "Indisponível" : fmt(totals.outstanding)}</p>
-    <p className="text-xs text-slate-300">Soma das parcelas retornadas pelo sistema, com taxas aplicadas. Não é uma cotação de quitação antecipada.</p>
+    <p className="text-xs text-slate-300">Soma das parcelas retornadas pelo sistema, com taxas calculadas na consulta. Não é uma cotação de quitação antecipada.</p>
     {stale && <p role="status" className="text-xs text-amber-300">Última consulta disponível. Confirme o valor atualizado ao pagar.</p>}
     <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[#37405a] pt-3">
       <div className="min-w-0"><p className="text-xs text-slate-300">Pagamentos registrados</p><p className="break-words font-black text-emerald-300">{totals.paid === null ? "Valor incompleto" : fmt(totals.paid)}</p></div>
@@ -241,7 +241,7 @@ function LateFeePanel({ config, installmentAmount, paymentType }: { config: any;
             <div className="flex items-center gap-2 bg-red-700/20 rounded-lg px-3 py-2 border border-red-600/30">
               <span className="text-lg">🌙</span>
               <div>
-                <span className="text-xs font-black text-red-300">Às 23:59 (fechamento do dia):</span>
+                <span className="text-xs font-black text-red-300">Às 23:59 e depois:</span>
                 <span className="text-xs text-red-200 ml-1">taxa diária pelo maior valor entre {fmt(fixedFeeAfter20)} e {Number(config.fee_after_midnight_pct || 0)}% do valor original da parcela. As taxas dos dias encerrados permanecem acumuladas; um novo ciclo começa no dia seguinte.</span>
                 {exMid && <span className="text-xs text-red-300 font-bold ml-1">(parcela vira {fmt(exMid)})</span>}
               </div>
@@ -453,7 +453,7 @@ export function LoanInstallmentHighlights({installments,now=new Date(),...action
   const today=highlightToday(now);
   const {due,overdue,next,last,undated}=selectHighlights(installments,today);
   const renderCard=(inst:any,label:string)=>{
-    const paid=highlightPaid(inst),interest=inst.status==="pago_juros",analysis=inst.status==="em_analise";
+    const paid=highlightPaid(inst),interest=inst.status==="pago_juros",analysis=inst.status==="em_analise"||inst.status==="aguardando_confirmacao";
     const date=highlightDate(inst.dueDate);
     const days=Math.round((Date.parse(date+"T00:00:00Z")-Date.parse(today+"T00:00:00Z"))/86400000);
     const tone=paid?"border-emerald-500/40 bg-[#10251f] text-emerald-300":analysis?"border-violet-500/50 bg-[#221d39] text-violet-300":days<0||inst.status==="recusado"?"border-red-500/50 bg-[#321c26] text-red-300":days===0?"border-amber-500/50 bg-[#292116] text-amber-300":"border-[#344057] bg-[#131c2e] text-violet-200";
@@ -491,7 +491,7 @@ function LoanInstallmentsSection({loan,token,isExpanded,showHighlights,children,
 
 // ─── Main Component ──────────────────────────────────────────────────────────
 
-export function LoansTab({ token }: LoansTabProps) {
+export function LoansTab({ token, standalone = false }: LoansTabProps) {
   const [expandedLoan, setExpandedLoan] = useState<number | null>(null);
   const [pixTarget,setPixTarget]=useState<{id:number;number:number}|null>(null);
   const [requestOpen, setRequestOpen] = useState(false);
@@ -644,6 +644,9 @@ export function LoansTab({ token }: LoansTabProps) {
     if (!pixComplete) {
       toast.error("Complete sua chave PIX para recebimento antes de solicitar.");
       setRequestOpen(false);
+      setPixKeyInput(client?.client_pix_key || "");
+      setPixNameInput(client?.client_pix_name || "");
+      setPixBankInput((client as any)?.client_pix_bank || "");
       setEditingPix(true);
       return;
     }
@@ -844,7 +847,7 @@ export function LoansTab({ token }: LoansTabProps) {
                   )}
 
                   {/* Status + valores principais */}
-                  <div className="flex items-start justify-between gap-2 mb-4">
+                  <div className="mb-4 flex flex-wrap items-start justify-between gap-2">
                     <StatusBadge status={loan.status} isOverdue={loan.isOverdue} />
                     <div className="text-right">
                       <p className="text-xs text-muted-foreground">{isPreRelease ? "Total previsto c/ juros" : "Total contratado"}</p>
@@ -917,6 +920,7 @@ export function LoansTab({ token }: LoansTabProps) {
 
   return (
     <div data-testid="loan-center-content" className="min-w-0 space-y-4 pb-12">
+      {!standalone && <h2 className="text-xl font-black text-foreground">Meus Empréstimos</h2>}
 
       {/* Aviso de solicitação enviada */}
       {submitted && (
@@ -952,6 +956,7 @@ export function LoansTab({ token }: LoansTabProps) {
       </section>}
 
       {activeLoans.length > 0 && renderLoanCards(visibleLoans.filter(l => !["pago","cancelado"].includes(l.status)))}
+      {hasActive && <p className="px-1 text-xs text-slate-300">Limite de crédito cadastrado: <strong className="text-emerald-300">{fmt(client.creditLimit)}</strong>. Não é saldo devedor nem valor liberado.</p>}
       {/* ─── H2 SCORE PERMANENTE DO CLIENTE ─────────────────────────────── */}
       <details className="group rounded-2xl border border-[#6c758a] bg-[#171e30]">
           <summary className="flex min-h-16 cursor-pointer list-none items-center gap-3 p-3 focus-visible:outline focus-visible:outline-violet-300 [&::-webkit-details-marker]:hidden">
@@ -966,7 +971,7 @@ export function LoansTab({ token }: LoansTabProps) {
               {h2ProgressLevels.map((level) => {
                 const achieved = h2LevelRank[h2Level.slug] >= h2LevelRank[level.slug];
                 const tone = h2ToneByLevel[level.slug];
-                return <div key={level.slug} className={`rounded-lg border px-1 py-1.5 transition-opacity ${achieved ? `${tone.border} ${tone.background} ${tone.text}` : 'border-white/10 bg-white/[0.02] text-slate-500 opacity-55'}`}><p className="text-sm leading-none">{level.icon}</p><p className="mt-1 text-[8px] font-black uppercase">{level.label}</p><p className="mt-0.5 text-[9px] font-bold leading-tight">{level.benefit}</p></div>;
+                return <div key={level.slug} className={`rounded-lg border px-1 py-1.5 transition-opacity ${achieved ? `${tone.border} ${tone.background} ${tone.text}` : 'border-white/10 bg-white/[0.02] text-slate-500 opacity-55'}`}><p className="text-sm leading-none">{level.icon}</p><p className="mt-1 break-words text-xs font-bold uppercase">{level.label}</p><p className="mt-0.5 break-words text-xs font-bold leading-tight">{level.benefit}</p></div>;
               })}
             </div>
 
@@ -1029,7 +1034,7 @@ export function LoansTab({ token }: LoansTabProps) {
 
       {/* Chave PIX do cliente */}
       {(() => {
-        const hasPixKey = !!client?.client_pix_key;
+        const hasPixKey = !!(client?.client_pix_key && client?.client_pix_name && (client as any)?.client_pix_bank);
         return (
           <div className={`relative overflow-hidden rounded-2xl border-2 p-4 shadow-[0_12px_34px_rgba(16,185,129,0.16)] backdrop-blur-xl ${hasPixKey ? "border-emerald-300/65 bg-gradient-to-br from-emerald-950/85 via-teal-950/70 to-slate-950/90" : "border-amber-300/65 bg-gradient-to-br from-amber-950/80 via-orange-950/60 to-slate-950/90"}`}>
             <div className="pointer-events-none absolute -right-8 -top-8 h-24 w-24 rounded-full bg-emerald-300/15 blur-2xl" aria-hidden="true" />
@@ -1124,7 +1129,7 @@ export function LoansTab({ token }: LoansTabProps) {
         {historyOpen && <div className="space-y-3 pt-2">{renderLoanCards(visibleLoans.filter(l => ["pago","cancelado"].includes(l.status)))}</div>}
       </section>}
       {/* Regras de atraso — destaque */}
-      {lateFeeConfig?.enabled && !hasActive && (
+      {lateFeeConfig?.enabled && !hasActive && allowedTypes.includes("diario") && (
         <LateFeePanel config={lateFeeConfig} paymentType="diario" />
       )}
 
@@ -1185,8 +1190,8 @@ export function LoansTab({ token }: LoansTabProps) {
                       disabled={amount <= 0}
                       className={`min-h-14 rounded-xl border px-1 py-2 text-center transition-all active:scale-95 disabled:cursor-not-allowed disabled:opacity-40 ${percent === 1 ? 'border-emerald-400/50 bg-emerald-500/15 text-emerald-200 hover:bg-emerald-500/25' : 'border-violet-400/30 bg-violet-500/10 text-violet-200 hover:border-violet-300/60 hover:bg-violet-500/20'}`}
                     >
-                      <span className="block text-[10px] font-black uppercase leading-none">{label}</span>
-                      <span className="mt-1 block text-[10px] font-semibold leading-none opacity-80">{fmt(amount)}</span>
+                      <span className="block text-xs font-bold uppercase leading-tight">{label}</span>
+                      <span className="mt-1 block break-words text-xs font-semibold leading-tight opacity-80">{fmt(amount)}</span>
                     </button>
                   );
                 })}
@@ -1197,7 +1202,7 @@ export function LoansTab({ token }: LoansTabProps) {
               <Label>Modo de pagamento</Label>
               <div className={`grid gap-2 ${allowedTypes.length === 1 ? "grid-cols-1" : allowedTypes.length === 2 ? "grid-cols-2" : "grid-cols-3"}`}>
                 {allowedTypes.map((m) => (
-                  <button key={m} onClick={() => {setReviewAcceptedKey(null);setPaymentType(m);}}
+                  <button key={m} type="button" aria-pressed={paymentType===m} onClick={() => {setReviewAcceptedKey(null);setPaymentType(m);}}
                     className={`rounded-xl border p-2.5 text-xs font-bold transition-all ${paymentType === m ? "border-violet-500 bg-violet-500/20 text-violet-300" : "border-border/50 text-muted-foreground hover:border-violet-500/40"}`}>
                     {PAYMENT_LABELS[m]}
                   </button>
@@ -1209,7 +1214,7 @@ export function LoansTab({ token }: LoansTabProps) {
                 <Label>Dias de pagamento</Label>
                 <div className="grid grid-cols-2 gap-2">
                   {(["seg_sab", "seg_dom"] as const).map((d) => (
-                    <button key={d} onClick={() => {setReviewAcceptedKey(null);setWorkDays(d);}}
+                    <button key={d} type="button" aria-pressed={workDays===d} onClick={() => {setReviewAcceptedKey(null);setWorkDays(d);}}
                       className={`rounded-xl border p-2.5 text-xs font-bold transition-all flex flex-col items-center gap-1 ${workDays === d ? "border-violet-500 bg-violet-500/20 text-violet-300" : "border-border/50 text-muted-foreground hover:border-violet-500/40"}`}>
                       <Calendar className="w-3.5 h-3.5" />
                       {d === "seg_sab" ? "Segunda a sábado" : "Segunda a domingo"}
@@ -1258,7 +1263,7 @@ export function LoansTab({ token }: LoansTabProps) {
                     <Label>Escolha o parcelamento</Label>
                     <div className="space-y-2 max-h-48 overflow-y-auto pr-1">
                       {simParceladoQuery.data.opcoes.map((op: any) => (
-                        <button key={op.parcelas} onClick={() => {setParceladoSelecionado(op.parcelas);setReviewAcceptedKey(null);}}
+                        <button key={op.parcelas} type="button" aria-pressed={parceladoSelecionado===op.parcelas} onClick={() => {setParceladoSelecionado(op.parcelas);setReviewAcceptedKey(null);}}
                           className={`w-full rounded-xl border p-3 text-left transition-all ${
                             parceladoSelecionado === op.parcelas
                               ? 'border-violet-500 bg-violet-500/20'
@@ -1308,6 +1313,10 @@ export function LoansTab({ token }: LoansTabProps) {
                   <Button
                     onClick={() => {
                       if (!parceladoSelecionado || !parceladoReviewKey || reviewAcceptedKey !== parceladoReviewKey || requestParceladoMutation.isPending) return;
+                      if (!client.client_pix_key || !client.client_pix_name || !(client as any).client_pix_bank) {
+                        toast.error("Complete sua chave PIX para recebimento antes de solicitar.");
+                        setPixKeyInput(client.client_pix_key || ""); setPixNameInput(client.client_pix_name || ""); setPixBankInput((client as any).client_pix_bank || ""); setEditingPix(true); setRequestOpen(false); return;
+                      }
                       requestParceladoMutation.mutate({ token, amount: parseFloat(requestAmount), parcelas: parceladoSelecionado, frequencia: 'mensal' });
                     }}
                     disabled={!parceladoReviewKey || reviewAcceptedKey !== parceladoReviewKey || requestParceladoMutation.isPending}
