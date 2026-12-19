@@ -160,7 +160,13 @@ try {
     await run(`grid-${width}`, { scenario: "grid" }, width, async (page, shot) => {
       const boxes = await page.getByTestId("storefront-horizontal-card").evaluateAll(cards => cards.map(card => { const rect = card.getBoundingClientRect(); return { top: rect.top, left: rect.left, width: rect.width }; }));
       const firstRow = boxes.filter(box => Math.abs(box.top - boxes[0].top) < 2);
-      assert.equal(firstRow.length, width >= 1024 ? 4 : 1, "Preserve the existing production catalog column count");
+      // Home.tsx already uses lg/xl/2xl:!grid-cols-3 at base 9c67238d.
+      // Those important declarations are in Tailwind's utilities layer and
+      // outrank the unlayered public stylesheet's important repeat(4) rule.
+      // CSS Cascade 5 §6.1: important declarations favor the earlier layer;
+      // unlayered declarations belong to the implicit final layer.
+      // https://www.w3.org/TR/css-cascade-5/#cascade-sort
+      assert.equal(firstRow.length, width >= 1024 ? 3 : 1, "Preserve the effective production catalog column count from Home.tsx");
       await geometry(page);
       await shot("catalogo");
     });
