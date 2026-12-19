@@ -16,7 +16,7 @@ import { summarizeLoanDashboard } from "../loans/dashboardAccounting";
 import { withLoanPaymentTransaction } from "../loans/paymentSettlement";
 import { ensureManualInterestJournal, recordManualInterestRenewal, reverseLinkedManualInterest } from "../loans/manualInterestReversal";
 import { withLoanProtectedContractMutation, withLoanProtectedInstallmentMutation, runLoanFeeUpdateUnlessPixActive, assertNoUnresolvedLoanBankPayment } from "../loans/paymentHistoryGuard";
-import { collectManualLoanPixEvidence, releaseVerifiedLoanPixForManualSettlement, archiveLoanAdminEntity, restoreLoanAdminEntity, readLoanAdminArchiveIds, closeLoanAdminEntity, ensureExternalLoanReceiptStorage, assertOrRecordExternalLoanReceipt, type ManualBankObservation } from "../loans/adminLoanOperations";
+import { collectManualLoanPixEvidence, releaseVerifiedLoanPixForManualSettlement, archiveLoanAdminEntity, restoreLoanAdminEntity, readLoanAdminArchiveIds, filterCustomerVisibleLoans, closeLoanAdminEntity, ensureExternalLoanReceiptStorage, assertOrRecordExternalLoanReceipt, type ManualBankObservation } from "../loans/adminLoanOperations";
 import { buildLoanPixReservation, ensureLoanPixAttemptStorage, reserveLoanPixAttempt, readActiveLoanPixAttempt, readLoanPixAttempt, fetchOrCreateLoanPixCharge, quoteLoanPix, sameLoanPixQuote } from "../loans/validraPayments";
 import { ValidraPayClient } from "../validraPay";
 import { reconcileLoanPixPayment, LOAN_BANK_PAID_BY, type LoanPixSettlementHooks } from "../loans/validraSettlement";
@@ -2676,7 +2676,8 @@ export const loanRouter = router({
         AND NOT (l.status='aprovado' AND l.pixSentAt IS NULL)
     `);
     const overdueClientLoanIds = new Set(overdueClientLoans.map((r: any) => r.loanId));
-    const loansWithStatus = loans.map((l: any) => ({
+    const customerVisibleLoans = await filterCustomerVisibleLoans(db, loans);
+    const loansWithStatus = customerVisibleLoans.map((l: any) => ({
       ...l,
       isOverdue: !["pago", "cancelado", "reprovado", "pendente"].includes(l.status)
         && !(l.status === "aprovado" && !l.pixSentAt)
@@ -2727,11 +2728,12 @@ export const loanRouter = router({
 
     // ── Próxima parcela (de todos os empréstimos ativos) ─────────────────────
     let nextInstallment: any = null;
-    if (allLoanIds.length > 0) {
+    const visibleLoanIds = customerVisibleLoans.map((l: any) => l.id);
+    if (visibleLoanIds.length > 0) {
       const nextInsts = await qRows(db, drizzleSql`
         SELECT li.*, l.id as loanId, l.paymentType AS loanPaymentType FROM loanInstallments li
         JOIN loans l ON l.id = li.loanId
-        WHERE li.loanId IN (${drizzleSql.raw(allLoanIds.join(','))})
+        WHERE li.loanId IN (${drizzleSql.raw(visibleLoanIds.join(','))})
         AND li.status IN ('pendente', 'atrasado')
         AND l.status NOT IN ('pago','cancelado','reprovado','pendente')
         AND NOT (l.status='aprovado' AND l.pixSentAt IS NULL)
@@ -2799,9 +2801,10 @@ export const loanRouter = router({
       ...identities.filter((row: any) => isSameLoanIdentity(row, client.cpf, client.phone)).map((row: any) => Number(row.id)),
     ].filter(Boolean)));
     const loans = await qRows(db, drizzleSql`SELECT * FROM loans WHERE id=${input.loanId} AND clientId IN (${drizzleSql.raw(clientIds.join(','))})`);
-    if (!loans.length) throw new TRPCError({ code: "NOT_FOUND" });
+    const visibleLoans = await filterCustomerVisibleLoans(db, loans);
+    if (!visibleLoans.length) throw new TRPCError({ code: "NOT_FOUND" });
 
-    const loan = loans[0];
+    const loan = visibleLoans[0];
     const isPreRelease = loan.status === 'pendente' || (loan.status === 'aprovado' && !loan.pixSentAt);
     if (isPreRelease) return { loan, installments: [] };
 

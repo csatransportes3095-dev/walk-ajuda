@@ -1,7 +1,7 @@
 import {afterAll,beforeAll,beforeEach,describe,it,expect,vi} from "vitest";
 import {drizzle} from "drizzle-orm/mysql2";
 import {sql} from "drizzle-orm";
-import {archiveLoanAdminEntity,restoreLoanAdminEntity,readLoanAdminArchiveIds,ensureLoanAdminArchiveStorage,collectManualLoanPixEvidence,releaseVerifiedLoanPixForManualSettlement,closeLoanAdminEntity,ensureExternalLoanReceiptStorage,assertOrRecordExternalLoanReceipt,type ManualBankObservation} from "./adminLoanOperations";
+import {archiveLoanAdminEntity,restoreLoanAdminEntity,readLoanAdminArchiveIds,filterCustomerVisibleLoans,ensureLoanAdminArchiveStorage,collectManualLoanPixEvidence,releaseVerifiedLoanPixForManualSettlement,closeLoanAdminEntity,ensureExternalLoanReceiptStorage,assertOrRecordExternalLoanReceipt,type ManualBankObservation} from "./adminLoanOperations";
 import {withLoanPaymentTransaction} from "./paymentSettlement";
 import {assertNoUnresolvedLoanBankPayment} from "./paymentHistoryGuard";
 const enabled=process.env.LOAN_SETTLEMENT_TEST==="1";
@@ -51,6 +51,29 @@ describe.runIf(enabled)("manual settlement and reversible admin archive",()=>{
   expect(await readLoanAdminArchiveIds(db,"loan")).toEqual(new Set([2]));
   const [r]=await run(sql`SELECT id FROM loanInstallments WHERE loanId=2`);expect(r).toHaveLength(1);
   await restoreLoanAdminEntity(db,"loan",2,"test");expect(await readLoanAdminArchiveIds(db,"loan")).toEqual(new Set());
+ });
+ it("hides ADM deleted loans in customer list and direct lookup, preserving bank and installment records",async()=>{
+  await attempt("pending");
+  await closeLoanAdminEntity(db,1,"ADM","Exclusao administrativa autorizada",true);
+  const [owned]=await run(sql`SELECT * FROM loans ORDER BY id`);
+  expect((await filterCustomerVisibleLoans(db,owned as any[])).map(row=>Number(row.id))).toEqual([2]);
+  expect(await filterCustomerVisibleLoans(db,[{id:"1"}])).toEqual([]);
+  const [inst]=await run(sql`SELECT status FROM loanInstallments WHERE loanId=1`);
+  expect((inst as any[])[0]).toMatchObject({status:"pendente"});
+  const [bank]=await run(sql`SELECT state,active_installment_id FROM loan_pix_attempts WHERE loan_id=1`);
+  expect((bank as any[])[0]).toMatchObject({state:"pending",active_installment_id:1});
+  await restoreLoanAdminEntity(db,"loan",1,"ADM");
+  expect((await filterCustomerVisibleLoans(db,owned as any[])).map(row=>Number(row.id))).toEqual([1,2]);
+ });
+ it("preserves ordinary cancelled and paid history and the existing reopening policy",async()=>{
+  await closeLoanAdminEntity(db,1,"ADM","Cancelamento sem exclusao",false);
+  expect(await filterCustomerVisibleLoans(db,[{id:1},{id:2}])).toEqual([{id:1},{id:2}]);
+  await archiveLoanAdminEntity(db,"loan",2,"ADM");
+  expect(await filterCustomerVisibleLoans(db,[{id:1},{id:"2"}])).toEqual([{id:1}]);
+  expect(await readLoanAdminArchiveIds(db,"loan",[1])).toEqual(new Set());
+  expect(await readLoanAdminArchiveIds(db,"loan",[2])).toEqual(new Set([2]));
+  await run(sql`UPDATE loans SET status='aprovado' WHERE id=2`);
+  expect(await filterCustomerVisibleLoans(db,[{id:2}])).toEqual([{id:2}]);
  });
  it("blocks archive of open contracts and their clients",async()=>{
   await expect(archiveLoanAdminEntity(db,"loan",1,"test")).rejects.toMatchObject({code:"CONFLICT"});

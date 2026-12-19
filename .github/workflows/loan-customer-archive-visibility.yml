@@ -1,0 +1,51 @@
+name: Emprestimos - visibilidade de arquivados
+on:
+  pull_request:
+    branches: [fix/h2ads-proxy-failover-20261213]
+    paths:
+      - 'server/routers/loans.ts'
+      - 'server/loans/adminLoanOperations.ts'
+      - 'server/loans/adminLoanOperations.test.ts'
+      - 'server/loanCustomerArchiveVisibility.test.ts'
+      - '.github/workflows/loan-customer-archive-visibility.yml'
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    services:
+      mysql:
+        image: mysql:8.4
+        env:
+          MYSQL_ROOT_PASSWORD: loan_ci_root_only
+          MYSQL_DATABASE: loan_ci
+          MYSQL_USER: loan_ci
+          MYSQL_PASSWORD: loan_ci_only
+        ports:
+          - 3306:3306
+        options: >-
+          --health-cmd="mysqladmin ping -h 127.0.0.1 --silent"
+          --health-interval=10s
+          --health-timeout=5s
+          --health-retries=15
+    env:
+      LOAN_SETTLEMENT_TEST: '1'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Preservar conciliacao, PIX, calculos e interface
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: git diff --exit-code "$BASE_SHA" HEAD -- client drizzle server/db.ts server/_core workers server/loans/paymentQuote.ts server/loans/validraSettlement.ts server/loans/validraPayments.ts server/loans/paymentSettlement.ts server/loans/h2Score.ts
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - name: Testes de exclusao, restauracao e preservacao financeira no MySQL isolado
+        run: pnpm exec vitest run --no-file-parallelism server/loanCustomerArchiveVisibility.test.ts server/loans/adminLoanOperations.test.ts server/loanClientDisplay.test.ts server/loanCustomerPresentation.test.ts server/loans/paymentHistoryGuard.test.ts server/loans/paymentQuote.test.ts server/loans/dashboardAccounting.test.ts server/dailyLateFeeIntegration.test.ts
+      - run: pnpm build
