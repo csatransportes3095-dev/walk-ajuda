@@ -27,3 +27,15 @@ describe("customer archive visibility",()=>{
   await expect(filterCustomerVisibleLoans({execute:async()=>{throw new Error("archive unavailable")}},[{id:1}])).rejects.toThrow("archive unavailable");
  });
 });
+
+describe("ADM Pago Hoje includes confirmed interest payments",()=>{
+ it("uses the shared read-only query after applying existing search and archive filters",()=>{
+  const admin=router.slice(router.indexOf("  listLoans:"),router.indexOf("    // Parcela em foco:"));
+  const filter=admin.slice(admin.indexOf("} else if (input.status === 'pago_hoje') {"));
+  expect(filter).toContain("await readLoanIdsPaidOnBrazilDate(db, today)");
+  expect(filter).toContain("result = result.filter((r: any) => pagoHojeLoanIds.has(Number(r.id)))");
+  expect(admin.indexOf("const archivedIds = await readLoanAdminArchiveIds")).toBeGreaterThan(-1);
+  expect(admin.indexOf("const archivedIds = await readLoanAdminArchiveIds")).toBeLessThan(admin.indexOf("await readLoanIdsPaidOnBrazilDate"));
+  expect(filter).not.toMatch(/UPDATE|INSERT|DELETE/);
+ });
+});
