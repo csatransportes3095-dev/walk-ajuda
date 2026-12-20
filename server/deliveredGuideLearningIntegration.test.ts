@@ -23,7 +23,7 @@ describe("Orientações: integração isolada",()=>{
     expect(decide("/api/trpc/deliveredOrderGuide.learningForOrder")).toBe("deny");
     expect(decide("/api/trpc/deliveredOrderGuide.learningForTracking")).toBe("deny");
   });
-  it("mantém a confirmação independente das regras de acesso e preserva as mídias",()=>{
+  it("preserva as mídias e as verificações anteriores de acesso",()=>{
     expect(tracking).toContain("<DeliveredGuideTrackingPanel");
     expect(tracking).toContain("canAccess && showPrimaryPanel");
     expect(page).toContain("guidePlayedRanges(media.played,durationMs)");
@@ -32,5 +32,28 @@ describe("Orientações: integração isolada",()=>{
     expect(router).toContain("required: z.boolean().default(false)");
     expect(router).toContain('resolveDeliveredGuideVideo(block.videoUrl)?.kind !== "file"');
     expect(page).toContain("Esta página não altera dados nem acesso");
+  });
+  it("restringe a condição adicional ao card principal e seus autenticadores",()=>{
+    const api=read("server/routers.ts");
+    const login=api.slice(api.indexOf("  loginData: router({"),api.indexOf("  customerPin: router({"));
+    const names=["getForClient","listReleasedForClient","getAdditionalQrForClient","getAuthenticatorCodeForClient","getAuthenticatorQrForClient"];
+    for (const [index,name] of names.entries()) {
+      const start=login.indexOf("    "+name+": publicProcedure");
+      expect(start).toBeGreaterThanOrEqual(0);
+      const route=login.slice(start,names[index+1]?login.indexOf("    "+names[index+1]+": publicProcedure"):undefined);
+      if (index===1 || index===2) expect(route).not.toContain("canReleaseOrderLoginAfterGuide");
+      else {
+        expect(route.indexOf("canReadOrderLoginExtras")).toBeGreaterThanOrEqual(0);
+        expect(route.indexOf("canReleaseOrderLoginAfterGuide")).toBeGreaterThan(route.indexOf("canReadOrderLoginExtras"));
+      }
+    }
+    expect(router).toContain("items.length === requiredCount && guideAllConfirmed(items)");
+    expect(router).toContain("record.subOrderIndex === 0 && currentOrder === orderNumber");
+    expect(router).toContain("const session = await requireCustomerSession(sessionToken, customerPhone)");
+    expect(tracking).toContain("const deliveredAccess = deliveredStatusAccess;");
+    expect(tracking).toContain("const primaryGuideAccess = deliveredAccess && guideComplete;");
+    expect(tracking).toContain("primaryConfirmed: primaryGuideAccess &&");
+    expect(tracking).toContain("const showPrimaryPanel = primaryGuideAccess &&");
+    expect(tracking.slice(tracking.indexOf("const releasedLoginsQuery"),tracking.indexOf("const visibility ="))).toContain("enabled: deliveredAccess");
   });
 });

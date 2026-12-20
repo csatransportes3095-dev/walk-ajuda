@@ -639,10 +639,11 @@ function OrderTrackingContent() {
   const guideResult = guideTracking.result;
   const guideComplete = Boolean(guideResult?.found && guideResult.accessReady &&
     guideResult.total > 0 && guideResult.completed === guideResult.total);
-  const deliveredAccess = deliveredStatusAccess && guideComplete;
+  const deliveredAccess = deliveredStatusAccess;
+  const primaryGuideAccess = deliveredAccess && guideComplete;
   const loginDataQuery = trpc.loginData.getForClient.useQuery(
     { registrationId, customerPhone: searchPhone, cpToken: pwdToken || undefined },
-    { enabled: deliveredAccess, staleTime: 0, refetchInterval: 15000, refetchOnWindowFocus: true }
+    { enabled: primaryGuideAccess, staleTime: 0, refetchInterval: 15000, refetchOnWindowFocus: true }
   );
   const releasedLoginsQuery = trpc.loginData.listReleasedForClient.useQuery(
     { registrationId, customerPhone: searchPhone, cpToken: pwdToken },
@@ -650,14 +651,14 @@ function OrderTrackingContent() {
   );
   const visibility = resolveReleasedLoginVisibility({
     access: deliveredAccess,
-    primaryConfirmed: loginDataQuery.isSuccess && !loginDataQuery.isPlaceholderData && Boolean(loginDataQuery.data),
+    primaryConfirmed: primaryGuideAccess && loginDataQuery.isSuccess && !loginDataQuery.isPlaceholderData && Boolean(loginDataQuery.data),
     additionalConfirmed: releasedLoginsQuery.isSuccess && !releasedLoginsQuery.isPlaceholderData,
     additionalIds: releasedLoginsQuery.data?.map(login => login.id) ?? [],
   });
   const primaryReleased = visibility.primary;
   const [additionalQrId, setAdditionalQrId] = useState<number | null>(null);
   const additionalQrAllowed = additionalQrId !== null && visibility.additionalIds.includes(additionalQrId);
-  const showPrimaryPanel = deliveredAccess && (primaryReleased ||
+  const showPrimaryPanel = primaryGuideAccess && (primaryReleased ||
     (visibility.additionalIds.length === 0 && !loginDataQuery.isError && !releasedLoginsQuery.isError &&
       (loginDataQuery.isLoading || releasedLoginsQuery.isSuccess)));
   const additionalQrQuery = trpc.loginData.getAdditionalQrForClient.useQuery(
