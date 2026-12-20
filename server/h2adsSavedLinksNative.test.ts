@@ -22,29 +22,41 @@ describe("H2ADS native saved links isolation", () => {
 
 describe("H2ADS optional local watermark", () => {
   const native = readFileSync("workers/windows/h2ads-phone-window.ps1", "utf8");
-  it("delivers the exact sidebar C# source within the current visual download limit", () => {
-    const payload = buildH2AdsPhoneVisualPayload(native);
-    expect(payload.length).toBeLessThanOrEqual(75_000);
+  function verifyExactDelivery(source: string, requireNativeCompression = false) {
+    const payload = buildH2AdsPhoneVisualPayload(source);
+    expect(payload.length).toBeLessThanOrEqual(H2ADS_PHONE_VISUAL_MAX);
     expect(payload).toContain("H2PhoneWindowNative");
-    const original = native.match(/^  Add-Type -TypeDefinition @'\r?\n([\s\S]*?)\r?\n'@(?= -ReferencedAssemblies)/m);
-    const encoded = payload.match(/FromBase64String\('([A-Za-z0-9+/=]+)'\)/);
+    const original = source.match(/^  Add-Type -TypeDefinition @'\r?\n([\s\S]*?)\r?\n'@(?= -ReferencedAssemblies)/m);
+    const phone = source.match(/^Add-Type -TypeDefinition @'\r?\n([\s\S]*?)\r?\n'@(?= -ReferencedAssemblies)/m);
+    const encoded = payload.match(/\$h2VisualPacked=\[System\.IO\.MemoryStream\]::new\(\[Convert\]::FromBase64String\('([A-Za-z0-9+/=]+)'\)\)/);
+    const packedPhone = payload.match(/\$h2NativePacked=\[System\.IO\.MemoryStream\]::new\(\[Convert\]::FromBase64String\('([A-Za-z0-9+/=]+)'\)\)/);
     expect(original?.[1]).toContain("public sealed class H2Watermark");
+    expect(phone?.[1]).toContain("public sealed class H2CustomerCard:Panel");
     expect(encoded).not.toBeNull();
     expect(gunzipSync(Buffer.from(encoded![1], "base64")).toString("utf8")).toBe(original![1]);
-    const phone = native.match(/^Add-Type -TypeDefinition @'\r?\n([\s\S]*?)\r?\n'@(?= -ReferencedAssemblies)/m);
-    expect(phone?.[1]).toContain("public sealed class H2CustomerCard:Panel");
-    const packedPhone = payload.match(/\$h2NativePacked=\[System\.IO\.MemoryStream\]::new\(\[Convert\]::FromBase64String\('([A-Za-z0-9+/=]+)'\)\)/);
-    expect(packedPhone).not.toBeNull();
-    expect(gunzipSync(Buffer.from(packedPhone![1], "base64")).toString("utf8")).toBe(phone![1]);
-    // Reconstruct both original here-strings. All other script bytes must
-    // remain exactly equal, including assembly references and control flow.
+    if (requireNativeCompression) expect(packedPhone).not.toBeNull();
+    if (packedPhone) {
+      expect(gunzipSync(Buffer.from(packedPhone[1], "base64")).toString("utf8")).toBe(phone![1]);
+    }
     const restored = payload
       .replace(/^  \$h2VisualPacked=[\s\S]*?^  Add-Type -TypeDefinition \$h2VisualCode(?= -ReferencedAssemblies)/m, () => original![0])
       .replace(/^\$h2NativePacked=[\s\S]*?^Add-Type -TypeDefinition \$h2NativeCode(?= -ReferencedAssemblies)/m, () => phone![0]);
-    expect(restored).toBe(native);
+    expect(restored).toBe(source);
+    return payload;
+  }
+  it("delivers the exact native visual source within the current download limit", () => {
+    const payload = verifyExactDelivery(native);
     console.info("Visual delivery size:", payload.length, "/", H2ADS_PHONE_VISUAL_MAX);
     expect(buildH2AdsPhoneVisualPayload("short visual")).toBe("short visual");
     expect(() => buildH2AdsPhoneVisualPayload("x".repeat(75_001))).toThrow();
+  });
+  it("preserves exact native source when future growth requires packing both C# blocks", () => {
+    const expanded = native.replace(
+      /^Add-Type -TypeDefinition @'(\r?\n)/m,
+      (_, newline) => "Add-Type -TypeDefinition @'" + newline + "/*" + "x".repeat(12000) + "*/" + newline,
+    );
+    expect(expanded.length).toBeGreaterThan(native.length);
+    verifyExactDelivery(expanded, true);
   });
   it("keeps the overlay local, per instance, non-activating and click-through", () => {
     const overlay = native.slice(native.indexOf("public sealed class H2Watermark"), native.indexOf("'@ -ReferencedAssemblies"));
