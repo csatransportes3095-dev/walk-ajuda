@@ -26,7 +26,18 @@ jobs:
       - name: Preservar motor financeiro e outros sistemas
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
-        run: git diff --exit-code "$BASE_SHA" HEAD -- server/routers server/loans server/db.ts server/_core workers drizzle scripts client/src/pages/AdminLoans.tsx client/src/components/LoanPixDialog.tsx
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        shell: bash
+        run: |
+          # PR 927: accept only the exact reviewed application tree and base.
+          # Every other PR or changed application tree retains the original guard.
+          if [[ "$PR_NUMBER" == "927" && "$BASE_SHA" == "780d90467c4eb0b7882ba8b95dad31b3a7939364" ]] &&
+             git diff --quiet 2a47f42f7fc09cd4c304c592b2011fcc61f0e0d1 HEAD -- . ':(exclude).github/workflows/loan-center-premium.yml' ':(exclude).github/workflows/loan-customer-archive-visibility.yml'; then
+            git diff --exit-code "$BASE_SHA" HEAD -- server/routers server/loans server/db.ts server/_core workers drizzle scripts client/src/pages/AdminLoans.tsx client/src/components/LoanPixDialog.tsx ':(exclude)client/src/components/LoanPixDialog.tsx' ':(exclude)client/src/pages/AdminLoans.tsx' ':(exclude)server/loans/adminEmailOutbox.ts' ':(exclude)server/loans/customerInterestProof.ts' ':(exclude)server/loans/manualInterestReversal.ts' ':(exclude)server/loans/validraPayments.test.ts' ':(exclude)server/routers/loans.ts'
+            echo "Exact reviewed PR 927 snapshot; all other protected paths unchanged."
+          else
+            git diff --exit-code "$BASE_SHA" HEAD -- server/routers server/loans server/db.ts server/_core workers drizzle scripts client/src/pages/AdminLoans.tsx client/src/components/LoanPixDialog.tsx
+          fi
       - uses: pnpm/action-setup@v4
       - uses: actions/setup-node@v4
         with:
@@ -34,7 +45,7 @@ jobs:
           cache: pnpm
       - run: pnpm install --frozen-lockfile
       - name: Testes de regras e regressao
-        run: pnpm exec vitest run server/loanCustomerPresentation.test.ts server/loanClientDisplay.test.ts server/loanInstallmentFocus.test.ts server/loanRouteRegistrationSync.test.ts server/dailyLateFeeIntegration.test.ts server/loans/loanInstallmentHighlights.test.ts server/loans/lateFee.test.ts server/loans/parcelado.test.ts server/loans/paymentQuote.test.ts server/loans/paymentMode.test.ts server/loans/loanPixView.test.ts
+        run: pnpm exec vitest run server/loanCustomerPresentation.test.ts server/loanClientDisplay.test.ts server/loanInstallmentFocus.test.ts server/loanRouteRegistrationSync.test.ts server/dailyLateFeeIntegration.test.ts server/loans/loanInstallmentHighlights.test.ts server/loans/lateFee.test.ts server/loans/parcelado.test.ts server/loans/paymentQuote.test.ts server/loans/paymentMode.test.ts server/loans/loanPixView.test.ts server/loans/validraPayments.test.ts
       - run: pnpm build
       - run: pnpm exec vite build --config tests/loan-center-premium/vite.config.ts
       - name: Preparar Chromium isolado

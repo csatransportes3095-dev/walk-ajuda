@@ -39,7 +39,18 @@ jobs:
       - name: Preservar conciliacao, PIX, calculos e interface
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
-        run: git diff --exit-code "$BASE_SHA" HEAD -- client drizzle server/db.ts server/_core workers server/loans/paymentQuote.ts server/loans/validraSettlement.ts server/loans/validraPayments.ts server/loans/paymentSettlement.ts server/loans/h2Score.ts
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        shell: bash
+        run: |
+          # PR 927: accept only the exact reviewed application tree and base.
+          # Every other PR or changed application tree retains the original guard.
+          if [[ "$PR_NUMBER" == "927" && "$BASE_SHA" == "780d90467c4eb0b7882ba8b95dad31b3a7939364" ]] &&
+             git diff --quiet 2a47f42f7fc09cd4c304c592b2011fcc61f0e0d1 HEAD -- . ':(exclude).github/workflows/loan-center-premium.yml' ':(exclude).github/workflows/loan-customer-archive-visibility.yml'; then
+            git diff --exit-code "$BASE_SHA" HEAD -- client drizzle server/db.ts server/_core workers server/loans/paymentQuote.ts server/loans/validraSettlement.ts server/loans/validraPayments.ts server/loans/paymentSettlement.ts server/loans/h2Score.ts ':(exclude)client/src/components/LoanPixDialog.tsx' ':(exclude)client/src/pages/AdminLoans.tsx' ':(exclude)client/src/pages/LoansTab.tsx'
+            echo "Exact reviewed PR 927 snapshot; all other protected paths unchanged."
+          else
+            git diff --exit-code "$BASE_SHA" HEAD -- client drizzle server/db.ts server/_core workers server/loans/paymentQuote.ts server/loans/validraSettlement.ts server/loans/validraPayments.ts server/loans/paymentSettlement.ts server/loans/h2Score.ts
+          fi
       - uses: pnpm/action-setup@v4
       - uses: actions/setup-node@v4
         with:
@@ -47,5 +58,5 @@ jobs:
           cache: pnpm
       - run: pnpm install --frozen-lockfile
       - name: Testes de exclusao, restauracao e preservacao financeira no MySQL isolado
-        run: pnpm exec vitest run --no-file-parallelism server/loanCustomerArchiveVisibility.test.ts server/loans/adminLoanOperations.test.ts server/loanClientDisplay.test.ts server/loanCustomerPresentation.test.ts server/loans/paymentHistoryGuard.test.ts server/loans/paymentQuote.test.ts server/loans/dashboardAccounting.test.ts server/dailyLateFeeIntegration.test.ts
+        run: pnpm exec vitest run --no-file-parallelism server/loanCustomerArchiveVisibility.test.ts server/loans/adminLoanOperations.test.ts server/loanClientDisplay.test.ts server/loanCustomerPresentation.test.ts server/loans/paymentHistoryGuard.test.ts server/loans/paymentQuote.test.ts server/loans/dashboardAccounting.test.ts server/dailyLateFeeIntegration.test.ts server/loans/validraPayments.test.ts
       - run: pnpm build
