@@ -1,7 +1,7 @@
 import {afterAll,beforeAll,beforeEach,describe,it,expect,vi} from "vitest";
 import {drizzle} from "drizzle-orm/mysql2";
 import {sql} from "drizzle-orm";
-import {archiveLoanAdminEntity,restoreLoanAdminEntity,readLoanAdminArchiveIds,filterCustomerVisibleLoans,ensureLoanAdminArchiveStorage,collectManualLoanPixEvidence,releaseVerifiedLoanPixForManualSettlement,closeLoanAdminEntity,ensureExternalLoanReceiptStorage,assertOrRecordExternalLoanReceipt,type ManualBankObservation} from "./adminLoanOperations";
+import {archiveLoanAdminEntity,restoreLoanAdminEntity,readLoanAdminArchiveIds,filterCustomerVisibleLoans,ensureLoanAdminArchiveStorage,collectManualLoanPixEvidence,releaseVerifiedLoanPixForManualSettlement,closeLoanAdminEntity,ensureExternalLoanReceiptStorage,assertOrRecordExternalLoanReceipt,readLoanIdsPaidOnBrazilDate,type ManualBankObservation} from "./adminLoanOperations";
 import {withLoanPaymentTransaction} from "./paymentSettlement";
 import {assertNoUnresolvedLoanBankPayment} from "./paymentHistoryGuard";
 const enabled=process.env.LOAN_SETTLEMENT_TEST==="1";
@@ -9,8 +9,8 @@ const db=enabled?drizzle("mysql://loan_ci:loan_ci_only@127.0.0.1:3306/loan_ci"):
 const run=(q:ReturnType<typeof sql>)=>db!.execute(q);
 const drop=()=>run(sql`DROP TABLE IF EXISTS loan_payment_reference_claims,loan_admin_external_receipts,loan_admin_closures,loan_admin_archives,loanInstallments,loans,loanClients`);
 describe.runIf(enabled)("manual settlement and reversible admin archive",()=>{
- beforeAll(async()=>{await drop();await ensureLoanAdminArchiveStorage(db);await ensureExternalLoanReceiptStorage(db);await run(sql`CREATE TABLE loanClients(id INT PRIMARY KEY) ENGINE=InnoDB`);await run(sql`CREATE TABLE loans(id INT PRIMARY KEY,clientId INT,status VARCHAR(32),updatedAt DATETIME DEFAULT CURRENT_TIMESTAMP) ENGINE=InnoDB`);await run(sql`CREATE TABLE loanInstallments(id INT PRIMARY KEY,loanId INT,status VARCHAR(32)) ENGINE=InnoDB`);});
- beforeEach(async()=>{await run(sql`DELETE FROM loan_pix_attempts`);await run(sql`DELETE FROM loan_admin_archives`);await run(sql`DELETE FROM loan_admin_closures`);await run(sql`DELETE FROM loan_admin_external_receipts`);await run(sql`DELETE FROM loan_payment_reference_claims`);await run(sql`DELETE FROM loanInstallments`);await run(sql`DELETE FROM loans`);await run(sql`DELETE FROM loanClients`);await run(sql`INSERT INTO loanClients VALUES(1),(2)`);await run(sql`INSERT INTO loans(id,clientId,status) VALUES(1,1,'aprovado'),(2,2,'pago')`);await run(sql`INSERT INTO loanInstallments VALUES(1,1,'pendente'),(2,2,'pago')`);});
+ beforeAll(async()=>{await drop();await ensureLoanAdminArchiveStorage(db);await ensureExternalLoanReceiptStorage(db);await run(sql`CREATE TABLE loanClients(id INT PRIMARY KEY) ENGINE=InnoDB`);await run(sql`CREATE TABLE loans(id INT PRIMARY KEY,clientId INT,status VARCHAR(32),updatedAt DATETIME DEFAULT CURRENT_TIMESTAMP) ENGINE=InnoDB`);await run(sql`CREATE TABLE loanInstallments(id INT PRIMARY KEY,loanId INT,status VARCHAR(32),paidAt DATETIME NULL,paidBy VARCHAR(64) NULL) ENGINE=InnoDB`);});
+ beforeEach(async()=>{await run(sql`DELETE FROM loan_pix_attempts`);await run(sql`DELETE FROM loan_admin_archives`);await run(sql`DELETE FROM loan_admin_closures`);await run(sql`DELETE FROM loan_admin_external_receipts`);await run(sql`DELETE FROM loan_payment_reference_claims`);await run(sql`DELETE FROM loanInstallments`);await run(sql`DELETE FROM loans`);await run(sql`DELETE FROM loanClients`);await run(sql`INSERT INTO loanClients VALUES(1),(2)`);await run(sql`INSERT INTO loans(id,clientId,status) VALUES(1,1,'aprovado'),(2,2,'pago')`);await run(sql`INSERT INTO loanInstallments(id,loanId,status) VALUES(1,1,'pendente'),(2,2,'pago')`);});
  afterAll(async()=>{if(db){try{await run(sql`DELETE FROM loan_pix_attempts`);await drop();}finally{await db.$client.end();}}});
  async function attempt(state:string,active=true,id=1){
   const q={customerId:id,loanId:id,installmentId:id,purpose:"full",amountCents:1000};
@@ -26,6 +26,32 @@ describe.runIf(enabled)("manual settlement and reversible admin archive",()=>{
    await tx.execute(sql`UPDATE loanInstallments SET status='pago' WHERE id=1`);
   });
  }
+ it("lists confirmed full and interest-only payments on the Brazilian civil day, regardless of payment channel, without changing any row",async()=>{
+  // UTC timestamps: 03:00 on Dec 20 is local midnight; 03:00 on Dec 21 is the next day.
+  await run(sql`DELETE FROM loanInstallments`);
+  await run(sql`INSERT INTO loanInstallments(id,loanId,status,paidAt,paidBy) VALUES
+    (1,101,'pago_juros','2026-12-20 20:59:32','ValidraPay'),
+    (2,102,'pago_juros','2026-12-20 03:00:00','admin'),
+    (3,103,'pago','2026-12-21 02:59:59','ValidraPay'),
+    (4,104,'pago','2026-12-20 14:00:00','admin'),
+    (5,101,'pago_juros','2026-12-20 21:00:00','admin'),
+    (6,101,'pendente',NULL,NULL),
+    (7,105,'pago_juros','2026-12-20 02:59:59','admin'),
+    (8,106,'pago','2026-12-21 03:00:00','admin'),
+    (9,107,'em_analise','2026-12-20 15:00:00',NULL),
+    (10,108,'pendente','2026-12-20 15:00:00',NULL),
+    (11,109,'recusado','2026-12-20 15:00:00',NULL),
+    (12,110,'pago_juros',NULL,'admin'),
+    (13,111,'cancelado','2026-12-20 15:00:00',NULL),
+    (14,112,'atrasado','2026-12-20 15:00:00',NULL)`);
+  const [before]=await run(sql`SELECT * FROM loanInstallments ORDER BY id`);
+  expect(await readLoanIdsPaidOnBrazilDate(db,"2026-12-20")).toEqual(new Set([101,102,103,104]));
+  expect(await readLoanIdsPaidOnBrazilDate(db,"2026-12-19")).toEqual(new Set([105]));
+  expect(await readLoanIdsPaidOnBrazilDate(db,"2026-12-21")).toEqual(new Set([106]));
+  expect(await readLoanIdsPaidOnBrazilDate(db,"2026-12-22")).toEqual(new Set());
+  const [after]=await run(sql`SELECT * FROM loanInstallments ORDER BY id`);
+  expect(after).toEqual(before);
+ });
  it("releases a bank-confirmed expired unpaid charge and keeps its reference",async()=>{
   await attempt("pending");await manual();
   const [r]=await run(sql`SELECT state,charge_id,active_installment_id FROM loan_pix_attempts`);

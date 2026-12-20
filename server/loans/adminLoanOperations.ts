@@ -14,6 +14,18 @@ async function rows(db: any, query: ReturnType<typeof sql>): Promise<any[]> {
   return (await db.execute(query))[0];
 }
 
+
+/** Read-only ADM filter. Interest-only settlements are received payments too;
+ * their renewed installments are not payments until independently settled. */
+export async function readLoanIdsPaidOnBrazilDate(db:any,today:string):Promise<Set<number>> {
+  const paidRows=await rows(db,sql`
+    SELECT DISTINCT loanId FROM loanInstallments
+    WHERE status IN ('pago','pago_juros')
+      AND DATE(CONVERT_TZ(paidAt, '+00:00', '-03:00'))=${today}
+  `);
+  return new Set(paidRows.map(row=>Number(row.loanId)));
+}
+
 const noBankEvidence = sql`p.paid_end_to_end_id IS NULL AND p.provider_paid_at IS NULL`;
 const reconcilable = sql`(p.state IN ('posting','pending') OR
   (p.state='review' AND p.review_reason='provider_status_requires_review'))`;

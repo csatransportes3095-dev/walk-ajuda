@@ -18,7 +18,7 @@ import { summarizeLoanDashboard } from "../loans/dashboardAccounting";
 import { withLoanPaymentTransaction } from "../loans/paymentSettlement";
 import { ensureManualInterestJournal, recordManualInterestRenewal, reverseLinkedManualInterest } from "../loans/manualInterestReversal";
 import { withLoanProtectedContractMutation, withLoanProtectedInstallmentMutation, runLoanFeeUpdateUnlessPixActive, assertNoUnresolvedLoanBankPayment } from "../loans/paymentHistoryGuard";
-import { collectManualLoanPixEvidence, releaseVerifiedLoanPixForManualSettlement, archiveLoanAdminEntity, restoreLoanAdminEntity, readLoanAdminArchiveIds, filterCustomerVisibleLoans, closeLoanAdminEntity, ensureExternalLoanReceiptStorage, assertOrRecordExternalLoanReceipt, type ManualBankObservation } from "../loans/adminLoanOperations";
+import { collectManualLoanPixEvidence, releaseVerifiedLoanPixForManualSettlement, archiveLoanAdminEntity, restoreLoanAdminEntity, readLoanAdminArchiveIds, filterCustomerVisibleLoans, closeLoanAdminEntity, ensureExternalLoanReceiptStorage, assertOrRecordExternalLoanReceipt, readLoanIdsPaidOnBrazilDate, type ManualBankObservation } from "../loans/adminLoanOperations";
 import { buildLoanPixReservation, ensureLoanPixAttemptStorage, reserveLoanPixAttempt, readActiveLoanPixAttempt, readLoanPixAttempt, fetchOrCreateLoanPixCharge, quoteLoanPix, sameLoanPixQuote } from "../loans/validraPayments";
 import { ValidraPayClient } from "../validraPay";
 import { reconcileLoanPixPayment, LOAN_BANK_PAID_BY, type LoanPixSettlementHooks } from "../loans/validraSettlement";
@@ -1635,13 +1635,9 @@ export const loanRouter = router({
         // Aprovados que já tiveram o PIX de liberação confirmado pelo ADM.
         result = result.filter((r: any) => r.status === 'aprovado' && !!r.pixSentAt);
       } else if (input.status === 'pago_hoje') {
-        // Empréstimos com pelo menos uma parcela paga hoje (convertendo paidAt para BRT)
-        const pagoHojeRows = await qRows(db, drizzleSql`
-          SELECT DISTINCT loanId FROM loanInstallments
-          WHERE status='pago' AND DATE(CONVERT_TZ(paidAt, '+00:00', '-03:00'))=${today}
-        `);
-        const pagoHojeLoanIds = new Set(pagoHojeRows.map((r: any) => r.loanId));
-        result = result.filter((r: any) => pagoHojeLoanIds.has(r.id));
+        // Pagamentos integrais e somente juros confirmados na data de Brasília.
+        const pagoHojeLoanIds = await readLoanIdsPaidOnBrazilDate(db, today);
+        result = result.filter((r: any) => pagoHojeLoanIds.has(Number(r.id)));
       } else {
         result = result.filter((r: any) => r.status === input.status);
       }
