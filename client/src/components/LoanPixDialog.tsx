@@ -9,9 +9,9 @@ import {Dialog,DialogContent,DialogDescription,DialogHeader,DialogTitle} from "@
 import {canCopyLoanPix,loanPixCanStart,loanPixCanResume,loanPixCanAutoRecover,loanPixRemainingSeconds,loanPixStatusText,
   type LoanPixViewCharge,type LoanPixPurpose} from "@/lib/loanPixView";
 
-type Props={token:string;installmentId:number;installmentNumber:number;onClose:()=>void;onSettled:()=>void};
+type Props={token:string;installmentId:number;installmentNumber:number;preferredPurpose?:"interest";onClose:()=>void;onSettled:()=>void};
 const money=(cents:number)=> (cents/100).toLocaleString("pt-BR",{style:"currency",currency:"BRL"});
-export function LoanPixDialog({token,installmentId,installmentNumber,onClose,onSettled}:Props){
+export function LoanPixDialog({token,installmentId,installmentNumber,preferredPurpose,onClose,onSettled}:Props){
   const [charge,setCharge]=useState<LoanPixViewCharge|null>(null);
   const [seconds,setSeconds]=useState(0);
   const started=useRef(0);
@@ -98,7 +98,7 @@ export function LoanPixDialog({token,installmentId,installmentNumber,onClose,onS
       <DialogHeader className="loan-pix-header pr-10 text-left">
         <DialogTitle className="loan-pix-title flex min-w-0 items-center gap-3 text-left leading-tight font-black">
           <span className="loan-pix-brand-icon" aria-hidden="true"><QrCode className="size-5"/></span>
-          <span className="min-w-0">PIX automático · Parcela #{installmentNumber}</span>
+          <span className="min-w-0">{preferredPurpose==="interest"?"PIX somente juros":"PIX automático"} · Parcela #{installmentNumber}</span>
         </DialogTitle>
         <DialogDescription className="sr-only">Pagamento individual do empréstimo e consulta da confirmação bancária.</DialogDescription>
       </DialogHeader>
@@ -126,7 +126,7 @@ export function LoanPixDialog({token,installmentId,installmentNumber,onClose,onS
       </div>}
       {expired&&!paid&&<p className="rounded-lg border border-amber-500/30 p-3 text-sm text-amber-400">Validade encerrada. Aguarde a confirmação de encerramento pelo banco antes de gerar outro PIX.</p>}
       {!paid&&!inReview&&!statusQuery.isError&&status?.mode==="automatic"&&<>
-        {loanPixCanStart(status,"full")&&<Button className="loan-pix-primary w-full min-w-0 min-h-12 h-auto whitespace-normal" disabled={!canGenerate} onClick={()=>issue("full")}><QrCode className="size-5" aria-hidden="true"/><span className="min-w-0 flex-1">Gerar PIX integral · {money(status.quotes.full!)}</span><ChevronRight className="size-4" aria-hidden="true"/></Button>}
+        {preferredPurpose!=="interest"&&loanPixCanStart(status,"full")&&<Button className="loan-pix-primary w-full min-w-0 min-h-12 h-auto whitespace-normal" disabled={!canGenerate} onClick={()=>issue("full")}><QrCode className="size-5" aria-hidden="true"/><span className="min-w-0 flex-1">Gerar PIX integral · {money(status.quotes.full!)}</span><ChevronRight className="size-4" aria-hidden="true"/></Button>}
         {loanPixCanStart(status,"interest")&&<Button variant="outline" className="loan-pix-secondary w-full min-w-0 min-h-11 h-auto whitespace-normal" disabled={!canGenerate} onClick={()=>issue("interest")}>Pagar somente juros · {money(status.quotes.interest!)}</Button>}
         {loanPixCanStart(status,"interest")&&<p className="text-xs text-muted-foreground">O principal não é quitado: uma nova parcela será criada conforme as condições do contrato.</p>}
         {!active&&(status.quoteWindowBlocked?.full||status.quoteWindowBlocked?.interest)&&<p role="status" className="rounded-lg border border-amber-500/30 p-3 text-xs text-amber-400">O valor está prestes a mudar. A tela será atualizada automaticamente; confirme o novo valor quando estiver disponível.</p>}

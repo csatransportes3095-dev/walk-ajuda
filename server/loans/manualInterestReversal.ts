@@ -22,7 +22,7 @@ export async function recordManualInterestRenewal(tx:any,input:{loan:any;source:
   const loanId=id(input.loan.id),sourceId=id(input.source.id),renewalId=id(input.renewalId),saleId=id(input.saleId);
   if(!Number.isSafeInteger(input.amountCents)||input.amountCents<0)throw fail();
   const before={loanStatus:input.loan.status,dueDate:input.loan.dueDate,interestOnlyCount:input.loan.interestOnlyCount,
-    paidAt:input.source.paidAt??null,paidBy:input.source.paidBy??null,paidAmount:input.source.paidAmount??null};
+    paidAt:input.source.paidAt??null,paidBy:input.source.paidBy??null,paidAmount:input.source.paidAmount??null,sourceStatus:input.source.status==="em_analise"?"em_analise":"pendente"};
   await tx.execute(sql`INSERT INTO loan_manual_interest_journal(loan_id,source_id,renewal_id,sale_id,amount_cents,before_json,after_hash)
     VALUES(${loanId},${sourceId},${renewalId},${saleId},${input.amountCents},${JSON.stringify(before)},${await contractHash(tx,loanId)})`);
 }
@@ -44,7 +44,7 @@ export async function reverseLinkedManualInterest(tx:any,loanId:number,sourceId:
   if(!["pendente","aprovado","aguardando_pagamento","em_analise"].includes(before.loanStatus))throw fail();
   const note=" | Reversão administrativa vinculada #"+j.id+" por "+actor.slice(0,100);
   await tx.execute(sql`UPDATE financialSales SET status='cancelado',notes=CONCAT(COALESCE(notes,''),${note}) WHERE id=${j.sale_id}`);
-  await tx.execute(sql`UPDATE loanInstallments SET status='pendente',paidAt=${before.paidAt?new Date(before.paidAt):null},
+  await tx.execute(sql`UPDATE loanInstallments SET status=${before.sourceStatus==="em_analise"?"em_analise":"pendente"},paidAt=${before.paidAt?new Date(before.paidAt):null},
     paidBy=${before.paidBy},paidAmount=${before.paidAmount},notes=CONCAT(COALESCE(notes,''),${note}) WHERE id=${sourceId}`);
   // Only the exact unused successor created by this recorded operation is removed.
   const [deleted]=await tx.execute(sql`DELETE FROM loanInstallments WHERE id=${j.renewal_id} AND loanId=${loanId} AND status='pendente'`);

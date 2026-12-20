@@ -89,3 +89,58 @@ describe("loan-only PIX quote and bank verification", () => {
     expect(assessLoanPixCharge(attempt,{...paid,paid_after_expiration:true},now).state).toBe("review");
   });
 });
+
+import {customerInterestOffer,customerInterestProofQuote,customerInterestProofKey,verifyCustomerInterestProof,assertNotCustomerInterestProof,interestProofFileExtension,recordCustomerInterestProof,assertRecordedCustomerInterestProof,claimCustomerInterestReceipt} from "./customerInterestProof";
+import {readCustomerInterestProof} from "../../shared/loanInterestProof";
+describe("juros visíveis nos dois modos e comprovante manual vinculado",()=>{
+  const loan={...input.loan,amount:750,installments:1,interestRate:35,paymentType:"mensal",interestOnlyEnabled:1};
+  const installment={...input.installment,amount:1012.5,dueDate:"2026-12-20"};
+  const now=at("17:00:00");
+  it("offers 262.50 before and on due date, only when eligible",()=>{
+    for(const date of ["2026-12-04","2026-12-20"])for(const automatic of [true,false])
+      expect(customerInterestOffer(loan,{...installment,dueDate:date},now,automatic)).toBe(26250);
+    for(const automatic of [true,false]){
+      expect(customerInterestOffer({...loan,interestOnlyEnabled:0},installment,now,automatic)).toBeNull();
+      expect(customerInterestOffer({...loan,paymentType:"diario"},installment,now,automatic)).toBeNull();
+      expect(customerInterestOffer(loan,{...installment,status:"em_analise"},now,automatic)).toBeNull();
+      expect(customerInterestOffer(loan,{...installment,proofSentAt:now},now,automatic)).toBeNull();
+    }
+  });
+  it("binds amount, ownership and installment and blocks full settlement",()=>{
+    const q=customerInterestProofQuote(loan,installment,now,26250);
+    const url="https://example.com/"+customerInterestProofKey(q,now,"pdf");
+    const review={...installment,status:"em_analise",proofSentAt:now,proofUrl:url};
+    expect(readCustomerInterestProof(url)?.amountCents).toBe(26250);
+    expect(verifyCustomerInterestProof(loan,review,url,26250).q.renewalCents).toBe(101250);
+    expect(()=>assertNotCustomerInterestProof(review)).toThrow();
+    expect(()=>assertNotCustomerInterestProof({...review,proofUrl:"https://example.com/loan-proofs/x.pdf"})).not.toThrow();
+    for(const changed of [{...loan,interestRate:40},{...loan,id:2},{...loan,clientId:8}])
+      expect(()=>verifyCustomerInterestProof(changed,review,url,26250)).toThrow();
+    expect(()=>verifyCustomerInterestProof(loan,review,url,101250)).toThrow();
+    expect(()=>verifyCustomerInterestProof(loan,{...review,status:"pago_juros"},url,26250)).toThrow();
+    expect(()=>customerInterestProofQuote(loan,installment,now,1)).toThrow();
+    expect(verifyCustomerInterestProof({...loan,interestOnlyEnabled:0},review,url,26250).q.amountCents).toBe(26250);
+  });
+  it("requires the persisted exact quote and rejects reused bank receipts",async()=>{
+    const q=customerInterestProofQuote(loan,installment,now,26250);
+    const url="https://example.com/"+customerInterestProofKey(q,now,"pdf");
+    const {createHash}=await import("node:crypto");
+    const digest=createHash("sha256").update(JSON.stringify(q)).digest("hex");
+    const row={amount_cents:26250,quote_hash:digest,bank_reference_hash:null};
+    const execute=vi.fn().mockResolvedValueOnce([{}]).mockResolvedValueOnce([[row]]).mockResolvedValueOnce([[]]).mockResolvedValueOnce([[{...row,quote_hash:"wrong"}]]);
+    const tx={execute};
+    await recordCustomerInterestProof(tx,url,q);
+    await expect(assertRecordedCustomerInterestProof(tx,url,q)).resolves.toEqual(row);
+    await expect(assertRecordedCustomerInterestProof(tx,url,q)).rejects.toThrow();
+    await expect(assertRecordedCustomerInterestProof(tx,url,q)).rejects.toThrow();
+    const duplicate={execute:vi.fn().mockResolvedValueOnce([[row]]).mockResolvedValueOnce([[{external_id:"bank"}]])};
+    await expect(claimCustomerInterestReceipt(duplicate,url,q,"E12345678")).rejects.toThrow();
+    expect(duplicate.execute).toHaveBeenCalledTimes(2);
+  });
+  it("rejects malformed proof markers and invalid uploads",()=>{
+    expect(readCustomerInterestProof("https://example.com/loan-interest-proofs/v1/bad.pdf")).toBeNull();
+    expect(()=>assertNotCustomerInterestProof({proofUrl:"https://example.com/loan-interest-proofs/v1/bad.pdf"})).toThrow();
+    expect(interestProofFileExtension(Buffer.from("%PDF-1.7"),"application/pdf")).toBe("pdf");
+    expect(()=>interestProofFileExtension(Buffer.from("bad"),"application/pdf")).toThrow();
+  });
+});

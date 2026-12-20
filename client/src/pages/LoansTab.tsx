@@ -9,6 +9,7 @@ import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
 import { toast } from "sonner";
 import { LoanPixDialog } from "@/components/LoanPixDialog";
+import {isCustomerInterestProof,readCustomerInterestProof} from "@shared/loanInterestProof";
 import { summarizeCustomerInstallments, loanReviewKey } from "@shared/loanCustomerPresentation";
 import {highlightDate,highlightToday,highlightPaid,highlightTime,selectHighlights} from "@/lib/loanInstallmentHighlights";
 import {
@@ -264,9 +265,9 @@ function InstallmentTimeline({
 }: {
   installments: any[];
   showSendProof: boolean;
-  onUpload: (id: number) => void;
+  onUpload: (id: number,interestCents?:number) => void;
   showAutomaticPix: boolean;
-  onPix: (id: number, installmentNumber: number) => void;
+  onPix: (id: number, installmentNumber: number,purpose?:"interest") => void;
 }) {
   return (
     <div className="space-y-1 mt-3">
@@ -418,7 +419,7 @@ function InstallmentTimeline({
   );
 }
 
-type InstallmentActionProps={showSendProof:boolean;showAutomaticPix:boolean;onUpload:(id:number)=>void;onPix:(id:number,number:number)=>void};
+type InstallmentActionProps={showSendProof:boolean;showAutomaticPix:boolean;onUpload:(id:number,interestCents?:number)=>void;onPix:(id:number,number:number,purpose?:"interest")=>void};
 function InstallmentActions({inst,showSendProof,showAutomaticPix,onUpload,onPix}:InstallmentActionProps&{inst:any}){
             const hasActivePix = inst.hasActivePixAttempt === true;
             const canSendProof = ["pendente", "atrasado"].includes(inst.status) && showSendProof && !hasActivePix;
@@ -429,6 +430,11 @@ return <>                  {canPayPix && <Button className="mt-2.5 w-full gap-2 
                     onClick={()=>onPix(Number(inst.id),Number(inst.installmentNumber))}>
                     <CircleDollarSign className="w-4 h-4"/>{hasActivePix?"Consultar PIX anterior":"Pagar com PIX"}
                   </Button>}
+                  {!hasActivePix&&!inst.proofSentAt&&inst.status==="pendente"&&Number(inst.interestOfferCents)>0&&(showAutomaticPix||showSendProof)&&<>
+                    <Button variant="outline" className="mt-2.5 w-full min-h-11 h-auto whitespace-normal border-amber-400/50 bg-amber-500/10 text-amber-200 hover:bg-amber-500/20" onClick={()=>showAutomaticPix?onPix(Number(inst.id),Number(inst.installmentNumber),"interest"):onUpload(Number(inst.id),Number(inst.interestOfferCents))}><Wallet className="w-4 h-4 mr-2"/>Pagar somente juros · {fmt(Number(inst.interestOfferCents)/100)}</Button>
+                    <p className="mt-1 text-xs text-amber-200/80">O principal permanece em aberto. A dívida será renovada após confirmação.</p>
+                  </>}
+                  {inst.status==="em_analise"&&isCustomerInterestProof(inst.proofUrl)&&<p className="mt-2 text-xs text-amber-300">Comprovante de juros em análise{readCustomerInterestProof(inst.proofUrl)?" · "+fmt(readCustomerInterestProof(inst.proofUrl)!.amountCents/100):""}</p>}
                   {hasActivePix && showSendProof && <p className="mt-1 text-xs text-amber-400">Existe uma cobrança anterior em conciliação. Não faça outro pagamento.</p>}
                   {/* Botão enviar/reenviar */}
                   {(canSendProof || canResend) && (
@@ -493,7 +499,7 @@ function LoanInstallmentsSection({loan,token,isExpanded,showHighlights,children,
 
 export function LoansTab({ token, standalone = false }: LoansTabProps) {
   const [expandedLoan, setExpandedLoan] = useState<number | null>(null);
-  const [pixTarget,setPixTarget]=useState<{id:number;number:number}|null>(null);
+  const [pixTarget,setPixTarget]=useState<{id:number;number:number;purpose?:"interest"}|null>(null);
   const [requestOpen, setRequestOpen] = useState(false);
   const [reviewAcceptedKey, setReviewAcceptedKey] = useState<string | null>(null);
   const [historyOpen, setHistoryOpen] = useState(false);
@@ -505,6 +511,8 @@ export function LoansTab({ token, standalone = false }: LoansTabProps) {
   const [requestNotes, setRequestNotes] = useState("");
   const [uploadInstallmentId, setUploadInstallmentId] = useState<number | null>(null);
   const [uploadFile, setUploadFile] = useState<File | null>(null);
+  const [uploadInterestCents,setUploadInterestCents]=useState<number|null>(null);
+  const openUpload=(id:number,interestCents?:number)=>{setUploadFile(null);setUploadInterestCents(interestCents??null);setUploadInstallmentId(id);};
   const [submitted, setSubmitted] = useState(false);
   const fileRef = useRef<HTMLInputElement>(null);
   const [simAmount, setSimAmount] = useState(0);
@@ -630,7 +638,7 @@ export function LoansTab({ token, standalone = false }: LoansTabProps) {
     const reader = new FileReader();
     reader.onload = (e) => {
       const base64 = (e.target?.result as string).split(",")[1];
-      proofMutation.mutate({ token, installmentId: uploadInstallmentId, fileBase64: base64, fileName: uploadFile.name, mimeType: uploadFile.type });
+      proofMutation.mutate({ token, installmentId: uploadInstallmentId, fileBase64: base64, fileName: uploadFile.name, mimeType: uploadFile.type,purpose:uploadInterestCents===null?"full":"interest",...(uploadInterestCents===null?{}:{expectedInterestCents:uploadInterestCents}) });
     };
     reader.readAsDataURL(uploadFile);
   };
@@ -898,7 +906,7 @@ export function LoansTab({ token, standalone = false }: LoansTabProps) {
 
                   {!isPreRelease && <LoanInstallmentsSection loan={loan} token={token} isExpanded={isExpanded} showHighlights={!isHistoryLoan && !!loan.pixSentAt}
                     showSendProof={showSendProof} showAutomaticPix={automaticReceiptEnabled && !["pago","cancelado","reprovado","pendente"].includes(loan.status) && !!loan.pixSentAt}
-                    onUpload={setUploadInstallmentId} onPix={(id,number)=>setPixTarget({id,number})}>
+                    onUpload={openUpload} onPix={(id,number,purpose)=>setPixTarget({id,number,purpose})}>
                   <button type="button" aria-expanded={isExpanded} onClick={() => setExpandedLoan(isExpanded ? null : loan.id)}
                     className="flex min-h-12 w-full items-center justify-center gap-2 rounded-xl border border-violet-400/40 bg-[#262040] px-3 py-3 text-center text-sm font-bold text-violet-200 hover:bg-violet-900/60">
                     {isExpanded ? "Ocultar parcelas" : isPaidLoan ? "Ver parcelas quitadas" : "Ver todas as parcelas"}
@@ -1345,7 +1353,7 @@ export function LoansTab({ token, standalone = false }: LoansTabProps) {
       </Dialog>
 
       {pixTarget&&<LoanPixDialog key={token+":"+pixTarget.id} token={token} installmentId={pixTarget.id}
-        installmentNumber={pixTarget.number} onClose={()=>setPixTarget(null)}
+        installmentNumber={pixTarget.number} preferredPurpose={pixTarget.purpose} onClose={()=>setPixTarget(null)}
         onSettled={()=>{void refetchInst();void refetch();}}/>}
 
       {/* Dialog: Comprovante */}
@@ -1356,10 +1364,15 @@ export function LoansTab({ token, standalone = false }: LoansTabProps) {
               <div className="w-8 h-8 rounded-xl bg-violet-500/20 flex items-center justify-center">
                 <Upload className="w-4 h-4 text-violet-400" />
               </div>
-              Enviar Comprovante
+              {uploadInterestCents===null?"Enviar Comprovante":"Pagamento somente dos juros"}
             </DialogTitle>
           </DialogHeader>
           <div className="space-y-4 px-5 pb-5">
+            {uploadInterestCents!==null&&<div className="rounded-xl border border-amber-400/40 bg-amber-500/10 p-3 space-y-2">
+              <p className="font-bold text-amber-300">Valor dos juros: {fmt(uploadInterestCents/100)}</p>
+              <p className="text-xs">Pague somente este valor. A dívida será renovada após conferência do ADM; o principal não será quitado.</p>
+              {pixConfig?.pixKey?<><p className="text-xs break-all">Chave PIX: {pixConfig.pixKey}</p><p className="text-xs">{pixConfig.pixName}</p><Button type="button" variant="outline" className="w-full" onClick={()=>copyPixKey(pixConfig.pixKey,"pagamento")}>Copiar chave PIX</Button></>:<p className="text-xs text-amber-300">Chave PIX indisponível. Consulte o ADM.</p>}
+            </div>}
             <p className="text-sm text-muted-foreground">Envie a foto ou arquivo do comprovante de pagamento.</p>
             <div className="border-2 border-dashed border-border/50 rounded-2xl p-8 text-center cursor-pointer hover:border-violet-500/50 hover:bg-violet-500/5 transition-all"
               onClick={() => fileRef.current?.click()}>
