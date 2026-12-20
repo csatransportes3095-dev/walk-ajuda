@@ -1,4 +1,5 @@
-// Learning telemetry is advisory. It must never authorize access to credentials.
+// Learning confirmations are evidence of interaction, not proof of identity or comprehension.
+// The confirmation is an additional business prerequisite, never standalone authorization.
 export const MAX_GUIDE_VIDEO_MS = 4 * 60 * 60 * 1000;
 export type GuideRange = [number, number];
 export type GuideLearningProgress = {
@@ -44,6 +45,10 @@ export function guideReady(progress: GuideLearningProgress): boolean {
 }
 export function guideReadIncrement(reportedMs: number, elapsedMs: number): number {
   return Math.max(0, Math.min(8000, Math.floor(reportedMs), Math.floor(elapsedMs)));
+}
+export function guideAllConfirmed(progress: GuideLearningProgress[]): boolean {
+  const required = progress.filter(item => item.required);
+  return required.length > 0 && required.every(item => Boolean(item.confirmedAt) && guideReady(item));
 }
 export function guideSummary(progress: GuideLearningProgress[]) {
   const required = progress.filter(p => p.required);

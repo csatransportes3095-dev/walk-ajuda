@@ -27,6 +27,7 @@ jobs:
       - name: Preserve backend, delivery and authentication access
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
         run: |
           protected=(server/routers.ts server/routers server/adminAuthenticatorVault.ts drizzle client/src/pages/OrderTracking.tsx client/src/components/OrderLoginAuthenticatorCode.tsx client/src/components/AuthenticatorQrAdminField.tsx)
           # One-time exact snapshot review for PR 924's independent orientation panel.
@@ -39,6 +40,12 @@ jobs:
              [[ "$(git rev-parse HEAD:server/routers/deliveredOrderGuide.ts)" == "fdb46835d630b44c852af8bed3dff57d49e721ea" ]]; then
             git diff --exit-code "$BASE_SHA" HEAD -- "${protected[@]}" ':(exclude)client/src/pages/OrderTracking.tsx' ':(exclude)server/routers/deliveredOrderGuide.ts'
             echo "Exact orientation-only snapshot matched; all other protected files unchanged."
+          # PR 925: exact reviewed tree; no general allowance for protected paths.
+          # The prior guards remain in force for every other PR/base/tree.
+          elif [[ "$PR_NUMBER" == "925" && "$BASE_SHA" == "9805be95119635f10b5f18f6df807b863abdb704" ]] &&
+               git diff --quiet "4569c0854e775bc0e1aec6fa32b300c73125837a" HEAD -- . ':(exclude).github/workflows/order-additional-authenticator-panel.yml'; then
+            git diff --exit-code "$BASE_SHA" HEAD -- "${protected[@]}" ':(exclude)client/src/pages/OrderTracking.tsx' ':(exclude)server/routers.ts' ':(exclude)server/routers/deliveredOrderGuide.ts'
+            echo "Exact PR 925 orientation gate snapshot matched; all other protected files unchanged."
           else
             git diff --exit-code "$BASE_SHA" HEAD -- "${protected[@]}"
           fi

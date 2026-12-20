@@ -1,5 +1,5 @@
 import TrackingScheduleTopCard from "@/components/TrackingScheduleTopCard";
-import DeliveredGuideTrackingPanel from "@/components/DeliveredGuideTrackingPanel";
+import DeliveredGuideTrackingPanel, { useDeliveredGuideTracking } from "@/components/DeliveredGuideTrackingPanel";
 import { useAssignedCoupons } from "@/hooks/useAssignedCoupons";
 import { AssignedCouponsPanel } from "@/components/AssignedCouponsPanel";
 import { selectTrackingSchedule } from "@shared/trackingScheduleCard";
@@ -630,11 +630,20 @@ function OrderTrackingContent() {
     { status: latestStatus || undefined },
     { enabled: canAccess && history.length > 0, staleTime: 0, refetchInterval: 30000, refetchOnWindowFocus: true }
   );
-  const deliveredAccess = canAccess && !!pwdToken && registrationId > 0 &&
+  const deliveredStatusAccess = canAccess && !!pwdToken && registrationId > 0 &&
     (latestStatus === 'entregue' || latestStatus === 'pedido_entregue');
+  const guideTracking = useDeliveredGuideTracking({
+    registrationId, orderNumber: Number(selectedOrderNumber), customerSessionToken: pwdToken,
+    enabled: !admMode && deliveredStatusAccess && pwdToken.length >= 32 && Number(selectedOrderNumber) > 0,
+  });
+  const guideResult = guideTracking.result;
+  const guideComplete = Boolean(guideResult?.found && guideResult.accessReady &&
+    guideResult.total > 0 && guideResult.completed === guideResult.total);
+  const deliveredAccess = deliveredStatusAccess;
+  const primaryGuideAccess = deliveredAccess && guideComplete;
   const loginDataQuery = trpc.loginData.getForClient.useQuery(
     { registrationId, customerPhone: searchPhone, cpToken: pwdToken || undefined },
-    { enabled: deliveredAccess, staleTime: 0, refetchInterval: 15000, refetchOnWindowFocus: true }
+    { enabled: primaryGuideAccess, staleTime: 0, refetchInterval: 15000, refetchOnWindowFocus: true }
   );
   const releasedLoginsQuery = trpc.loginData.listReleasedForClient.useQuery(
     { registrationId, customerPhone: searchPhone, cpToken: pwdToken },
@@ -642,14 +651,14 @@ function OrderTrackingContent() {
   );
   const visibility = resolveReleasedLoginVisibility({
     access: deliveredAccess,
-    primaryConfirmed: loginDataQuery.isSuccess && !loginDataQuery.isPlaceholderData && Boolean(loginDataQuery.data),
+    primaryConfirmed: primaryGuideAccess && loginDataQuery.isSuccess && !loginDataQuery.isPlaceholderData && Boolean(loginDataQuery.data),
     additionalConfirmed: releasedLoginsQuery.isSuccess && !releasedLoginsQuery.isPlaceholderData,
     additionalIds: releasedLoginsQuery.data?.map(login => login.id) ?? [],
   });
   const primaryReleased = visibility.primary;
   const [additionalQrId, setAdditionalQrId] = useState<number | null>(null);
   const additionalQrAllowed = additionalQrId !== null && visibility.additionalIds.includes(additionalQrId);
-  const showPrimaryPanel = deliveredAccess && (primaryReleased ||
+  const showPrimaryPanel = primaryGuideAccess && (primaryReleased ||
     (visibility.additionalIds.length === 0 && !loginDataQuery.isError && !releasedLoginsQuery.isError &&
       (loginDataQuery.isLoading || releasedLoginsQuery.isSuccess)));
   const additionalQrQuery = trpc.loginData.getAdditionalQrForClient.useQuery(
@@ -1951,13 +1960,24 @@ function OrderTrackingContent() {
 
 
 
-            {/* Painel informativo independente das regras existentes de acesso. */}
+            {/* Orientações: condição adicional às verificações existentes de acesso. */}
             {!admMode && canAccess && pwdToken.length >= 32 && registrationId > 0 && Number(selectedOrderNumber) > 0 &&
               (latestStatus === 'entregue' || latestStatus === 'pedido_entregue') && (
-                <DeliveredGuideTrackingPanel key={registrationId+":"+String(selectedOrderNumber)+":"+pwdToken} registrationId={registrationId} orderNumber={Number(selectedOrderNumber)} customerSessionToken={pwdToken}/>
+                <DeliveredGuideTrackingPanel {...guideTracking}/>
               )}
 
-            {/* === BLOCO LOGIN / ENTREGUE — visível para o cliente apenas quando entregue === */}
+            {deliveredStatusAccess && !guideComplete && (
+              <section className="order-login-client bg-[#0e1f12] rounded-2xl border border-lime-500/40 p-5 space-y-3 text-center" aria-live="polite">
+                <p className="text-xs font-semibold uppercase tracking-wider text-lime-400">🔒 Seus Dados de Acesso</p>
+                <p className="text-sm font-bold text-lime-100">Acesso temporariamente bloqueado</p>
+                <p className="text-xs leading-relaxed text-white/70">Conclua 100% das orientações obrigatórias para liberar os dados de acesso, respeitando a liberação do ADM.</p>
+                {guideResult?.found && guideResult.total > guideResult.completed
+                  ? <p className="text-xs text-lime-200">{guideResult.total-guideResult.completed} orientação(ões) restante(s).</p>
+                  : <p className="text-xs text-white/50">{guideTracking.failed || guideResult ? "Não foi possível validar a conclusão. Confira as orientações ou fale com a equipe H2." : "Verificando as orientações..."}</p>}
+              </section>
+            )}
+
+            {/* === BLOCO LOGIN / ENTREGUE — visível somente após entrega e confirmação das orientações === */}
             {(latestStatus === 'entregue' || latestStatus === 'pedido_entregue') && canAccess && showPrimaryPanel && (
               <div className="order-login-client bg-[#0e1f12] rounded-2xl border border-lime-500/40 p-5 space-y-4">
                 <p className="text-xs text-lime-400 font-semibold uppercase tracking-wider flex items-center gap-1.5">

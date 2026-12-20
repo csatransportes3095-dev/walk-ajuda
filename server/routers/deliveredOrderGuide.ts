@@ -3,13 +3,13 @@ import { DEFAULT_DELIVERED_ORDER_WHATSAPP_TEMPLATE } from "../../shared/delivere
 import { sql } from "drizzle-orm";
 import { z } from "zod";
 import { TRPCError } from "@trpc/server";
-import { getDb, getSetting, upsertSetting } from "../db";
+import { getDb, getSetting, upsertSetting, getCurrentSubOrderStatusSnapshot } from "../db";
 import { requireCustomerSession } from "../customerSession";
 import { sameDeliveredGuideCustomerPhone } from "../deliveredOrderGuidePhone";
 import { resolveDeliveredGuideVideo } from "../../client/src/lib/deliveredGuideVideo";
 import { adminProcedure, publicProcedure, router } from "../_core/trpc";
 import { readGuideLearning, saveGuideLearning } from "../deliveredGuideLearning";
-import { guideSummary, MAX_GUIDE_VIDEO_MS } from "../../shared/deliveredGuideLearning";
+import { guideAllConfirmed, guideSummary, MAX_GUIDE_VIDEO_MS } from "../../shared/deliveredGuideLearning";
 
 // Orientações de pedido entregue: não são perguntas e não alteram status.
 const blockSchema = z.object({
@@ -176,15 +176,17 @@ const globalGuideStoredSchema = globalGuideInputSchema.safeExtend({
 });
 type GlobalGuide = z.infer<typeof globalGuideStoredSchema>;
 
-async function getGlobalGuide(): Promise<GlobalGuide | null> {
+async function getGlobalGuide(strict = false): Promise<GlobalGuide | null> {
   const json = await getSetting(GLOBAL_GUIDE_KEY);
   if (!json) return null;
   try {
     const parsed = globalGuideStoredSchema.safeParse(JSON.parse(json));
-    return parsed.success ? parsed.data : null;
-  } catch {
-    return null;
+    if (parsed.success) return parsed.data;
+    if (strict) throw new Error("Invalid orientation configuration");
+  } catch (error) {
+    if (strict) throw error;
   }
+  return null;
 }
 async function saveGlobalGuide(value: GlobalGuide): Promise<GlobalGuide> {
   const payload = JSON.stringify(value);
@@ -206,6 +208,61 @@ function effectiveLearningBlocks(record: OrderGuide, global: GlobalGuide | null)
   return (global?.blocks ?? record.blocks).filter(block =>
     block.mediaType === "video" ? Boolean(resolveDeliveredGuideVideo(block.videoUrl)) : allowedImageUrl(block.imageUrl));
 }
+// Credential storage is registration-scoped, so only the latest delivered
+// sub-order can unlock it. Derive that identity from the existing server
+// history splitter, never from a client-selected order or percentage.
+async function currentCredentialOrder(registrationId: number, customerPhone: string) {
+  const current = await getCurrentSubOrderStatusSnapshot(registrationId, 0);
+  if (!current || !current.orderNumber || !Number.isSafeInteger(current.orderNumber) ||
+    current.orderNumber <= 0 ||
+    !["entregue", "pedido_entregue"].includes(current.status) ||
+    current.customerPhone.replace(/\D/g, "") !== customerPhone.replace(/\D/g, "")) return null;
+  return current.orderNumber;
+}
+
+async function readTrackingGuide(registrationId: number, orderNumber: number, customerPhone: string) {
+  await ensureInfrastructure();
+  const db = await getDb() as any;
+  if (!db) return {found:false as const};
+  const result = await db.execute(sql`SELECT * FROM deliveredOrderGuides WHERE registrationId=${registrationId} AND orderNumber=${orderNumber} AND status='published' LIMIT 2`);
+  const rows = (Array.isArray(result) ? result[0] : []) || [];
+  if (rows.length !== 1) return {found:false as const};
+  const record = normalizeRow(rows[0]);
+  if (!record || !sameDeliveredGuideCustomerPhone(customerPhone,record.customerPhone)) return {found:false as const};
+  const hidden = await db.execute(sql`SELECT 1 FROM hiddenSubOrders WHERE registrationId=${registrationId} AND subOrderIndex=${record.subOrderIndex} LIMIT 1`);
+  if ((hidden[0] || []).length) return {found:false as const};
+  const global = await getGlobalGuide(true);
+  if (global && global.status !== "published") return {found:false as const};
+  // Refuse malformed legacy content instead of silently dropping obligations.
+  const legacy = global ? null : blocksSchema.safeParse(JSON.parse(String(rows[0].blocks || "[]")));
+  if (!global && !legacy?.success) return {found:false as const};
+  const source = global?.blocks ?? (legacy?.success ? legacy.data : []);
+  const blocks = effectiveLearningBlocks(record,global);
+  if (!blocks.length) return {found:false as const};
+  const items = await readGuideLearning(record,blocks);
+  const requiredCount = source.filter(block => block.required).length;
+  const currentOrder = await currentCredentialOrder(registrationId,customerPhone);
+  const accessReady = record.subOrderIndex === 0 && currentOrder === orderNumber &&
+    requiredCount > 0 && items.length === requiredCount && guideAllConfirmed(items);
+  const titles = new Map(blocks.map(block => [block.id,block.title]));
+  return {found:true as const,token:record.token,...guideSummary(items),accessReady,
+    items:items.map(item => ({blockId:item.blockId,title:titles.get(item.blockId) || "Orientação",confirmedAt:item.confirmedAt}))};
+}
+
+/** Additional prerequisite only; existing delivery, owner and release checks remain mandatory. */
+export async function canReleaseOrderLoginAfterGuide(registrationId: number, customerPhone: string, sessionToken: string): Promise<boolean> {
+  try {
+    const session = await requireCustomerSession(sessionToken, customerPhone);
+    const orderNumber = await currentCredentialOrder(registrationId,session.phone);
+    if (!orderNumber) return false;
+    const result = await readTrackingGuide(registrationId,orderNumber,session.phone);
+    return result.found && result.accessReady;
+  } catch {
+    // Missing, ambiguous, unpublished or unavailable progress never unlocks credentials.
+    return false;
+  }
+}
+
 const learningToken = z.object({
   token:z.string().regex(/^[a-f0-9]{48}$/),
   customerSessionToken:z.string().min(32).max(256),
@@ -296,20 +353,7 @@ export const deliveredOrderGuideRouter = router({
     orderNumber:z.number().int().positive(),
   })).mutation(async ({input}) => {
     const session = await requireCustomerSession(input.customerSessionToken);
-    await ensureInfrastructure();
-    const db = await getDb() as any;
-    const result = await db.execute(sql`SELECT * FROM deliveredOrderGuides WHERE registrationId=${input.registrationId} AND orderNumber=${input.orderNumber} AND status='published' LIMIT 2`);
-    const rows = (Array.isArray(result) ? result[0] : []) || [];
-    if (rows.length !== 1) return {found:false as const};
-    const record = normalizeRow(rows[0]);
-    if (!record || !sameDeliveredGuideCustomerPhone(session.phone,record.customerPhone)) return {found:false as const};
-    const global = await getGlobalGuide();
-    if (global && global.status !== "published") return {found:false as const};
-    const blocks = effectiveLearningBlocks(record,global);
-    if (!blocks.length) return {found:false as const};
-    const items = await readGuideLearning(record,blocks);
-    const titles = new Map(blocks.map(block => [block.id,block.title]));
-    return {found:true as const,token:record.token,...guideSummary(items),items:items.map(item => ({blockId:item.blockId,title:titles.get(item.blockId) || "Orientação",confirmedAt:item.confirmedAt}))};
+    return readTrackingGuide(input.registrationId,input.orderNumber,session.phone);
   }),
 
   getForOrder: adminProcedure
