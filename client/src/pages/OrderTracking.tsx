@@ -10,6 +10,7 @@ import { toast } from "sonner";
 import { trpc } from "@/lib/trpc";
 import { publicSiteUrl } from "@shared/publicLinks";
 import { safeLoginLink } from "@shared/orderLoginPresentation";
+import { resolveReleasedLoginVisibility } from "@shared/orderLoginVisibility";
 import "@/styles/order-login-layout.css";
 import { CustomerOtpLogin, type CustomerOtpResult } from "@/components/CustomerOtpLogin";
 import { findProgressStatusIndex, resolveProgressPosition } from "@shared/orderProgressSequence";
@@ -628,30 +629,40 @@ function OrderTrackingContent() {
     { status: latestStatus || undefined },
     { enabled: canAccess && history.length > 0, staleTime: 0, refetchInterval: 30000, refetchOnWindowFocus: true }
   );
+  const deliveredAccess = canAccess && !!pwdToken && registrationId > 0 &&
+    (latestStatus === 'entregue' || latestStatus === 'pedido_entregue');
   const loginDataQuery = trpc.loginData.getForClient.useQuery(
     { registrationId, customerPhone: searchPhone, cpToken: pwdToken || undefined },
-    { enabled: canAccess && (latestStatus === 'entregue' || latestStatus === 'pedido_entregue') && registrationId > 0,
-      staleTime: 0, refetchInterval: 15000, refetchOnWindowFocus: true }
+    { enabled: deliveredAccess, staleTime: 0, refetchInterval: 15000, refetchOnWindowFocus: true }
   );
   const releasedLoginsQuery = trpc.loginData.listReleasedForClient.useQuery(
     { registrationId, customerPhone: searchPhone, cpToken: pwdToken },
-    { enabled: canAccess && !!pwdToken && registrationId > 0 &&
-      (latestStatus === 'entregue' || latestStatus === 'pedido_entregue'),
-      staleTime: 0, refetchInterval: 15000, refetchOnWindowFocus: true }
+    { enabled: deliveredAccess, staleTime: 0, refetchInterval: 15000, refetchOnWindowFocus: true }
   );
+  const visibility = resolveReleasedLoginVisibility({
+    access: deliveredAccess,
+    primaryConfirmed: loginDataQuery.isSuccess && !loginDataQuery.isPlaceholderData && Boolean(loginDataQuery.data),
+    additionalConfirmed: releasedLoginsQuery.isSuccess && !releasedLoginsQuery.isPlaceholderData,
+    additionalIds: releasedLoginsQuery.data?.map(login => login.id) ?? [],
+  });
+  const primaryReleased = visibility.primary;
   const [additionalQrId, setAdditionalQrId] = useState<number | null>(null);
+  const additionalQrAllowed = additionalQrId !== null && visibility.additionalIds.includes(additionalQrId);
+  const showPrimaryPanel = deliveredAccess && (primaryReleased ||
+    (visibility.additionalIds.length === 0 && !loginDataQuery.isError && !releasedLoginsQuery.isError &&
+      (loginDataQuery.isLoading || releasedLoginsQuery.isSuccess)));
   const additionalQrQuery = trpc.loginData.getAdditionalQrForClient.useQuery(
     { registrationId, customerPhone: searchPhone, cpToken: pwdToken, id: additionalQrId || 0 },
-    { enabled: canAccess && !!pwdToken && additionalQrId !== null && registrationId > 0 }
+    { enabled: additionalQrAllowed, staleTime: 0, gcTime: 0, refetchOnWindowFocus: true }
   );
   const authenticatorQrQuery = trpc.loginData.getAuthenticatorQrForClient.useQuery(
     { registrationId, cpToken: pwdToken },
-    { enabled: canAccess && !!pwdToken && registrationId > 0 }
+    { enabled: primaryReleased, staleTime: 0, gcTime: 0, refetchOnWindowFocus: true }
   );
   const authenticatorCodeQuery = trpc.loginData.getAuthenticatorCodeForClient.useQuery(
     { registrationId, cpToken: pwdToken },
     {
-      enabled: canAccess && !!pwdToken && registrationId > 0 && (latestStatus === 'entregue' || latestStatus === 'pedido_entregue'),
+      enabled: primaryReleased,
       staleTime: 0,
       refetchInterval: 5000,
       refetchOnWindowFocus: true,
@@ -667,9 +678,15 @@ function OrderTrackingContent() {
     ? Math.max(0, Math.ceil((authenticatorCodeQuery.data.expiresAt - authenticatorNow) / 1000))
     : 0;
   const [qrExpanded, setQrExpanded] = useState(false);
+  useEffect(() => { if (!primaryReleased) setQrExpanded(false); }, [primaryReleased]);
+  useEffect(() => { if (!additionalQrAllowed) setAdditionalQrId(null); }, [additionalQrAllowed]);
+  useEffect(() => {
+    setQrExpanded(false);
+    setAdditionalQrId(null);
+  }, [registrationId, searchPhone, pwdToken]);
   const downloadAuthenticatorQr = () => {
     const qr = authenticatorQrQuery.data;
-    if (!qr) return;
+    if (!primaryReleased || !authenticatorQrQuery.isSuccess || authenticatorQrQuery.isFetching || !qr) return;
     try {
       const binary = atob(qr.data);
       const bytes = new Uint8Array(binary.length);
@@ -1934,7 +1951,7 @@ function OrderTrackingContent() {
 
 
             {/* === BLOCO LOGIN / ENTREGUE — visível para o cliente apenas quando entregue === */}
-            {(latestStatus === 'entregue' || latestStatus === 'pedido_entregue') && canAccess && (
+            {(latestStatus === 'entregue' || latestStatus === 'pedido_entregue') && canAccess && showPrimaryPanel && (
               <div className="order-login-client bg-[#0e1f12] rounded-2xl border border-lime-500/40 p-5 space-y-4">
                 <p className="text-xs text-lime-400 font-semibold uppercase tracking-wider flex items-center gap-1.5">
                   <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M15 7a2 2 0 012 2m4 0a6 6 0 01-7.743 5.743L11 17H9v2H7v2H4a1 1 0 01-1-1v-2.586a1 1 0 01.293-.707l5.964-5.964A6 6 0 1121 9z" /></svg>
@@ -1945,7 +1962,7 @@ function OrderTrackingContent() {
                   <div className="flex items-center justify-center py-4">
                     <Loader2 className="w-5 h-5 animate-spin text-lime-400" />
                   </div>
-                ) : loginDataQuery.data ? (
+                ) : primaryReleased && loginDataQuery.data ? (
                   <div className="order-login-fields-grid">
                     {(loginDataQuery.data as any).loginPhone && (
                       <div className="bg-black/30 rounded-xl p-3 flex items-center justify-between gap-3">
@@ -2058,7 +2075,7 @@ function OrderTrackingContent() {
                         </button>
                       </div>
                     )}
-                    {authenticatorCodeQuery.data?.code && (
+                    {authenticatorCodeQuery.isSuccess && !authenticatorCodeQuery.isFetching && authenticatorSecondsLeft > 0 && authenticatorCodeQuery.data?.code && (
                       <div className="rounded-xl border border-cyan-400/35 bg-cyan-500/[0.07] p-3 flex items-center justify-between gap-3">
                         <div className="min-w-0 flex-1">
                           <p className="text-[10px] text-cyan-200/70 uppercase tracking-wider mb-1">CÓDIGO DO AUTENTICADOR</p>
@@ -2079,7 +2096,7 @@ function OrderTrackingContent() {
                         </button>
                       </div>
                     )}
-                    {authenticatorQrQuery.data && (
+                    {authenticatorQrQuery.isSuccess && !authenticatorQrQuery.isFetching && authenticatorQrQuery.data && (
                       <div className="rounded-xl border border-lime-400/35 bg-lime-500/[0.07] p-3 space-y-2.5">
                         <div className="flex items-start gap-2">
                           <QrCode className="w-4 h-4 text-lime-300 mt-0.5 flex-shrink-0" />
@@ -2111,7 +2128,7 @@ function OrderTrackingContent() {
                 )}
               </div>
             )}
-            {qrExpanded && authenticatorQrQuery.data && (
+            {primaryReleased && qrExpanded && authenticatorQrQuery.isSuccess && !authenticatorQrQuery.isFetching && authenticatorQrQuery.data && (
               <div className="fixed inset-0 z-[100] flex items-center justify-center bg-black/85 p-4" onClick={() => setQrExpanded(false)}>
                 <div className="max-h-full max-w-full rounded-xl bg-white p-4 shadow-2xl" onClick={event => event.stopPropagation()}>
                   <img src={`data:${authenticatorQrQuery.data.mimeType};base64,${authenticatorQrQuery.data.data}`} alt="QR Code do autenticador ampliado" className="max-h-[78vh] max-w-[86vw] object-contain" />
@@ -2126,9 +2143,9 @@ function OrderTrackingContent() {
 
             {/* Logins adicionais são independentes do Login 1 e só chegam aqui após liberação no servidor. */}
             {(latestStatus === 'entregue' || latestStatus === 'pedido_entregue') && canAccess &&
-              (releasedLoginsQuery.data?.length ?? 0) > 0 && (
+              visibility.additionalIds.length > 0 && (
               <div className="space-y-4">
-                {releasedLoginsQuery.data!.map(login => (
+                {releasedLoginsQuery.data!.filter(login => visibility.additionalIds.includes(login.id)).map(login => (
                   <div key={login.id} className="rounded-2xl border border-lime-500/40 bg-[#0e1f12] p-5 space-y-3">
                     <h3 className="text-base font-black text-lime-300">🔐 {login.label}</h3>
                     {([
@@ -2180,14 +2197,14 @@ function OrderTrackingContent() {
                 ))}
               </div>
             )}
-            {additionalQrId !== null && (
+            {additionalQrAllowed && (
               <div className="fixed inset-0 z-[100] flex items-center justify-center bg-black/85 p-4"
                 onClick={() => setAdditionalQrId(null)}>
                 <div className="w-full max-w-sm rounded-xl bg-zinc-900 p-4 text-center"
                   onClick={event => event.stopPropagation()}>
                   <h3 className="mb-3 text-sm font-bold text-white">QR do autenticador</h3>
-                  {additionalQrQuery.isLoading ? <Loader2 className="mx-auto h-6 w-6 animate-spin text-lime-400" /> :
-                    additionalQrQuery.data ? (
+                  {additionalQrQuery.isFetching ? <Loader2 className="mx-auto h-6 w-6 animate-spin text-lime-400" /> :
+                    additionalQrQuery.isSuccess && additionalQrQuery.data ? (
                       <img src={`data:${additionalQrQuery.data.mimeType};base64,${additionalQrQuery.data.data}`}
                         alt="QR do autenticador" className="mx-auto max-h-72 max-w-full rounded-lg bg-white p-3" />
                     ) : <p className="text-xs text-zinc-400">QR não disponível.</p>}

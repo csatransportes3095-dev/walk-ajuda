@@ -14,7 +14,6 @@ type Draft = {
 type Field = keyof Draft;
 const fields: Array<[Field, string]> = [
   ['loginPhone', 'Telefone'], ['loginEmail', 'E-mail'], ['loginPassword', 'Senha'],
-  ['emailLink', 'Link de acesso ao e-mail'],
 ];
 const asDraft = (row: Partial<Record<keyof Draft, string | null>>): Draft => ({
   label: row.label || '', loginPhone: row.loginPhone || '', loginEmail: row.loginEmail || '',
@@ -90,6 +89,7 @@ function AdditionalLoginCard({
     if (!cnhCodeSchema.safeParse(draft.cnhCode).success) { toast.error('Código CNH inválido.'); return; }
     save.mutate({
       registrationId, id, ...draft,
+      emailLink: undefined, // Legacy field is no longer edited here; leave persisted value intact.
       authCode: draft.authCode.replace(/[\s-]/g, ''),
       authenticatorQrData: pendingQr && typeof pendingQr === 'object' ? pendingQr.data : undefined,
       authenticatorQrAction: pendingQr === null ? 'delete' : pendingQr ? 'replace' : 'keep',
@@ -97,25 +97,21 @@ function AdditionalLoginCard({
   };
   const busy = save.isPending || remove.isPending || generateEmail.isPending;
   return (
-    <div className="rounded-xl border border-violet-400/30 bg-violet-500/[0.04] p-3 space-y-3" data-additional-login={id}>
+    <div className="order-login-layout bg-lime-500/5 border border-lime-500/30 rounded-lg p-3 space-y-3" data-additional-login={id}>
       <div className="flex flex-wrap items-center justify-between gap-2">
         <button type="button" aria-expanded={expanded} onClick={() => setExpanded(v => !v)}
-          className="flex items-center gap-2 text-sm font-black text-violet-200">
+          className="flex items-center gap-2 text-sm font-semibold text-lime-400">
           🔐 {loginTitle} {dirty && <span className="text-xs text-amber-300">• Não salvo</span>}
           <span className="text-xs text-white/50">{expanded ? 'Recolher' : 'Editar'}</span>
         </button>
         <button type="button" disabled={busy} onClick={() => {
           if (window.confirm('Excluir somente este login adicional? Os demais permanecerão intactos.')) remove.mutate({ registrationId, id });
         }} className="rounded-lg border border-red-400/25 px-2 py-1.5 text-xs text-red-300 disabled:opacity-50">
-          <Trash2 className="mr-1 inline h-3.5 w-3.5" />Excluir
+          <Trash2 className="mr-1 inline h-3.5 w-3.5" />Remover login
         </button>
       </div>
       {expanded && (
         <fieldset disabled={busy} className="min-w-0 space-y-3">
-          <label className="block text-xs text-white/60">Identificação do cartão
-            <input value={draft.label} onChange={e => setField('label', e.target.value)}
-              maxLength={80} className="mt-1 w-full rounded-lg border border-white/15 bg-background px-3 py-2 text-sm" />
-          </label>
           <div className="flex flex-wrap gap-2">
             <button type="button" disabled={busy} onClick={generatePhone} className="rounded-lg border border-cyan-400/30 px-3 py-2 text-xs text-cyan-200">⚡ Gerar telefone</button>
             <button type="button" disabled={busy} onClick={() => generateEmail.mutate({ registrationId })} className="rounded-lg border border-blue-400/30 px-3 py-2 text-xs text-blue-200">✉️ Gerar e-mail H2</button>
@@ -133,12 +129,12 @@ function AdditionalLoginCard({
               } catch { /* Error is reported by mutation. */ }
             }} className="rounded-lg border border-violet-300/40 bg-violet-600 px-3 py-2 text-xs font-bold text-white">⚡ Gerar tudo</button>
           </div>
-          <div className="grid gap-3 sm:grid-cols-2">
+          <div className="order-login-fields-grid">
             {fields.map(([key, label]) => (
-              <label key={key} className="min-w-0 text-xs text-white/60">{label}
+              <label key={key} className="min-w-0 text-xs text-muted-foreground">{label}
                 <div className="mt-1 flex min-w-0 gap-1">
                   <input value={draft[key]} onChange={e => setField(key, e.target.value)}
-                    className="min-w-0 flex-1 rounded-lg border border-white/15 bg-background px-3 py-2 text-xs text-white" />
+                    className="min-w-0 flex-1 rounded-lg border border-border bg-background px-3 py-1.5 text-xs text-foreground focus:outline-none focus:border-lime-500/60" />
                   <OrderLoginCopyButton value={draft[key]} label={label} />
                 </div>
               </label>
@@ -198,7 +194,7 @@ export function OrderAdditionalLoginsAdmin({ registrationId }: { registrationId:
     <section className="space-y-3 rounded-xl border border-violet-400/25 bg-violet-500/[0.035] p-3">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div><h3 className="text-sm font-black text-violet-200">Logins adicionais</h3>
-          <p className="text-[11px] text-white/50">Cada login tem dados independentes. Na entrega, escolha quais liberar ao cliente.</p></div>
+          <p className="text-[11px] text-white/50">Cada login tem dados independentes. Se houver mais de um preenchido, escolha quais liberar na entrega. Cards vazios não contam.</p></div>
         <button type="button" disabled={create.isPending || list.isLoading || list.isError}
           onClick={() => create.mutate({ registrationId })}
           className="flex items-center gap-1 rounded-lg border border-violet-300/40 bg-violet-600 px-3 py-2 text-xs font-bold text-white disabled:opacity-50">
