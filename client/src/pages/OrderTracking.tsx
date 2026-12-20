@@ -1,4 +1,5 @@
 import TrackingScheduleTopCard from "@/components/TrackingScheduleTopCard";
+import DeliveredGuideTrackingPanel from "@/components/DeliveredGuideTrackingPanel";
 import { useAssignedCoupons } from "@/hooks/useAssignedCoupons";
 import { AssignedCouponsPanel } from "@/components/AssignedCouponsPanel";
 import { selectTrackingSchedule } from "@shared/trackingScheduleCard";
@@ -1949,6 +1950,12 @@ function OrderTrackingContent() {
             )}
 
 
+
+            {/* Painel informativo independente das regras existentes de acesso. */}
+            {!admMode && canAccess && pwdToken.length >= 32 && registrationId > 0 && Number(selectedOrderNumber) > 0 &&
+              (latestStatus === 'entregue' || latestStatus === 'pedido_entregue') && (
+                <DeliveredGuideTrackingPanel key={registrationId+":"+String(selectedOrderNumber)+":"+pwdToken} registrationId={registrationId} orderNumber={Number(selectedOrderNumber)} customerSessionToken={pwdToken}/>
+              )}
 
             {/* === BLOCO LOGIN / ENTREGUE — visível para o cliente apenas quando entregue === */}
             {(latestStatus === 'entregue' || latestStatus === 'pedido_entregue') && canAccess && showPrimaryPanel && (

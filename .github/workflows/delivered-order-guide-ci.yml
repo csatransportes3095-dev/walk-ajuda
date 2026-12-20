@@ -4,6 +4,12 @@ on:
     paths:
       - "client/src/components/OrderDeliveredGuide.tsx"
       - "client/src/pages/DeliveredOrderGuidePage.tsx"
+      - "client/src/components/DeliveredGuideTrackingPanel.tsx"
+      - "client/src/pages/OrderTracking.tsx"
+      - "shared/deliveredGuideLearning.ts"
+      - "server/deliveredGuideLearning.ts"
+      - "server/deliveredGuideLearning.test.ts"
+      - "server/deliveredGuideLearningIntegration.test.ts"
       - "server/routers/deliveredOrderGuide.ts"
       - "server/deliveredOrderGuide.test.ts"
       - "server/deliveredOrderWhatsappEditor.test.ts"
@@ -37,6 +43,6 @@ jobs:
           cache: pnpm
       - run: pnpm install --frozen-lockfile
       - name: Verificar mensagem WhatsApp e integracao do Pedido Entregue
-        run: pnpm exec vitest run server/deliveredOrderWhatsappEditor.test.ts server/deliveredOrderGuide.test.ts server/deliveredOrderGuideAccess.test.ts
+        run: pnpm exec vitest run server/deliveredOrderWhatsappEditor.test.ts server/deliveredOrderGuide.test.ts server/deliveredOrderGuideAccess.test.ts server/deliveredOrderGuideLogin.test.ts server/deliveredOrderGuideVideo.test.ts server/deliveredOrderGuideLinks.test.ts server/deliveredGuideLearning.test.ts server/deliveredGuideLearningIntegration.test.ts
       - name: Compilar alteração do Pedido Entregue
         run: pnpm build

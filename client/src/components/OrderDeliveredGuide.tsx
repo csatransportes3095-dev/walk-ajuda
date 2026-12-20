@@ -8,9 +8,9 @@ import { publicSiteUrl } from "@shared/publicLinks";
 import { buildWhatsappMessageUrl } from "@shared/whatsappUrl";
 import { DEFAULT_DELIVERED_ORDER_WHATSAPP_TEMPLATE, renderDeliveredOrderWhatsappMessage } from "@shared/deliveredOrderWhatsapp";
 
-type Block = { id: string; title: string; text: string; imageUrl: string; mediaType: "image" | "video"; videoUrl: string };
-const newBlock = (): Block => ({ id: crypto.randomUUID(), title: "", text: "", imageUrl: "", mediaType: "image", videoUrl: "" });
-const normalizeBlock = (block: Partial<Block> & Pick<Block, "id" | "title" | "text" | "imageUrl">): Block => ({ ...newBlock(), ...block, mediaType: block.mediaType === "video" ? "video" : "image", videoUrl: block.videoUrl || "" });
+type Block = { id: string; title: string; text: string; imageUrl: string; mediaType: "image" | "video"; videoUrl: string; required: boolean };
+const newBlock = (): Block => ({ id: crypto.randomUUID(), title: "", text: "", imageUrl: "", mediaType: "image", videoUrl: "", required: false });
+const normalizeBlock = (block: Partial<Block> & Pick<Block, "id" | "title" | "text" | "imageUrl">): Block => ({ ...newBlock(), ...block, mediaType: block.mediaType === "video" ? "video" : "image", videoUrl: block.videoUrl || "", required: block.required === true });
 
 export default function OrderDeliveredGuide({ registrationId, subOrderIndex, customerPhone, customerName, orderNumber }: {
   registrationId: number;
@@ -27,6 +27,7 @@ export default function OrderDeliveredGuide({ registrationId, subOrderIndex, cus
   const [waMessageDirty, setWaMessageDirty] = useState(false);
   const orderQuery = trpc.deliveredOrderGuide.getForOrder.useQuery(orderKey, { staleTime: 0, refetchOnWindowFocus: true });
   const [open, setOpen] = useState(false);
+  const learningQuery = trpc.deliveredOrderGuide.learningForOrder.useQuery(orderKey,{enabled:open,staleTime:0,refetchOnWindowFocus:true,refetchInterval:15000});
   const [title, setTitle] = useState("ATENÇÃO — PEDIDO ENTREGUE");
   const [intro, setIntro] = useState("Confira com atenção as orientações, imagens e prints enviados pela equipe.");
   const [blocks, setBlocks] = useState<Block[]>([newBlock()]);
@@ -59,6 +60,7 @@ export default function OrderDeliveredGuide({ registrationId, subOrderIndex, cus
     await utils.deliveredOrderGuide.getGlobal.invalidate();
     await query.refetch();
     await utils.deliveredOrderGuide.getForOrder.invalidate(orderKey);
+    await utils.deliveredOrderGuide.learningForOrder.invalidate(orderKey);
   };
   const save = trpc.deliveredOrderGuide.saveGlobal.useMutation({
     onSuccess: async () => { setDirty(false); toast.success("Orientações salvas."); await refresh(); },
@@ -86,6 +88,9 @@ export default function OrderDeliveredGuide({ registrationId, subOrderIndex, cus
     if (!clean.length) { toast.error("Adicione ao menos uma orientação, foto ou vídeo."); return; }
     const invalidVideo = clean.find(b => b.mediaType === "video" && !resolveDeliveredGuideVideo(b.videoUrl));
     if (invalidVideo) { toast.error("Informe uma URL válida do H2 Colombiano, YouTube, Vimeo, Google Drive ou MP4/WebM HTTPS."); return; }
+    if (clean.some(b => b.required && b.mediaType === "video" && resolveDeliveredGuideVideo(b.videoUrl)?.kind !== "file")) {
+      toast.error("Para vídeo obrigatório, use um vídeo nativo do H2 ou arquivo MP4/WebM direto. Incorporações externas não comprovam a reprodução completa."); return;
+    }
     save.mutate({
       title: title.trim(), intro: intro.trim(), blocks: clean,
     });
@@ -132,7 +137,7 @@ export default function OrderDeliveredGuide({ registrationId, subOrderIndex, cus
           <div>
             <h2 className="flex items-center gap-2 text-lg font-black text-emerald-200"><BookOpenCheck className="h-5 w-5"/> PEDIDO ENTREGUE</h2>
             <p className="text-xs text-slate-400">Cadastro GLOBAL · Link exclusivo do pedido {orderNumber || registrationId}.</p>
-            <p className="mt-2 text-xs text-amber-200">Edite uma vez para todos os clientes. Sem perguntas e sem alterar o status do pedido.</p>
+            <p className="mt-2 text-xs text-amber-200">Edite uma vez para todos os clientes. Escolha os blocos obrigatórios para o acompanhamento de orientações. O status e o acesso do pedido não são alterados.</p>
           </div>
           <button type="button" aria-label="Fechar" onClick={() => setOpen(false)} className="rounded-lg border border-white/10 p-2"><X className="h-4 w-4"/></button>
         </header>
@@ -143,6 +148,15 @@ export default function OrderDeliveredGuide({ registrationId, subOrderIndex, cus
           <label className="block text-xs font-bold text-slate-300">EXPLICAÇÃO INICIAL
             <textarea value={intro} rows={3} maxLength={4000} onChange={e => { setIntro(e.target.value); setDirty(true); }} className="mt-1 w-full rounded-lg border border-white/15 bg-black/30 p-3 text-sm text-white"/>
           </label>
+          <section className="space-y-2 rounded-xl border border-violet-400/30 bg-violet-950/30 p-3">
+            <h3 className="text-sm font-black text-violet-200">PROGRESSO DESTE PEDIDO</h3>
+            {learningQuery.isLoading ? <p className="text-xs text-slate-300">Consultando confirmações...</p> : learningQuery.isError ? <p className="text-xs text-amber-200">Não foi possível consultar o progresso.</p> : learningQuery.data && <>
+              <div className="flex items-center justify-between text-sm"><span>{learningQuery.data.completed} de {learningQuery.data.total} obrigatórias confirmadas</span><strong className="text-emerald-300">{learningQuery.data.percent}%</strong></div>
+              <progress className="h-2 w-full accent-emerald-400" max={100} value={learningQuery.data.percent}/>
+              {learningQuery.data.items.map(item => <div key={item.version} className="flex flex-wrap justify-between gap-2 border-t border-white/10 pt-2 text-xs"><span>{record?.blocks.find(b => b.id === item.blockId)?.title || "Orientação"}</span><span className={item.confirmedAt ? "text-emerald-300" : "text-amber-200"}>{item.confirmedAt ? "Confirmada em " + new Date(item.confirmedAt).toLocaleString("pt-BR") : "Pendente"}</span></div>)}
+            </>}
+            <p className="text-[11px] text-slate-400">Confirmações registradas por pedido e versão do conteúdo. Não certificam compreensão nem modificam acesso.</p>
+          </section>
           <div className="flex items-center justify-between gap-3">
             <h3 className="text-sm font-black text-emerald-200">FOTOS, PRINTS E ORIENTAÇÕES GLOBAIS</h3>
             <button type="button" onClick={() => { setDirty(true); setBlocks(b => [...b, newBlock()]); }} className="rounded-lg bg-emerald-500/20 px-3 py-2 text-xs font-bold text-emerald-200"><Plus className="inline h-4 w-4"/> ADICIONAR BLOCO</button>
@@ -152,6 +166,10 @@ export default function OrderDeliveredGuide({ registrationId, subOrderIndex, cus
               <div className="flex items-center justify-between"><span className="text-xs font-black text-emerald-300">BLOCO {index + 1}</span>
                 <button type="button" aria-label="Remover bloco" onClick={() => { setDirty(true); setBlocks(b => b.filter(x => x.id !== block.id)); }} className="rounded-md p-1 text-rose-300"><Trash2 className="h-4 w-4"/></button>
               </div>
+              <label className="flex items-start gap-3 rounded-lg border border-violet-400/30 bg-violet-500/10 p-3 text-sm text-violet-100">
+                <input type="checkbox" checked={block.required} onChange={event => editBlock(block.id,{required:event.target.checked})} className="mt-1 h-5 w-5 accent-violet-400"/>
+                <span><strong>Orientação obrigatória</strong><br/><span className="text-xs text-slate-300">Registra leitura, reprodução completa quando compatível e confirmação individual.</span></span>
+              </label>
               <input value={block.title} maxLength={160} placeholder="Título da orientação" onChange={e => editBlock(block.id, { title: e.target.value })} className="w-full rounded-lg border border-white/15 bg-slate-950 p-3 text-sm"/>
               <textarea value={block.text} rows={4} maxLength={4000} placeholder="Texto explicativo para o cliente" onChange={e => editBlock(block.id, { text: e.target.value })} className="w-full rounded-lg border border-white/15 bg-slate-950 p-3 text-sm"/>
               <div className="grid grid-cols-2 gap-2" role="group" aria-label={"Mídia do bloco " + (index + 1)}>

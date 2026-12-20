@@ -21,7 +21,7 @@ export function isSiteVisitorEntryPath(pathname: string): boolean {
 export function isSecurityPublicPath(pathname: string): boolean {
   // Somente o link individual de Pedido Entregue e sua consulta por token são públicos.
   if (/^\/pedido-entregue\/[a-f0-9]{48}\/?$/.test(pathname)) return true;
-  if (pathname === "/api/trpc/deliveredOrderGuide.getPublic") return true;
+  if (pathname === "/api/trpc/deliveredOrderGuide.getPublic" || pathname === "/api/trpc/deliveredOrderGuide.recordLearning") return true;
   if (/^\/confirmacao-orientacoes\/[a-f0-9]{48}\/?$/.test(pathname)) return true;
   if (pathname === "/api/trpc/orderConfirmation.getPublicGuide") return true;
   // No generic /api bypass: only exact minimal routes.
