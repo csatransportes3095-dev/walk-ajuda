@@ -64,18 +64,30 @@ public static class H2CustomerCardFixture {
       Check(cpf.Visible&&cpf.Text.Contains("***.***.***-**")&&cpf.Bounds.Right<card.Width&&cpf.Bounds.Bottom<card.Height,"blood-red CPF status stays inside registered customer header");
       Check(cpf.BackColor==Color.FromArgb(121,6,6),"blood-red CPF color");
       Check(cpf.Text=="CPF  ***.***.***-**"&&cpf.Cursor==Cursors.Hand,"single status line without redundant action text");
-      var layoutSize=card.Size;
-      foreach(int width in new[]{285,320,364,420,500}){
-        card.Size=new Size(width,108);Application.DoEvents();
-        int numberLeft=102,numberRight=cpf.Left-5;
-        Check(cpf.Visible&&cpf.Right<=width-10&&cpf.Bottom<=100&&cpf.Top>=50,"larger CPF card contained at width "+width);
-        Check(numberRight-numberLeft>=30,"customer number space preserved at width "+width);
-        Check(cpf.Width>=136&&cpf.Height==44,"CPF card enlarged vertically at width "+width);
-        if(width>=364)Check(cpf.Width>=190&&cpf.Font.Size>=11,"larger text and width at "+width);
-        var textSize=TextRenderer.MeasureText(cpf.Text,cpf.Font,new Size(Int32.MaxValue,Int32.MaxValue),TextFormatFlags.NoPadding|TextFormatFlags.NoPrefix);
-        Check(textSize.Width<=cpf.Width-8&&textSize.Height<=cpf.Height-4,"CPF status text fits at width "+width);
+      // Measure a detached card using the same native controls, without pumping
+      // desktop messages or expanding the live fixture beyond its parent frame.
+      using(var layoutTransport=new Transport())
+      using(var layoutHttp=new HttpClient(layoutTransport){BaseAddress=new Uri("https://example.com/")})
+      using(var layoutCard=new H2CustomerCard(layoutHttp,43)){
+        Field<Timer>(layoutCard,"pulse").Stop();
+        var flags=System.Reflection.BindingFlags.Instance|System.Reflection.BindingFlags.NonPublic;
+        typeof(H2CustomerCard).GetField("client",flags).SetValue(layoutCard,"CLIENTE TESTE");
+        typeof(H2CustomerCard).GetField("hasRegisteredCpf",flags).SetValue(layoutCard,(bool?)true);
+        var layoutCpf=Field<Button>(layoutCard,"cpfButton");
+        foreach(int width in new[]{285,320,364,420,500}){
+          Console.WriteLine("Checking detached CPF layout at width "+width);
+          layoutCard.Size=new Size(width,108);
+          int numberLeft=102,numberRight=layoutCpf.Left-5;
+          Check(layoutCpf.Visible&&layoutCpf.Right<=width-10&&layoutCpf.Bottom<=100&&layoutCpf.Top>=50,"larger CPF card contained at width "+width);
+          Check(numberRight-numberLeft>=30,"customer number space preserved at width "+width);
+          Check(layoutCpf.Width>=136&&layoutCpf.Height==44,"CPF card enlarged vertically at width "+width);
+          if(width>=364)Check(layoutCpf.Width>=190&&layoutCpf.Font.Size>=11,"larger text and width at "+width);
+          var textSize=TextRenderer.MeasureText(layoutCpf.Text,layoutCpf.Font,new Size(10000,10000),TextFormatFlags.NoPadding|TextFormatFlags.NoPrefix|TextFormatFlags.SingleLine);
+          Check(textSize.Width<=layoutCpf.Width-8&&textSize.Height<=layoutCpf.Height-4,"CPF status text fits at width "+width);
+        }
+        Check(layoutTransport.Reads==0,"layout checks do not perform network requests");
       }
-      card.Size=layoutSize;Application.DoEvents();
+      Check(owner.Bounds==bounds&&card.Parent==owner,"layout checks leave live fixture unchanged");
       cpf.PerformClick();Check(cpf.Text=="CPF oculto","hide by clicking card without action text");
       cpf.PerformClick();Check(cpf.Text=="CPF  ***.***.***-**","restore mask by clicking card without receiving digits");
       var fullSize=card.Size;card.Height=42;Application.DoEvents();Check(!cpf.Visible,"compact header does not overlap controls");
