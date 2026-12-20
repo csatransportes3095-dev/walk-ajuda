@@ -8294,7 +8294,6 @@ export const appRouter = router({
         const { generateTotp } = await import('./adminAuthenticatorVault');
         const db = await getDb();
         if (!db || !(await canReadOrderLoginExtras(db, input))) return [];
-        if (!(await canReleaseOrderLoginAfterGuide(input.registrationId, input.customerPhone, input.cpToken))) return [];
         const rows = await db.select().from(orderAdditionalLogins)
           .where(and(eq(orderAdditionalLogins.registrationId, input.registrationId), eq(orderAdditionalLogins.releasedToClient, 1)))
           .orderBy(asc(orderAdditionalLogins.displayOrder), asc(orderAdditionalLogins.id));
@@ -8331,7 +8330,6 @@ export const appRouter = router({
         const { eq, and } = await import('drizzle-orm');
         const db = await getDb();
         if (!db || !(await canReadOrderLoginExtras(db, input))) return null;
-        if (!(await canReleaseOrderLoginAfterGuide(input.registrationId, input.customerPhone, input.cpToken))) return null;
         const rows = await db.select({
           storageKey: orderAdditionalLogins.authenticatorQrStorageKey,
           mimeType: orderAdditionalLogins.authenticatorQrMimeType,
