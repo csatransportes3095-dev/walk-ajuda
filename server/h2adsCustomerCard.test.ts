@@ -10,7 +10,7 @@ import { customerCardPhotoKey, getH2AdsCustomerCard } from "./h2adsCustomerCard"
 const phone = "11999990001";
 const key = "profile-photos/" + phone + "-1796947200000.jpg";
 const url = "https://midia.h2colombiano.com/" + key;
-const customer = { id: 31, name: "Pessoa Teste", customerNumber: 45, profilePhotoUrl: url };
+const customer = { id: 31, name: "Pessoa Teste", customerNumber: 45, profilePhotoUrl: url, hasRegisteredCpf: 1 };
 function setup(row: unknown = customer) {
   execute.mockResolvedValueOnce([[{ phone }], []]).mockResolvedValueOnce([[row], []]);
 }
@@ -66,10 +66,26 @@ describe("H2ADS customer card", () => {
     if (!card || !("photoBase64" in card) || !card.photoBase64) throw new Error("missing thumbnail");
     const meta = await sharp(Buffer.from(card.photoBase64,"base64")).metadata();
     expect(meta).toMatchObject({width:128,height:128,format:"jpeg"});
-    expect(Object.keys(card).sort()).toEqual(["code","name","photoBase64","revision"]);
+    expect(Object.keys(card).sort()).toEqual(["code","hasRegisteredCpf","name","photoBase64","revision"]);
+    expect(card.hasRegisteredCpf).toBe(true);
     expect(head).toHaveBeenCalledWith(key);
     setup();expect(await getH2AdsCustomerCard(9,card.revision)).toEqual({unchanged:true});
     expect(get).toHaveBeenCalledTimes(1);
+  });
+  it("exposes only a boolean from the linked official registration, never CPF digits", async () => {
+    setup({...customer, profilePhotoUrl:null, cpf:"00000000000"});
+    const first=await getH2AdsCustomerCard(9);
+    expect(first).toMatchObject({hasRegisteredCpf:true});
+    expect(JSON.stringify(first)).not.toContain("00000000000");
+    expect(first).not.toHaveProperty("cpf");
+    if(!first||!("revision" in first))throw new Error("missing revision");
+    setup({...customer, profilePhotoUrl:null, hasRegisteredCpf:0});
+    const second=await getH2AdsCustomerCard(9, first.revision);
+    expect(second).toMatchObject({hasRegisteredCpf:false});
+    expect(second).not.toHaveProperty("cpf");
+    const source=readFileSync("server/h2adsCustomerCard.ts","utf8");
+    expect(source).toContain("END AS hasRegisteredCpf");
+    expect(source).not.toContain("row.cpf");
   });
   it("shows name and code with initials fallback instead of reading an unsafe key", async () => {
     setup({...customer,profilePhotoUrl:url.replace(phone,"11999990002")});
@@ -171,6 +187,8 @@ describe("H2ADS customer card", () => {
     expect(visual).toContain("cardY=(77+$CustomerBand)");
     expect(visual).toContain("144f+CustomerBand");
     expect(card).toContain("customer-card/");
+    expect(card).toContain("CPF  ***.***.***-**");
+    expect(card).not.toMatch(/public string cpf\b|http\.PostAsync|http\.PutAsync|http\.DeleteAsync/);
     expect(card).not.toMatch(/MoveWindow|FitHostedChrome|SetParent|SendMessage|Process\.Start|File\.Write|--proxy-server/);
   });
 });

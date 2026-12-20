@@ -910,10 +910,15 @@ g.FillRectangle(hardware,w-7f,294f,2.5f,51f);
 }
 }
 public sealed class H2CustomerCard:Panel{
-public sealed class Data{public bool unchanged{get;set;}public string revision{get;set;}public string name{get;set;}public int? code{get;set;}public string photoBase64{get;set;}}
+public sealed class Data{public bool unchanged{get;set;}public string revision{get;set;}public string name{get;set;}public int? code{get;set;}public bool? hasRegisteredCpf{get;set;}public string photoBase64{get;set;}}
 readonly HttpClient http;
 readonly int instance;
 readonly Timer pulse=new Timer{Interval=1000};
+readonly Button cpfButton=new Button();
+readonly Font cpfFont=new Font("Segoe UI",8,FontStyle.Bold);
+readonly ToolTip cpfHelp=new ToolTip();
+bool? hasRegisteredCpf;
+bool cpfStatusHidden;
 string client="",revision="";
 int? code;
 Bitmap photo;
@@ -923,6 +928,13 @@ DateTime next=DateTime.MinValue;
 public H2CustomerCard(HttpClient h,int id){
 http=h;instance=id;BackColor=Color.FromArgb(0,0,2);DoubleBuffered=true;TabStop=false;
 SetStyle(ControlStyles.Selectable,false);
+cpfButton.FlatStyle=FlatStyle.Flat;cpfButton.FlatAppearance.BorderColor=Color.FromArgb(173,23,23);cpfButton.FlatAppearance.BorderSize=1;
+cpfButton.FlatAppearance.MouseOverBackColor=Color.FromArgb(130,8,8);cpfButton.FlatAppearance.MouseDownBackColor=Color.FromArgb(82,0,0);
+cpfButton.UseVisualStyleBackColor=false;cpfButton.BackColor=Color.FromArgb(121,6,6);cpfButton.ForeColor=Color.White;cpfButton.Font=cpfFont;
+cpfButton.TextAlign=ContentAlignment.MiddleCenter;cpfButton.Margin=new Padding(0);cpfButton.Padding=new Padding(0);cpfButton.Visible=false;
+cpfButton.Click+=delegate{cpfStatusHidden=!cpfStatusHidden;UpdateCpfButton();Invalidate();};
+cpfHelp.SetToolTip(cpfButton,"CPF do cadastro oficial. Para editar ou remover, use ADM > Clientes. Nenhum digito do CPF e recebido pela instancia.");
+Controls.Add(cpfButton);
 pulse.Tick+=delegate{if(Visible&&Parent!=null&&DateTime.UtcNow>=next)RefreshCard();};pulse.Start();
 }
 public static H2CustomerCard Create(int id){
@@ -932,7 +944,17 @@ if(id<1||String.IsNullOrWhiteSpace(u)||String.IsNullOrEmpty(k)||String.IsNullOrE
 var http=new HttpClient(new HttpClientHandler{AllowAutoRedirect=false}){BaseAddress=uri,Timeout=TimeSpan.FromSeconds(8)};
 try{http.DefaultRequestHeaders.Authorization=new AuthenticationHeaderValue("Bearer",t);http.DefaultRequestHeaders.Add("X-H2ADS-Worker-Key",k);return new H2CustomerCard(http,id);}catch{http.Dispose();return null;}
 }
-void Clear(){client="";code=null;revision="";if(photo!=null){photo.Dispose();photo=null;}Invalidate();}
+void UpdateCpfButton(){
+if(cpfButton==null)return;
+cpfButton.Visible=hasRegisteredCpf.HasValue&&client.Length>0&&Width>=285&&Height>=96;
+if(!cpfButton.Visible)return;
+cpfButton.Bounds=new Rectangle(Width-146,Height-42,136,34);
+cpfButton.Text=cpfStatusHidden?"CPF oculto\nExibir status":(hasRegisteredCpf.Value?"CPF  ***.***.***-**\nOcultar status":"CPF nao cadastrado\nOcultar status");
+cpfButton.AccessibleName=cpfStatusHidden?"Exibir status do CPF":"Ocultar status do CPF";
+cpfButton.AccessibleDescription="Indicacao do cadastro oficial, sem acesso aos digitos. Edicao somente no ADM.";
+}
+protected override void OnSizeChanged(EventArgs e){base.OnSizeChanged(e);UpdateCpfButton();}
+void Clear(){client="";code=null;revision="";hasRegisteredCpf=null;UpdateCpfButton();if(photo!=null){photo.Dispose();photo=null;}Invalidate();}
 protected override void OnVisibleChanged(EventArgs e){base.OnVisibleChanged(e);if(!Visible){epoch++;Clear();next=DateTime.MinValue;}}
 public async void RefreshCard(){
 if(busy||IsDisposed||!Visible||Parent==null)return;
@@ -945,7 +967,7 @@ if(body.Length>40000)throw new InvalidOperationException();
 var d=new JavaScriptSerializer{MaxJsonLength=40000}.Deserialize<Data>(body);
 if(d!=null&&d.unchanged&&revision.Length==64)return;
 Clear();if(d==null||String.IsNullOrWhiteSpace(d.name)||d.name.Length>128)return;
-client=d.name;code=d.code;revision=d.revision??"";
+client=d.name;code=d.code;hasRegisteredCpf=d.hasRegisteredCpf;revision=d.revision??"";UpdateCpfButton();
 if(!String.IsNullOrEmpty(d.photoBase64)){
 using(var stream=new System.IO.MemoryStream(Convert.FromBase64String(d.photoBase64)))
 using(var img=Image.FromStream(stream,true,true)){
@@ -987,14 +1009,16 @@ if(full){
 using(var pill=Round(new Rectangle(x,8,78,18),10))g.FillPath(ink,pill);
 TextRenderer.DrawText(g,"CLIENTE",tag,new Rectangle(x,8,78,18),blue,f|TextFormatFlags.HorizontalCenter|TextFormatFlags.VerticalCenter);
 if(tw>155)TextRenderer.DrawText(g,"H2ADS",tag,new Rectangle(w-65,8,53,18),blue,f|TextFormatFlags.Right);
-TextRenderer.DrawText(g,title,name,new Rectangle(x,29,tw,h-51),Color.White,f|TextFormatFlags.WordBreak|TextFormatFlags.EndEllipsis);
-TextRenderer.DrawText(g,id,num,new Rectangle(x,h-22,tw,20),blue,f);
+int nameHeight=cpfButton.Visible?Math.Max(16,cpfButton.Top-32):h-51;
+int idWidth=cpfButton.Visible?Math.Max(0,cpfButton.Left-x-5):tw;
+TextRenderer.DrawText(g,title,name,new Rectangle(x,29,tw,nameHeight),Color.White,f|TextFormatFlags.WordBreak|TextFormatFlags.EndEllipsis);
+TextRenderer.DrawText(g,id,idWidth<78?tag:num,new Rectangle(x,h-22,idWidth,20),blue,f|TextFormatFlags.SingleLine|TextFormatFlags.EndEllipsis);
 }else{
 TextRenderer.DrawText(g,title,name,new Rectangle(x,4,tw,h-22),Color.White,f|TextFormatFlags.EndEllipsis|TextFormatFlags.SingleLine);
 TextRenderer.DrawText(g,id,tag,new Rectangle(x,h-18,tw,15),blue,f);
 }
 }}
-protected override void Dispose(bool d){if(d&&!IsDisposed){pulse.Stop();pulse.Dispose();http.Dispose();if(photo!=null){photo.Dispose();photo=null;}}base.Dispose(d);}
+protected override void Dispose(bool d){if(d&&!IsDisposed){pulse.Stop();pulse.Dispose();http.Dispose();cpfHelp.Dispose();cpfButton.Dispose();cpfFont.Dispose();if(photo!=null){photo.Dispose();photo=null;}}base.Dispose(d);}
 }
 '@ -ReferencedAssemblies "System.dll","System.Core.dll","System.Drawing","System.Windows.Forms","UIAutomationClient","UIAutomationTypes","System.Net.Http.dll","System.Web.Extensions.dll"
 

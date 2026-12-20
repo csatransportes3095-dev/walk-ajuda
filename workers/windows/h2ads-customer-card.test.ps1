@@ -20,11 +20,11 @@ $harness=@'
 public static class H2CustomerCardFixture {
   sealed class Owner : IWin32Window {public IntPtr Handle{get;set;}}
   sealed class Transport : HttpMessageHandler {
-    public int Reads;public bool Denied;public bool Unlinked;public string Photo;
+    public int Reads;public bool Denied;public bool Unlinked;public bool HasRegisteredCpf=true;public string Photo;
     protected override System.Threading.Tasks.Task<HttpResponseMessage> SendAsync(HttpRequestMessage r,System.Threading.CancellationToken token){
       if(r.RequestUri.AbsolutePath!="/api/h2ads/worker/customer-card/42")throw new Exception("unexpected route");
       Reads++;
-      string body=Unlinked?"null":new JavaScriptSerializer().Serialize(new {name="CLIENTE TESTE",code=570,revision=new string('a',64),photoBase64=Photo});
+      string body=Unlinked?"null":new JavaScriptSerializer().Serialize(new {name="CLIENTE TESTE",code=570,revision=new string('a',64),photoBase64=Photo,hasRegisteredCpf=HasRegisteredCpf});
       return System.Threading.Tasks.Task.FromResult(new HttpResponseMessage(Denied?System.Net.HttpStatusCode.Forbidden:System.Net.HttpStatusCode.OK){Content=new StringContent(body,Encoding.UTF8,"application/json")});
     }
   }
@@ -60,6 +60,17 @@ public static class H2CustomerCardFixture {
       card.RefreshCard();
       Wait(()=>Field<string>(card,"client")=="CLIENTE TESTE"&&Field<Bitmap>(card,"photo")!=null,"name and registered photo rendered");
       Check(Field<int?>(card,"code")==570&&owner.Bounds==bounds&&card.Parent==owner,"card is a native child of the actual frame");
+      var cpf=Field<Button>(card,"cpfButton");
+      Check(cpf.Visible&&cpf.Text.Contains("***.***.***-**")&&cpf.Bounds.Right<card.Width&&cpf.Bounds.Bottom<card.Height,"blood-red CPF status stays inside registered customer header");
+      Check(cpf.BackColor==Color.FromArgb(121,6,6),"blood-red CPF color");
+      cpf.PerformClick();Check(cpf.Text.Contains("CPF oculto")&&!cpf.Text.Contains("***"),"hide only CPF status");
+      cpf.PerformClick();Check(cpf.Text.Contains("***.***.***-**"),"restore mask without receiving digits");
+      var fullSize=card.Size;card.Height=42;Application.DoEvents();Check(!cpf.Visible,"compact header does not overlap controls");
+      card.Size=fullSize;Application.DoEvents();Check(cpf.Visible,"full header restores CPF status");
+      transport.HasRegisteredCpf=false;card.RefreshCard();
+      Wait(()=>!Field<bool>(card,"busy")&&cpf.Text.Contains("nao cadastrado"),"absence state follows official registration");
+      transport.HasRegisteredCpf=true;card.RefreshCard();
+      Wait(()=>!Field<bool>(card,"busy")&&cpf.Text.Contains("***.***.***-**"),"registered state updates");
       Check(card.Top==49&&card.Bottom<8+43+band&&card.Right<owner.ClientSize.Width,"inside frame below hour and above timer");
       Check(owner.Region.IsVisible(card.Left+10,card.Top+10)&&!owner.Region.IsVisible(60,144+band+10),"reserved header is solid, Chrome hole stays open");
       int browserHeight=owner.Height-144-band-62;
@@ -69,6 +80,7 @@ public static class H2CustomerCardFixture {
       using(var b=new Bitmap(card.Width,card.Height)){card.DrawToBitmap(b,new Rectangle(0,0,b.Width,b.Height));b.Save(System.IO.Path.Combine(output,"cliente-card.png"));}
       transport.Denied=true;card.RefreshCard();
       Wait(()=>!Field<bool>(card,"busy")&&Field<string>(card,"client")==""&&Field<Bitmap>(card,"photo")==null,"permission loss clears private card");
+      Check(!cpf.Visible,"permission loss clears CPF status");
       transport.Denied=false;transport.Photo=null;card.RefreshCard();
       Wait(()=>!Field<bool>(card,"busy")&&Field<string>(card,"client")=="CLIENTE TESTE","initials fallback");
       Check(Field<Bitmap>(card,"photo")==null,"no invented photo");
