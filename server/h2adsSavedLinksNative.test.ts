@@ -31,6 +31,18 @@ describe("H2ADS optional local watermark", () => {
     expect(original?.[1]).toContain("public sealed class H2Watermark");
     expect(encoded).not.toBeNull();
     expect(gunzipSync(Buffer.from(encoded![1], "base64")).toString("utf8")).toBe(original![1]);
+    const phone = native.match(/^Add-Type -TypeDefinition @'\r?\n([\s\S]*?)\r?\n'@(?= -ReferencedAssemblies)/m);
+    expect(phone?.[1]).toContain("public sealed class H2CustomerCard:Panel");
+    const packedPhone = payload.match(/\$h2NativePacked=\[System\.IO\.MemoryStream\]::new\(\[Convert\]::FromBase64String\('([A-Za-z0-9+/=]+)'\)\)/);
+    expect(packedPhone).not.toBeNull();
+    expect(gunzipSync(Buffer.from(packedPhone![1], "base64")).toString("utf8")).toBe(phone![1]);
+    // Reconstruct both original here-strings. All other script bytes must
+    // remain exactly equal, including assembly references and control flow.
+    const restored = payload
+      .replace(/^  \$h2VisualPacked=[\s\S]*?^  Add-Type -TypeDefinition \$h2VisualCode(?= -ReferencedAssemblies)/m, () => original![0])
+      .replace(/^\$h2NativePacked=[\s\S]*?^Add-Type -TypeDefinition \$h2NativeCode(?= -ReferencedAssemblies)/m, () => phone![0]);
+    expect(restored).toBe(native);
+    console.info("Visual delivery size:", payload.length, "/", H2ADS_PHONE_VISUAL_MAX);
     expect(buildH2AdsPhoneVisualPayload("short visual")).toBe("short visual");
     expect(() => buildH2AdsPhoneVisualPayload("x".repeat(75_001))).toThrow();
   });

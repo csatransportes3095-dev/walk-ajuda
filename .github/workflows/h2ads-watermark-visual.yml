@@ -55,6 +55,8 @@ jobs:
           $ErrorActionPreference = "Stop"
           & powershell.exe -NoProfile -NonInteractive -STA -ExecutionPolicy Bypass -File "visual-fixture/h2ads-phone-window.ps1" -BrowserPid 2147483646 -LinksSidebarSelfTest
           if ($LASTEXITCODE -ne 0) { throw "Delivered visual failed compilation or watermark self-test" }
+          & powershell.exe -NoProfile -NonInteractive -STA -ExecutionPolicy Bypass -File "visual-fixture/h2ads-phone-window.ps1" -BrowserPid 2147483646 -VisualSelfTest
+          if ($LASTEXITCODE -ne 0) { throw "Delivered native phone failed compilation or visual self-test" }
       - name: Validate sidebar layout and existing links interactions with synthetic catalog
         shell: powershell
         run: |
