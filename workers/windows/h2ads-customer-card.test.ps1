@@ -63,8 +63,21 @@ public static class H2CustomerCardFixture {
       var cpf=Field<Button>(card,"cpfButton");
       Check(cpf.Visible&&cpf.Text.Contains("***.***.***-**")&&cpf.Bounds.Right<card.Width&&cpf.Bounds.Bottom<card.Height,"blood-red CPF status stays inside registered customer header");
       Check(cpf.BackColor==Color.FromArgb(121,6,6),"blood-red CPF color");
-      cpf.PerformClick();Check(cpf.Text.Contains("CPF oculto")&&!cpf.Text.Contains("***"),"hide only CPF status");
-      cpf.PerformClick();Check(cpf.Text.Contains("***.***.***-**"),"restore mask without receiving digits");
+      Check(cpf.Text=="CPF  ***.***.***-**"&&cpf.Cursor==Cursors.Hand,"single status line without redundant action text");
+      var layoutSize=card.Size;
+      foreach(int width in new[]{285,320,364,420,500}){
+        card.Size=new Size(width,108);Application.DoEvents();
+        int numberLeft=102,numberRight=cpf.Left-5;
+        Check(cpf.Visible&&cpf.Right<=width-10&&cpf.Bottom<=100&&cpf.Top>=50,"larger CPF card contained at width "+width);
+        Check(numberRight-numberLeft>=30,"customer number space preserved at width "+width);
+        Check(cpf.Width>=136&&cpf.Height==44,"CPF card enlarged vertically at width "+width);
+        if(width>=364)Check(cpf.Width>=190&&cpf.Font.Size>=11,"larger text and width at "+width);
+        var textSize=TextRenderer.MeasureText(cpf.Text,cpf.Font,new Size(Int32.MaxValue,Int32.MaxValue),TextFormatFlags.NoPadding|TextFormatFlags.NoPrefix);
+        Check(textSize.Width<=cpf.Width-8&&textSize.Height<=cpf.Height-4,"CPF status text fits at width "+width);
+      }
+      card.Size=layoutSize;Application.DoEvents();
+      cpf.PerformClick();Check(cpf.Text=="CPF oculto","hide by clicking card without action text");
+      cpf.PerformClick();Check(cpf.Text=="CPF  ***.***.***-**","restore mask by clicking card without receiving digits");
       var fullSize=card.Size;card.Height=42;Application.DoEvents();Check(!cpf.Visible,"compact header does not overlap controls");
       card.Size=fullSize;Application.DoEvents();Check(cpf.Visible,"full header restores CPF status");
       transport.HasRegisteredCpf=false;card.RefreshCard();
