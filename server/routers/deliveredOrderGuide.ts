@@ -8,6 +8,8 @@ import { requireCustomerSession } from "../customerSession";
 import { sameDeliveredGuideCustomerPhone } from "../deliveredOrderGuidePhone";
 import { resolveDeliveredGuideVideo } from "../../client/src/lib/deliveredGuideVideo";
 import { adminProcedure, publicProcedure, router } from "../_core/trpc";
+import { readGuideLearning, saveGuideLearning } from "../deliveredGuideLearning";
+import { guideSummary, MAX_GUIDE_VIDEO_MS } from "../../shared/deliveredGuideLearning";
 
 // Orientações de pedido entregue: não são perguntas e não alteram status.
 const blockSchema = z.object({
@@ -17,6 +19,7 @@ const blockSchema = z.object({
   imageUrl: z.string().trim().max(2048),
   mediaType: z.enum(["image", "video"]).default("image"),
   videoUrl: z.string().trim().max(2048).default(""),
+  required: z.boolean().default(false),
 }).superRefine((block, ctx) => {
   if (!block.title && !block.text && !(block.mediaType === "video" ? block.videoUrl : block.imageUrl)) {
     ctx.addIssue({ code: "custom", message: "Adicione texto, foto ou vídeo em cada bloco." });
@@ -25,7 +28,16 @@ const blockSchema = z.object({
     ctx.addIssue({ code: "custom", path: ["videoUrl"], message: "Cole um link válido de vídeo do YouTube, Vimeo, Drive ou arquivo MP4/WebM HTTPS." });
   }
 });
-const blocksSchema = z.array(blockSchema).min(1).max(24);
+const blocksSchema = z.array(blockSchema).min(1).max(24).superRefine((blocks,ctx) => {
+  const ids = new Set<string>();
+  blocks.forEach((block,index) => {
+    if (ids.has(block.id)) ctx.addIssue({code:"custom",path:[index,"id"],message:"Bloco duplicado."});
+    ids.add(block.id);
+    if (block.required && block.mediaType === "video" && resolveDeliveredGuideVideo(block.videoUrl)?.kind !== "file") {
+      ctx.addIssue({code:"custom",path:[index,"required"],message:"Vídeo obrigatório precisa ser do player nativo H2 ou um arquivo direto compatível."});
+    }
+  });
+});
 type Block = z.infer<typeof blockSchema>;
 
 function allowedImageUrl(value: string): boolean {
@@ -188,6 +200,35 @@ function publicGlobalGuide(guide: GlobalGuide) {
   return { found: true as const, title: guide.title, intro: guide.intro, blocks: guide.blocks };
 }
 
+type OrderGuide = NonNullable<Awaited<ReturnType<typeof getByToken>>>;
+function effectiveLearningBlocks(record: OrderGuide, global: GlobalGuide | null): Block[] {
+  if (global && global.status !== "published") return [];
+  return (global?.blocks ?? record.blocks).filter(block =>
+    block.mediaType === "video" ? Boolean(resolveDeliveredGuideVideo(block.videoUrl)) : allowedImageUrl(block.imageUrl));
+}
+const learningToken = z.object({
+  token:z.string().regex(/^[a-f0-9]{48}$/),
+  customerSessionToken:z.string().min(32).max(256),
+});
+const learningSample = z.object({
+  version:z.string().regex(/^[a-f0-9]{64}$/),
+  readMs:z.number().int().min(0).max(8000),
+  seenEnd:z.boolean(),
+  durationMs:z.number().int().positive().max(MAX_GUIDE_VIDEO_MS).nullable(),
+  ranges:z.array(z.tuple([z.number().int().min(0).max(MAX_GUIDE_VIDEO_MS),z.number().int().min(0).max(MAX_GUIDE_VIDEO_MS)])).max(128),
+  confirm:z.boolean(),
+});
+async function authorizedLearningGuide(input:z.infer<typeof learningToken>) {
+  const session = await requireCustomerSession(input.customerSessionToken);
+  const record = await getByToken(input.token);
+  if (!record || !sameDeliveredGuideCustomerPhone(session.phone, record.customerPhone)) {
+    throw new TRPCError({code:"FORBIDDEN",message:"Orientação indisponível para esta sessão."});
+  }
+  const global = await getGlobalGuide();
+  if (global && global.status !== "published") throw new TRPCError({code:"NOT_FOUND",message:"Orientações desativadas."});
+  return {record,blocks:effectiveLearningBlocks(record,global)};
+}
+
 const WHATSAPP_MESSAGE_SETTING_KEY = "delivered_order_guide_whatsapp_message_v1";
 const whatsappMessageSchema = z.string().min(10).max(3500).superRefine((value, ctx) => {
   if (!value.includes("{nome}")) ctx.addIssue({ code: "custom", message: "Mantenha o campo {nome} para identificar o cliente." });
@@ -234,6 +275,42 @@ export const deliveredOrderGuideRouter = router({
     return saveGlobalGuide({ ...existing, status: "draft", updatedAt: new Date().toISOString() });
   }),
 
+
+  learningForOrder: adminProcedure.input(orderKeySchema).query(async ({input}) => {
+    const record = await getByOrder(input.registrationId,input.subOrderIndex);
+    if (!record || record.status !== "published") return {total:0,completed:0,percent:0,items:[] as Awaited<ReturnType<typeof readGuideLearning>>};
+    const global = await getGlobalGuide();
+    const items = await readGuideLearning(record,effectiveLearningBlocks(record,global));
+    return {...guideSummary(items),items};
+  }),
+
+  recordLearning: publicProcedure.input(learningToken.extend({sample:learningSample})).mutation(async ({input}) => {
+    const {record,blocks} = await authorizedLearningGuide(input);
+    return saveGuideLearning(record,blocks,input.sample);
+  }),
+
+  // Read-only, authenticated orientation panel. Never returns access credentials.
+  learningForTracking: publicProcedure.input(z.object({
+    customerSessionToken:z.string().min(32).max(256),
+    registrationId:z.number().int().positive(),
+    orderNumber:z.number().int().positive(),
+  })).mutation(async ({input}) => {
+    const session = await requireCustomerSession(input.customerSessionToken);
+    await ensureInfrastructure();
+    const db = await getDb() as any;
+    const result = await db.execute(sql`SELECT * FROM deliveredOrderGuides WHERE registrationId=${input.registrationId} AND orderNumber=${input.orderNumber} AND status='published' LIMIT 2`);
+    const rows = (Array.isArray(result) ? result[0] : []) || [];
+    if (rows.length !== 1) return {found:false as const};
+    const record = normalizeRow(rows[0]);
+    if (!record || !sameDeliveredGuideCustomerPhone(session.phone,record.customerPhone)) return {found:false as const};
+    const global = await getGlobalGuide();
+    if (global && global.status !== "published") return {found:false as const};
+    const blocks = effectiveLearningBlocks(record,global);
+    if (!blocks.length) return {found:false as const};
+    const items = await readGuideLearning(record,blocks);
+    const titles = new Map(blocks.map(block => [block.id,block.title]));
+    return {found:true as const,token:record.token,...guideSummary(items),items:items.map(item => ({blockId:item.blockId,title:titles.get(item.blockId) || "Orientação",confirmedAt:item.confirmedAt}))};
+  }),
 
   getForOrder: adminProcedure
     .input(orderKeySchema)
@@ -355,8 +432,13 @@ export const deliveredOrderGuideRouter = router({
       if (!record.openedAt) {
         await db.execute(sql`UPDATE deliveredOrderGuides SET openedAt=NOW() WHERE id=${record.id}`);
       }
+      // A temporary telemetry outage must not hide the existing instructional content.
+      let learning: Awaited<ReturnType<typeof readGuideLearning>> = [];
+      let learningAvailable = true;
+      try { learning = await readGuideLearning(record, effectiveLearningBlocks(record,global)); }
+      catch { learningAvailable = false; }
       if (global) {
-        return { ...publicGlobalGuide(global), customerName: record.customerName, orderNumber: record.orderNumber };
+        return { ...publicGlobalGuide(global), customerName: record.customerName, orderNumber: record.orderNumber, learning, learningAvailable };
       }
       // A página do cliente não recebe telefone nem dados internos do ADM.
       return {
@@ -366,6 +448,8 @@ export const deliveredOrderGuideRouter = router({
         blocks: record.blocks.filter(block => block.mediaType === "video" ? Boolean(resolveDeliveredGuideVideo(block.videoUrl)) : allowedImageUrl(block.imageUrl)),
         customerName: record.customerName,
         orderNumber: record.orderNumber,
+        learning,
+        learningAvailable,
       };
     }),
 });
