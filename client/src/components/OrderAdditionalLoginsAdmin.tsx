@@ -3,6 +3,7 @@ import { Plus, Trash2, Save, RefreshCw, ShieldCheck } from 'lucide-react';
 import { toast } from 'sonner';
 import { trpc } from '@/lib/trpc';
 import { OrderLoginCopyButton } from '@/components/OrderLoginCopyButton';
+import { OrderAuthenticatorPanel } from '@/components/OrderAuthenticatorPanel';
 import { AuthenticatorQrAdminField, type PendingQr } from '@/components/AuthenticatorQrAdminField';
 import { OrderLoginCnhField, OrderLoginGlobalGroup } from '@/components/OrderLoginExtrasFields';
 import { cnhCodeSchema } from '@shared/orderLoginPresentation';
@@ -146,9 +147,10 @@ function AdditionalLoginCard({
             <textarea rows={3} value={draft.loginNotes} onChange={e => setField('loginNotes', e.target.value)}
               className="mt-1 w-full rounded-lg border border-white/15 bg-background px-3 py-2 text-xs text-white" />
           </label>
-          <section aria-label={"Autenticador de " + loginTitle} data-testid="additional-login-authenticator" className="space-y-3 rounded-xl border border-emerald-400/35 bg-emerald-950/20 p-3">
+          <OrderAuthenticatorPanel title={"AUTENTICADOR DO LOGIN " + displayOrder}>
+          <section aria-label={"Autenticador de " + loginTitle} data-testid="additional-login-authenticator" className="space-y-3 rounded-xl border border-red-500/30 bg-[#14090b] p-3">
             <div className="flex flex-wrap items-center justify-between gap-2">
-              <h4 className="flex min-w-0 items-center gap-2 break-words text-sm font-bold text-emerald-200"><ShieldCheck className="h-5 w-5 shrink-0" /> Autenticador de {loginTitle}</h4>
+              <h4 className="flex min-w-0 items-center gap-2 break-words text-sm font-black tracking-wide text-white"><ShieldCheck className="h-5 w-5 shrink-0 text-red-300" /> AUTENTICADOR PRIVADO DO ADM</h4>
               <span role="status" className={`text-xs font-semibold ${authenticatorChanged ? 'text-amber-300' : 'text-emerald-300'}`}>{authenticatorChanged ? 'Alterações não salvas' : savedAuthCode || hasAuthenticatorQr ? 'Configuração salva' : 'Não configurado'}</span>
             </div>
             <p className="text-xs text-white/60">Configuração independente. Salvar este cartão não modifica o autenticador dos outros logins. Use somente contas cuja administração esteja autorizada.</p>
@@ -166,6 +168,7 @@ function AdditionalLoginCard({
               authenticatorSecret={draft.authCode} hasExistingQr={hasAuthenticatorQr}
               pendingValue={pendingQr} onPendingValueChange={v => { setPendingQr(v); setDirty(true); }} disabled={busy} />
           </section>
+          </OrderAuthenticatorPanel>
           <button type="button" disabled={busy || !cnhCodeSchema.safeParse(draft.cnhCode).success}
             onClick={submit} className="flex w-full items-center justify-center gap-2 rounded-lg bg-lime-600 px-4 py-3 text-sm font-black text-white disabled:opacity-50">
             {save.isPending ? <RefreshCw className="h-4 w-4 animate-spin" /> : <Save className="h-4 w-4" />}

@@ -4,6 +4,9 @@ on:
     branches: [fix/h2ads-proxy-failover-20261213]
     paths:
       - 'client/src/components/OrderAdditionalLoginsAdmin.tsx'
+      - 'client/src/components/OrderAuthenticatorPanel.tsx'
+      - 'client/src/pages/AdminOrders.tsx'
+      - 'server/orderAuthenticatorPanelVisual.test.ts'
       - 'client/src/components/AuthenticatorQrAdminField.tsx'
       - 'server/orderAdditionalAuthenticatorPanel.test.ts'
       - 'client/src/pages/OrderTracking.tsx'
@@ -24,12 +27,14 @@ jobs:
       - name: Preserve backend, delivery and authentication access
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
-        run: git diff --exit-code "$BASE_SHA" HEAD -- server/routers.ts server/routers server/adminAuthenticatorVault.ts drizzle client/src/pages/AdminOrders.tsx client/src/components/OrderLoginAuthenticatorCode.tsx
+        run: git diff --exit-code "$BASE_SHA" HEAD -- server/routers.ts server/routers server/adminAuthenticatorVault.ts drizzle client/src/pages/OrderTracking.tsx client/src/components/OrderLoginAuthenticatorCode.tsx client/src/components/AuthenticatorQrAdminField.tsx
       - uses: pnpm/action-setup@v4
       - uses: actions/setup-node@v4
         with:
           node-version: 22
           cache: pnpm
       - run: pnpm install --frozen-lockfile
-      - run: pnpm exec vitest run server/orderAdditionalAuthenticatorPanel.test.ts server/orderLoginVisibility.test.ts server/orderLoginImprovements.test.ts server/adminAuthenticatorOrder.test.ts server/adminAuthenticatorVault.test.ts
+      - name: Verify existing Render source preparation compatibility
+        run: node --test scripts/order-login-render-compat.test.mjs
+      - run: pnpm exec vitest run server/orderAuthenticatorPanelVisual.test.ts server/orderAdditionalAuthenticatorPanel.test.ts server/orderLoginVisibility.test.ts server/orderLoginImprovements.test.ts server/adminAuthenticatorOrder.test.ts server/adminAuthenticatorVault.test.ts
       - run: pnpm build
