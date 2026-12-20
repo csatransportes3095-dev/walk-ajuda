@@ -915,7 +915,8 @@ readonly HttpClient http;
 readonly int instance;
 readonly Timer pulse=new Timer{Interval=1000};
 readonly Button cpfButton=new Button();
-readonly Font cpfFont=new Font("Segoe UI",8,FontStyle.Bold);
+readonly Font cpfFont=new Font("Segoe UI",11,FontStyle.Bold);
+readonly Font cpfCompactFont=new Font("Segoe UI",9,FontStyle.Bold);
 readonly ToolTip cpfHelp=new ToolTip();
 bool? hasRegisteredCpf;
 bool cpfStatusHidden;
@@ -931,9 +932,9 @@ SetStyle(ControlStyles.Selectable,false);
 cpfButton.FlatStyle=FlatStyle.Flat;cpfButton.FlatAppearance.BorderColor=Color.FromArgb(173,23,23);cpfButton.FlatAppearance.BorderSize=1;
 cpfButton.FlatAppearance.MouseOverBackColor=Color.FromArgb(130,8,8);cpfButton.FlatAppearance.MouseDownBackColor=Color.FromArgb(82,0,0);
 cpfButton.UseVisualStyleBackColor=false;cpfButton.BackColor=Color.FromArgb(121,6,6);cpfButton.ForeColor=Color.White;cpfButton.Font=cpfFont;
-cpfButton.TextAlign=ContentAlignment.MiddleCenter;cpfButton.Margin=new Padding(0);cpfButton.Padding=new Padding(0);cpfButton.Visible=false;
+cpfButton.TextAlign=ContentAlignment.MiddleCenter;cpfButton.Margin=new Padding(0);cpfButton.Padding=new Padding(0);cpfButton.Cursor=Cursors.Hand;cpfButton.Visible=false;
 cpfButton.Click+=delegate{cpfStatusHidden=!cpfStatusHidden;UpdateCpfButton();Invalidate();};
-cpfHelp.SetToolTip(cpfButton,"CPF do cadastro oficial. Para editar ou remover, use ADM > Clientes. Nenhum digito do CPF e recebido pela instancia.");
+cpfHelp.SetToolTip(cpfButton,"Clique para ocultar ou exibir a indicacao. Para editar ou remover o CPF oficial, use ADM > Clientes. Nenhum digito do CPF e recebido pela instancia.");
 Controls.Add(cpfButton);
 pulse.Tick+=delegate{if(Visible&&Parent!=null&&DateTime.UtcNow>=next)RefreshCard();};pulse.Start();
 }
@@ -948,8 +949,12 @@ void UpdateCpfButton(){
 if(cpfButton==null)return;
 cpfButton.Visible=hasRegisteredCpf.HasValue&&client.Length>0&&Width>=285&&Height>=96;
 if(!cpfButton.Visible)return;
-cpfButton.Bounds=new Rectangle(Width-146,Height-42,136,34);
-cpfButton.Text=cpfStatusHidden?"CPF oculto\nExibir status":(hasRegisteredCpf.Value?"CPF  ***.***.***-**\nOcultar status":"CPF nao cadastrado\nOcultar status");
+// Reserve the lower left of the existing customer band for the registration number.
+int cardWidth=Math.Min(218,Math.Max(136,Width-174));
+int cardHeight=Math.Min(44,Height-58);
+cpfButton.Bounds=new Rectangle(Width-cardWidth-10,Height-cardHeight-8,cardWidth,cardHeight);
+cpfButton.Font=cardWidth>=172?cpfFont:cpfCompactFont;
+cpfButton.Text=cpfStatusHidden?"CPF oculto":(hasRegisteredCpf.Value?"CPF  ***.***.***-**":"CPF nao cadastrado");
 cpfButton.AccessibleName=cpfStatusHidden?"Exibir status do CPF":"Ocultar status do CPF";
 cpfButton.AccessibleDescription="Indicacao do cadastro oficial, sem acesso aos digitos. Edicao somente no ADM.";
 }
@@ -1018,7 +1023,7 @@ TextRenderer.DrawText(g,title,name,new Rectangle(x,4,tw,h-22),Color.White,f|Text
 TextRenderer.DrawText(g,id,tag,new Rectangle(x,h-18,tw,15),blue,f);
 }
 }}
-protected override void Dispose(bool d){if(d&&!IsDisposed){pulse.Stop();pulse.Dispose();http.Dispose();cpfHelp.Dispose();cpfButton.Dispose();cpfFont.Dispose();if(photo!=null){photo.Dispose();photo=null;}}base.Dispose(d);}
+protected override void Dispose(bool d){if(d&&!IsDisposed){pulse.Stop();pulse.Dispose();http.Dispose();cpfHelp.Dispose();cpfButton.Dispose();cpfFont.Dispose();cpfCompactFont.Dispose();if(photo!=null){photo.Dispose();photo=null;}}base.Dispose(d);}
 }
 '@ -ReferencedAssemblies "System.dll","System.Core.dll","System.Drawing","System.Windows.Forms","UIAutomationClient","UIAutomationTypes","System.Net.Http.dll","System.Web.Extensions.dll"
 

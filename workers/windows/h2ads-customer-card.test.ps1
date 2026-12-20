@@ -63,10 +63,48 @@ public static class H2CustomerCardFixture {
       var cpf=Field<Button>(card,"cpfButton");
       Check(cpf.Visible&&cpf.Text.Contains("***.***.***-**")&&cpf.Bounds.Right<card.Width&&cpf.Bounds.Bottom<card.Height,"blood-red CPF status stays inside registered customer header");
       Check(cpf.BackColor==Color.FromArgb(121,6,6),"blood-red CPF color");
-      cpf.PerformClick();Check(cpf.Text.Contains("CPF oculto")&&!cpf.Text.Contains("***"),"hide only CPF status");
-      cpf.PerformClick();Check(cpf.Text.Contains("***.***.***-**"),"restore mask without receiving digits");
-      var fullSize=card.Size;card.Height=42;Application.DoEvents();Check(!cpf.Visible,"compact header does not overlap controls");
-      card.Size=fullSize;Application.DoEvents();Check(cpf.Visible,"full header restores CPF status");
+      Check(cpf.Text=="CPF  ***.***.***-**"&&cpf.Cursor==Cursors.Hand,"single status line without redundant action text");
+      // Measure a detached card using the same native controls, without pumping
+      // desktop messages or expanding the live fixture beyond its parent frame.
+      using(var layoutTransport=new Transport())
+      using(var layoutHttp=new HttpClient(layoutTransport){BaseAddress=new Uri("https://example.com/")})
+      using(var layoutCard=new H2CustomerCard(layoutHttp,43)){
+        Field<Timer>(layoutCard,"pulse").Stop();
+        var flags=System.Reflection.BindingFlags.Instance|System.Reflection.BindingFlags.NonPublic;
+        typeof(H2CustomerCard).GetField("client",flags).SetValue(layoutCard,"CLIENTE TESTE");
+        typeof(H2CustomerCard).GetField("hasRegisteredCpf",flags).SetValue(layoutCard,(bool?)true);
+        var layoutCpf=Field<Button>(layoutCard,"cpfButton");
+        foreach(int width in new[]{285,320,364,420,500}){
+          Console.WriteLine("Checking detached CPF layout at width "+width);
+          layoutCard.Size=new Size(width,108);
+          int numberLeft=102,numberRight=layoutCpf.Left-5;
+          Check(layoutCpf.Visible&&layoutCpf.Right<=width-10&&layoutCpf.Bottom<=100&&layoutCpf.Top>=50,"larger CPF card contained at width "+width);
+          Check(numberRight-numberLeft>=30,"customer number space preserved at width "+width);
+          Check(layoutCpf.Width>=136&&layoutCpf.Height==44,"CPF card enlarged vertically at width "+width);
+          if(width>=364)Check(layoutCpf.Width>=190&&layoutCpf.Font.Size>=11,"larger text and width at "+width);
+          var textSize=TextRenderer.MeasureText(layoutCpf.Text,layoutCpf.Font,new Size(10000,10000),TextFormatFlags.NoPadding|TextFormatFlags.NoPrefix|TextFormatFlags.SingleLine);
+          Check(textSize.Width<=layoutCpf.Width-8&&textSize.Height<=layoutCpf.Height-4,"CPF status text fits at width "+width);
+        }
+        // Dispatch the real Button Click event without PerformClick's desktop
+        // focus and validation path. The production event handler is unchanged.
+        var onClick=typeof(Button).GetMethod("OnClick",flags);
+        Check(onClick!=null&&layoutCpf.Enabled&&layoutCpf.Visible,"native button ready for click event");
+        Console.WriteLine("Dispatching first CPF Click event without desktop focus");
+        onClick.Invoke(layoutCpf,new object[]{EventArgs.Empty});
+        Check(layoutCpf.Text=="CPF oculto"&&Field<bool>(layoutCard,"cpfStatusHidden"),"click event hides status without action text");
+        Console.WriteLine("Dispatching second CPF Click event without desktop focus");
+        onClick.Invoke(layoutCpf,new object[]{EventArgs.Empty});
+        Check(layoutCpf.Text=="CPF  ***.***.***-**"&&!Field<bool>(layoutCard,"cpfStatusHidden"),"click event restores mask without receiving digits");
+        var fullSize=layoutCard.Size;
+        layoutCard.Height=42;
+        Check(!layoutCpf.Visible,"compact header does not overlap controls");
+        layoutCard.Size=fullSize;
+        Check(layoutCpf.Visible,"full header restores CPF status");
+        Check(layoutTransport.Reads==0,"layout and click checks do not perform network requests");
+      }
+      Check(owner.Bounds==bounds&&card.Parent==owner,"layout checks leave live fixture unchanged");
+      Check(cpf.Text=="CPF  ***.***.***-**"&&!Field<bool>(card,"cpfStatusHidden"),"detached click does not alter the active customer card");
+      Console.WriteLine("Checking live card registration updates and permission loss");
       transport.HasRegisteredCpf=false;card.RefreshCard();
       Wait(()=>!Field<bool>(card,"busy")&&cpf.Text.Contains("nao cadastrado"),"absence state follows official registration");
       transport.HasRegisteredCpf=true;card.RefreshCard();
