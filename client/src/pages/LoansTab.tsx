@@ -13,7 +13,7 @@ import {isCustomerInterestProof,readCustomerInterestProof} from "@shared/loanInt
 import { summarizeCustomerInstallments, loanReviewKey } from "@shared/loanCustomerPresentation";
 import {highlightDate,highlightToday,highlightPaid,highlightTime,selectHighlights} from "@/lib/loanInstallmentHighlights";
 import {
-  Banknote, Clock, CheckCircle2, XCircle, AlertTriangle, ChevronDown, ChevronUp,
+  Banknote, Clock, CheckCircle2, XCircle, AlertTriangle, ChevronDown, ChevronUp, ChevronRight,
   Upload, Copy, RefreshCw, Send, CalendarDays, Info, ClipboardCheck,
   Zap, AlertCircle, RotateCcw, Wallet, Flag, Calendar, TrendingUp,
   ShieldAlert, CircleDollarSign, CheckCheck, Timer, UsersRound
@@ -431,8 +431,22 @@ return <>                  {canPayPix && <Button className="mt-2.5 w-full gap-2 
                     <CircleDollarSign className="w-4 h-4"/>{hasActivePix?"Consultar PIX anterior":"Pagar com PIX"}
                   </Button>}
                   {!hasActivePix&&!inst.proofSentAt&&inst.status==="pendente"&&Number(inst.interestOfferCents)>0&&(showAutomaticPix||showSendProof)&&<>
-                    <Button variant="outline" className="mt-2.5 w-full min-h-11 h-auto whitespace-normal border-amber-400/50 bg-amber-500/10 text-amber-200 hover:bg-amber-500/20" onClick={()=>showAutomaticPix?onPix(Number(inst.id),Number(inst.installmentNumber),"interest"):onUpload(Number(inst.id),Number(inst.interestOfferCents))}><Wallet className="w-4 h-4 mr-2"/>Pagar somente juros · {fmt(Number(inst.interestOfferCents)/100)}</Button>
-                    <p className="mt-1 text-xs text-amber-200/80">O principal permanece em aberto. A dívida será renovada após confirmação.</p>
+                    <div data-testid="loan-interest-card" className="mt-3 min-w-0 rounded-2xl border border-fuchsia-300/85 p-2.5 sm:p-3" style={{background:"linear-gradient(125deg, #183d9b 0%, #250b4c 32%, #300b48 70%, #76114f 100%)",boxShadow:"0 0 0 1px #a855f755, 0 0 14px #a855f745, inset 0 0 16px #b339ff25"}}>
+                      <div className="mb-2.5 flex items-center justify-center gap-2" aria-hidden="true">
+                        <span className="h-px min-w-0 flex-1 bg-gradient-to-r from-transparent to-violet-300/70"/>
+                        <span className="shrink-0 rounded-full border border-fuchsia-200/70 px-2.5 py-1 text-[10px] font-black tracking-wider text-white sm:text-xs" style={{background:"linear-gradient(100deg,#6323bd,#99138f)",boxShadow:"0 0 8px #c026d345"}}>SOMENTE JUROS</span>
+                        <span className="h-px min-w-0 flex-1 bg-gradient-to-l from-transparent to-fuchsia-300/70"/>
+                      </div>
+                      <button type="button" data-testid="loan-interest-button" className="flex min-h-14 w-full min-w-0 items-center gap-2 rounded-xl border border-violet-200/90 px-2.5 py-3 text-left text-white shadow-md transition-[filter,transform] hover:brightness-110 active:scale-[0.98] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-white sm:gap-3 sm:px-3" style={{background:"linear-gradient(110deg, #264ac6 0%, #5720b7 40%, #7c168d 78%, #9a156d 100%)",boxShadow:"inset 0 1px 1px #ffffff45, 0 0 10px #a855f745"}} onClick={()=>showAutomaticPix?onPix(Number(inst.id),Number(inst.installmentNumber),"interest"):onUpload(Number(inst.id),Number(inst.interestOfferCents))}>
+                        <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-white/35 bg-white/10" aria-hidden="true"><Wallet className="h-5 w-5"/></span>
+                        <span className="min-w-0 flex-1 text-center text-sm font-bold leading-snug text-white sm:text-base">Pagar somente juros <span className="whitespace-nowrap">· {fmt(Number(inst.interestOfferCents)/100)}</span></span>
+                        <ChevronRight className="h-5 w-5 shrink-0" aria-hidden="true"/>
+                      </button>
+                      <div className="mt-2.5 flex items-start gap-2 rounded-xl border border-violet-200/15 bg-[#180b35] px-2.5 py-2.5 text-xs leading-relaxed text-[#f0e7ff] sm:text-sm">
+                        <Info className="mt-0.5 h-4 w-4 shrink-0 text-violet-200" aria-hidden="true"/>
+                        <p>O principal permanece em aberto. A dívida será renovada após confirmação.</p>
+                      </div>
+                    </div>
                   </>}
                   {inst.status==="em_analise"&&isCustomerInterestProof(inst.proofUrl)&&<p className="mt-2 text-xs text-amber-300">Comprovante de juros em análise{readCustomerInterestProof(inst.proofUrl)?" · "+fmt(readCustomerInterestProof(inst.proofUrl)!.amountCents/100):""}</p>}
                   {hasActivePix && showSendProof && <p className="mt-1 text-xs text-amber-400">Existe uma cobrança anterior em conciliação. Não faça outro pagamento.</p>}
