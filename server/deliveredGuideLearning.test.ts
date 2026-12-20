@@ -1,4 +1,5 @@
 import { describe, it, expect } from "vitest";
+import { buildGuideCompletionNotice, confirmedCompletionIdentity, completionNoticePhotoKey } from "./deliveredGuideCompletionNotice";
 import { guideReadingTarget, guideReadIncrement, mergeGuideRanges, guideWatchedMs, guidePlayedRanges, guideReady, guideSummary, guideAllConfirmed, type GuideLearningProgress } from "../shared/deliveredGuideLearning";
 const progress: GuideLearningProgress = {version:"a",blockId:"a",required:true,minReadMs:8000,videoTracked:true,readMs:8000,seenEnd:true,durationMs:60000,ranges:[],confirmedAt:null};
 describe("isolated orientation learning telemetry", () => {
@@ -38,5 +39,40 @@ describe("isolated orientation learning telemetry", () => {
     expect(guideReady(full)).toBe(true);
     expect(guideSummary([full])).toEqual({total:1,completed:0,percent:0});
     expect(guideSummary([{...full,confirmedAt:"2026-01-01T00:00:00Z"},{...full,required:false}])).toEqual({total:1,completed:1,percent:100});
+  });
+});
+
+
+describe("notificação ADM ao concluir orientações",()=>{
+  const identity={id:7,registrationId:23,orderNumber:100};
+  const complete={...progress,ranges:[[0,60000]] as [number,number][],confirmedAt:"2026-01-01T12:00:00Z"};
+  it("cria identidade apenas ao concluir todas as etapas obrigatórias",()=>{
+    for(let done=0;done<=4;done++){
+      const blocks=Array.from({length:4},(_,i)=>({...complete,blockId:String(i),confirmedAt:i<done?complete.confirmedAt:null}));
+      expect(confirmedCompletionIdentity(identity,blocks)).toEqual(done===4?{guideId:7,registrationId:23,orderNumber:100}:null);
+    }
+    expect(confirmedCompletionIdentity(identity,[])).toBeNull();
+    expect(confirmedCompletionIdentity(identity,[{...complete,readMs:0}])).toBeNull();
+    expect(confirmedCompletionIdentity({...identity,orderNumber:null},[complete])).toBeNull();
+  });
+  it("não afirma liberação pendente e protege campos HTML",()=>{
+    const event={guideId:7,registrationId:23,orderNumber:100,customerName:"Cliente <b>Teste</b>",customerPhone:"11999990000",customerNumber:32,service:"Serviço",option:null,completed:4,total:4,confirmedAt:complete.confirmedAt,photoKey:null,accessReleased:false};
+    const pending=buildGuideCompletionNotice(event,false);
+    expect(pending.subject).toContain("ACESSO PENDENTE");
+    expect(pending.html).toContain("Cliente &lt;b&gt;Teste&lt;/b&gt;");
+    expect(pending.html).toContain("Foto de perfil não disponível");
+    const released=buildGuideCompletionNotice({...event,accessReleased:true},true);
+    expect(released.subject).toContain("ACESSO DO CLIENTE LIBERADO");
+    expect(released.html).toContain("100% CONCLUÍDO");
+    expect(released.html).toContain("foto de perfil cadastrada segue em anexo");
+  });
+  it("só aceita foto cadastrada no storage H2 e vinculada ao telefone exato",()=>{
+    const base="https://midia.h2colombiano.com";
+    const key="profile-photos/11999990000-1790000000000.jpg";
+    expect(completionNoticePhotoKey(base+"/"+key,"11999990000",base)).toBe(key);
+    expect(completionNoticePhotoKey(base+"/"+key,"11999990001",base)).toBeNull();
+    expect(completionNoticePhotoKey("https://other.example/"+key,"11999990000",base)).toBeNull();
+    expect(completionNoticePhotoKey(base+"/"+key+"?token=x","11999990000",base)).toBeNull();
+    expect(completionNoticePhotoKey(base+"/documents/11999990000.png","11999990000",base)).toBeNull();
   });
 });

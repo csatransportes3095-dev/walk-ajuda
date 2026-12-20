@@ -9,6 +9,8 @@ import { sameDeliveredGuideCustomerPhone } from "../deliveredOrderGuidePhone";
 import { resolveDeliveredGuideVideo } from "../../client/src/lib/deliveredGuideVideo";
 import { adminProcedure, publicProcedure, router } from "../_core/trpc";
 import { readGuideLearning, saveGuideLearning } from "../deliveredGuideLearning";
+import { completionNoticePhotoKey, type GuideCompletionIdentity, type GuideCompletionNotice } from "../deliveredGuideCompletionNotice";
+import { normalizeProfilePhotoPhone } from "../../shared/profilePhotoIdentity";
 import { guideAllConfirmed, guideSummary, MAX_GUIDE_VIDEO_MS } from "../../shared/deliveredGuideLearning";
 
 // Orientações de pedido entregue: não são perguntas e não alteram status.
@@ -242,11 +244,51 @@ async function readTrackingGuide(registrationId: number, orderNumber: number, cu
   const items = await readGuideLearning(record,blocks);
   const requiredCount = source.filter(block => block.required).length;
   const currentOrder = await currentCredentialOrder(registrationId,customerPhone);
-  const accessReady = record.subOrderIndex === 0 && currentOrder === orderNumber &&
-    requiredCount > 0 && items.length === requiredCount && guideAllConfirmed(items);
+  const completionVerified = requiredCount > 0 && items.length === requiredCount && guideAllConfirmed(items);
+  const accessReady = record.subOrderIndex === 0 && currentOrder === orderNumber && completionVerified;
   const titles = new Map(blocks.map(block => [block.id,block.title]));
-  return {found:true as const,token:record.token,...guideSummary(items),accessReady,
+  return {found:true as const,token:record.token,...guideSummary(items),accessReady,completionVerified,
     items:items.map(item => ({blockId:item.blockId,title:titles.get(item.blockId) || "Orientação",confirmedAt:item.confirmedAt}))};
+}
+
+/** Internal worker only: verify the same current guide and release rules before emailing ADM. */
+export async function readGuideCompletionNotice(key:GuideCompletionIdentity,confirmedAt:string):Promise<GuideCompletionNotice|null>{
+  const db=await getDb() as any;
+  if(!db)throw new Error("Database unavailable");
+  const [[row]]=await db.execute(sql`SELECT * FROM deliveredOrderGuides
+    WHERE id=${key.guideId} AND registrationId=${key.registrationId} AND orderNumber=${key.orderNumber} AND status='published' LIMIT 1`);
+  const record=normalizeRow(row);
+  if(!record)return null;
+  const result=await readTrackingGuide(key.registrationId,key.orderNumber,record.customerPhone);
+  if(!result.found||result.token!==record.token||!result.completionVerified)return null;
+  const phone=normalizeProfilePhotoPhone(record.customerPhone);
+  if(!phone)return null;
+  // Only the existing active profile with this exact phone identity. Never
+  // guess which profile photo belongs to an ambiguous/removed customer.
+  const [profiles]=await db.execute(sql`SELECT name,phone,customerNumber,profilePhotoUrl FROM customers
+    WHERE deletedAt IS NULL AND COALESCE(blocked,0)=0
+      AND REGEXP_REPLACE(phone,'[^0-9]','') IN (${phone},${"55"+phone}) LIMIT 2`);
+  if(profiles.length!==1)return null;
+  const profile=profiles[0];
+  const status=await getCurrentSubOrderStatusSnapshot(key.registrationId,record.subOrderIndex);
+  const sameOrder=status?.orderNumber===key.orderNumber && normalizeProfilePhotoPhone(status?.customerPhone)===phone;
+  let accessReleased=false;
+  if(result.accessReady && sameOrder){
+    // Read only existence/release, never retrieve credential values for email.
+    const [released]=await db.execute(sql`SELECT 1 AS released FROM orderLoginData d
+      LEFT JOIN orderLoginReleaseSettings r ON r.registrationId=d.registrationId
+      WHERE d.registrationId=${key.registrationId}
+        AND REGEXP_REPLACE(d.customerPhone,'[^0-9]','') IN (${phone},${"55"+phone})
+        AND (r.registrationId IS NULL OR r.primaryLoginReleased=1)
+        AND (NULLIF(TRIM(d.loginPhone),'') IS NOT NULL OR NULLIF(TRIM(d.loginEmail),'') IS NOT NULL OR NULLIF(TRIM(d.loginPassword),'') IS NOT NULL)
+      LIMIT 1`);
+    accessReleased=released.length===1;
+  }
+  return {...key,customerName:String(profile.name||record.customerName||"Cliente"),customerPhone:String(profile.phone),
+    customerNumber:profile.customerNumber==null?null:Number(profile.customerNumber),
+    service:sameOrder?status?.serviceName??null:null,option:sameOrder?status?.serviceOption??null:null,
+    completed:result.completed,total:result.total,accessReleased,confirmedAt,
+    photoKey:completionNoticePhotoKey(profile.profilePhotoUrl,String(profile.phone))};
 }
 
 /** Additional prerequisite only; existing delivery, owner and release checks remain mandatory. */
