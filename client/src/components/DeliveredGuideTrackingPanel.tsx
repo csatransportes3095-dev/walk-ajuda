@@ -2,33 +2,39 @@ import {useEffect,useRef,useState} from "react";
 import {BookOpenCheck,CheckCircle2,Circle,ExternalLink} from "lucide-react";
 import {trpc} from "@/lib/trpc";
 
-type TrackingResult={found:false}|{found:true;token:string;total:number;completed:number;percent:number;items:{blockId:string;title:string;confirmedAt:string|null}[]};
+type TrackingResult={found:false}|{found:true;token:string;total:number;completed:number;percent:number;accessReady:boolean;items:{blockId:string;title:string;confirmedAt:string|null}[]};
 
-export default function DeliveredGuideTrackingPanel({registrationId,orderNumber,customerSessionToken}:{registrationId:number;orderNumber:number;customerSessionToken:string}){
+export function useDeliveredGuideTracking({registrationId,orderNumber,customerSessionToken,enabled}:{registrationId:number;orderNumber:number;customerSessionToken:string;enabled:boolean}){
   const mutation=trpc.deliveredOrderGuide.learningForTracking.useMutation();
   const run=useRef(mutation.mutateAsync); run.current=mutation.mutateAsync;
-  const [result,setResult]=useState<TrackingResult|null>(null);
-  const [failed,setFailed]=useState(false);
+  const key=JSON.stringify([registrationId,orderNumber,customerSessionToken]);
+  const [snapshot,setSnapshot]=useState<{key:string;result:TrackingResult|null;failed:boolean}|null>(null);
   const [attempt,setAttempt]=useState(0);
   useEffect(()=>{
+    if(!enabled){setSnapshot(null);return;}
     let disposed=false,busy=false;
     async function refresh(){
       if(disposed||busy||document.visibilityState!=="visible")return;
       busy=true;
       try{
         const next=await run.current({registrationId,orderNumber,customerSessionToken});
-        if(!disposed){setResult(next);setFailed(false);}
-      }catch{if(!disposed){setFailed(true);setResult(null);}}
+        if(!disposed)setSnapshot({key,result:next,failed:false});
+      }catch{if(!disposed)setSnapshot({key,result:null,failed:true});}
       finally{busy=false;}
     }
-    setResult(null);setFailed(false);void refresh();
+    setSnapshot(null);void refresh();
     const timer=window.setInterval(()=>void refresh(),15000);
     const onFocus=()=>void refresh();
     window.addEventListener("focus",onFocus);
     document.addEventListener("visibilitychange",onFocus);
     return()=>{disposed=true;window.clearInterval(timer);window.removeEventListener("focus",onFocus);document.removeEventListener("visibilitychange",onFocus);};
-  },[registrationId,orderNumber,customerSessionToken,attempt]);
-  if(failed)return <section className="rounded-xl border border-violet-400/25 bg-violet-950/20 p-4 text-xs text-slate-300"><p>Não foi possível consultar o progresso das orientações.</p><button type="button" onClick={()=>setAttempt(n=>n+1)} className="mt-2 font-bold text-violet-200 underline">Tentar novamente</button></section>;
+  },[registrationId,orderNumber,customerSessionToken,attempt,enabled,key]);
+  const current=enabled&&snapshot?.key===key?snapshot:null;
+  return {result:current?.result??null,failed:current?.failed??false,retry:()=>setAttempt(n=>n+1)};
+}
+
+export default function DeliveredGuideTrackingPanel({result,failed,retry}:ReturnType<typeof useDeliveredGuideTracking>){
+  if(failed)return <section className="rounded-xl border border-violet-400/25 bg-violet-950/20 p-4 text-xs text-slate-300"><p>Não foi possível consultar o progresso das orientações.</p><button type="button" onClick={retry} className="mt-2 font-bold text-violet-200 underline">Tentar novamente</button></section>;
   if(!result?.found)return null;
   const complete=result.total>0&&result.completed===result.total;
   return <section className="space-y-3 rounded-2xl border border-violet-400/40 bg-gradient-to-br from-[#23143d] to-[#111426] p-4 sm:p-5">
