@@ -10,7 +10,7 @@ import { customerCardPhotoKey, getH2AdsCustomerCard } from "./h2adsCustomerCard"
 const phone = "11999990001";
 const key = "profile-photos/" + phone + "-1796947200000.jpg";
 const url = "https://midia.h2colombiano.com/" + key;
-const customer = { id: 31, name: "Pessoa Teste", customerNumber: 45, profilePhotoUrl: url, hasRegisteredCpf: 1 };
+const customer = { id: 31, name: "Pessoa Teste", customerNumber: 45, profilePhotoUrl: url };
 function setup(row: unknown = customer) {
   execute.mockResolvedValueOnce([[{ phone }], []]).mockResolvedValueOnce([[row], []]);
 }
@@ -66,26 +66,10 @@ describe("H2ADS customer card", () => {
     if (!card || !("photoBase64" in card) || !card.photoBase64) throw new Error("missing thumbnail");
     const meta = await sharp(Buffer.from(card.photoBase64,"base64")).metadata();
     expect(meta).toMatchObject({width:128,height:128,format:"jpeg"});
-    expect(Object.keys(card).sort()).toEqual(["code","hasRegisteredCpf","name","photoBase64","revision"]);
-    expect(card.hasRegisteredCpf).toBe(true);
+    expect(Object.keys(card).sort()).toEqual(["code","name","photoBase64","revision"]);
     expect(head).toHaveBeenCalledWith(key);
     setup();expect(await getH2AdsCustomerCard(9,card.revision)).toEqual({unchanged:true});
     expect(get).toHaveBeenCalledTimes(1);
-  });
-  it("exposes only a boolean from the linked official registration, never CPF digits", async () => {
-    setup({...customer, profilePhotoUrl:null, cpf:"00000000000"});
-    const first=await getH2AdsCustomerCard(9);
-    expect(first).toMatchObject({hasRegisteredCpf:true});
-    expect(JSON.stringify(first)).not.toContain("00000000000");
-    expect(first).not.toHaveProperty("cpf");
-    if(!first||!("revision" in first))throw new Error("missing revision");
-    setup({...customer, profilePhotoUrl:null, hasRegisteredCpf:0});
-    const second=await getH2AdsCustomerCard(9, first.revision);
-    expect(second).toMatchObject({hasRegisteredCpf:false});
-    expect(second).not.toHaveProperty("cpf");
-    const source=readFileSync("server/h2adsCustomerCard.ts","utf8");
-    expect(source).toContain("END AS hasRegisteredCpf");
-    expect(source).not.toContain("row.cpf");
   });
   it("shows name and code with initials fallback instead of reading an unsafe key", async () => {
     setup({...customer,profilePhotoUrl:url.replace(phone,"11999990002")});
@@ -172,6 +156,18 @@ describe("H2ADS customer card", () => {
     expect(await getH2AdsCustomerCard(9)).toMatchObject({name:"Pessoa Teste",code:45,photoBase64:null});
     expect(head).not.toHaveBeenCalled();
   });
+  it("does not expose or render the removed CPF indicator", async () => {
+    // Synthetic extra database field must never escape the official customer record.
+    setup({...customer, profilePhotoUrl:null, cpf:"00000000000"});
+    const card = await getH2AdsCustomerCard(9);
+    expect(card).not.toBeNull();
+    expect(Object.keys(card!).sort()).toEqual(["code","name","photoBase64","revision"]);
+    expect(JSON.stringify(card)).not.toContain("00000000000");
+    const api = readFileSync("server/h2adsCustomerCard.ts","utf8");
+    const visual = readFileSync("workers/windows/h2ads-phone-window.ps1","utf8");
+    expect(api).not.toMatch(/\bcpf\b|hasRegisteredCpf/i);
+    expect(visual).not.toMatch(/cpfButton|hasRegisteredCpf|cpfStatusHidden|CPF oculto/i);
+  });
   it("does not put customer card requests in the browser or Worker runner", () => {
     for(const path of ["workers/windows/browser-session.mjs","workers/windows/browser-runner.mjs","workers/windows/H2AdsWorker.ps1"]){
       expect(readFileSync(path,"utf8")).not.toContain("/customer-card/");
@@ -187,8 +183,6 @@ describe("H2ADS customer card", () => {
     expect(visual).toContain("cardY=(77+$CustomerBand)");
     expect(visual).toContain("144f+CustomerBand");
     expect(card).toContain("customer-card/");
-    expect(card).toContain("CPF  ***.***.***-**");
-    expect(card).not.toMatch(/public string cpf\b|http\.PostAsync|http\.PutAsync|http\.DeleteAsync/);
     expect(card).not.toMatch(/MoveWindow|FitHostedChrome|SetParent|SendMessage|Process\.Start|File\.Write|--proxy-server/);
   });
 });

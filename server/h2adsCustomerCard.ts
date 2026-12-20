@@ -26,9 +26,7 @@ async function linkedCustomer(instanceId: number) {
   const phone = normalizeProfilePhotoPhone(links[0].phone);
   if (!phone) return null;
   const matches = rows(await db.execute(sql`
-    SELECT id, name, customerNumber, profilePhotoUrl,
-      CASE WHEN cpf IS NOT NULL AND REGEXP_REPLACE(cpf, '[^0-9]', '') REGEXP '^[0-9]{11}$'
-        THEN 1 ELSE 0 END AS hasRegisteredCpf
+    SELECT id, name, customerNumber, profilePhotoUrl
     FROM customers WHERE deletedAt IS NULL
       AND REGEXP_REPLACE(phone, '[^0-9]', '') IN (${phone}, ${"55" + phone})
     LIMIT 2
@@ -40,7 +38,6 @@ async function linkedCustomer(instanceId: number) {
   if (!name || !Number.isSafeInteger(Number(row.id)) || Number(row.id) < 1) return null;
   const rawCode = Number(row.customerNumber);
   return { id: Number(row.id), name, code: Number.isSafeInteger(rawCode) && rawCode > 0 ? rawCode : null,
-    hasRegisteredCpf: Number(row.hasRegisteredCpf) === 1,
     key: customerCardPhotoKey(row.profilePhotoUrl, phone, Number(row.id)),
     hasSavedPhoto: typeof row.profilePhotoUrl === "string" && row.profilePhotoUrl.trim().length > 0 };
 }
@@ -174,7 +171,6 @@ export async function getH2AdsCustomerCard(instanceId: number, known: string | n
   }
   const photoBase64 = result.photoBase64;
   // Transient failures must be retried on the next normal client poll.
-  // Only the presence flag leaves the database. Never return the CPF or part of it.
-  return { name: customer.name, code: customer.code, hasRegisteredCpf: customer.hasRegisteredCpf, photoBase64,
+  return { name: customer.name, code: customer.code, photoBase64,
     revision: customer.key && !photoBase64 ? null : revision };
 }
