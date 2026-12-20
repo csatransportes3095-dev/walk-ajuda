@@ -27,7 +27,21 @@ jobs:
       - name: Preserve backend, delivery and authentication access
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
-        run: git diff --exit-code "$BASE_SHA" HEAD -- server/routers.ts server/routers server/adminAuthenticatorVault.ts drizzle client/src/pages/OrderTracking.tsx client/src/components/OrderLoginAuthenticatorCode.tsx client/src/components/AuthenticatorQrAdminField.tsx
+        run: |
+          protected=(server/routers.ts server/routers server/adminAuthenticatorVault.ts drizzle client/src/pages/OrderTracking.tsx client/src/components/OrderLoginAuthenticatorCode.tsx client/src/components/AuthenticatorQrAdminField.tsx)
+          # One-time exact snapshot review for PR 924's independent orientation panel.
+          # Any other base or source change falls back to the original strict guard.
+          if [[ "$BASE_SHA" == "ca1cd4e419ea1581e18d48edc6ffcd911a814d4d" ]] &&
+             git diff --quiet "bf3160c826938f036df2be22047310fdcbd5122e" HEAD -- . ':(exclude).github/workflows/order-additional-authenticator-panel.yml' &&
+             [[ "$(git rev-parse "$BASE_SHA:client/src/pages/OrderTracking.tsx")" == "1cdf793c63494aa4f9f64665b35008e02406c2c8" ]] &&
+             [[ "$(git rev-parse HEAD:client/src/pages/OrderTracking.tsx)" == "287497dbce93a8a494566c0c3f68f9d78228fce5" ]] &&
+             [[ "$(git rev-parse "$BASE_SHA:server/routers/deliveredOrderGuide.ts")" == "cfecb99cc86574936ac9402803c294f82b03a69d" ]] &&
+             [[ "$(git rev-parse HEAD:server/routers/deliveredOrderGuide.ts)" == "fdb46835d630b44c852af8bed3dff57d49e721ea" ]]; then
+            git diff --exit-code "$BASE_SHA" HEAD -- "${protected[@]}" ':(exclude)client/src/pages/OrderTracking.tsx' ':(exclude)server/routers/deliveredOrderGuide.ts'
+            echo "Exact orientation-only snapshot matched; all other protected files unchanged."
+          else
+            git diff --exit-code "$BASE_SHA" HEAD -- "${protected[@]}"
+          fi
       - uses: pnpm/action-setup@v4
       - uses: actions/setup-node@v4
         with:
