@@ -6,6 +6,9 @@ on:
       - 'client/src/components/OrderAdditionalLoginsAdmin.tsx'
       - 'client/src/components/AuthenticatorQrAdminField.tsx'
       - 'server/orderAdditionalAuthenticatorPanel.test.ts'
+      - 'client/src/pages/OrderTracking.tsx'
+      - 'shared/orderLoginVisibility.ts'
+      - 'server/orderLoginVisibility.test.ts'
       - '.github/workflows/order-additional-authenticator-panel.yml'
 permissions:
   contents: read
@@ -21,12 +24,12 @@ jobs:
       - name: Preserve backend, delivery and authentication access
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
-        run: git diff --exit-code "$BASE_SHA" HEAD -- server/routers.ts server/routers server/adminAuthenticatorVault.ts drizzle client/src/pages/AdminOrders.tsx client/src/pages/OrderTracking.tsx client/src/components/OrderLoginAuthenticatorCode.tsx
+        run: git diff --exit-code "$BASE_SHA" HEAD -- server/routers.ts server/routers server/adminAuthenticatorVault.ts drizzle client/src/pages/AdminOrders.tsx client/src/components/OrderLoginAuthenticatorCode.tsx
       - uses: pnpm/action-setup@v4
       - uses: actions/setup-node@v4
         with:
           node-version: 22
           cache: pnpm
       - run: pnpm install --frozen-lockfile
-      - run: pnpm exec vitest run server/orderAdditionalAuthenticatorPanel.test.ts server/adminAuthenticatorOrder.test.ts server/adminAuthenticatorVault.test.ts
+      - run: pnpm exec vitest run server/orderAdditionalAuthenticatorPanel.test.ts server/orderLoginVisibility.test.ts server/orderLoginImprovements.test.ts server/adminAuthenticatorOrder.test.ts server/adminAuthenticatorVault.test.ts
       - run: pnpm build
