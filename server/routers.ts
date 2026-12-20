@@ -83,7 +83,7 @@ import { adminAuthenticatorRouter } from "./routers/adminAuthenticator";
 import { h2bicoRouter } from "./routers/h2bico";
 import { photoConfirmationRouter } from "./routers/photoConfirmation";
 import { orderConfirmationRouter } from "./routers/orderConfirmation";
-import { deliveredOrderGuideRouter } from "./routers/deliveredOrderGuide";
+import { deliveredOrderGuideRouter, canReleaseOrderLoginAfterGuide } from "./routers/deliveredOrderGuide";
 import { orderPhotoAttemptsRouter } from "./routers/orderPhotoAttempts";
 import { h2bicoReviewRouter } from "./h2bicoReview";
 import { h2bicoIntelligenceRouter } from "./h2bicoReviewIntelligence";
@@ -8257,6 +8257,7 @@ export const appRouter = router({
         const { eq } = await import('drizzle-orm');
         const db = await getDb();
         if (!db || !input.cpToken || !(await canReadOrderLoginExtras(db, input))) return null;
+        if (!(await canReleaseOrderLoginAfterGuide(input.registrationId, input.customerPhone, input.cpToken))) return null;
         const [rows, releases] = await Promise.all([
           db.select().from(orderLoginData).where(eq(orderLoginData.registrationId, input.registrationId)).limit(1),
           db.select({ released: orderLoginReleaseSettings.primaryLoginReleased })
@@ -8293,6 +8294,7 @@ export const appRouter = router({
         const { generateTotp } = await import('./adminAuthenticatorVault');
         const db = await getDb();
         if (!db || !(await canReadOrderLoginExtras(db, input))) return [];
+        if (!(await canReleaseOrderLoginAfterGuide(input.registrationId, input.customerPhone, input.cpToken))) return [];
         const rows = await db.select().from(orderAdditionalLogins)
           .where(and(eq(orderAdditionalLogins.registrationId, input.registrationId), eq(orderAdditionalLogins.releasedToClient, 1)))
           .orderBy(asc(orderAdditionalLogins.displayOrder), asc(orderAdditionalLogins.id));
@@ -8329,6 +8331,7 @@ export const appRouter = router({
         const { eq, and } = await import('drizzle-orm');
         const db = await getDb();
         if (!db || !(await canReadOrderLoginExtras(db, input))) return null;
+        if (!(await canReleaseOrderLoginAfterGuide(input.registrationId, input.customerPhone, input.cpToken))) return null;
         const rows = await db.select({
           storageKey: orderAdditionalLogins.authenticatorQrStorageKey,
           mimeType: orderAdditionalLogins.authenticatorQrMimeType,
@@ -8374,6 +8377,7 @@ export const appRouter = router({
         if (!(await canReadOrderLoginExtras(db, {
           registrationId: input.registrationId, customerPhone: session.phone, cpToken: input.cpToken,
         }))) return null;
+        if (!(await canReleaseOrderLoginAfterGuide(input.registrationId, session.phone, input.cpToken))) return null;
         const { orderLoginReleaseSettings } = await import('../drizzle/schema');
         const primaryRelease = await db.select({ released: orderLoginReleaseSettings.primaryLoginReleased })
           .from(orderLoginReleaseSettings).where(eq(orderLoginReleaseSettings.registrationId, input.registrationId)).limit(1);
@@ -8421,6 +8425,7 @@ export const appRouter = router({
         if (!(await canReadOrderLoginExtras(db, {
           registrationId: input.registrationId, customerPhone: session.phone, cpToken: input.cpToken,
         }))) return null;
+        if (!(await canReleaseOrderLoginAfterGuide(input.registrationId, session.phone, input.cpToken))) return null;
         const { orderLoginReleaseSettings } = await import('../drizzle/schema');
         const primaryRelease = await db.select({ released: orderLoginReleaseSettings.primaryLoginReleased })
           .from(orderLoginReleaseSettings).where(eq(orderLoginReleaseSettings.registrationId, input.registrationId)).limit(1);
