@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { sql } from "drizzle-orm";
 import { TRPCError } from "@trpc/server";
 import { getDb } from "./db";
+import { confirmedCompletionIdentity, ensureGuideCompletionNoticeTable, queueGuideCompletionNotice } from "./deliveredGuideCompletionNotice";
 import { resolveDeliveredGuideVideo } from "../client/src/lib/deliveredGuideVideo";
 import { guideReadingTarget, mergeGuideRanges, guideReady, guideReadIncrement, MAX_GUIDE_VIDEO_MS, type GuideLearningProgress, type GuideRange } from "../shared/deliveredGuideLearning";
 
@@ -53,13 +54,19 @@ export async function readGuideLearning(record: GuideOwner, blocks: LearningBloc
   const rows = new Map<string, any>((result[0] || []).map((row: any) => [String(row.blockVersion),row]));
   return descriptors.map(block => rowProgress(block,rows.get(block.version)));
 }
-export async function saveGuideLearning(record: GuideOwner, blocks: LearningBlock[], sample: LearningSample): Promise<GuideLearningProgress> {
+export async function saveGuideLearning(record: GuideOwner & {registrationId:number;orderNumber:number|null}, blocks: LearningBlock[], sample: LearningSample): Promise<GuideLearningProgress> {
   const block = blocks.filter(b => b.required).map(descriptor).find(b => b.version === sample.version);
   if (!block) throw new TRPCError({code:"CONFLICT",message:"A orientação foi alterada. Reabra a página."});
   if (block.videoTracked === false && (sample.durationMs !== null || sample.ranges.length)) throw new TRPCError({code:"BAD_REQUEST",message:"Este bloco não permite telemetria de vídeo."});
   const db = await learningDb();
   const owner = ownerKey(record);
+  const queueEligible = sample.confirm && Number.isSafeInteger(record.orderNumber) && Number(record.orderNumber)>0;
+  // Create the independent queue before entering a transaction (MySQL DDL commits).
+  if(queueEligible)await ensureGuideCompletionNoticeTable(db);
   return db.transaction(async (tx: any) => {
+    // Serialize explicit confirmations of different blocks in the same guide.
+    // This avoids losing the final event when two tabs confirm concurrently.
+    if(queueEligible)await tx.execute(sql`SELECT id FROM deliveredOrderGuides WHERE id=${record.id} FOR UPDATE`);
     const started = Date.now();
     await tx.execute(sql`INSERT IGNORE INTO deliveredOrderGuideLearning (guideId,ownerHash,blockVersion,ranges,lastSampleMs) VALUES (${record.id},${owner},${block.version},'[]',${started})`);
     const result = await tx.execute(sql`SELECT * FROM deliveredOrderGuideLearning WHERE guideId=${record.id} AND ownerHash=${owner} AND blockVersion=${block.version} FOR UPDATE`);
@@ -79,6 +86,14 @@ export async function saveGuideLearning(record: GuideOwner, blocks: LearningBloc
     if (sample.confirm && guideReady(progress)) progress.confirmedAt = new Date(now).toISOString();
     const confirmed = progress.confirmedAt ? new Date(progress.confirmedAt) : null;
     await tx.execute(sql`UPDATE deliveredOrderGuideLearning SET readMs=${readMs},seenEnd=${progress.seenEnd?1:0},durationMs=${durationMs},ranges=${JSON.stringify(ranges)},lastSampleMs=${now},confirmedAt=${confirmed} WHERE guideId=${record.id} AND ownerHash=${owner} AND blockVersion=${block.version}`);
+    if(queueEligible && progress.confirmedAt){
+      const result=await tx.execute(sql`SELECT blockVersion,readMs,seenEnd,durationMs,ranges,confirmedAt
+        FROM deliveredOrderGuideLearning WHERE guideId=${record.id} AND ownerHash=${owner} FOR UPDATE`);
+      const rows=new Map<string,any>((result[0]||[]).map((item:any)=>[String(item.blockVersion),item]));
+      const items=blocks.filter(b=>b.required).map(descriptor).map(item=>rowProgress(item,rows.get(item.version)));
+      const identity=confirmedCompletionIdentity(record,items);
+      if(identity)await queueGuideCompletionNotice(tx,identity);
+    }
     return progress;
   });
 }

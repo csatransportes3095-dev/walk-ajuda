@@ -30,6 +30,8 @@ import { registerUnifiedCustomerSessionRoutes } from "../unifiedCustomerSessionR
 import { appRouter } from "../routers";
 import { reconcileDailyLoanLateFees, startLoanPixRecoveryWorker } from "../routers/loans";
 import { startLoanAdminEmailWorker } from "../loans/adminEmailOutbox";
+import { startGuideCompletionNoticeWorker } from "../deliveredGuideCompletionNotice";
+import { readGuideCompletionNotice } from "../routers/deliveredOrderGuide";
 import {startRegistrationReviewNoticeWorker} from "../customerRegistrationNotice";
 import { createContext } from "./context";
 import { isAdminJwtValid } from "./trpc";
@@ -757,6 +759,7 @@ async function startServer() {
     // Notificações de empréstimos: filas persistentes e reenvio sem alterar pagamentos.
     startRegistrationReviewNoticeWorker();
     startLoanAdminEmailWorker();
+    startGuideCompletionNoticeWorker(readGuideCompletionNotice);
     startLoanPixRecoveryWorker();
     // In-process caller reuses the original procedure; there is no HTTP
     // endpoint that can supply the trusted recovery context.

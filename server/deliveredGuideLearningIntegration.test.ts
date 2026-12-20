@@ -56,4 +56,25 @@ describe("Orientações: integração isolada",()=>{
     expect(tracking).toContain("const showPrimaryPanel = primaryGuideAccess &&");
     expect(tracking.slice(tracking.indexOf("const releasedLoginsQuery"),tracking.indexOf("const visibility ="))).toContain("enabled: deliveredAccess");
   });
+  it("persiste a notificação no commit da última confirmação, sem alterar as regras de acesso",()=>{
+    const learning=read("server/deliveredGuideLearning.ts");
+    const notice=read("server/deliveredGuideCompletionNotice.ts");
+    const core=read("server/_core/index.ts");
+    expect(learning).toContain("if(queueEligible && progress.confirmedAt)");
+    expect(learning).toContain("confirmedCompletionIdentity(record,items)");
+    expect(learning).toContain("queueGuideCompletionNotice(tx,identity)");
+    expect(learning).toContain("SELECT id FROM deliveredOrderGuides WHERE id=");
+    expect(notice).toContain("PRIMARY KEY (registrationId,orderNumber)");
+    expect(notice).toContain("ON DUPLICATE KEY UPDATE");
+    expect(notice).toContain("leaseId");
+    expect(notice).toContain("state='retry'");
+    expect(notice).toContain("state='accepted'");
+    expect(core).toContain("startGuideCompletionNoticeWorker(readGuideCompletionNotice)");
+    expect(router).toContain("!result.completionVerified");
+    expect(router).toContain("r.primaryLoginReleased=1");
+    expect(router).toContain("SELECT 1 AS released FROM orderLoginData");
+    expect(router).toContain("completionNoticePhotoKey(profile.profilePhotoUrl");
+    expect(notice).not.toContain("loginPassword");
+    expect(notice).not.toContain("authCode");
+  });
 });
