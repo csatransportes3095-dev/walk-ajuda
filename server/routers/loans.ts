@@ -12,6 +12,8 @@ import { eq, sql as drizzleSql } from "drizzle-orm";
 import { ensureLoanH2ScoreTables, applyH2ScoreEventFromSubmission, approveH2ScoreSubmission, backfillLegacyH2ScoreEvents, getClientH2ScoreSummary, getCustomerH2ScoreHistory, getCustomerH2ScoreSummary, getH2ScoreCustomerDirectory, getH2ScoreSubmissionMap, getLoanH2ScoreConfig, registerH2ScoreSubmission, refuseH2ScoreSubmission, setCustomerH2ScoreExact } from "../loans/h2Score";
 import { calculateLateFeeDetailsForInstallment, calculateLateFeeForInstallment } from "../loans/lateFee";
 import { calculateFullInstallmentQuote, calculateInterestOnlyQuote, isSettledLoanInstallment, resolveEffectiveLateFee } from "../loans/paymentQuote";
+import {customerInterestOffer,customerInterestProofQuote,customerInterestProofKey,verifyCustomerInterestProof,assertNotCustomerInterestProof,interestProofFileExtension,ensureCustomerInterestProofStorage,recordCustomerInterestProof,claimCustomerInterestReceipt} from "../loans/customerInterestProof";
+import {isCustomerInterestProof} from "../../shared/loanInterestProof";
 import { summarizeLoanDashboard } from "../loans/dashboardAccounting";
 import { withLoanPaymentTransaction } from "../loans/paymentSettlement";
 import { ensureManualInterestJournal, recordManualInterestRenewal, reverseLinkedManualInterest } from "../loans/manualInterestReversal";
@@ -2123,6 +2125,7 @@ export const loanRouter = router({
       if (wasAlreadyPaid) {
         return { alreadyPaid: true as const };
       }
+      assertNotCustomerInterestProof(paymentRow);
       if (["cancelado","reprovado"].includes(String(loan.status))) throw new TRPCError({code:"CONFLICT",message:"Contrato encerrado. Consulte a conciliação."});
       await releaseVerifiedLoanPixForManualSettlement(db, input.installmentId, manualPixEvidence);
       await assertOrRecordExternalLoanReceipt(db, input.installmentId, Number(loan.id), Number(paymentRow.amount), paidBy, undefined, bankObservations);
@@ -2808,7 +2811,9 @@ export const loanRouter = router({
     const isPreRelease = loan.status === 'pendente' || (loan.status === 'aprovado' && !loan.pixSentAt);
     if (isPreRelease) return { loan, installments: [] };
 
-    const clock = getBrazilClock();
+    const now=new Date();
+    const clock=getBrazilClock(now);
+    const receiptMode=await readLoanPaymentMode(db);
     const rawInstallments = await qRows(db, drizzleSql`SELECT * FROM loanInstallments WHERE loanId=${input.loanId} ORDER BY installmentNumber ASC`);
     const scoreByInstallment = await getH2ScoreSubmissionMap(db, rawInstallments.map((i: any) => Number(i.id)));
     const configRows = await qRows(db, drizzleSql`SELECT * FROM loan_late_fee_config WHERE id=1 LIMIT 1`);
@@ -2839,6 +2844,7 @@ export const loanRouter = router({
       return {
         ...i,
         hasActivePixAttempt: activePixInstallments.has(Number(i.id)),
+        interestOfferCents: activePixInstallments.has(Number(i.id)) || isSystemRestoreLocked() || ["bloqueado","inativo"].includes(String(client.status)) ? null : customerInterestOffer(loan,i,now,receiptMode==="automatic"),
         amount: amountWithFee,
         ...(effectiveFee > 0 ? {
           originalAmount: baseAmount.toFixed(2),
@@ -2993,6 +2999,8 @@ export const loanRouter = router({
     fileBase64: z.string(),
     fileName: z.string(),
     mimeType: z.string(),
+    purpose:z.enum(["full","interest"]).default("full"),
+    expectedInterestCents:z.number().int().positive().optional(),
   })).mutation(async ({ input }) => {
     const db = await getDb() as any;
     await requireLoanRouteAccess(db, input.token);
@@ -3029,11 +3037,20 @@ export const loanRouter = router({
     }
     const receivedAt = new Date();
     const buffer = Buffer.from(input.fileBase64, "base64");
-    const key = `loan-proofs/${client.id}/${input.installmentId}-${Date.now()}-${input.fileName}`;
+    let key = `loan-proofs/${client.id}/${input.installmentId}-${Date.now()}-${input.fileName.replace(/[\\/?#%]/g,"_")}`;
+    let submittedInterestQuote:ReturnType<typeof customerInterestProofQuote>|null=null;
+    if(input.purpose==="interest"){
+      if(isSystemRestoreLocked())throw new TRPCError({code:"PRECONDITION_FAILED"});
+      const contract=(await qRows(db,drizzleSql`SELECT * FROM loans WHERE id=${inst[0].loanId} LIMIT 1`))[0];
+      if(!contract||["bloqueado","inativo"].includes(String(client.status)))throw new TRPCError({code:"FORBIDDEN"});
+      submittedInterestQuote=customerInterestProofQuote(contract,inst[0],receivedAt,input.expectedInterestCents);
+      key=customerInterestProofKey(submittedInterestQuote,receivedAt,interestProofFileExtension(buffer,input.mimeType));
+      await ensureCustomerInterestProofStorage(db);
+    }
     const { url } = await storagePut(key, buffer, input.mimeType);
 
     await ensureLoanH2ScoreTables(db);
-    const settlement = await withLoanPaymentTransaction(db, input.installmentId, async (db) => {
+    const settlement = await withLoanPaymentTransaction(db, input.installmentId, async (db,{loan,installment}) => {
       await assertManualLoanPayment(db);
       if (LOAN_AUTOMATIC_READY && await readActiveLoanPixAttempt(db,input.installmentId)) {
         throw new TRPCError({code:"CONFLICT",message:"A parcela possui um PIX anterior em conciliação."});
@@ -3058,6 +3075,19 @@ export const loanRouter = router({
       // O servidor recalcula com o horario de Sao Paulo e nunca permite que uma taxa manual
       // maior seja substituida por uma automatica menor.
       const row = inst[0];
+      if(input.purpose==="interest"){
+        if(isSystemRestoreLocked())throw new TRPCError({code:"PRECONDITION_FAILED"});
+        await assertNoUnresolvedLoanBankPayment(db,input.installmentId);
+        const owner=(await qRows(db,drizzleSql`SELECT status FROM loanClients WHERE id=${loan.clientId} LIMIT 1`))[0];
+        if(!owner||["bloqueado","inativo"].includes(String(owner.status)))throw new TRPCError({code:"FORBIDDEN"});
+        const q=customerInterestProofQuote(loan,installment,receivedAt,input.expectedInterestCents);
+        if(!submittedInterestQuote||!sameLoanPixQuote(submittedInterestQuote,q))throw new TRPCError({code:"CONFLICT",message:"Cotação mudou durante o envio."});
+        verifyCustomerInterestProof(loan,{...installment,status:"em_analise",proofUrl:url,proofSentAt:receivedAt},url,q.amountCents);
+        await recordCustomerInterestProof(db,url,q);
+        await db.execute(drizzleSql`UPDATE loanInstallments SET proofUrl=${url},proofSentAt=${receivedAt},status='em_analise' WHERE id=${input.installmentId}`);
+        return {row,effectiveFee:q.feeCents/100,h2ScoreSubmission:null,noticeAmount:q.amountCents/100};
+      }
+      assertNotCustomerInterestProof(row);
       const clock = getBrazilClock(receivedAt);
       const dueDateValue = row.dueDate;
       const dueDate = typeof dueDateValue === 'string'
@@ -3105,14 +3135,14 @@ export const loanRouter = router({
         proofUrl: url,
         submittedAt: receivedAt,
       });
-      return { row, effectiveFee, h2ScoreSubmission };
+      return { row, effectiveFee, h2ScoreSubmission, noticeAmount:Number(row.amount||0) };
     });
-    const { row, effectiveFee, h2ScoreSubmission } = settlement;
+    const { row, effectiveFee, h2ScoreSubmission,noticeAmount } = settlement;
     try {
       await queueLoanAdminNotice("proof:" + input.installmentId + ":" + receivedAt.getTime(), {
         kind: "proof", loanId: Number(row.loanId),
         clientName: String(client.name || "Cliente"), clientPhone: String(client.phone || ""),
-        amount: Number(row.amount || 0), installmentId: input.installmentId,
+        amount:noticeAmount,paymentPurpose:input.purpose,installmentId: input.installmentId,
         installmentNumber: Number(row.installmentNumber || 0),
         proofUrl: url, submittedAt: receivedAt.toISOString(),
       }, {
@@ -3690,15 +3720,17 @@ export const loanRouter = router({
   payInterestOnly: adminProcedure.input(z.object({
     loanId: z.number(),
     installmentId: z.number(), // ID da parcela pendente escolhida para pagar somente os juros
+    proofReview:z.object({url:z.string().max(2048),amountCents:z.number().int().positive(),reference:z.string().trim().min(6).max(128),confirmed:z.literal(true)}).optional(),
   })).mutation(async ({ ctx, input }) => {
     const db = await getDb() as any;
     await ensureManualInterestJournal(db);
+    if(input.proofReview){await ensureCustomerInterestProofStorage(db);await ensureExternalLoanReceiptStorage(db);}
     await ensureLoanPixAttemptStorage(db);
     const settlement = await withLoanPaymentTransaction(db, input.installmentId, async (db) => {
       const loans = await qRows(db, drizzleSql`SELECT * FROM loans WHERE id=${input.loanId}`);
       if (!loans.length) throw new TRPCError({ code: "NOT_FOUND", message: "Empréstimo não encontrado" });
       const loan = loans[0];
-      if (!loan.interestOnlyEnabled) throw new TRPCError({ code: "BAD_REQUEST", message: "Função de pagamento só de juros não está ativada neste empréstimo" });
+      if (!loan.interestOnlyEnabled && !input.proofReview) throw new TRPCError({ code: "BAD_REQUEST", message: "Função de pagamento só de juros não está ativada neste empréstimo" });
       if (["pago", "cancelado", "reprovado"].includes(loan.status)) throw new TRPCError({ code: "BAD_REQUEST", message: "Empréstimo já encerrado" });
 
       // Busca a parcela específica
@@ -3706,7 +3738,11 @@ export const loanRouter = router({
       const instRows = await qRows(db, drizzleSql`SELECT * FROM loanInstallments WHERE id=${input.installmentId} AND loanId=${input.loanId}`);
       if (!instRows.length) throw new TRPCError({ code: "NOT_FOUND", message: "Parcela não encontrada" });
       const inst = instRows[0];
-      if (inst.status !== 'pendente') throw new TRPCError({ code: "BAD_REQUEST", message: "Parcela não está pendente" });
+      const hasInterestProof=isCustomerInterestProof(inst.proofUrl);
+      if(hasInterestProof!==Boolean(input.proofReview))throw new TRPCError({code:"CONFLICT",message:"Confira e aprove explicitamente o comprovante de juros."});
+      const proofQuote=input.proofReview?verifyCustomerInterestProof(loan,inst,input.proofReview.url,input.proofReview.amountCents):null;
+      if(proofQuote&&isSystemRestoreLocked())throw new TRPCError({code:"PRECONDITION_FAILED"});
+      if (!proofQuote && inst.status !== 'pendente') throw new TRPCError({ code: "BAD_REQUEST", message: "Parcela não está pendente" });
       await assertNoUnresolvedLoanBankPayment(db, input.installmentId);
       const dueDateValue = inst.dueDate;
       const dueDate = typeof dueDateValue === 'string'
@@ -3718,9 +3754,13 @@ export const loanRouter = router({
         interestRate: parseFloat(loan.interestRate),
         storedFee: parseFloat(inst.feeApplied || 0),
         dueDate,
-        today,
+        today:proofQuote?.marker.quoteDate??today,
         paymentType: String(loan.paymentType || ''),
       });
+      if(proofQuote&&input.proofReview){
+        if(Math.round(totalJuros*100)!==proofQuote.q.amountCents)throw new TRPCError({code:"CONFLICT",message:"Valor divergente."});
+        await claimCustomerInterestReceipt(db,inst.proofUrl,proofQuote.q,input.proofReview.reference);
+      }
       const paidBy = ctx.user?.name || "admin";
 
       // Busca a última data de vencimento existente entre as parcelas pendentes (excluindo a atual)
@@ -3927,6 +3967,7 @@ export const loanRouter = router({
       const inst = currentRows[0];
       const wasAlreadyPaid = isSettledLoanInstallment(inst.status);
       if (wasAlreadyPaid) return { alreadyPaid: true as const };
+      assertNotCustomerInterestProof(inst);
       if (["cancelado","reprovado"].includes(String(loan.status))) throw new TRPCError({code:"CONFLICT",message:"Contrato encerrado. Consulte a conciliação para registrar recebimentos posteriores."});
       await releaseVerifiedLoanPixForManualSettlement(db, input.installmentId, manualPixEvidence);
       await assertOrRecordExternalLoanReceipt(db, input.installmentId, Number(inst.loanId), input.amountPaid, paidBy, input.externalReceipt, bankObservations);

@@ -18,6 +18,7 @@ export type LoanAdminEvent = {
   clientPhone?: string;
   amount: number;
   paymentType?: string;
+  paymentPurpose?:"full"|"interest";
   installmentId?: number;
   installmentNumber?: number;
   proofUrl?: string;
@@ -81,7 +82,7 @@ export function buildLoanAdminNotice(event: LoanAdminEvent): { subject: string; 
     details = "<p>Uma nova solicitação foi registrada e aguarda análise no ADM.</p>" +
       "<p><b>Modalidade:</b> " + escapeLoanNoticeHtml(event.paymentType || "não informada") + "</p>";
   } else if (event.kind === "proof") {
-    title = "Comprovante de empréstimo recebido";
+    title = event.paymentPurpose==="interest"?"Comprovante de pagamento somente dos juros recebido":"Comprovante de empréstimo recebido";
     details = "<p>O cliente enviou um comprovante que precisa ser conferido no ADM.</p>" +
       "<p><b>Parcela:</b> #" + number + "</p>";
     // Only link to the original trusted upload. Do not reconstruct paths.

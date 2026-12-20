@@ -1,3 +1,4 @@
+import {isCustomerInterestProof,readCustomerInterestProof} from "@shared/loanInterestProof";
 import { encodeWhatsappMessage } from "@shared/whatsappMessageText";
 import { useState, useEffect, useRef, useCallback } from "react";
 import { trpc } from "@/lib/trpc";
@@ -1383,6 +1384,7 @@ function LoansTab() {
                         <button
                           type="button"
                           onClick={() => {
+                            if(isCustomerInterestProof(focusInst.proofUrl)){setInterestOnlyInstModal({inst:focusInst,loan});return;}
                             setPaymentModal({ inst: focusInst, loanId: loan.id });
                             setPmAmountPaid(String(parseFloat(focusInst.amount) || ""));
                             setPmPaidAt(todayBRT());
@@ -1392,7 +1394,7 @@ function LoansTab() {
                           }}
                           className="flex min-h-11 items-center justify-center gap-2 rounded-xl border border-emerald-400/35 bg-emerald-500/15 px-3 py-2 text-center text-xs font-black text-emerald-200 transition hover:bg-emerald-500/25"
                         >
-                          <CheckCircle className="h-4 w-4" /> {focusIsReview ? 'APROVAR' : 'PAGO MANUAL'}
+                          <CheckCircle className="h-4 w-4" /> {focusIsReview&&isCustomerInterestProof(focusInst.proofUrl)?'APROVAR JUROS':focusIsReview?'APROVAR':'PAGO MANUAL'}
                         </button>
 
                         {focusIsReview ? (
@@ -1660,6 +1662,7 @@ function LoansTab() {
                               <button
                                 className="flex flex-col items-center justify-center gap-1 rounded-xl py-2.5 px-2 bg-emerald-500/10 border border-emerald-500/30 text-emerald-400 hover:bg-emerald-500/20 transition-all text-xs font-semibold active:scale-95"
                                 onClick={() => {
+                                  if(isCustomerInterestProof(inst.proofUrl)){setInterestOnlyInstModal({inst,loan});return;}
                                   setPaymentModal({ inst, loanId: loan.id });
                                   setPmAmountPaid(String(parseFloat(inst.amount) || ""));
                                   setPmPaidAt(todayBRT());
@@ -1702,13 +1705,14 @@ function LoansTab() {
                               <button
                                 className="flex flex-col items-center justify-center gap-1 rounded-xl py-2.5 px-2 bg-green-500/10 border border-green-500/30 text-green-400 hover:bg-green-500/20 transition-all text-xs font-semibold active:scale-95"
                                 onClick={() => {
+                                  if(isCustomerInterestProof(inst.proofUrl)){setInterestOnlyInstModal({inst,loan});return;}
                                   setPaymentModal({ inst, loanId: loan.id });
                                   setPmAmountPaid(String(parseFloat(inst.amount) || ""));
                                   setPmPaidAt(todayBRT());
                                   setPmObservation(""); resetExternalReceipt(); setPmFile(null); setPmFilePreview(null);
                                 }}>
                                 <CheckCircle className="w-4 h-4" />
-                                Confirmar
+                                {isCustomerInterestProof(inst.proofUrl)?"Aprovar juros":"Confirmar"}
                               </button>
                               {loan.paymentType === 'diario' ? (
                                 <button
@@ -2240,13 +2244,15 @@ function LoansTab() {
       {/* ─── Modal de Cobrar Juros por Parcela ──────────────────────────────────────── */}
       {interestOnlyInstModal && (() => {
         const { inst, loan: iLoan } = interestOnlyInstModal;
+        const reviewingInterest=isCustomerInterestProof(inst.proofUrl);
+        const interestProof=readCustomerInterestProof(inst.proofUrl);
         const loanPrincipal = parseFloat(iLoan.amount || 0);
         const totalInst = parseInt(iLoan.installments || 1);
         const interestRate = parseFloat(iLoan.interestRate || 0);
         const principalPerInst = Math.round((loanPrincipal / totalInst) * 100) / 100;
         const feeApplied = parseFloat(inst.feeApplied || 0);
         const interestOnPrincipal = Math.round(principalPerInst * (interestRate / 100) * 100) / 100;
-        const totalJuros = Math.round((interestOnPrincipal + feeApplied) * 100) / 100;
+        const totalJuros=reviewingInterest&&interestProof?interestProof.amountCents/100:Math.round((interestOnPrincipal+feeApplied)*100)/100;
         const newInstAmount = Math.round((principalPerInst + interestOnPrincipal) * 100) / 100;
         const renewDays = iLoan.paymentType === "quinzenal" ? 15 : iLoan.paymentType === "semanal" ? 7 : 30;
         return (
@@ -2255,10 +2261,11 @@ function LoansTab() {
               <DialogHeader>
                 <DialogTitle className="flex items-center gap-2">
                   <DollarSign className="w-5 h-5 text-amber-400" />
-                  Cobrar Juros — Parcela #{inst.installmentNumber}
+                  {reviewingInterest?"Aprovar comprovante de juros":"Cobrar Juros"} — Parcela #{inst.installmentNumber}
                 </DialogTitle>
               </DialogHeader>
               <div className="space-y-3 text-sm">
+                {reviewingInterest&&<p className="text-amber-300">Confira o recebimento no extrato bancário. <a href={inst.proofUrl} target="_blank" rel="noopener noreferrer" className="underline">Abrir comprovante</a>. Não quite o principal.</p>}
                 <div className="bg-amber-500/10 border border-amber-500/20 rounded-lg p-3 space-y-1">
                   <div className="flex justify-between"><span className="text-muted-foreground">Principal da parcela</span><span className="font-bold text-white">{fmt(principalPerInst)}</span></div>
                   <div className="flex justify-between"><span className="text-muted-foreground">Juros ({interestRate}%)</span><span className="text-amber-400 font-medium">{fmt(interestOnPrincipal)}</span></div>
@@ -2278,8 +2285,8 @@ function LoansTab() {
                 <Button variant="outline" onClick={() => setInterestOnlyInstModal(null)}>Cancelar</Button>
                 <Button
                   className="bg-amber-600 hover:bg-amber-500 text-white"
-                  onClick={() => payInterestOnlyMut.mutate({ loanId: iLoan.id, installmentId: inst.id })}
-                  disabled={payInterestOnlyMut.isPending}
+                  onClick={()=>{if(reviewingInterest){if(!interestProof)return;const reference=window.prompt("Informe a referência única do PIX conferido no extrato bancário:");if(!reference||reference.trim().length<6)return;if(!confirm("Confirma o recebimento de "+fmt(interestProof.amountCents/100)+" somente de juros?"))return;payInterestOnlyMut.mutate({loanId:iLoan.id,installmentId:inst.id,proofReview:{url:inst.proofUrl,amountCents:interestProof.amountCents,reference,confirmed:true}});}else payInterestOnlyMut.mutate({loanId:iLoan.id,installmentId:inst.id});}}
+                  disabled={payInterestOnlyMut.isPending||(reviewingInterest&&!interestProof)}
                 >
                   {payInterestOnlyMut.isPending ? "Registrando..." : `Confirmar (${fmt(totalJuros)})`}
                 </Button>
