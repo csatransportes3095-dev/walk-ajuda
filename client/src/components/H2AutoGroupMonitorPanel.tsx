@@ -28,15 +28,33 @@ const lookupLabels = {
   not_found: "Atenção: cadastro principal não encontrado",
   matched: "Cadastro principal localizado",
   unavailable: "Consulta ao cadastro temporariamente indisponível",
+  code_missing: "Código cadastral não identificado no nome. Verifique manualmente.",
+  confirmation_required: "Confirmação de vínculo cadastral pendente",
+  name_mismatch: "Código localizado, mas primeiro nome divergente. Verifique manualmente.",
 } as const;
 
 export default function H2AutoGroupMonitorPanel({ deviceId, deviceLabel, paired, loading }: Props) {
   const [period, setPeriod] = useState<1 | 7 | 30>(1);
+  const [linkFeedback,setLinkFeedback]=useState<Record<string,string>>({});
+  const mutation=trpc.h2AutoAdmin.groupMonitorCodeLink.useMutation();
   const query = trpc.h2AutoAdmin.groupMonitor.useQuery({ id: deviceId ?? "", period }, {
     enabled: !!deviceId && paired, refetchInterval: 15000,
   });
   const response = paired && !query.isError ? query.data : undefined;
   const summary = response?.summary ?? null;
+  const changeLink=async (row:{id:string;label:string},action:"confirm"|"revoke")=>{
+    if(!deviceId||!summary||summary.mode!=="names_only"||mutation.isPending)return;
+    const key=deviceId+":"+summary.groupId+":"+row.id+":"+row.label;
+    const message=action==="confirm"
+      ? "Confirme somente se você verificou por uma fonte confiável que esta pessoa é titular do cadastro e obteve autorização informada para exibir nome, foto e existência de pedido no ADM. O código e o primeiro nome isolados não comprovam a identidade. A confirmação vale por até 30 dias."
+      : "Revogar a consulta cadastral deste participante? A atividade por nome será preservada.";
+    if(!window.confirm(message))return;
+    try{
+      const result=await mutation.mutateAsync({id:deviceId,groupId:summary.groupId,memberId:row.id,label:row.label,action,attested:true});
+      setLinkFeedback(prev=>({...prev,[key]:result.status==="matched"?"Vínculo confirmado.":result.status==="revoked"?"Vínculo revogado.":result.status==="stale"?"O grupo ou participante mudou. Atualize e tente novamente.":lookupLabels[result.status]}));
+      await query.refetch();
+    }catch{setLinkFeedback(prev=>({...prev,[key]:"Consulta indisponível. Nenhum vínculo confirmado."}));}
+  };
   const status = loading || (paired && query.isLoading) ? "Consultando…" :
     !paired ? "Aguardando vínculo" : query.isError ? "Consulta indisponível" :
     response?.status === "active" ? "Monitoramento sincronizado" :
@@ -88,17 +106,25 @@ export default function H2AutoGroupMonitorPanel({ deviceId, deviceLabel, paired,
         {summary?.participants.length ? <ul className="space-y-3">
           {summary.participants.map(row => {
             const namesOnly = summary.mode === "names_only";
-            const customer = namesOnly ? null : row.customer;
+            const customer = row.customer;
+            const feedbackKey=deviceId+":"+summary.groupId+":"+row.id+":"+row.label;
             const label = customer?.name || row.label;
             return <li key={row.id} className="rounded-2xl border border-emerald-400/20 bg-[#102535] p-4">
               <div className="flex flex-wrap items-start gap-3">
-                {!namesOnly && <CustomerAvatar key={row.id + ":" + (customer?.photoUrl ?? "")} label={label} photoUrl={customer?.photoUrl ?? null} />}
+                {(!namesOnly || customer) && <CustomerAvatar key={row.id + ":" + (customer?.photoUrl ?? "")} label={label} photoUrl={customer?.photoUrl ?? null} />}
                 <div className="min-w-0 flex-1 space-y-1">
                   <p className="break-words text-base font-black text-white sm:text-lg">{label}</p>
                   {customer && <p className="text-xs font-bold tracking-wide text-emerald-300">{customer.customerNumber != null ? "CADASTRO #" + customer.customerNumber : "CADASTRO SEM CÓDIGO ATRIBUÍDO"}</p>}
                   {customer && row.label !== label && <p className="break-words text-xs text-slate-400">WhatsApp: {row.label}</p>}
                   {!namesOnly && <><p className="flex flex-wrap items-center gap-1 text-sm font-medium text-slate-200"><Phone className="h-4 w-4 shrink-0 text-cyan-300" />{row.phone ? displayPhone(row.phone) : "Telefone não informado"}</p>
                   <p className="text-xs text-slate-400">{lookupLabels[row.customerStatus]}</p></>}
+                  {namesOnly && !customer && <p className="text-xs text-amber-200">{lookupLabels[row.customerStatus]}</p>}
+                  {namesOnly && row.customerStatus !== "code_missing" && <div className="flex flex-wrap items-center gap-2">
+                    <button type="button" disabled={mutation.isPending || query.isFetching} onClick={()=>void changeLink(row,customer?"revoke":"confirm")}
+                      className="rounded-lg border border-cyan-400/30 px-2 py-1 text-xs font-bold text-cyan-200 disabled:opacity-40">{customer?"REVOGAR VÍNCULO":"CONFIRMAR VÍNCULO"}</button>
+                    {!customer && <button type="button" disabled={mutation.isPending} onClick={()=>void changeLink(row,"revoke")} className="text-xs text-slate-300 underline">Revogar vínculo anterior</button>}
+                  </div>}
+                  {namesOnly && !customer && linkFeedback[feedbackKey] && <p role="status" className="text-xs text-slate-300">{linkFeedback[feedbackKey]}</p>}
                   {customer && <p role="status" className={"inline-flex items-center gap-1 rounded-lg border px-2 py-1 text-xs font-bold " +
                     (customer.hasOrder === true ? "border-emerald-400/30 bg-emerald-400/10 text-emerald-200" :
                      customer.hasOrder === false ? "border-amber-400/40 bg-amber-400/10 text-amber-200" : "border-white/15 text-slate-300")}>
@@ -120,7 +146,7 @@ export default function H2AutoGroupMonitorPanel({ deviceId, deviceLabel, paired,
       </div>
       <p className="flex items-start gap-2 text-xs leading-relaxed text-slate-400">
         <ShieldCheck className="mt-0.5 h-4 w-4 shrink-0 text-emerald-300" />
-        {summary?.mode === "names_only" ? "Só nomes: atividade do grupo informado, sem telefone, foto ou consulta cadastral. Ausência de registro não prova inatividade. " : "Somente participação autorizada. Telefone, foto, cadastro e existência de pedidos dependem de autorização adicional e correspondência exata. "}Os totais são eventos observados e deduplicados, não todas as mensagens do WhatsApp. Dados ficam indisponíveis após 24 horas sem sincronização.
+        {summary?.mode === "names_only" ? "Só nomes: a captura permanece sem telefone, foto ou consulta cadastral. O ADM consulta foto, nome e existência de pedido somente após confirmação individual autorizada, por até 30 dias. Código ou nome divergente não prova ausência de cadastro. Ausência de registro não prova inatividade. " : "Somente participação autorizada. Telefone, foto, cadastro e existência de pedidos dependem de autorização adicional e correspondência exata. "}Os totais são eventos observados e deduplicados, não todas as mensagens do WhatsApp. Dados ficam indisponíveis após 24 horas sem sincronização.
       </p>
     </section>
   );

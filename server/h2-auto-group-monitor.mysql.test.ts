@@ -7,7 +7,7 @@ import { createPool, type Pool } from "mysql2/promise";
 import { drizzle } from "drizzle-orm/mysql2";
 vi.mock("./db", () => ({ getDb: vi.fn() }));
 import { getDb } from "./db";
-import { getGroupMonitor, putGroupMonitor } from "./h2-auto-group-monitor";
+import { getGroupMonitor, putGroupMonitor, changeGroupMonitorCodeLink } from "./h2-auto-group-monitor";
 import { monitorDay, LEASE_MS } from "./h2-auto-group-monitor-policy";
 
 const url = process.env.H2_GROUP_MONITOR_TEST_DATABASE_URL;
@@ -161,5 +161,53 @@ describe.skipIf(!url)("H2 AUTO MONITOR HTTP + isolated MySQL", () => {
     expect(await post(n,t,{...state,snapshotAt:now+2,members:[]})).toMatchObject({status:200});
     expect(await getGroupMonitor(n,30)).toMatchObject({summary:{activeMembers:0,observedMessages:0}});
   }, 30000);
+
+  it("requires a confirmed independent link for code cards; keeps names-only transport, scopes and revocation",async()=>{
+    const now=Date.now(), n=device(), t=token(), g=opaque();
+    const pic="https://midia.h2colombiano.com/profile-photos/fixture-code.jpg";
+    await pool.execute("INSERT INTO h2_auto_devices (id,token_hash) VALUES (?,?)",[n,hash(t)]);
+    await pool.execute("INSERT INTO customers (phone,customerNumber,name,profilePhotoUrl,deletedAt) VALUES (?,?,?,?,NULL),(?,?,?,?,NULL),(?,?,?,?,NULL),(?,?,?,?,NULL),(?,?,?,?,NULL),(?,?,?,?,NOW())",
+      ["11000000901",550,"Felipe Teste",pic,"11000000902",487,"Willian Teste",null,
+       "11000000903",408,"Fábio Teste",null,"11000000904",408,"Fábio Outro",null,
+       "11000000905",155,"Wellington Teste",null,"11000000906",777,"Excluído Teste",null]);
+    await pool.execute("INSERT INTO accessCodes VALUES (21,'general'),(22,'raffle')");
+    await pool.execute("INSERT INTO accessCodePhones (id,codeId,phone,archived,deletedAt) VALUES (21,21,?,1,NULL),(22,22,?,0,NULL)",["5511000000901","11000000902"]);
+    await pool.execute("INSERT INTO orderStatusHistory VALUES (21,21),(22,22)");
+    const entry=(label:string)=>({id:opaque(),label,observedSince:now-1000,days:[{day:monitorDay(now-1000),first:now-1000,last:now-1000,count:1}]});
+    const members=["*550 FELIPE TESTE","487 Willian","408 Fabio","155 William","777 Excluído","999 Nome","Sem Código"].map(entry);
+    const state={version:2,active:true,mode:"names_only",snapshotAt:now,
+      group:{id:g,title:"Grupo de teste informado",enabledAt:now-60000,noticeAt:now-50000},members};
+    const action=(i:number,a:"confirm"|"revoke"="confirm")=>({id:n,groupId:g,memberId:members[i].id,label:members[i].label,action:a});
+    const read=async(i:number)=>(await getGroupMonitor(n,30)).summary?.participants.find(p=>p.id===members[i].id);
+    expect(await post(n,t,state)).toMatchObject({status:200});
+    expect(await read(0)).toMatchObject({customer:null,phone:null,customerStatus:"confirmation_required"});
+    expect(await changeGroupMonitorCodeLink({...action(0),groupId:opaque()})).toEqual({status:"stale"});
+    expect(await changeGroupMonitorCodeLink({...action(0),label:"487 Willian"})).toEqual({status:"stale"});
+    expect(await changeGroupMonitorCodeLink(action(2))).toEqual({status:"ambiguous"});
+    expect(await changeGroupMonitorCodeLink(action(3))).toEqual({status:"name_mismatch"});
+    expect(await changeGroupMonitorCodeLink(action(4))).toEqual({status:"not_found"});
+    expect(await changeGroupMonitorCodeLink(action(5))).toEqual({status:"not_found"});
+    expect(await changeGroupMonitorCodeLink(action(6))).toEqual({status:"code_missing"});
+    expect(await changeGroupMonitorCodeLink(action(0))).toEqual({status:"matched"});
+    expect(await changeGroupMonitorCodeLink(action(1))).toEqual({status:"matched"});
+    expect(await read(0)).toMatchObject({phone:null,customerStatus:"matched",customer:{customerNumber:550,name:"Felipe Teste",photoUrl:pic,hasOrder:true}});
+    expect(await read(1)).toMatchObject({phone:null,customerStatus:"matched",customer:{customerNumber:487,hasOrder:false}});
+    const [stored]=await pool.execute<any[]>("SELECT snapshot_json FROM h2_auto_group_monitor WHERE device_id=?",[n]);
+    expect(JSON.stringify(stored[0].snapshot_json)).not.toContain("profilePhotoUrl");
+    expect(JSON.stringify(stored[0].snapshot_json)).not.toContain("11000000901");
+    expect(await post(n,t,{...state,snapshotAt:now+1,members:[...members,entry("*550 Felipe Outro")]})).toMatchObject({status:200});
+    expect(await read(0)).toMatchObject({customer:null,customerStatus:"ambiguous"});
+    expect(await post(n,t,{...state,snapshotAt:now+2})).toMatchObject({status:200});
+    await pool.execute("UPDATE h2_auto_group_monitor_code_links SET expires_at=? WHERE device_id=? AND member_id=?",[now-1,n,members[1].id]);
+    expect(await read(1)).toMatchObject({customer:null,customerStatus:"confirmation_required"});
+    expect(await changeGroupMonitorCodeLink(action(0,"revoke"))).toEqual({status:"revoked"});
+    expect(await read(0)).toMatchObject({customer:null,customerStatus:"confirmation_required",count:1});
+    expect(await changeGroupMonitorCodeLink(action(0))).toEqual({status:"matched"});
+    await pool.execute("UPDATE customers SET customerNumber=551 WHERE customerNumber=550");
+    await pool.execute("INSERT INTO customers (phone,customerNumber,name) VALUES (?,?,?)",["11000000907",550,"Felipe Outro"]);
+    expect(await read(0)).toMatchObject({customer:null,customerStatus:"confirmation_required"});
+    expect(await post(n,t,{...state,snapshotAt:now+3,group:{...state.group,id:opaque()}})).toMatchObject({status:200});
+    expect(await read(0)).toMatchObject({customer:null,customerStatus:"confirmation_required"});
+  },30000);
 
 });

@@ -105,6 +105,6 @@ export function summarizeGroupMonitor(snapshot: GroupMonitorSnapshot, period: Gr
       first: Math.min(...days.map(d => d.first)), last: Math.max(...days.map(d => d.last)) }];
   }).sort((a, b) => b.count - a.count || b.last - a.last || a.id.localeCompare(b.id));
   return { mode: snapshot.version === 2 ? "names_only" as const : "authorized" as const,
-    group: snapshot.group.title, activeMembers: participants.length,
+    group: snapshot.group.title, groupId: snapshot.group.id, activeMembers: participants.length,
     observedMessages: participants.reduce((sum, m) => sum + m.count, 0), participants };
 }
