@@ -55,7 +55,7 @@ export default function H2AutoGroupMonitorPanel({ deviceId, deviceLabel, paired,
           className="min-h-11 rounded-xl border border-cyan-300/50 px-4 py-2 text-xs font-black text-cyan-200 disabled:opacity-40">ATUALIZAR</button>
       </header>
       <div className="space-y-2 rounded-2xl border border-emerald-400/25 bg-[#102631] p-4">
-        <p className="text-xs font-black tracking-widest text-emerald-200">GRUPO AUTORIZADO SELECIONADO</p>
+        <p className="text-xs font-black tracking-widest text-emerald-200">GRUPO SELECIONADO</p>
         <div className="flex flex-wrap items-center justify-between gap-2">
           <h3 className="break-words text-lg font-black text-white">{summary?.group ?? "Nenhum grupo sincronizado"}</h3>
           <span role="status" className={"rounded-full border px-3 py-1 text-xs font-bold " + (summary ? "border-emerald-400/40 text-emerald-200" : "border-amber-400/40 text-amber-200")}>{status}</span>
@@ -87,17 +87,18 @@ export default function H2AutoGroupMonitorPanel({ deviceId, deviceLabel, paired,
         <p className="text-xs text-slate-400">Participante · mensagens observadas · última atividade · horário de Brasília</p>
         {summary?.participants.length ? <ul className="space-y-3">
           {summary.participants.map(row => {
-            const customer = row.customer;
+            const namesOnly = summary.mode === "names_only";
+            const customer = namesOnly ? null : row.customer;
             const label = customer?.name || row.label;
             return <li key={row.id} className="rounded-2xl border border-emerald-400/20 bg-[#102535] p-4">
               <div className="flex flex-wrap items-start gap-3">
-                <CustomerAvatar key={row.id + ":" + (customer?.photoUrl ?? "")} label={label} photoUrl={customer?.photoUrl ?? null} />
+                {!namesOnly && <CustomerAvatar key={row.id + ":" + (customer?.photoUrl ?? "")} label={label} photoUrl={customer?.photoUrl ?? null} />}
                 <div className="min-w-0 flex-1 space-y-1">
                   <p className="break-words text-base font-black text-white sm:text-lg">{label}</p>
                   {customer && <p className="text-xs font-bold tracking-wide text-emerald-300">{customer.customerNumber != null ? "CADASTRO #" + customer.customerNumber : "CADASTRO SEM CÓDIGO ATRIBUÍDO"}</p>}
                   {customer && row.label !== label && <p className="break-words text-xs text-slate-400">WhatsApp: {row.label}</p>}
-                  <p className="flex flex-wrap items-center gap-1 text-sm font-medium text-slate-200"><Phone className="h-4 w-4 shrink-0 text-cyan-300" />{row.phone ? displayPhone(row.phone) : "Telefone não informado"}</p>
-                  <p className="text-xs text-slate-400">{lookupLabels[row.customerStatus]}</p>
+                  {!namesOnly && <><p className="flex flex-wrap items-center gap-1 text-sm font-medium text-slate-200"><Phone className="h-4 w-4 shrink-0 text-cyan-300" />{row.phone ? displayPhone(row.phone) : "Telefone não informado"}</p>
+                  <p className="text-xs text-slate-400">{lookupLabels[row.customerStatus]}</p></>}
                   {customer && <p role="status" className={"inline-flex items-center gap-1 rounded-lg border px-2 py-1 text-xs font-bold " +
                     (customer.hasOrder === true ? "border-emerald-400/30 bg-emerald-400/10 text-emerald-200" :
                      customer.hasOrder === false ? "border-amber-400/40 bg-amber-400/10 text-amber-200" : "border-white/15 text-slate-300")}>
@@ -114,12 +115,12 @@ export default function H2AutoGroupMonitorPanel({ deviceId, deviceLabel, paired,
             </li>;
           })}
         </ul> : <p role="status" className="rounded-xl bg-slate-900 p-4 text-sm leading-relaxed text-slate-300">
-          {summary ? "Nenhuma atividade autorizada registrada neste período." : "Sem dados confirmados. Nenhum total será estimado a partir do atendimento PV."}
+          {summary ? "Nenhuma atividade observada neste período." : "Sem dados confirmados. Nenhum total será estimado a partir do atendimento PV."}
         </p>}
       </div>
       <p className="flex items-start gap-2 text-xs leading-relaxed text-slate-400">
         <ShieldCheck className="mt-0.5 h-4 w-4 shrink-0 text-emerald-300" />
-        Somente participação autorizada. Telefone, foto, cadastro e existência de pedidos dependem de autorização adicional do participante e correspondência exata. Os totais são eventos observados e deduplicados, não todas as mensagens do WhatsApp. Dados ficam indisponíveis após 24 horas sem sincronização.
+        {summary?.mode === "names_only" ? "Só nomes: atividade do grupo informado, sem telefone, foto ou consulta cadastral. Ausência de registro não prova inatividade. " : "Somente participação autorizada. Telefone, foto, cadastro e existência de pedidos dependem de autorização adicional e correspondência exata. "}Os totais são eventos observados e deduplicados, não todas as mensagens do WhatsApp. Dados ficam indisponíveis após 24 horas sem sincronização.
       </p>
     </section>
   );
