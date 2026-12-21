@@ -18,7 +18,7 @@ const memberSchema = z.object({
   customerLink: z.object({
     phone: z.string().regex(/^\+[1-9][0-9]{7,14}$/),
     consentAt: time,
-    source: z.literal("android_tel_uri"),
+    source: z.enum(["android_tel_uri", "android_contact_lookup"]),
   }).strict().optional(),
   days: z.array(daySchema).max(30),
 }).strict();

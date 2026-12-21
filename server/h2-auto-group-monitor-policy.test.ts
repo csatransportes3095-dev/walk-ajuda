@@ -30,6 +30,9 @@ describe("H2 AUTO MONITOR", () => {
     const snapshot = validateGroupMonitorSnapshot(linked, now);
     expect(snapshot).not.toBeNull();
     expect(summarizeGroupMonitor(snapshot!,1,now)?.participants[0]).toMatchObject({phone:link.phone,phoneConflict:false,count:2});
+    const contactSnapshot = validateGroupMonitorSnapshot({...linked,members:[{...linked.members[0],customerLink:{...link,source:"android_contact_lookup"}}]},now);
+    expect(contactSnapshot).not.toBeNull();
+    expect(summarizeGroupMonitor(contactSnapshot!,1,now)?.participants[0]).toMatchObject({phone:link.phone,phoneConflict:false,count:2});
     expect(summarizeGroupMonitor(validateGroupMonitorSnapshot(s,now)!,1,now)?.participants[0]).toMatchObject({phone:null});
     expect(validateGroupMonitorSnapshot({...linked,members:[{...linked.members[0],customerLink:{...link,phone:"11000000001"}}]},now)).toBeNull();
     expect(validateGroupMonitorSnapshot({...linked,members:[{...linked.members[0],customerLink:{...link,consentAt:now+1}}]},now)).toBeNull();
