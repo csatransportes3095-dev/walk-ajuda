@@ -122,9 +122,9 @@ export default function H2AutoGroupMonitorPanel({ deviceId, deviceLabel, paired,
                   {namesOnly && row.customerStatus !== "code_missing" && <div className="flex flex-wrap items-center gap-2">
                     <button type="button" disabled={mutation.isPending || query.isFetching} onClick={()=>void changeLink(row,customer?"revoke":"confirm")}
                       className="rounded-lg border border-cyan-400/30 px-2 py-1 text-xs font-bold text-cyan-200 disabled:opacity-40">{customer?"REVOGAR VÍNCULO":"CONFIRMAR VÍNCULO"}</button>
-                    {!customer && row.customerStatus !== "confirmation_required" && <button type="button" disabled={mutation.isPending} onClick={()=>void changeLink(row,"revoke")} className="text-xs text-slate-300 underline">Revogar vínculo anterior</button>}
+                    {!customer && <button type="button" disabled={mutation.isPending} onClick={()=>void changeLink(row,"revoke")} className="text-xs text-slate-300 underline">Revogar vínculo anterior</button>}
                   </div>}
-                  {namesOnly && linkFeedback[feedbackKey] && <p role="status" className="text-xs text-slate-300">{linkFeedback[feedbackKey]}</p>}
+                  {namesOnly && !customer && linkFeedback[feedbackKey] && <p role="status" className="text-xs text-slate-300">{linkFeedback[feedbackKey]}</p>}
                   {customer && <p role="status" className={"inline-flex items-center gap-1 rounded-lg border px-2 py-1 text-xs font-bold " +
                     (customer.hasOrder === true ? "border-emerald-400/30 bg-emerald-400/10 text-emerald-200" :
                      customer.hasOrder === false ? "border-amber-400/40 bg-amber-400/10 text-amber-200" : "border-white/15 text-slate-300")}>

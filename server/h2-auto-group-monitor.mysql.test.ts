@@ -170,7 +170,8 @@ describe.skipIf(!url)("H2 AUTO MONITOR HTTP + isolated MySQL", () => {
       ["11000000901",550,"Felipe Teste",pic,"11000000902",487,"Willian Teste",null,
        "11000000903",408,"Fábio Teste",null,"11000000904",408,"Fábio Outro",null,
        "11000000905",155,"Wellington Teste",null,"11000000906",777,"Excluído Teste",null]);
-    await pool.execute("INSERT INTO accessCodePhones (id,codeId,phone,archived,deletedAt) VALUES (21,1,?,1,NULL),(22,2,?,0,NULL)",["5511000000901","11000000902"]);
+    await pool.execute("INSERT INTO accessCodes VALUES (21,'general'),(22,'raffle')");
+    await pool.execute("INSERT INTO accessCodePhones (id,codeId,phone,archived,deletedAt) VALUES (21,21,?,1,NULL),(22,22,?,0,NULL)",["5511000000901","11000000902"]);
     await pool.execute("INSERT INTO orderStatusHistory VALUES (21,21),(22,22)");
     const entry=(label:string)=>({id:opaque(),label,observedSince:now-1000,days:[{day:monitorDay(now-1000),first:now-1000,last:now-1000,count:1}]});
     const members=["*550 FELIPE TESTE","487 Willian","408 Fabio","155 William","777 Excluído","999 Nome","Sem Código"].map(entry);

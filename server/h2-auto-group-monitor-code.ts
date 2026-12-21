@@ -60,6 +60,7 @@ export async function cleanupGroupMonitorCodeLinks(db: any, now: number) {
     LEFT JOIN h2_auto_devices d ON d.id=l.device_id AND d.token_hash=l.binding_hash
     WHERE l.expires_at<=${now} OR m.device_id IS NULL OR d.id IS NULL
       OR m.received_at<${now-LEASE_MS}
+      OR COALESCE(JSON_UNQUOTE(JSON_EXTRACT(m.snapshot_json,'$.version')),'')<>'2'
       OR COALESCE(JSON_UNQUOTE(JSON_EXTRACT(m.snapshot_json,'$.group.id')),'')<>l.group_id
       OR COALESCE(JSON_CONTAINS(m.snapshot_json,JSON_OBJECT('id',l.member_id),'$.members'),0)=0
   `);
@@ -71,7 +72,7 @@ export async function cleanupGroupMonitorCodeLinks(db: any, now: number) {
  */
 export async function setGroupMonitorCodeLink(tx: any, snapshot: NamesSnapshot, scope:Scope,
   memberId:string, expectedLabel:string, action:"confirm"|"revoke", now:number):Promise<LookupStatus|"revoked"|"stale"> {
-  const member = snapshot.members.find(m=>m.id===memberId);
+  const member = snapshot.members.find(m=>m.id===memberId && m.days.length>0);
   if (!member || member.label!==expectedLabel) return "stale";
   const groupId=snapshot.group.id;
   if(action==="revoke"){
