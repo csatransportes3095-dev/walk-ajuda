@@ -147,7 +147,15 @@ describe.skipIf(!url)("H2 AUTO MONITOR HTTP + isolated MySQL", () => {
       days:[{day,first:now-1000,last:now-1000,count:1}]};
     const state={version:2,active:true,mode:"names_only",snapshotAt:now,
       group:{id:opaque(),title:"Grupo informado",enabledAt:now-60000,noticeAt:now-50000},members:[entry]};
+    const legacy={version:1,active:true,snapshotAt:now-2,
+      group:{id:state.group.id,title:state.group.title,enabledAt:state.group.enabledAt},
+      members:[{id:entry.id,label:entry.label,consentAt:now-2000,days:entry.days,
+        customerLink:{phone:"+5511000000001",consentAt:now-1500,source:"android_tel_uri"}}]};
+    expect(await post(n,t,legacy)).toMatchObject({status:200});
     expect(await post(n,t,state)).toMatchObject({status:200});
+    const [stored]=await pool.execute<any[]>("SELECT snapshot_json FROM h2_auto_group_monitor WHERE device_id=?",[n]);
+    expect(JSON.stringify(stored[0].snapshot_json)).not.toContain("+5511000000001");
+    expect(JSON.stringify(stored[0].snapshot_json)).not.toContain("customerLink");
     expect(await getGroupMonitor(n,30)).toMatchObject({status:"active",summary:{mode:"names_only",activeMembers:1,observedMessages:1,participants:[{label:"Nome observado",phone:null,customer:null}]}});
     expect(await post(n,t,{...state,snapshotAt:now+1,members:[{...entry,phone:"+5511000000001"}]})).toMatchObject({status:400});
     expect(await post(n,t,{...state,snapshotAt:now+2,members:[]})).toMatchObject({status:200});
