@@ -15,6 +15,11 @@ const memberSchema = z.object({
   id: opaqueId,
   label: name(64).refine(value => value.replace(/\D/g, "").length < 8),
   consentAt: time,
+  customerLink: z.object({
+    phone: z.string().regex(/^\+[1-9][0-9]{7,14}$/),
+    consentAt: time,
+    source: z.literal("android_tel_uri"),
+  }).strict().optional(),
   days: z.array(daySchema).max(30),
 }).strict();
 const active = z.object({
@@ -53,6 +58,8 @@ export function validateGroupMonitorSnapshot(raw: unknown, now: number): GroupMo
   for (const m of s.members) {
     if (memberIds.has(m.id) || m.consentAt < s.group.enabledAt || m.consentAt > s.snapshotAt) return null;
     memberIds.add(m.id);
+    if (m.customerLink && (m.customerLink.consentAt < m.consentAt ||
+        m.customerLink.consentAt > s.snapshotAt)) return null;
     const days = new Set<string>();
     for (const d of m.days) {
       if (days.has(d.day) || d.day < cutoff || d.day > today ||
@@ -68,10 +75,17 @@ export function summarizeGroupMonitor(snapshot: GroupMonitorSnapshot, period: Gr
   if (!snapshot.active) return null;
   const cutoff = monitorCutoff(now, period);
   const today = monitorDay(now);
+  const phones = new Map<string, number>();
+  for (const m of snapshot.members) {
+    const phone = m.customerLink?.phone;
+    if (phone) phones.set(phone, (phones.get(phone) ?? 0) + 1);
+  }
   const participants = snapshot.members.flatMap(m => {
     const days = m.days.filter(d => d.day >= cutoff && d.day <= today);
     if (!days.length) return [];
-    return [{ id: m.id, label: m.label, count: days.reduce((sum, d) => sum + d.count, 0),
+    const phone = m.customerLink?.phone ?? null;
+    return [{ id: m.id, label: m.label, phone,
+      phoneConflict: !!phone && (phones.get(phone) ?? 0) > 1, count: days.reduce((sum, d) => sum + d.count, 0),
       first: Math.min(...days.map(d => d.first)), last: Math.max(...days.map(d => d.last)) }];
   }).sort((a, b) => b.count - a.count || b.last - a.last || a.id.localeCompare(b.id));
   return { group: snapshot.group.title, activeMembers: participants.length,

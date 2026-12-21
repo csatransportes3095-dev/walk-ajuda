@@ -24,6 +24,20 @@ describe("H2 AUTO MONITOR", () => {
     expect(validateGroupMonitorSnapshot({...s, members: [{...s.members[0], consentAt: now-50000}]}, now)).toBeNull();
     expect(validateGroupMonitorSnapshot(s, now + 360000)).toBeNull();
   });
+  it("allows only explicit bounded customer-link metadata and preserves old APK compatibility", () => {
+    const link = { phone: "+5511000000001", consentAt: now-10000, source: "android_tel_uri" as const };
+    const linked = {...s, members: [{...s.members[0],customerLink:link}]};
+    const snapshot = validateGroupMonitorSnapshot(linked, now);
+    expect(snapshot).not.toBeNull();
+    expect(summarizeGroupMonitor(snapshot!,1,now)?.participants[0]).toMatchObject({phone:link.phone,phoneConflict:false,count:2});
+    expect(summarizeGroupMonitor(validateGroupMonitorSnapshot(s,now)!,1,now)?.participants[0]).toMatchObject({phone:null});
+    expect(validateGroupMonitorSnapshot({...linked,members:[{...linked.members[0],customerLink:{...link,phone:"11000000001"}}]},now)).toBeNull();
+    expect(validateGroupMonitorSnapshot({...linked,members:[{...linked.members[0],customerLink:{...link,consentAt:now+1}}]},now)).toBeNull();
+    expect(validateGroupMonitorSnapshot({...linked,members:[{...linked.members[0],customerLink:{...link,consentAt:now-95000}}]},now)).toBeNull();
+    expect(validateGroupMonitorSnapshot({...linked,members:[{...linked.members[0],customerLink:{...link,source:"guessed"}}]},now)).toBeNull();
+    const ambiguous = validateGroupMonitorSnapshot({...linked,members:[linked.members[0],{...linked.members[0],id:"c".repeat(32)}]},now);
+    expect(summarizeGroupMonitor(ambiguous!,1,now)?.participants.every(row=>row.phoneConflict)).toBe(true);
+  });
   it("uses replacement state for revocation without retaining an old member", () => {
     const snapshot = validateGroupMonitorSnapshot({...s, members: []}, now);
     expect(summarizeGroupMonitor(snapshot!, 1, now)).toMatchObject({ activeMembers: 0, observedMessages: 0 });

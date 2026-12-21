@@ -31,6 +31,10 @@ describe.skipIf(!url)("H2 AUTO MONITOR HTTP + isolated MySQL", () => {
     await pool.execute("CREATE TABLE IF NOT EXISTS h2_auto_devices (id VARCHAR(32) PRIMARY KEY, token_hash CHAR(64) NULL)");
     await pool.execute("INSERT INTO h2_auto_devices (id,token_hash) VALUES (?,?),(?,?)",
       [a,hash(aToken),b,hash(bToken)]);
+    await pool.execute("CREATE TABLE customers (id INT PRIMARY KEY AUTO_INCREMENT, phone VARCHAR(32), customerNumber INT NULL, name VARCHAR(128), profilePhotoUrl TEXT NULL, deletedAt DATETIME NULL)");
+    await pool.execute("CREATE TABLE accessCodes (id INT PRIMARY KEY, type VARCHAR(32))");
+    await pool.execute("CREATE TABLE accessCodePhones (id INT PRIMARY KEY, codeId INT, phone VARCHAR(32), archived INT DEFAULT 0, deletedAt DATETIME NULL)");
+    await pool.execute("CREATE TABLE orderStatusHistory (id INT PRIMARY KEY, registrationId INT)");
     const app = express();
     app.use(express.json({ limit: "2mb" }));
     app.post("/api/h2-auto/group-monitor", putGroupMonitor);
@@ -99,5 +103,39 @@ describe.skipIf(!url)("H2 AUTO MONITOR HTTP + isolated MySQL", () => {
     // Lease expiry hides activity even if the physical cleanup job has not run.
     await pool.execute("UPDATE h2_auto_group_monitor SET received_at=? WHERE device_id=?",[Date.now()-LEASE_MS-1000,a]);
     expect(await getGroupMonitor(a,30)).toMatchObject({status:"unavailable",summary:null});
+  }, 30000);
+
+  it("links only consented exact active registrations, shows the saved photo and real order presence, and revokes the link", async () => {
+    const now = Date.now();
+    const p1 = "+5511000000001", p2 = "+5511000000002", p3 = "+5511000000003", p4 = "+5511000000004", p5 = "+5511000000005";
+    const pic = "https://midia.h2colombiano.com/profile-photos/fixture.jpg";
+    await pool.execute("INSERT INTO customers (phone,customerNumber,name,profilePhotoUrl,deletedAt) VALUES (?,?,?,?,NULL),(?,?,?,?,NULL),(?,?,?,?,NULL),(?,?,?,?,NULL),(?,?,?,?,NOW()),(?,?,?,?,NULL)",
+      ["(11) 00000-0001",101,"Cliente A",pic,"5511000000002",102,"Cliente B",null,
+       "11000000003",103,"Cliente C1",null,"5511000000003",104,"Cliente C2",null,
+       "11000000004",105,"Cliente excluído",pic,"11000000005",106,"Cliente D",pic]);
+    await pool.execute("INSERT INTO accessCodes VALUES (1,'general'),(2,'raffle')");
+    await pool.execute("INSERT INTO accessCodePhones (id,codeId,phone,archived,deletedAt) VALUES (1,1,?,1,NULL),(2,1,?,0,NULL),(3,2,?,0,NULL),(4,1,?,0,NOW())",
+      ["5511000000001","11000000002","11000000002","11000000002"]);
+    await pool.execute("INSERT INTO orderStatusHistory VALUES (1,1),(2,3),(3,4)");
+    const days = [{day:monitorDay(now-1000),first:now-1000,last:now-1000,count:1}];
+    const row = (phone?:string) => ({ id:opaque(), label:"Participante", consentAt:now-30000, days,
+      ...(phone ? {customerLink:{phone,consentAt:now-20000,source:"android_tel_uri"}} : {}) });
+    const members = [row(p1),row(p2),row(p3),row(p4),row(),row(p5),row(p5)];
+    const state = {version:1,active:true,snapshotAt:now,group:{id:opaque(),title:"Grupo autorizado",enabledAt:now-60000},members};
+    expect(await post(b,bToken,state)).toMatchObject({status:200});
+    const report = await getGroupMonitor(b,30);
+    const get = (id:string) => report.summary?.participants.find(r=>r.id===id);
+    expect(get(members[0].id)).toMatchObject({phone:p1,customerStatus:"matched",customer:{customerNumber:101,name:"Cliente A",photoUrl:pic,hasOrder:true}});
+    expect(get(members[1].id)).toMatchObject({customerStatus:"matched",customer:{customerNumber:102,hasOrder:false}});
+    expect(get(members[2].id)).toMatchObject({customerStatus:"ambiguous",customer:null});
+    expect(get(members[3].id)).toMatchObject({customerStatus:"not_found",customer:null});
+    expect(get(members[4].id)).toMatchObject({phone:null,customerStatus:"not_authorized",customer:null});
+    expect(get(members[5].id)).toMatchObject({customerStatus:"ambiguous",customer:null});
+    // New snapshot removes only the extra permission and retains activity.
+    const {customerLink:removed,...revoked}=members[0];
+    expect(await post(b,bToken,{...state,snapshotAt:now+1,members:[revoked]})).toMatchObject({status:200});
+    expect((await getGroupMonitor(b,30)).summary?.participants[0]).toMatchObject({phone:null,customer:null,customerStatus:"not_authorized",count:1});
+    const [stored]=await pool.execute<any[]>("SELECT snapshot_json FROM h2_auto_group_monitor WHERE device_id=?",[b]);
+    expect(JSON.stringify(stored[0].snapshot_json)).not.toContain(p1);
   }, 30000);
 });

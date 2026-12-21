@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { Clock, MessageSquare, ShieldCheck, Smartphone, Users } from "lucide-react";
+import { AlertTriangle, Clock, MessageSquare, Phone, ShieldCheck, Smartphone, Users } from "lucide-react";
 import { trpc } from "@/lib/trpc";
 
 type Props = { deviceId?: string; deviceLabel?: string; paired: boolean; loading: boolean };
@@ -8,6 +8,27 @@ const number = (value?: number) => value === undefined ? "—" : value.toLocaleS
 const timestamp = (value: number) => new Date(value).toLocaleString("pt-BR", {
   timeZone: "America/Sao_Paulo", dateStyle: "short", timeStyle: "short",
 });
+
+function CustomerAvatar({ label, photoUrl }: { label: string; photoUrl: string | null }) {
+  const [failed, setFailed] = useState(false);
+  return photoUrl && !failed
+    ? <img src={photoUrl} alt="Foto do cadastro" loading="lazy" referrerPolicy="no-referrer"
+        className="h-16 w-16 shrink-0 rounded-xl border border-emerald-400/30 object-cover"
+        onError={() => setFailed(true)} />
+    : <span aria-hidden="true" className="flex h-16 w-16 shrink-0 items-center justify-center rounded-xl bg-emerald-400/15 text-xl font-black text-emerald-200">{label.slice(0,1).toUpperCase()}</span>;
+}
+const displayPhone = (value: string) => {
+  const m = /^\+55([0-9]{2})([0-9]{4,5})([0-9]{4})$/.exec(value);
+  return m ? "+55 (" + m[1] + ") " + m[2] + "-" + m[3] : value;
+};
+const lookupLabels = {
+  not_authorized: "Telefone/cadastro não autorizado ou indisponível",
+  unsupported_phone: "Telefone fora do padrão do cadastro principal",
+  ambiguous: "Atenção: identificação ambígua. Cadastro não vinculado.",
+  not_found: "Atenção: cadastro principal não encontrado",
+  matched: "Cadastro principal localizado",
+  unavailable: "Consulta ao cadastro temporariamente indisponível",
+} as const;
 
 export default function H2AutoGroupMonitorPanel({ deviceId, deviceLabel, paired, loading }: Props) {
   const [period, setPeriod] = useState<1 | 7 | 30>(1);
@@ -64,22 +85,41 @@ export default function H2AutoGroupMonitorPanel({ deviceId, deviceLabel, paired,
       <div className="space-y-3 rounded-2xl border border-white/10 bg-[#081321] p-4">
         <h3 className="font-black text-white">Participação registrada por membro</h3>
         <p className="text-xs text-slate-400">Participante · mensagens observadas · última atividade · horário de Brasília</p>
-        {summary?.participants.length ? <ul className="divide-y divide-white/10">
-          {summary.participants.map(row => <li key={row.id} className="flex items-center gap-3 py-3">
-            <span aria-hidden="true" className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-emerald-400/15 font-black text-emerald-200">{row.label[0]}</span>
-            <div className="min-w-0 flex-1">
-              <p className="break-words font-bold text-white">{row.label}</p>
-              <p className="flex items-center gap-1 text-xs text-slate-400"><Clock className="h-3 w-3 shrink-0" />{timestamp(row.last)}</p>
-            </div>
-            <div className="text-right"><p className="text-xl font-black tabular-nums text-emerald-300">{number(row.count)}</p><p className="text-xs text-slate-400">mensagens</p></div>
-          </li>)}
+        {summary?.participants.length ? <ul className="space-y-3">
+          {summary.participants.map(row => {
+            const customer = row.customer;
+            const label = customer?.name || row.label;
+            return <li key={row.id} className="rounded-2xl border border-emerald-400/20 bg-[#102535] p-4">
+              <div className="flex flex-wrap items-start gap-3">
+                <CustomerAvatar key={row.id + ":" + (customer?.photoUrl ?? "")} label={label} photoUrl={customer?.photoUrl ?? null} />
+                <div className="min-w-0 flex-1 space-y-1">
+                  <p className="break-words text-base font-black text-white sm:text-lg">{label}</p>
+                  {customer && <p className="text-xs font-bold tracking-wide text-emerald-300">{customer.customerNumber != null ? "CADASTRO #" + customer.customerNumber : "CADASTRO SEM CÓDIGO ATRIBUÍDO"}</p>}
+                  {customer && row.label !== label && <p className="break-words text-xs text-slate-400">WhatsApp: {row.label}</p>}
+                  <p className="flex flex-wrap items-center gap-1 text-sm font-medium text-slate-200"><Phone className="h-4 w-4 shrink-0 text-cyan-300" />{row.phone ? displayPhone(row.phone) : "Telefone não informado"}</p>
+                  <p className="text-xs text-slate-400">{lookupLabels[row.customerStatus]}</p>
+                  {customer && <p role="status" className={"inline-flex items-center gap-1 rounded-lg border px-2 py-1 text-xs font-bold " +
+                    (customer.hasOrder === true ? "border-emerald-400/30 bg-emerald-400/10 text-emerald-200" :
+                     customer.hasOrder === false ? "border-amber-400/40 bg-amber-400/10 text-amber-200" : "border-white/15 text-slate-300")}>
+                    {customer.hasOrder === false && <AlertTriangle className="h-3.5 w-3.5" />}
+                    {customer.hasOrder === true ? "POSSUI PEDIDO" : customer.hasOrder === false ? "SEM PEDIDO REGISTRADO" : "CONSULTA DE PEDIDOS INDISPONÍVEL"}
+                  </p>}
+                </div>
+                <div className="ml-auto text-right"><p className="text-2xl font-black tabular-nums text-emerald-300">{number(row.count)}</p><p className="text-xs text-slate-400">mensagens</p></div>
+              </div>
+              <div className="mt-3 flex flex-wrap gap-x-4 gap-y-1 border-t border-white/10 pt-2 text-xs text-slate-300">
+                <span className="flex items-center gap-1"><Clock className="h-3 w-3 shrink-0" />Primeira atividade: {timestamp(row.first)}</span>
+                <span>Última atividade: {timestamp(row.last)}</span>
+              </div>
+            </li>;
+          })}
         </ul> : <p role="status" className="rounded-xl bg-slate-900 p-4 text-sm leading-relaxed text-slate-300">
           {summary ? "Nenhuma atividade autorizada registrada neste período." : "Sem dados confirmados. Nenhum total será estimado a partir do atendimento PV."}
         </p>}
       </div>
       <p className="flex items-start gap-2 text-xs leading-relaxed text-slate-400">
         <ShieldCheck className="mt-0.5 h-4 w-4 shrink-0 text-emerald-300" />
-        Somente participação autorizada. Os totais são eventos observados e deduplicados, não todas as mensagens do WhatsApp. Dados ficam indisponíveis após 24 horas sem sincronização.
+        Somente participação autorizada. Telefone, foto, cadastro e existência de pedidos dependem de autorização adicional do participante e correspondência exata. Os totais são eventos observados e deduplicados, não todas as mensagens do WhatsApp. Dados ficam indisponíveis após 24 horas sem sincronização.
       </p>
     </section>
   );
