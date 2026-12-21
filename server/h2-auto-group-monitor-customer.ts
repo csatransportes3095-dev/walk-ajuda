@@ -3,22 +3,22 @@ import type { summarizeGroupMonitor } from "./h2-auto-group-monitor-policy";
 
 type Summary = NonNullable<ReturnType<typeof summarizeGroupMonitor>>;
 type Participant = Summary["participants"][number];
-type Customer = { customerNumber: number | null; name: string; photoUrl: string | null; hasOrder: boolean | null };
-type LookupStatus = "not_authorized" | "unsupported_phone" | "ambiguous" | "not_found" | "matched" | "unavailable";
-type EnrichedParticipant = Participant & { customerStatus: LookupStatus; customer: Customer | null };
+export type Customer = { customerNumber: number | null; name: string; photoUrl: string | null; hasOrder: boolean | null };
+export type LookupStatus = "not_authorized" | "unsupported_phone" | "ambiguous" | "not_found" | "matched" | "unavailable" | "code_missing" | "confirmation_required" | "name_mismatch";
+export type EnrichedParticipant = Participant & { customerStatus: LookupStatus; customer: Customer | null };
 type CustomerRow = { phone: string; customerNumber: number | null; name: string; profilePhotoUrl: string | null };
 
 function localBrazilPhone(phone: string | null): string {
   return phone && /^\+55[0-9]{10,11}$/.test(phone) ? phone.slice(3) : "";
 }
-function storedBrazilPhone(raw: unknown): string {
+export function storedBrazilPhone(raw: unknown): string {
   const value = String(raw ?? "");
   if (!/^[+() .0-9-]+$/.test(value)) return "";
   const digits = value.replace(/\D/g, "");
   if (/^55[0-9]{10,11}$/.test(digits)) return digits.slice(2);
   return /^[0-9]{10,11}$/.test(digits) ? digits : "";
 }
-function photoUrl(raw: unknown): string | null {
+export function photoUrl(raw: unknown): string | null {
   const value = String(raw ?? "").trim();
   if (!value || value.length > 2048 || /\s/.test(value) || value.startsWith("//")) return null;
   try {
@@ -32,9 +32,9 @@ function photoUrl(raw: unknown): string | null {
     return url.href;
   } catch { return null; }
 }
-const aliases = (phones: readonly string[]) => [...new Set(phones.flatMap(phone => [phone, "55" + phone]))];
-const boundList = (values: readonly string[]) => sql.join(values.map(value => sql`${value}`), sql`, `);
-function rows<T>(value: unknown): T[] { return ((value as [T[]])[0] || []) as T[]; }
+export const aliases = (phones: readonly string[]) => [...new Set(phones.flatMap(phone => [phone, "55" + phone]))];
+export const boundList = (values: readonly string[]) => sql.join(values.map(value => sql`${value}`), sql`, `);
+export function rows<T>(value: unknown): T[] { return ((value as [T[]])[0] || []) as T[]; }
 
 /**
  * Called only by the existing adminProcedure groupMonitor query. No caller
@@ -69,19 +69,7 @@ export async function attachGroupMonitorCustomerCards(db: any, summary: Summary 
     }
   } catch { return { ...summary, participants }; }
   const unique = eligible.filter(phone => byPhone.get(phone)?.length === 1);
-  let orders: Set<string> | null = null;
-  if (unique.length) {
-    try {
-      const found = rows<{ phone: string }>(await db.execute(sql`
-        SELECT DISTINCT acp.phone AS phone
-        FROM accessCodePhones acp LEFT JOIN accessCodes ac ON ac.id=acp.codeId
-        WHERE acp.deletedAt IS NULL AND (ac.type IS NULL OR ac.type<>'raffle')
-          AND REGEXP_REPLACE(acp.phone,'[^0-9]','') IN (${boundList(aliases(unique))})
-          AND EXISTS (SELECT 1 FROM orderStatusHistory h WHERE h.registrationId=acp.id)
-      `));
-      orders = new Set(found.map(row => storedBrazilPhone(row.phone)));
-    } catch { /* Never interpret a database failure as "no order". */ }
-  }
+  const orders = await groupMonitorOrderPresence(db, unique);
   return { ...summary, participants: participants.map((row): EnrichedParticipant => {
     if (row.customerStatus !== "unavailable") return row;
     const phone = localBrazilPhone(row.phone);
@@ -97,4 +85,22 @@ export async function attachGroupMonitorCustomerCards(db: any, summary: Summary 
       hasOrder: orders ? orders.has(phone) : null,
     }};
   }) };
+}
+
+/** Same existing order definition for both verified linking methods. */
+export async function groupMonitorOrderPresence(db: any, unique: readonly string[]): Promise<Set<string> | null> {
+  let orders: Set<string> | null = null;
+  if (unique.length) {
+    try {
+      const found = rows<{ phone: string }>(await db.execute(sql`
+        SELECT DISTINCT acp.phone AS phone
+        FROM accessCodePhones acp LEFT JOIN accessCodes ac ON ac.id=acp.codeId
+        WHERE acp.deletedAt IS NULL AND (ac.type IS NULL OR ac.type<>'raffle')
+          AND REGEXP_REPLACE(acp.phone,'[^0-9]','') IN (${boundList(aliases(unique))})
+          AND EXISTS (SELECT 1 FROM orderStatusHistory h WHERE h.registrationId=acp.id)
+      `));
+      orders = new Set(found.map(row => storedBrazilPhone(row.phone)));
+    } catch { /* Never interpret a database failure as "no order". */ }
+  }
+  return orders;
 }

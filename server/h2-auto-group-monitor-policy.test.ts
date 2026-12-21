@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { monitorDay, monitorCutoff, summarizeGroupMonitor, validateGroupMonitorSnapshot } from "./h2-auto-group-monitor-policy";
+import { parseCustomerCodeLabel, exactCodeMatch } from "./h2-auto-group-monitor-code";
 const now = Date.parse("2026-12-21T03:10:00Z");
 const enabledAt = now - 100000;
 const id = "a".repeat(32);
@@ -7,6 +8,19 @@ const s = { version: 1, active: true, snapshotAt: now, group: { id, title: "Grup
   members: [{ id: "b".repeat(32), label: "Participante", consentAt: now-90000,
     days: [{ day: monitorDay(now), first: now-80000, last: now-70000, count: 2 }] }] } as const;
 describe("H2 AUTO MONITOR", () => {
+  it("extracts only a bounded numeric prefix and compares the exact normalized first name", () => {
+    expect(parseCustomerCodeLabel("*550 FELIPE FERREIRA F")).toEqual({code:550,first:"felipe"});
+    expect(parseCustomerCodeLabel("487 Willian")).toEqual({code:487,first:"willian"});
+    expect(parseCustomerCodeLabel("  *155  Wéllington Japa SP")).toEqual({code:155,first:"wellington"});
+    expect(parseCustomerCodeLabel("408 FABIO DA SILVA MENA")).toEqual({code:408,first:"fabio"});
+    for(const label of ["Sem código","Nome 487","*487","0 Nome","2147483648 Nome","487. Nome","487 Nome123","487 +55"])expect(parseCustomerCodeLabel(label)).toBeNull();
+    const a={id:10,customerNumber:487,name:"WILLIAN Nome Completo"};
+    expect(exactCodeMatch("487 Willian", [a])).toEqual({status:"matched",customer:a});
+    expect(exactCodeMatch("487 William",[a]).status).toBe("name_mismatch");
+    expect(exactCodeMatch("487 Will",[a]).status).toBe("name_mismatch");
+    expect(exactCodeMatch("487 Willian",[a,{...a,id:11}]).status).toBe("ambiguous");
+    expect(exactCodeMatch("487 Willian",[]).status).toBe("not_found");
+  });
   it("uses Brasilia calendar days", () => {
     expect(monitorDay(Date.parse("2026-12-21T02:59:59Z"))).toBe("2026-12-20");
     expect(monitorCutoff(now, 7)).toBe("2026-12-15");
