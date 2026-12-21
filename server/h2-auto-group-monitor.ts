@@ -4,6 +4,7 @@ import { sql } from "drizzle-orm";
 import { getDb } from "./db";
 import { groupMonitorSnapshot, validateGroupMonitorSnapshot, summarizeGroupMonitor, LEASE_MS, type GroupMonitorPeriod } from "./h2-auto-group-monitor-policy";
 export { groupMonitorPeriod } from "./h2-auto-group-monitor-policy";
+import { attachGroupMonitorCustomerCards } from "./h2-auto-group-monitor-customer";
 
 let ready: Promise<void> | undefined;
 async function database() {
@@ -84,5 +85,5 @@ export async function getGroupMonitor(id: string, period: GroupMonitorPeriod) {
   const parsed = groupMonitorSnapshot.safeParse(typeof row.snapshot_json === "string" ? JSON.parse(row.snapshot_json) : row.snapshot_json);
   if (!parsed.success) return { status: "unavailable" as const, receivedAt: null, summary: null };
   return { status: parsed.data.active ? "active" as const : "disabled" as const,
-    receivedAt: Number(row.received_at), summary: summarizeGroupMonitor(parsed.data, period, now) };
+    receivedAt: Number(row.received_at), summary: await attachGroupMonitorCustomerCards(db, summarizeGroupMonitor(parsed.data, period, now)) };
 }
