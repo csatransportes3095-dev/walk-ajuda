@@ -7,6 +7,7 @@ import { sql } from "drizzle-orm";
 import { TRPCError } from "@trpc/server";
 import { adminProcedure, router } from "./_core/trpc";
 import { getDb, getSetting, upsertSetting } from "./db";
+import { groupMonitorPeriod, getGroupMonitor, putGroupMonitor, startGroupMonitorCleanup } from "./h2-auto-group-monitor";
 import { recordH2AutoOtpHealth } from "./h2-auto-otp-health";
 import { applyH2AutoFixedCopyForExistingDevices } from "./h2-auto-fixed-copy";
 import { getH2AutoOtpCommandAdmin, saveH2AutoOtpCommand, h2AutoOtpCommandSaveSchema, getH2AutoOtpCommandForDevice, acknowledgeH2AutoOtpCommand } from "./h2-auto-otp-command";
@@ -474,6 +475,8 @@ async function writeUnifiedPause(deviceId:string,phone:string,mode:H2PauseMode,m
 }
 
 export const h2AutoAdminRouter = router({
+  groupMonitor: adminProcedure.input(z.object({ id: z.string().regex(/^[a-f0-9]{24}$/), period: groupMonitorPeriod }).strict())
+    .query(async ({ input }) => getGroupMonitor(input.id, input.period)),
   loginWhatsappCommand: adminProcedure.query(() => getH2AutoOtpCommandAdmin()),
   saveLoginWhatsappCommand: adminProcedure.input(h2AutoOtpCommandSaveSchema)
     .mutation(({ input }) => saveH2AutoOtpCommand(input)),
@@ -1113,6 +1116,8 @@ export const h2AutoAdminRouter = router({
 const respond = (res: Response, status: number, body: unknown) =>
   res.status(status).set("Cache-Control", "no-store").json(body);
 export function registerH2AutoDeviceRoutes(app: Express) {
+  startGroupMonitorCleanup();
+  app.post("/api/h2-auto/group-monitor", putGroupMonitor);
   app.post("/api/h2-auto/otp/command/ack", acknowledgeH2AutoOtpCommand);
   // Read only the website command. Other paired devices receive null.
   // Independent from normal configuration/history revisions.
