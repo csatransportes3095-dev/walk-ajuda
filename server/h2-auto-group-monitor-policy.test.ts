@@ -41,6 +41,26 @@ describe("H2 AUTO MONITOR", () => {
     const ambiguous = validateGroupMonitorSnapshot({...linked,members:[linked.members[0],{...linked.members[0],id:"c".repeat(32)}]},now);
     expect(summarizeGroupMonitor(ambiguous!,1,now)?.participants.every(row=>row.phoneConflict)).toBe(true);
   });
+  it("supports noticed names-only activity from the first observation without member opt-in and rejects extra personal fields", async () => {
+    const entry = {id:"b".repeat(32),label:"Nome de exibição",observedSince:now-5000,
+      days:[{day:monitorDay(now),first:now-5000,last:now-5000,count:1}]};
+    const names = {version:2,active:true,mode:"names_only",snapshotAt:now,
+      group:{...s.group,noticeAt:now-10000},members:[entry]};
+    const snapshot=validateGroupMonitorSnapshot(names,now);
+    expect(snapshot).not.toBeNull();
+    const summary=summarizeGroupMonitor(snapshot!,1,now);
+    expect(summary).toMatchObject({mode:"names_only",activeMembers:1,observedMessages:1,participants:[{label:entry.label,phone:null}]});
+    for (const forbidden of [{phone:"+5511000000001"},{customerLink:{phone:"+5511000000001"}},{photoUrl:"x"},{consentAt:now-5000},{message:"x"}]) {
+      expect(validateGroupMonitorSnapshot({...names,members:[{...entry,...forbidden}]},now)).toBeNull();
+    }
+    expect(validateGroupMonitorSnapshot({...names,group:s.group},now)).toBeNull();
+    expect(validateGroupMonitorSnapshot({...names,group:{...names.group,noticeAt:now+1}},now)).toBeNull();
+    expect(validateGroupMonitorSnapshot({...names,members:[{...entry,observedSince:now-4999}]},now)).toBeNull();
+    expect(validateGroupMonitorSnapshot({...names,members:[{...entry,label:"11987654321"}]},now)).toBeNull();
+    const {attachGroupMonitorCustomerCards}=await import("./h2-auto-group-monitor-customer");
+    const result=await attachGroupMonitorCustomerCards({execute(){throw Error("must not query customers")}},summary);
+    expect(result?.participants[0]).toMatchObject({customer:null,phone:null});
+  });
   it("uses replacement state for revocation without retaining an old member", () => {
     const snapshot = validateGroupMonitorSnapshot({...s, members: []}, now);
     expect(summarizeGroupMonitor(snapshot!, 1, now)).toMatchObject({ activeMembers: 0, observedMessages: 0 });

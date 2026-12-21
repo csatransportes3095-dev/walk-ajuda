@@ -30,7 +30,20 @@ const active = z.object({
 const inactive = z.object({
   version: z.literal(1), snapshotAt: time, active: z.literal(false),
 }).strict();
-export const groupMonitorSnapshot = z.discriminatedUnion("active", [active, inactive]);
+// Version 2 deliberately cannot carry a telephone or customer link.
+const namesMember = z.object({
+  id: opaqueId,
+  label: name(64).refine(value => value.replace(/\D/g, "").length < 8),
+  observedSince: time,
+  days: z.array(daySchema).max(30),
+}).strict();
+const namesActive = z.object({
+  version: z.literal(2), snapshotAt: time, active: z.literal(true),
+  mode: z.literal("names_only"),
+  group: z.object({ id: opaqueId, title: name(100), enabledAt: time, noticeAt: time }).strict(),
+  members: z.array(namesMember).max(500),
+}).strict();
+export const groupMonitorSnapshot = z.union([z.discriminatedUnion("active", [active, inactive]), namesActive]);
 export type GroupMonitorSnapshot = z.infer<typeof groupMonitorSnapshot>;
 
 const formatter = new Intl.DateTimeFormat("en-CA", {
@@ -52,18 +65,21 @@ export function validateGroupMonitorSnapshot(raw: unknown, now: number): GroupMo
   if (Math.abs(now - s.snapshotAt) > 5 * 60 * 1000) return null;
   if (!s.active) return s;
   if (s.group.enabledAt > s.snapshotAt) return null;
+  if (s.version === 2 && (s.group.noticeAt < s.group.enabledAt || s.group.noticeAt > s.snapshotAt)) return null;
   const memberIds = new Set<string>();
   const cutoff = monitorCutoff(now, 30);
   const today = monitorDay(now);
   for (const m of s.members) {
-    if (memberIds.has(m.id) || m.consentAt < s.group.enabledAt || m.consentAt > s.snapshotAt) return null;
+    const automatic = "observedSince" in m;
+    const since = automatic ? m.observedSince : m.consentAt;
+    if (memberIds.has(m.id) || since < s.group.enabledAt || since > s.snapshotAt) return null;
     memberIds.add(m.id);
-    if (m.customerLink && (m.customerLink.consentAt < m.consentAt ||
+    if (!automatic && m.customerLink && (m.customerLink.consentAt < m.consentAt ||
         m.customerLink.consentAt > s.snapshotAt)) return null;
     const days = new Set<string>();
     for (const d of m.days) {
       if (days.has(d.day) || d.day < cutoff || d.day > today ||
-          d.first <= m.consentAt || d.last < d.first || d.last > s.snapshotAt ||
+          (automatic ? d.first < since : d.first <= since) || d.last < d.first || d.last > s.snapshotAt ||
           monitorDay(d.first) !== d.day || monitorDay(d.last) !== d.day ||
           d.count > d.last - d.first + 1) return null;
       days.add(d.day);
@@ -77,17 +93,18 @@ export function summarizeGroupMonitor(snapshot: GroupMonitorSnapshot, period: Gr
   const today = monitorDay(now);
   const phones = new Map<string, number>();
   for (const m of snapshot.members) {
-    const phone = m.customerLink?.phone;
+    const phone = "customerLink" in m ? m.customerLink?.phone : undefined;
     if (phone) phones.set(phone, (phones.get(phone) ?? 0) + 1);
   }
   const participants = snapshot.members.flatMap(m => {
     const days = m.days.filter(d => d.day >= cutoff && d.day <= today);
     if (!days.length) return [];
-    const phone = m.customerLink?.phone ?? null;
+    const phone = "customerLink" in m ? m.customerLink?.phone ?? null : null;
     return [{ id: m.id, label: m.label, phone,
       phoneConflict: !!phone && (phones.get(phone) ?? 0) > 1, count: days.reduce((sum, d) => sum + d.count, 0),
       first: Math.min(...days.map(d => d.first)), last: Math.max(...days.map(d => d.last)) }];
   }).sort((a, b) => b.count - a.count || b.last - a.last || a.id.localeCompare(b.id));
-  return { group: snapshot.group.title, activeMembers: participants.length,
+  return { mode: snapshot.version === 2 ? "names_only" as const : "authorized" as const,
+    group: snapshot.group.title, activeMembers: participants.length,
     observedMessages: participants.reduce((sum, m) => sum + m.count, 0), participants };
 }

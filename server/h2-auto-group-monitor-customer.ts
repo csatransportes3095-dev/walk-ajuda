@@ -50,6 +50,7 @@ export async function attachGroupMonitorCustomerCards(db: any, summary: Summary 
       !localBrazilPhone(row.phone) ? "unsupported_phone" : "unavailable",
   });
   const participants = summary.participants.map(initial);
+  if (summary.mode === "names_only") return { ...summary, participants }; // No customer/order database queries.
   const eligible = [...new Set(participants.filter(row => row.customerStatus === "unavailable")
     .map(row => localBrazilPhone(row.phone)))];
   if (!eligible.length) return { ...summary, participants };

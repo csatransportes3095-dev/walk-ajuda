@@ -138,4 +138,20 @@ describe.skipIf(!url)("H2 AUTO MONITOR HTTP + isolated MySQL", () => {
     const [stored]=await pool.execute<any[]>("SELECT snapshot_json FROM h2_auto_group_monitor WHERE device_id=?",[b]);
     expect(JSON.stringify(stored[0].snapshot_json)).not.toContain(p1);
   }, 30000);
+  it("accepts a names-only snapshot and replaces prior sensitive fields without customer lookup", async () => {
+    const now=Date.now();
+    const n=device(), t=token();
+    await pool.execute("INSERT INTO h2_auto_devices (id,token_hash) VALUES (?,?)",[n,hash(t)]);
+    const day=monitorDay(now-1000);
+    const entry={id:opaque(),label:"Nome observado",observedSince:now-1000,
+      days:[{day,first:now-1000,last:now-1000,count:1}]};
+    const state={version:2,active:true,mode:"names_only",snapshotAt:now,
+      group:{id:opaque(),title:"Grupo informado",enabledAt:now-60000,noticeAt:now-50000},members:[entry]};
+    expect(await post(n,t,state)).toMatchObject({status:200});
+    expect(await getGroupMonitor(n,30)).toMatchObject({status:"active",summary:{mode:"names_only",activeMembers:1,observedMessages:1,participants:[{label:"Nome observado",phone:null,customer:null}]}});
+    expect(await post(n,t,{...state,snapshotAt:now+1,members:[{...entry,phone:"+5511000000001"}]})).toMatchObject({status:400});
+    expect(await post(n,t,{...state,snapshotAt:now+2,members:[]})).toMatchObject({status:200});
+    expect(await getGroupMonitor(n,30)).toMatchObject({summary:{activeMembers:0,observedMessages:0}});
+  }, 30000);
+
 });
