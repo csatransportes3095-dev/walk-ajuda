@@ -1,0 +1,88 @@
+import type { Request, Response } from "express";
+import { createHash, timingSafeEqual } from "node:crypto";
+import { sql } from "drizzle-orm";
+import { getDb } from "./db";
+import { groupMonitorSnapshot, validateGroupMonitorSnapshot, summarizeGroupMonitor, LEASE_MS, type GroupMonitorPeriod } from "./h2-auto-group-monitor-policy";
+export { groupMonitorPeriod } from "./h2-auto-group-monitor-policy";
+
+let ready: Promise<void> | undefined;
+async function database() {
+  const db = await getDb();
+  if (!db) throw new Error("monitor_database_unavailable");
+  if (!ready) ready = (async () => {
+    await db.execute(sql`CREATE TABLE IF NOT EXISTS h2_auto_group_monitor (
+      device_id VARCHAR(32) PRIMARY KEY, binding_hash CHAR(64) NOT NULL,
+      snapshot_at BIGINT NOT NULL, received_at BIGINT NOT NULL,
+      snapshot_json JSON NOT NULL, INDEX monitor_received (received_at)
+    )`);
+  })().catch(error => { ready = undefined; throw error; });
+  await ready;
+  return db;
+}
+async function cleanup() {
+  const db = await database();
+  const cutoff = Date.now() - LEASE_MS;
+  await db.execute(sql`DELETE m FROM h2_auto_group_monitor m
+    LEFT JOIN h2_auto_devices d ON d.id=m.device_id
+    WHERE m.received_at < ${cutoff} OR d.id IS NULL OR d.token_hash IS NULL OR d.token_hash<>m.binding_hash`);
+}
+let cleanupStarted = false;
+export function startGroupMonitorCleanup() {
+  if (cleanupStarted) return;
+  cleanupStarted = true;
+  // Independently scheduled; never block normal device routes or startup.
+  const run = () => { void cleanup().catch(() => {}); };
+  setTimeout(run, 60_000).unref();
+  setInterval(run, 15 * 60_000).unref();
+}
+const reply = (res: Response, status: number, body: unknown) =>
+  res.status(status).set("Cache-Control", "no-store").json(body);
+const hash = (token: string) => createHash("sha256").update(token).digest("hex");
+const equal = (a: unknown, b: string) => typeof a === "string" && /^[a-f0-9]{64}$/.test(a) &&
+  timingSafeEqual(Buffer.from(a, "hex"), Buffer.from(b, "hex"));
+
+export async function putGroupMonitor(req: Request, res: Response) {
+  try {
+    const id = req.header("x-h2-device-id") ?? "";
+    const token = req.header("x-h2-device-token") ?? "";
+    if (!/^[a-f0-9]{24}$/.test(id) || !/^[a-f0-9]{64}$/.test(token))
+      return reply(res, 401, { error: "unauthorized" });
+    const now = Date.now();
+    const snapshot = validateGroupMonitorSnapshot(req.body, now);
+    if (!snapshot) return reply(res, 400, { error: "invalid_snapshot" });
+    const db = await database();
+    const binding = hash(token);
+    const accepted = await db.transaction(async tx => {
+      const result: any = await tx.execute(sql`SELECT token_hash FROM h2_auto_devices WHERE id=${id} FOR UPDATE`);
+      if (!equal(result[0]?.[0]?.token_hash, binding)) return "unauthorized";
+      const stored: any = await tx.execute(sql`SELECT binding_hash,snapshot_at FROM h2_auto_group_monitor WHERE device_id=${id} FOR UPDATE`);
+      const previous = stored[0]?.[0];
+      if (previous?.binding_hash === binding && Number(previous.snapshot_at) >= snapshot.snapshotAt)
+        return "stale";
+      await tx.execute(sql`INSERT INTO h2_auto_group_monitor (device_id,binding_hash,snapshot_at,received_at,snapshot_json)
+        VALUES (${id},${binding},${snapshot.snapshotAt},${now},${JSON.stringify(snapshot)})
+        ON DUPLICATE KEY UPDATE binding_hash=VALUES(binding_hash),snapshot_at=VALUES(snapshot_at),
+          received_at=VALUES(received_at),snapshot_json=VALUES(snapshot_json)`);
+      return "saved";
+    });
+    if (accepted === "unauthorized") return reply(res, 401, { error: "unauthorized" });
+    if (accepted === "stale") return reply(res, 409, { error: "stale_snapshot" });
+    return reply(res, 200, { success: true });
+  } catch {
+    return reply(res, 503, { error: "monitor_unavailable" });
+  }
+}
+
+export async function getGroupMonitor(id: string, period: GroupMonitorPeriod) {
+  const db = await database();
+  const now = Date.now();
+  const result: any = await db.execute(sql`SELECT m.snapshot_json,m.received_at
+    FROM h2_auto_group_monitor m INNER JOIN h2_auto_devices d ON d.id=m.device_id AND d.token_hash=m.binding_hash
+    WHERE m.device_id=${id} AND m.received_at>=${now - LEASE_MS} LIMIT 1`);
+  const row = result[0]?.[0];
+  if (!row) return { status: "unavailable" as const, receivedAt: null, summary: null };
+  const parsed = groupMonitorSnapshot.safeParse(typeof row.snapshot_json === "string" ? JSON.parse(row.snapshot_json) : row.snapshot_json);
+  if (!parsed.success) return { status: "unavailable" as const, receivedAt: null, summary: null };
+  return { status: parsed.data.active ? "active" as const : "disabled" as const,
+    receivedAt: Number(row.received_at), summary: summarizeGroupMonitor(parsed.data, period, now) };
+}

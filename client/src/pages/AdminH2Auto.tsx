@@ -17,6 +17,7 @@ import {
 } from "lucide-react";
 import { toast } from "sonner";
 import H2AutoHistoryPanel from "@/components/H2AutoHistoryPanel";
+import H2AutoGroupMonitorPanel from "@/components/H2AutoGroupMonitorPanel";
 import H2AutoValidationBlocks from "@/components/H2AutoValidationBlocks";
 import H2AutoSilencedContacts from "@/components/H2AutoSilencedContacts";
 import H2AutoManualControls from "@/components/H2AutoManualControls";
@@ -297,8 +298,9 @@ export default function AdminH2Auto() {
     refetchInterval: 15000,
   });
   const [label, setLabel] = useState("Celular principal");
-  const [section, setSection] = useState<"intelligence" | "fixed" | "responses" | "operations" | "diagnostics" | "devices">("intelligence");
+  const [section, setSection] = useState<"intelligence" | "fixed" | "responses" | "operations" | "diagnostics" | "devices" | "monitor">("intelligence");
   const [selectedDeviceId, setSelectedDeviceId] = useState<string>("");
+  const monitorDevice = data.find(item => item.id === selectedDeviceId) ?? data[0];
   const { data: h2AutoApk, refetch: refreshH2AutoApk, isLoading: loadingH2AutoApk } =
     trpc.apk.getH2AutoRelease.useQuery(undefined, { refetchOnWindowFocus: true });
   const [h2AutoFile, setH2AutoFile] = useState<File | null>(null);
@@ -553,6 +555,7 @@ export default function AdminH2Auto() {
             ["responses","💬 RESPOSTAS"],
             ["operations","⚡ OPERAÇÃO"],
             ["diagnostics","📊 DIAGNÓSTICO"],
+            ["monitor","👥 H2 AUTO MONITOR"],
             ["devices","📱 APARELHOS"],
           ] as const).map(([id,name])=><button key={id} type="button" onClick={()=>setSection(id)}
             aria-current={section===id?"page":undefined}
@@ -583,7 +586,14 @@ export default function AdminH2Auto() {
             </button>)}
           </div>
         </div>}
-        {!isLoading && data.length===0 && section!=="devices" && <div className="rounded-2xl border border-amber-400/30 bg-amber-950/20 p-6 text-sm text-amber-100">
+        {section === "monitor" && <H2AutoGroupMonitorPanel
+          key={monitorDevice?.id ?? "no-device"}
+          deviceId={monitorDevice?.id}
+          deviceLabel={monitorDevice?.label}
+          paired={monitorDevice?.paired === true}
+          loading={isLoading}
+        />}
+        {!isLoading && data.length===0 && section!=="devices" && section!=="monitor" && <div className="rounded-2xl border border-amber-400/30 bg-amber-950/20 p-6 text-sm text-amber-100">
           Nenhum aparelho vinculado. Abra <button type="button" className="font-black underline" onClick={()=>setSection("devices")}>APARELHOS</button> para cadastrar um.
         </div>}
         <div className={section==="devices"?"space-y-4":"hidden"}>
@@ -727,7 +737,7 @@ export default function AdminH2Auto() {
         </Box>
         </div>
         {isLoading && <p>Carregando aparelhos...</p>}
-        {data.filter((item:any)=>item.id===(selectedDeviceId&&data.some((x:any)=>x.id===selectedDeviceId)?selectedDeviceId:data[0]?.id)).map((d: any) => {
+        {section !== "monitor" && data.filter((item:any)=>item.id===(selectedDeviceId&&data.some((x:any)=>x.id===selectedDeviceId)?selectedDeviceId:data[0]?.id)).map((d: any) => {
           const draft = editing[d.id];
           const value = draft?.config || d.config;
           const expectedRevision = draft?.revision ?? d.revision;
