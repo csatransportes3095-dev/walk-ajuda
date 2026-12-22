@@ -50,8 +50,27 @@ function referenceKey(snapshot:Snapshot,scope:Scope,row:VisibleRow):string{
   ])).digest("hex");
 }
 
-/** Presentation metadata only. Never called by identity matching or card enrichment.
- * No customer id, phone, name, profile or authorization is read or written.
+/** Read only the existing scoped, unexpired ADM annotations. They are not consent. */
+export async function readReferenceReviewMarks(db:any,snapshot:Snapshot,scope:Scope,now:number){
+  const marks=rows<{reference_key:string;reviewed_at:number}>(await db.execute(sql`SELECT reference_key,reviewed_at
+    FROM h2_auto_group_monitor_reference_reviews
+    WHERE device_id=${scope.deviceId} AND binding_hash=${scope.binding} AND group_id=${snapshot.group.id}
+      AND expires_at>${now} AND reviewed_at<=${now}`));
+  return new Map(marks.map(m=>[m.reference_key,Number(m.reviewed_at)]));
+}
+
+/** Derive current presentation marks from exact observations, not just the label or code. */
+export function referenceReviewStates(snapshot:Snapshot,scope:Scope,visible:VisibleRow[],marked:ReadonlyMap<string,number>):ReferenceReviewState[]{
+  const newest=Math.max(0,...visible.map(row=>row.last));
+  return visible.map(row=>{
+    const key=referenceKey(snapshot,scope,row);
+    const canMark=row.last<newest;
+    return {referenceKey:key,canMark,reviewedAt:canMark?marked.get(key)??null:null};
+  });
+}
+
+/** Presentation metadata only. No customer or authorization is read or written.
+ * Marking alone never establishes identity or permits a card.
  */
 export async function annotateConflictReferences(
   tx:any,snapshot:Snapshot,scope:Scope,visible:VisibleRow[],now:number,
@@ -79,12 +98,6 @@ export async function annotateConflictReferences(
       outcome="undone";
     }
   }
-  const marks=rows<{reference_key:string;reviewed_at:number}>(await tx.execute(sql`SELECT reference_key,reviewed_at
-    FROM h2_auto_group_monitor_reference_reviews
-    WHERE device_id=${scope.deviceId} AND binding_hash=${scope.binding} AND group_id=${snapshot.group.id}
-      AND expires_at>${now} AND reviewed_at<=${now}`));
-  const marked=new Map(marks.map(m=>[m.reference_key,Number(m.reviewed_at)]));
-  return {states:references.map(r=>({
-    referenceKey:r.key,canMark:r.canMark,reviewedAt:r.canMark?marked.get(r.key)??null:null,
-  })),outcome};
+  const marked=await readReferenceReviewMarks(tx,snapshot,scope,now);
+  return {states:referenceReviewStates(snapshot,scope,visible,marked),outcome};
 }
