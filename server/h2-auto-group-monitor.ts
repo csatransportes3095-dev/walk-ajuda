@@ -7,6 +7,7 @@ export { groupMonitorPeriod } from "./h2-auto-group-monitor-policy";
 import { attachGroupMonitorCustomerCards } from "./h2-auto-group-monitor-customer";
 import { attachGroupMonitorCodeCards, cleanupGroupMonitorCodeLinks, ensureGroupMonitorCodeLinks, setGroupMonitorCodeLink, ensureGroupMonitorCorrections, cleanupGroupMonitorCorrections, reviewGroupMonitorCodeLink, findCodeCorrection, decideCodeCorrection, type ReviewResult } from "./h2-auto-group-monitor-code";
 import { requireCustomerSession } from "./customerSession";
+import { ensureReferenceReviews, cleanupReferenceReviews, type ReferenceReviewAction } from "./h2-auto-group-monitor-reference-review";
 
 let ready: Promise<void> | undefined;
 async function database() {
@@ -31,6 +32,7 @@ async function cleanup() {
   // Optional metadata has its own cleanup; failures cannot interrupt activity ingestion.
   await cleanupGroupMonitorCodeLinks(db, Date.now()).catch(()=>{});
   await cleanupGroupMonitorCorrections(db, Date.now()).catch(()=>{});
+  await cleanupReferenceReviews(db, Date.now()).catch(()=>{});
 }
 let cleanupStarted = false;
 export function startGroupMonitorCleanup() {
@@ -119,10 +121,11 @@ export async function changeGroupMonitorCodeLink(input:{id:string;groupId:string
 
 /** Review is bound to the same live participant and lock order as existing confirmations. */
 export async function reviewGroupMonitorLink(input:{id:string;groupId:string;memberId:string;label:string;
-  action:"inspect"|"request";correctedFirstName?:string;attested?:boolean}):Promise<ReviewResult>{
+  action:"inspect"|"request"|ReferenceReviewAction;correctedFirstName?:string;attested?:boolean;referenceKey?:string}):Promise<ReviewResult>{
   const db=await database();
   await ensureGroupMonitorCodeLinks(db);
   await ensureGroupMonitorCorrections(db);
+  const referenceReviewsReady=await ensureReferenceReviews(db).then(()=>true,()=>false);
   return db.transaction(async tx=>{
     const now=Date.now();
     const devices:any=await tx.execute(sql`SELECT token_hash FROM h2_auto_devices WHERE id=${input.id} FOR UPDATE`);
@@ -134,7 +137,7 @@ export async function reviewGroupMonitorLink(input:{id:string;groupId:string;mem
     if(!row)return {status:"stale"};
     const parsed=groupMonitorSnapshot.safeParse(typeof row.snapshot_json==="string"?JSON.parse(row.snapshot_json):row.snapshot_json);
     if(!parsed.success||parsed.data.version!==2||parsed.data.group.id!==input.groupId)return {status:"stale"};
-    return reviewGroupMonitorCodeLink(tx,parsed.data,{deviceId:input.id,binding},input,now);
+    return reviewGroupMonitorCodeLink(tx,parsed.data,{deviceId:input.id,binding},input,now,referenceReviewsReady);
   });
 }
 

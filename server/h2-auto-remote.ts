@@ -489,9 +489,9 @@ export const h2AutoAdminRouter = router({
   groupMonitorLinkReview: adminProcedure.input(z.object({
     id:z.string().regex(/^[a-f0-9]{24}$/), groupId:z.string().regex(/^[a-f0-9]{32}$/),
     memberId:z.string().regex(/^[a-f0-9]{32}$/), label:z.string().min(1).max(64),
-    action:z.enum(["inspect","request"]), correctedFirstName:z.string().trim().min(1).max(64).optional(),
-    attested:z.literal(true).optional(),
-  }).strict().refine(input=>input.action==="inspect" || (!!input.correctedFirstName && input.attested===true)))
+    action:z.enum(["inspect","request","mark_previous","undo_previous"]), correctedFirstName:z.string().trim().min(1).max(64).optional(),
+    attested:z.literal(true).optional(), referenceKey:z.string().regex(/^[a-f0-9]{64}$/).optional(),
+  }).strict().refine(input=>input.action==="inspect" || (input.action==="request" ? (!!input.correctedFirstName && input.attested===true) : !!input.referenceKey)))
     .mutation(async ({input})=>{
       try{return await reviewGroupMonitorLink(input);}catch{
         throw new TRPCError({code:"SERVICE_UNAVAILABLE",message:"Revisão cadastral indisponível."});

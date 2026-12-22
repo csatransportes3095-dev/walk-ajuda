@@ -2,6 +2,7 @@ import { createHash, randomBytes } from "node:crypto";
 import { sql } from "drizzle-orm";
 import type { GroupMonitorSnapshot } from "./h2-auto-group-monitor-policy";
 import { LEASE_MS, summarizeGroupMonitor } from "./h2-auto-group-monitor-policy";
+import { annotateConflictReferences, type ReferenceReviewAction } from "./h2-auto-group-monitor-reference-review";
 import { aliases, boundList, groupMonitorOrderPresence, photoUrl, rows, storedBrazilPhone,
   type EnrichedParticipant, type LookupStatus } from "./h2-auto-group-monitor-customer";
 
@@ -48,13 +49,16 @@ function codeCounts(snapshot: NamesSnapshot) {
  * the report's existing 30-day visibility. Entries outside that report are
  * counted, never identified. Identical labels remain separate observations.
  */
-export function describeCodeConflict(snapshot: NamesSnapshot, memberId:string, code:number, now:number) {
+function conflictRows(snapshot:NamesSnapshot,code:number,now:number){
   const matching=snapshot.members.filter(m=>parseCustomerCodeLabel(m.label)?.code===code);
   const matchingIds=new Set(matching.map(m=>m.id));
-  const visible=(summarizeGroupMonitor(snapshot,30,now)?.participants??[])
-    .filter(row=>matchingIds.has(row.id))
-    .map(row=>({label:row.label,selected:row.id===memberId, count:row.count,first:row.first,last:row.last}));
-  return {code,total:matching.length,outsideReport:matching.length-visible.length,observations:visible};
+  return {total:matching.length,visible:(summarizeGroupMonitor(snapshot,30,now)?.participants??[])
+    .filter(row=>matchingIds.has(row.id))};
+}
+export function describeCodeConflict(snapshot: NamesSnapshot, memberId:string, code:number, now:number) {
+  const {total,visible}=conflictRows(snapshot,code,now);
+  return {code,total,outsideReport:total-visible.length,observations:visible
+    .map(row=>({label:row.label,selected:row.id===memberId,count:row.count,first:row.first,last:row.last}))};
 }
 
 let ready: Promise<void> | undefined;
@@ -75,7 +79,7 @@ export type CodeCorrection = Verified & {
   observed_since: number; first_hash: string; token_hash: string; owner_hash: string | null; approved_at: number | null; expires_at: number;
 };
 export type ReviewResult = {status: "stale"|"code_missing"|"duplicate_registry"|"not_found"|"blocked"|"name_mismatch"|"matched"|"name_invalid"|"already_linked"|"pending"} |
-  {status:"duplicate_group";conflict:ReturnType<typeof describeCodeConflict>} |
+  {status:"duplicate_group";conflict:ReturnType<typeof describeCodeConflict> & {review?:Awaited<ReturnType<typeof annotateConflictReferences>>}} |
   {status:"requested";token:string;expiresAt:number};
 let correctionReady: Promise<void> | undefined;
 export async function ensureGroupMonitorCorrections(db: any) {
@@ -121,13 +125,29 @@ function correctedCandidate(c:CodeCorrection,candidates:readonly CorrectionCandi
  * A name correction is a pending request, not authorization to read a profile.
  */
 export async function reviewGroupMonitorCodeLink(tx:any,snapshot:NamesSnapshot,scope:Scope,
-  input:{memberId:string;label:string;action:"inspect"|"request";correctedFirstName?:string;attested?:boolean},
-  now:number):Promise<ReviewResult>{
+  input:{memberId:string;label:string;action:"inspect"|"request"|ReferenceReviewAction;correctedFirstName?:string;attested?:boolean;referenceKey?:string},
+  now:number,referenceReviewsReady=false):Promise<ReviewResult>{
   const member=snapshot.members.find(row=>row.id===input.memberId && row.days.length>0);
   if(!member || member.label!==input.label)return {status:"stale"};
   const parsed=parseCustomerCodeLabel(member.label);
   if(!parsed)return {status:"code_missing"};
-  if(codeCounts(snapshot).get(parsed.code)!==1)return {status:"duplicate_group",conflict:describeCodeConflict(snapshot,member.id,parsed.code,now)};
+  const isReviewChange=input.action==="mark_previous"||input.action==="undo_previous";
+  if(codeCounts(snapshot).get(parsed.code)!==1){
+    const conflict=describeCodeConflict(snapshot,member.id,parsed.code,now);
+    if(isReviewChange&&(!referenceReviewsReady||!input.referenceKey))throw Error("reference_review_unavailable");
+    if(!referenceReviewsReady)return {status:"duplicate_group",conflict};
+    const {visible}=conflictRows(snapshot,parsed.code,now);
+    try {
+      const review=await annotateConflictReferences(tx,snapshot,scope,visible,now,
+        input.action==="mark_previous"||input.action==="undo_previous"
+          ?{action:input.action,referenceKey:input.referenceKey!}:undefined);
+      return {status:"duplicate_group",conflict:{...conflict,review}};
+    }catch(error){
+      if(isReviewChange)throw error;
+      return {status:"duplicate_group",conflict};
+    }
+  }
+  if(isReviewChange)return {status:"stale"};
   const candidates=rows<CorrectionCandidate>(await tx.execute(sql`SELECT id,customerNumber,name,blocked FROM customers
     WHERE deletedAt IS NULL AND customerNumber=${parsed.code} LIMIT 2`));
   if(candidates.length>1)return {status:"duplicate_registry"};

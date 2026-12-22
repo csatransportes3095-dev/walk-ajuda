@@ -229,7 +229,7 @@ describe.skipIf(!url)("H2 AUTO MONITOR HTTP + isolated MySQL", () => {
     expect(await post(n,t,state)).toMatchObject({status:200});
     expect(await review(0)).toEqual({status:"name_mismatch"});
     expect(await review(1)).toEqual({status:"duplicate_registry"});
-    expect(await review(2)).toEqual({status:"duplicate_group",conflict:{
+    expect(await review(2)).toMatchObject({status:"duplicate_group",conflict:{
       code:1902,total:2,outsideReport:0,observations:expect.arrayContaining([
         {label:members[2].label,selected:true,count:1,first:now-1000,last:now-1000},
         {label:members[3].label,selected:false,count:1,first:now-1000,last:now-1000},
@@ -289,6 +289,70 @@ describe.skipIf(!url)("H2 AUTO MONITOR HTTP + isolated MySQL", () => {
     expect(await post(n,t,{...next,snapshotAt:now+2,group:{...state.group,id:opaque()}})).toMatchObject({status:200});
     expect(await decide(fifth.token,"approve")).toEqual({status:"unavailable"});
     expect(await read()).toMatchObject({customer:null});
+  },30000);
+
+  it("records and reverses older observation reviews without ever resolving identity ambiguity",async()=>{
+    const now=Date.now(),n=device(),t=token(),g=opaque();
+    await pool.execute("INSERT INTO h2_auto_devices (id,token_hash) VALUES (?,?)",[n,hash(t)]);
+    await pool.execute("INSERT INTO customers (phone,customerNumber,name) VALUES (?,?,?)",
+      ["11000002901",2901,"Nome Ficticio"]);
+    const entry=(label:string,at:number)=>({id:opaque(),label,observedSince:at,
+      days:[{day:monitorDay(at),first:at,last:at,count:1}]});
+    const older=entry("*2901 Nome Antigo",now-5000);
+    const newer=entry("*2901 Nome Ficticio",now-1000);
+    const state={version:2,active:true,mode:"names_only",snapshotAt:now,
+      group:{id:g,title:"Grupo ficticio com aviso",enabledAt:now-60000,noticeAt:now-50000},
+      members:[older,newer]};
+    const input={id:n,groupId:g,memberId:newer.id,label:newer.label};
+    const inspect=()=>reviewGroupMonitorLink({...input,action:"inspect"});
+    const action=(action:"mark_previous"|"undo_previous",referenceKey:string)=>
+      reviewGroupMonitorLink({...input,action,referenceKey});
+    function review(result:Awaited<ReturnType<typeof inspect>>){
+      if(result.status!=="duplicate_group"||!result.conflict.review)throw Error("expected conflict review");
+      return result.conflict;
+    }
+    const index=(result:ReturnType<typeof review>,label:string)=>result.observations.findIndex(r=>r.label===label);
+    const mark=(result:ReturnType<typeof review>,label:string)=>result.review!.states[index(result,label)];
+    expect(await post(n,t,state)).toMatchObject({status:200});
+    const initial=review(await inspect());
+    expect(initial.total).toBe(2);
+    expect(mark(initial,older.label)).toMatchObject({canMark:true,reviewedAt:null});
+    expect(mark(initial,newer.label)).toMatchObject({canMark:false,reviewedAt:null});
+    const oldKey=mark(initial,older.label).referenceKey;
+    const newKey=mark(initial,newer.label).referenceKey;
+    expect(JSON.stringify(initial)).not.toContain(older.id);
+    expect(JSON.stringify(initial)).not.toContain(newer.id);
+    expect(review(await action("mark_previous",newKey)).review?.outcome).toBe("stale");
+    expect(review(await action("mark_previous","f".repeat(64))).review?.outcome).toBe("stale");
+    const marked=review(await action("mark_previous",oldKey));
+    expect(marked.review?.outcome).toBe("marked");
+    expect(mark(marked,older.label).reviewedAt).toEqual(expect.any(Number));
+    expect(marked.observations).toEqual(initial.observations);
+    expect(await changeGroupMonitorCodeLink({...input,action:"confirm"})).toEqual({status:"ambiguous"});
+    const report=await getGroupMonitor(n,30);
+    expect(report.summary).toMatchObject({activeMembers:2,observedMessages:2});
+    expect(report.summary?.participants.every(row=>row.customer===null&&row.customerStatus==="ambiguous")).toBe(true);
+    const [saved]=await pool.execute<any[]>("SELECT snapshot_json FROM h2_auto_group_monitor WHERE device_id=?",[n]);
+    expect(saved[0].snapshot_json).toEqual(state);
+    const next={...state,snapshotAt:now+1};
+    expect(await post(n,t,next)).toMatchObject({status:200});
+    expect(mark(review(await inspect()),older.label).reviewedAt).toEqual(expect.any(Number));
+    expect(review(await action("undo_previous",oldKey)).review?.outcome).toBe("undone");
+    expect(mark(review(await inspect()),older.label).reviewedAt).toBeNull();
+    expect(review(await action("mark_previous",oldKey)).review?.outcome).toBe("marked");
+    await pool.execute("UPDATE h2_auto_group_monitor_reference_reviews SET expires_at=? WHERE device_id=?",[now-1,n]);
+    expect(mark(review(await inspect()),older.label).reviewedAt).toBeNull();
+    expect(review(await action("mark_previous",oldKey)).review?.outcome).toBe("marked");
+    const changed={...older,days:[{...older.days[0],count:2,last:now-4000}]};
+    expect(await post(n,t,{...next,snapshotAt:now+2,members:[changed,newer]})).toMatchObject({status:200});
+    const refreshed=review(await inspect());
+    expect(mark(refreshed,older.label).referenceKey).not.toBe(oldKey);
+    expect(mark(refreshed,older.label).reviewedAt).toBeNull();
+    expect(review(await action("mark_previous",oldKey)).review?.outcome).toBe("stale");
+    expect(await changeGroupMonitorCodeLink({...input,action:"confirm"})).toEqual({status:"ambiguous"});
+    expect((await getGroupMonitor(n,30)).summary).toMatchObject({activeMembers:2,observedMessages:3});
+    expect(await post(n,t,{...next,snapshotAt:now+3,group:{...state.group,id:opaque()}})).toMatchObject({status:200});
+    expect(await action("mark_previous",oldKey)).toEqual({status:"stale"});
   },30000);
 
 });
