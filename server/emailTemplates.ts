@@ -140,7 +140,7 @@ export function emailStatusCliente(opts: {
   service?: string;
   description?: string;
   note?: string;
-  loginData?: string;
+  deliveryNotification?: boolean;
   trackingPixelUrl?: string;
   pedidoHtml?: string;
 }): string {
@@ -155,7 +155,7 @@ export function emailStatusCliente(opts: {
     service,
     description,
     note,
-    loginData,
+    deliveryNotification = false,
     trackingPixelUrl,
     pedidoHtml,
   } = opts;
@@ -174,19 +174,21 @@ export function emailStatusCliente(opts: {
       ${resumoRows.join('')}
     </table>` : '';
 
-  const descBlock = description ? `
+  const descBlock = !deliveryNotification && description ? `
     <div style="background:#0f1a10;border-left:3px solid #22c55e;border-radius:0 8px 8px 0;padding:16px 18px;margin-bottom:20px;">
       <p style="color:#22c55e;font-size:11px;font-weight:700;margin:0 0 10px;text-transform:uppercase;letter-spacing:1px;"> Instruções / Informações</p>
       <p style="color:#ccc;font-size:14px;margin:0;line-height:1.8;">${nl2br(description)}</p>
     </div>` : '';
 
-  const noteBlock = note ? `
+  const noteBlock = !deliveryNotification && note ? `
     <div style="background:#1a1000;border-left:3px solid #f59e0b;border-radius:0 8px 8px 0;padding:16px 18px;margin-bottom:20px;">
       <p style="color:#f59e0b;font-size:11px;font-weight:700;margin:0 0 10px;text-transform:uppercase;letter-spacing:1px;"> Observação do Administrador</p>
       <p style="color:#ccc;font-size:14px;margin:0;line-height:1.8;">${nl2br(note)}</p>
     </div>` : '';
 
-  const loginBlock = loginData ? loginData : '';
+  // Delivery emails are notifications only. Never embed credentials or free-form delivery notes.
+  const deliveryNotice = deliveryNotification ? `
+    <p style="color:#aaa;font-size:13px;line-height:1.7;margin:16px 0;">Por segurança, este e-mail é apenas uma notificação de entrega. Consulte o status do pedido pelos canais oficiais.</p>` : '';
 
   const pixel = trackingPixelUrl
     ? `<img src="${trackingPixelUrl}" width="1" height="1" style="display:block;border:0;" alt="" />`
@@ -204,7 +206,7 @@ export function emailStatusCliente(opts: {
     ${resumoTable}
     ${pedidoHtml || ''}
     ${descBlock}
-    ${loginBlock}
+    ${deliveryNotice}
     ${noteBlock}
 
     ${ctaButton(' Acompanhar Meu Pedido', withBaseUrl(branding.siteBaseUrl, '/acompanhar'))}
