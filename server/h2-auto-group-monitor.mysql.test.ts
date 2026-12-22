@@ -261,6 +261,12 @@ describe.skipIf(!url)("H2 AUTO MONITOR HTTP + isolated MySQL", () => {
     await pool.execute("UPDATE customers SET blocked=1 WHERE customerNumber=1901");
     expect(await read()).toMatchObject({customer:null});
     await pool.execute("UPDATE customers SET blocked=0 WHERE customerNumber=1901");
+    await pool.execute("UPDATE customers SET phone=? WHERE customerNumber=1901",["11000001909"]);
+    expect(await read()).toMatchObject({customer:null});
+    await pool.execute("UPDATE customers SET phone=? WHERE customerNumber=1901",[target]);
+    await pool.execute("INSERT INTO customers (phone,customerNumber,name) VALUES (?,?,?)",[target,1909,"Duplicidade de sessão"]);
+    expect(await read()).toMatchObject({customer:null});
+    await pool.execute("DELETE FROM customers WHERE customerNumber=1909");
     expect(await decide(second.token,"revoke")).toEqual({status:"revoked"});
     expect(await read()).toMatchObject({customer:null,count:2});
     expect(await decide(second.token,"approve")).toEqual({status:"unavailable"});
