@@ -130,6 +130,7 @@ import ResellerDashboard from "./pages/ResellerDashboard";
 import Raffle from "./pages/Raffle";
 import OrderTracking from "./pages/OrderTracking";
 import OrderStatusReceiptPage from "./pages/OrderStatusReceipt";
+import H2MonitorConsent from "./pages/H2MonitorConsent";
 import VideoTutorial from "./pages/VideoTutorial";
 import Tutorial from "./pages/Tutorial";
 import ClientReferrals from "./pages/ClientReferrals";
@@ -315,6 +316,7 @@ function Router() {
       <Route path={"/acompanhar"} component={OrderTracking} />
       <Route path={"/pedido-status/:orderNumber"} component={OrderStatusReceiptPage} />
       <Route path={"/pedido-status"} component={OrderStatusReceiptPage} />
+      <Route path={"/confirmar-vinculo-monitor"} component={H2MonitorConsent} />
       <Route path={"/indicacoes"} component={ClientReferrals} />
       <Route path={"/parcelas-vip"} component={VipInstallmentPayments} />
       <Route path={"/login"} component={Home} />
@@ -463,7 +465,7 @@ function AppContent() {
   const isAdminRoute = (location.toUpperCase() === "/ADIMIN/ANDROID" || location === "/android" || location === "/android/") || location.startsWith("/admin") || location.toLowerCase() === "/adm" || location.toLowerCase().startsWith("/adm/") || isGeradorChassiRoute || isVehicleUsageAdminRoute || location.toLowerCase() === "/transpostes";
   const isH2AdsRoute = isH2AdsPath(location);
   const isSimilarityRoute = location.toLowerCase() === "/similaridade";
-  const isTrackingRoute = location === "/acompanhar" || location === "/pedido-status" || location.startsWith("/pedido-status/");
+  const isTrackingRoute = location === "/acompanhar" || location === "/pedido-status" || location.startsWith("/pedido-status/") || location === "/confirmar-vinculo-monitor";
   const isReferralsRoute = location === "/indicacoes";
   const isLoginRoute = location === "/login";
   const isRaffleRoute = location === "/sorteio";

@@ -69,6 +69,7 @@ import { chatFlowRouter } from "./routers/chat-flow";
 import { consultasRouter } from "./routers/consultas";
 import { whatsappTemplatesRouter } from "./routers/whatsappTemplates";
 import { h2AutoAdminRouter } from "./h2-auto-remote";
+import { confirmGroupMonitorCorrection } from "./h2-auto-group-monitor";
 import { preRegistrationsRouter } from "./routers/preRegistrations";
 import { preCadastroQuestionsRouter } from "./routers/preCadastroQuestions";
 import { cartoesRouter } from "./routers/cartoes";
@@ -11086,6 +11087,16 @@ export const appRouter = router({
   consultas: router(consultasRouter),
   whatsappTemplates: router(whatsappTemplatesRouter),
   h2AutoAdmin: h2AutoAdminRouter,
+  h2AutoMonitorConsent: router({
+    decide: publicProcedure.input(z.object({
+      token:z.string().regex(/^[a-f0-9]{64}$/), cpToken:z.string().min(32).max(256),
+      action:z.enum(["inspect","approve","revoke"]), accepted:z.literal(true).optional(),
+    }).strict().refine(input=>input.action!=="approve" || input.accepted===true))
+      .mutation(async ({input,ctx})=>{
+        ctx.res.setHeader("Cache-Control","no-store");
+        return confirmGroupMonitorCorrection(input);
+      }),
+  }),
   cartoes: cartoesRouter,
   mercado: mercadoRouter,
 

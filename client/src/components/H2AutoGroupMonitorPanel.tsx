@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { AlertTriangle, Clock, MessageSquare, Phone, ShieldCheck, Smartphone, Users } from "lucide-react";
 import { trpc } from "@/lib/trpc";
+import H2AutoGroupMonitorLinkReview from "./H2AutoGroupMonitorLinkReview";
 
 type Props = { deviceId?: string; deviceLabel?: string; paired: boolean; loading: boolean };
 const periods = [{ days: 1, label: "Hoje" }, { days: 7, label: "7 dias" }, { days: 30, label: "30 dias" }] as const;
@@ -124,6 +125,9 @@ export default function H2AutoGroupMonitorPanel({ deviceId, deviceLabel, paired,
                       className="rounded-lg border border-cyan-400/30 px-2 py-1 text-xs font-bold text-cyan-200 disabled:opacity-40">{customer?"REVOGAR VÍNCULO":"CONFIRMAR VÍNCULO"}</button>
                     {!customer && <button type="button" disabled={mutation.isPending} onClick={()=>void changeLink(row,"revoke")} className="text-xs text-slate-300 underline">Revogar vínculo anterior</button>}
                   </div>}
+                  {namesOnly && !customer && deviceId && <H2AutoGroupMonitorLinkReview
+                    key={feedbackKey} deviceId={deviceId} groupId={summary.groupId} row={row}
+                    onRefresh={()=>{void query.refetch();}} />}
                   {namesOnly && !customer && linkFeedback[feedbackKey] && <p role="status" className="text-xs text-slate-300">{linkFeedback[feedbackKey]}</p>}
                   {customer && <p role="status" className={"inline-flex items-center gap-1 rounded-lg border px-2 py-1 text-xs font-bold " +
                     (customer.hasOrder === true ? "border-emerald-400/30 bg-emerald-400/10 text-emerald-200" :
