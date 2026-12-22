@@ -141,7 +141,8 @@ export async function reviewGroupMonitorLink(input:{id:string;groupId:string;mem
 /** Customer explicitly authorizes this one scoped correction from an authenticated H2 account.
  * The invitation itself is never an authentication credential.
  */
-export async function confirmGroupMonitorCorrection(input:{token:string;cpToken:string;action:"inspect"|"approve"|"revoke"}){
+export async function confirmGroupMonitorCorrection(input:{token:string;cpToken:string;action:"inspect"|"approve"|"revoke";accepted?:boolean}){
+  if(input.action==="approve" && input.accepted!==true)return {status:"unavailable" as const};
   const identity=await requireCustomerSession(input.cpToken);
   const db=await database();
   await ensureGroupMonitorCodeLinks(db);
