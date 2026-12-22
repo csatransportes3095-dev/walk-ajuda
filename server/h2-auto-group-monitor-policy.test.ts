@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { monitorDay, monitorCutoff, summarizeGroupMonitor, validateGroupMonitorSnapshot } from "./h2-auto-group-monitor-policy";
-import { parseCustomerCodeLabel, exactCodeMatch } from "./h2-auto-group-monitor-code";
+import { parseCustomerCodeLabel, exactCodeMatch, describeCodeConflict } from "./h2-auto-group-monitor-code";
 const now = Date.parse("2026-12-21T03:10:00Z");
 const enabledAt = now - 100000;
 const id = "a".repeat(32);
@@ -20,6 +20,37 @@ describe("H2 AUTO MONITOR", () => {
     expect(exactCodeMatch("487 Will",[a]).status).toBe("name_mismatch");
     expect(exactCodeMatch("487 Willian",[a,{...a,id:11}]).status).toBe("ambiguous");
     expect(exactCodeMatch("487 Willian",[]).status).toBe("not_found");
+  });
+  it("explains ambiguity without exposing entries outside the existing report or private identifiers", () => {
+    const today = now - 1000;
+    const yesterday = now - 86400000;
+    const entry = (id:string,label:string,at:number) => ({
+      id,label,observedSince:at,days:[{day:monitorDay(at),count:1,first:at,last:at}],
+    });
+    const selected=entry("b".repeat(32),"*155 Nome Teste",today);
+    const other=entry("c".repeat(32),"155 Nome Teste",yesterday);
+    const outside={id:"d".repeat(32),label:"155 OcultoSentinela",observedSince:now-10000,days:[]};
+    const unrelated=entry("e".repeat(32),"156 OutroSentinela",today);
+    expect(parseCustomerCodeLabel(outside.label)?.code).toBe(155);
+    expect(parseCustomerCodeLabel(unrelated.label)?.code).toBe(156);
+    expect(parseCustomerCodeLabel("155 Nome_Invalido")).toBeNull();
+    const snapshot=validateGroupMonitorSnapshot({
+      version:2,active:true,mode:"names_only",snapshotAt:now,
+      group:{id,title:"Teste",enabledAt:now-172800000,noticeAt:now-172800000},
+      members:[selected,other,outside,unrelated],
+    },now);
+    if(!snapshot || snapshot.version!==2)throw Error("fixture invalid");
+    expect(summarizeGroupMonitor(snapshot,1,now)?.participants).toHaveLength(2);
+    const result=describeCodeConflict(snapshot,selected.id,155,now);
+    expect(result).toEqual({code:155,total:3,outsideReport:1,observations:[
+      {label:selected.label,selected:true,count:1,first:today,last:today},
+      {label:other.label,selected:false,count:1,first:yesterday,last:yesterday},
+    ]});
+    const serialized=JSON.stringify(result);
+    for(const forbidden of ["OcultoSentinela","OutroSentinela",selected.id,other.id,"phone","customer"]) {
+      expect(serialized).not.toContain(forbidden);
+    }
+    expect(describeCodeConflict(snapshot,selected.id,155,now+86400000*30).outsideReport).toBe(3);
   });
   it("uses Brasilia calendar days", () => {
     expect(monitorDay(Date.parse("2026-12-21T02:59:59Z"))).toBe("2026-12-20");

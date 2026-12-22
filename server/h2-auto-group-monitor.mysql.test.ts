@@ -229,7 +229,13 @@ describe.skipIf(!url)("H2 AUTO MONITOR HTTP + isolated MySQL", () => {
     expect(await post(n,t,state)).toMatchObject({status:200});
     expect(await review(0)).toEqual({status:"name_mismatch"});
     expect(await review(1)).toEqual({status:"duplicate_registry"});
-    expect(await review(2)).toEqual({status:"duplicate_group"});
+    expect(await review(2)).toEqual({status:"duplicate_group",conflict:{
+      code:1902,total:2,outsideReport:0,observations:expect.arrayContaining([
+        {label:members[2].label,selected:true,count:1,first:now-1000,last:now-1000},
+        {label:members[3].label,selected:false,count:1,first:now-1000,last:now-1000},
+      ]),
+    }});
+    expect(await changeGroupMonitorCodeLink({...input(2),action:"confirm"})).toEqual({status:"ambiguous"});
     expect(await reviewGroupMonitorLink({...input(0),label:"1902 Outro",action:"inspect"})).toEqual({status:"stale"});
     expect(await reviewGroupMonitorLink({...input(0),action:"request",correctedFirstName:"Outro",attested:true})).toEqual({status:"name_invalid"});
     expect(await reviewGroupMonitorLink({...input(0),action:"request",correctedFirstName:"Mateus"})).toEqual({status:"name_invalid"});
