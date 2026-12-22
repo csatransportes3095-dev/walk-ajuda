@@ -507,4 +507,75 @@ describe.skipIf(!url)("H2 AUTO MONITOR HTTP + isolated MySQL", () => {
     expect((await getGroupMonitor(n,30)).summary).toMatchObject({activeMembers:2,observedMessages:2});
   },30000);
 
+  it("restores the complete card after a reviewed spelling conflict and separately attested ADM confirmation",async()=>{
+    const now=Date.now(),n=device(),t=token(),g=opaque(),phone="11000006901";
+    const pic="https://midia.h2colombiano.com/profile-photos/fixture-reviewed.jpg";
+    await pool.execute("INSERT INTO h2_auto_devices (id,token_hash) VALUES (?,?)",[n,hash(t)]);
+    await pool.execute("INSERT INTO customers (phone,customerNumber,name,profilePhotoUrl) VALUES (?,?,?,?)",[phone,6901,"Nome Antigo",pic]);
+    await pool.execute("INSERT INTO accessCodes VALUES (61,'general')");
+    await pool.execute("INSERT INTO accessCodePhones (id,codeId,phone,archived,deletedAt) VALUES (61,61,?,0,NULL)",[phone]);
+    await pool.execute("INSERT INTO orderStatusHistory VALUES (61,61)");
+    const entry=(label:string,at:number)=>({id:opaque(),label,observedSince:at,days:[{day:monitorDay(at),first:at,last:at,count:1}]});
+    const old=entry("*6901 Nome Antigo",now-7000),current=entry("*6901 Nomme Atual",now-1000);
+    const state={version:2,active:true,mode:"names_only",snapshotAt:now,
+      group:{id:g,title:"Grupo ficticio autorizado",enabledAt:now-60000,noticeAt:now-50000},members:[old,current]};
+    const input={id:n,groupId:g,memberId:current.id,label:current.label};
+    const inspect=()=>reviewGroupMonitorLink({...input,action:"inspect"});
+    const confirm=()=>changeGroupMonitorCodeLink({...input,action:"confirm",attested:true});
+    const read=async(id:string)=>(await getGroupMonitor(n,30)).summary?.participants.find(r=>r.id===id);
+    const archive=async(label:string)=>{
+      const result=await inspect();
+      if(result.status!=="duplicate_group"||!result.conflict.review)throw Error("expected conflict");
+      const index=result.conflict.observations.findIndex(r=>r.label===label);
+      const referenceKey=result.conflict.review.states[index].referenceKey;
+      await reviewGroupMonitorLink({...input,action:"mark_previous",referenceKey});
+      return referenceKey;
+    };
+    vi.mocked(requireCustomerSession).mockClear();
+    expect(await post(n,t,state)).toMatchObject({status:200});
+    expect(await confirm()).toEqual({status:"ambiguous"});
+    const key=await archive(old.label);
+    expect(await confirm()).toEqual({status:"name_mismatch"});
+    await pool.execute("UPDATE customers SET name=? WHERE customerNumber=6901",["Nomme Atual"]);
+    expect(await read(current.id)).toMatchObject({referenceReviewed:true,referenceLinkEligible:true,referenceRegistryCheck:"matched",customer:null});
+    expect(await changeGroupMonitorCodeLink({...input,action:"confirm"})).toEqual({status:"ambiguous"});
+    expect(await confirm()).toEqual({status:"matched"});
+    expect(await read(current.id)).toMatchObject({customerStatus:"matched",phone:null,
+      customer:{customerNumber:6901,name:"Nomme Atual",photoUrl:pic,hasOrder:true}});
+    expect(await read(old.id)).toMatchObject({referenceArchived:true,customer:null});
+    const updated={...current,days:[{...current.days[0],count:2}]};
+    const next={...state,snapshotAt:now+1,members:[old,updated]};
+    expect(await post(n,t,next)).toMatchObject({status:200});
+    expect(await read(current.id)).toMatchObject({customerStatus:"matched",count:2});
+    expect((await getGroupMonitor(n,30)).summary).toMatchObject({activeMembers:2,observedMessages:3});
+    await pool.execute("UPDATE customers SET blocked=1 WHERE customerNumber=6901");
+    expect(await read(current.id)).toMatchObject({customer:null});
+    expect(await confirm()).toEqual({status:"not_authorized"});
+    await pool.execute("UPDATE customers SET blocked=0 WHERE customerNumber=6901");
+    await pool.execute("INSERT INTO customers (phone,customerNumber,name) VALUES (?,?,?)",["11000006902",6901,"Nomme Outro"]);
+    expect(await read(current.id)).toMatchObject({customer:null});
+    expect(await confirm()).toEqual({status:"ambiguous"});
+    await pool.execute("DELETE FROM customers WHERE phone=?",["11000006902"]);
+    await reviewGroupMonitorLink({...input,action:"undo_previous",referenceKey:key});
+    expect(await read(current.id)).toMatchObject({referenceReviewed:false,customer:null});
+    await archive(old.label);
+    expect(await read(current.id)).toMatchObject({referenceReviewed:true,customer:null});
+    expect(await confirm()).toEqual({status:"matched"});
+    const changed={...old,days:[{...old.days[0],count:2}]};
+    expect(await post(n,t,{...next,snapshotAt:now+2,members:[changed,updated]})).toMatchObject({status:200});
+    expect(await read(current.id)).toMatchObject({referenceReviewed:false,customer:null});
+    await archive(old.label);
+    expect(await read(current.id)).toMatchObject({referenceReviewed:true,customer:null});
+    expect(await confirm()).toEqual({status:"matched"});
+    expect(await changeGroupMonitorCodeLink({...input,action:"revoke"})).toEqual({status:"revoked"});
+    expect(await read(current.id)).toMatchObject({customer:null});
+    const sameFirst=entry("*6901 Nomme Outro",now-5000);
+    expect(await post(n,t,{...next,snapshotAt:now+3,members:[old,updated,sameFirst]})).toMatchObject({status:200});
+    await archive(old.label);
+    await archive(sameFirst.label);
+    expect(await read(current.id)).toMatchObject({referenceReviewed:true,referenceLinkEligible:false,customer:null});
+    expect(await confirm()).toEqual({status:"ambiguous"});
+    expect(requireCustomerSession).not.toHaveBeenCalled();
+  },30000);
+
 });
