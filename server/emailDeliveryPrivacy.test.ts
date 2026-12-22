@@ -11,11 +11,21 @@ describe('delivery notification privacy', () => {
       description: 'PRIVATE_DESCRIPTION_SENTINEL',
       note: 'PRIVATE_NOTE_SENTINEL',
       loginData: 'PRIVATE_LEGACY_SENTINEL',
+      service: 'PRIVATE_SERVICE_SENTINEL',
+      pedidoHtml: 'PRIVATE_HTML_SENTINEL',
     };
     const html = emailStatusCliente(opts);
     expect(html).not.toContain('PRIVATE_');
     expect(html).toContain('#123');
-    expect(html).toContain('https://h2colombiano.com/acompanhar');
+    expect(html).toContain('https://h2colombiano.com/pedido-status/123');
+    expect(html).not.toContain('/acompanhar');
+  });
+  it('uses a neutral receipt search when the number is missing or invalid', () => {
+    for (const orderNumber of [undefined, '123/other', '1\" onclick=\"x']) {
+      const html = emailStatusCliente({ siteTitle: 'H2 COLOMBIANO', statusLabel: 'Entregue', deliveryNotification: true, orderNumber });
+      expect(html).toContain('href="https://h2colombiano.com/pedido-status"');
+      expect(html).not.toContain('onclick=');
+    }
   });
   it('preserves ordinary status notes and descriptions', () => {
     const html = emailStatusCliente({
