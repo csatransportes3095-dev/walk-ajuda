@@ -61,6 +61,13 @@ export function describeCodeConflict(snapshot: NamesSnapshot, memberId:string, c
     .map(row=>({label:row.label,selected:row.id===memberId,count:row.count,first:row.first,last:row.last}))};
 }
 
+/** Exactly one unarchived reference, and no unseen conflicting observations. */
+function reviewedTarget(total:number,visible:readonly {id:string}[],states:readonly {reviewedAt:number|null}[]){
+  if(total<2||visible.length!==total||states.length!==visible.length)return null;
+  const remaining=visible.filter((_,i)=>states[i].reviewedAt===null);
+  return remaining.length===1?remaining[0].id:null;
+}
+
 /** Keep the full duplicate count. Review marks only qualify one reference for
  * separate, independently authenticated customer consent; never transfer a link.
  * Missing rows, changed observations, ties and failed reads fail closed.
@@ -76,12 +83,9 @@ async function reviewedConflictState(db:any,snapshot:NamesSnapshot,scope:Scope,n
       if(total<2)continue;
       const {visible}=conflictRows(snapshot,code,now);
       const states=referenceReviewStates(snapshot,scope,visible,marks);
-      const remaining=visible.filter((row,i)=>{
-        if(states[i].reviewedAt!==null){archived.add(row.id);return false;}
-        return true;
-      });
-      // All conflicting references must be visible and exactly one unmarked.
-      if(visible.length===total&&remaining.length===1)targets.add(remaining[0].id);
+      visible.forEach((row,i)=>{if(states[i].reviewedAt!==null)archived.add(row.id);});
+      const target=reviewedTarget(total,visible,states);
+      if(target)targets.add(target);
     }
   }catch{return {archived:new Set<string>(),targets:new Set<string>()};}
   return {archived,targets};
@@ -168,7 +172,7 @@ export async function reviewGroupMonitorCodeLink(tx:any,snapshot:NamesSnapshot,s
       const review=await annotateConflictReferences(tx,snapshot,scope,visible,now,
         input.action==="mark_previous"||input.action==="undo_previous"
           ?{action:input.action,referenceKey:input.referenceKey!}:undefined);
-      const canResolve=visible.length===conflict.total&&visible.filter((_,i)=>review.states[i].reviewedAt===null).length===1&&visible.some((r,i)=>r.id===member.id&&review.states[i].reviewedAt===null);
+      const canResolve=reviewedTarget(conflict.total,visible,review.states)===member.id;
       if(input.action!=="request"||!canResolve)return {status:"duplicate_group",conflict:{...conflict,review,canResolve}};
     }catch(error){
       if(isReviewChange)throw error;
