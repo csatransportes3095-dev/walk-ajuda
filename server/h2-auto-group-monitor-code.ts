@@ -2,7 +2,7 @@ import { createHash, randomBytes } from "node:crypto";
 import { sql } from "drizzle-orm";
 import type { GroupMonitorSnapshot } from "./h2-auto-group-monitor-policy";
 import { LEASE_MS, summarizeGroupMonitor } from "./h2-auto-group-monitor-policy";
-import { annotateConflictReferences, type ReferenceReviewAction } from "./h2-auto-group-monitor-reference-review";
+import { annotateConflictReferences, readReferenceReviewMarks, referenceReviewStates, type ReferenceReviewAction } from "./h2-auto-group-monitor-reference-review";
 import { aliases, boundList, groupMonitorOrderPresence, photoUrl, rows, storedBrazilPhone,
   type EnrichedParticipant, type LookupStatus } from "./h2-auto-group-monitor-customer";
 
@@ -61,6 +61,36 @@ export function describeCodeConflict(snapshot: NamesSnapshot, memberId:string, c
     .map(row=>({label:row.label,selected:row.id===memberId,count:row.count,first:row.first,last:row.last}))};
 }
 
+/** Exactly one unarchived reference, and no unseen conflicting observations. */
+function reviewedTarget(total:number,visible:readonly {id:string}[],states:readonly {reviewedAt:number|null}[]){
+  if(total<2||visible.length!==total||states.length!==visible.length)return null;
+  const remaining=visible.filter((_,i)=>states[i].reviewedAt===null);
+  return remaining.length===1?remaining[0].id:null;
+}
+
+/** Keep the full duplicate count. Review marks only qualify one reference for
+ * separate, independently authenticated customer consent; never transfer a link.
+ * Missing rows, changed observations, ties and failed reads fail closed.
+ */
+async function reviewedConflictState(db:any,snapshot:NamesSnapshot,scope:Scope,now:number){
+  const archived=new Set<string>(),targets=new Set<string>();
+  const counts=codeCounts(snapshot);
+  if(![...counts.values()].some(n=>n>1))return {archived,targets};
+  try{
+    const marks=await readReferenceReviewMarks(db,snapshot,scope,now);
+    if(!marks.size)return {archived,targets};
+    for(const [code,total] of counts){
+      if(total<2)continue;
+      const {visible}=conflictRows(snapshot,code,now);
+      const states=referenceReviewStates(snapshot,scope,visible,marks);
+      visible.forEach((row,i)=>{if(states[i].reviewedAt!==null)archived.add(row.id);});
+      const target=reviewedTarget(total,visible,states);
+      if(target)targets.add(target);
+    }
+  }catch{return {archived:new Set<string>(),targets:new Set<string>()};}
+  return {archived,targets};
+}
+
 let ready: Promise<void> | undefined;
 export async function ensureGroupMonitorCodeLinks(db: any) {
   if (!ready) ready = Promise.resolve(db.execute(sql`CREATE TABLE IF NOT EXISTS h2_auto_group_monitor_code_links (
@@ -79,7 +109,7 @@ export type CodeCorrection = Verified & {
   observed_since: number; first_hash: string; token_hash: string; owner_hash: string | null; approved_at: number | null; expires_at: number;
 };
 export type ReviewResult = {status: "stale"|"code_missing"|"duplicate_registry"|"not_found"|"blocked"|"name_mismatch"|"matched"|"name_invalid"|"already_linked"|"pending"} |
-  {status:"duplicate_group";conflict:ReturnType<typeof describeCodeConflict> & {review?:Awaited<ReturnType<typeof annotateConflictReferences>>}} |
+  {status:"duplicate_group";conflict:ReturnType<typeof describeCodeConflict> & {review?:Awaited<ReturnType<typeof annotateConflictReferences>>;canResolve?:boolean}} |
   {status:"requested";token:string;expiresAt:number};
 let correctionReady: Promise<void> | undefined;
 export async function ensureGroupMonitorCorrections(db: any) {
@@ -107,12 +137,12 @@ async function deleteCorrection(tx:any, scope:Scope, groupId:string, memberId:st
   await tx.execute(sql`DELETE FROM h2_auto_group_monitor_code_corrections
     WHERE device_id=${scope.deviceId} AND binding_hash=${scope.binding} AND group_id=${groupId} AND member_id=${memberId}`);
 }
-function correctionMemberMatches(c:CodeCorrection, snapshot:NamesSnapshot) {
+function correctionMemberMatches(c:CodeCorrection, snapshot:NamesSnapshot, reviewedTargets:ReadonlySet<string>=new Set()) {
   const m=snapshot.members.find(row=>row.id===c.member_id && row.days.length>0);
   const parsed=m && parseCustomerCodeLabel(m.label);
   return !!m && snapshot.group.id===c.group_id && digest(m.label)===c.label_hash &&
     Number(m.observedSince)===Number(c.observed_since) && parsed?.code===Number(c.customer_code) &&
-    codeCounts(snapshot).get(Number(c.customer_code))===1;
+    (codeCounts(snapshot).get(Number(c.customer_code))===1||reviewedTargets.has(c.member_id));
 }
 function correctedCandidate(c:CodeCorrection,candidates:readonly CorrectionCandidate[]) {
   const matches=candidates.filter(row=>Number(row.customerNumber)===Number(c.customer_code));
@@ -132,7 +162,8 @@ export async function reviewGroupMonitorCodeLink(tx:any,snapshot:NamesSnapshot,s
   const parsed=parseCustomerCodeLabel(member.label);
   if(!parsed)return {status:"code_missing"};
   const isReviewChange=input.action==="mark_previous"||input.action==="undo_previous";
-  if(codeCounts(snapshot).get(parsed.code)!==1){
+  const ambiguous=codeCounts(snapshot).get(parsed.code)!==1;
+  if(ambiguous){
     const conflict=describeCodeConflict(snapshot,member.id,parsed.code,now);
     if(isReviewChange&&(!referenceReviewsReady||!input.referenceKey))throw Error("reference_review_unavailable");
     if(!referenceReviewsReady)return {status:"duplicate_group",conflict};
@@ -141,7 +172,8 @@ export async function reviewGroupMonitorCodeLink(tx:any,snapshot:NamesSnapshot,s
       const review=await annotateConflictReferences(tx,snapshot,scope,visible,now,
         input.action==="mark_previous"||input.action==="undo_previous"
           ?{action:input.action,referenceKey:input.referenceKey!}:undefined);
-      return {status:"duplicate_group",conflict:{...conflict,review}};
+      const canResolve=reviewedTarget(conflict.total,visible,review.states)===member.id;
+      if(input.action!=="request"||!canResolve)return {status:"duplicate_group",conflict:{...conflict,review,canResolve}};
     }catch(error){
       if(isReviewChange)throw error;
       return {status:"duplicate_group",conflict};
@@ -154,7 +186,7 @@ export async function reviewGroupMonitorCodeLink(tx:any,snapshot:NamesSnapshot,s
   if(!candidates.length)return {status:"not_found"};
   const candidate=candidates[0];
   if(Number(candidate.blocked)!==0)return {status:"blocked"};
-  if(firstName(candidate.name)===parsed.first)return {status:"matched"};
+  if(!ambiguous&&firstName(candidate.name)===parsed.first)return {status:"matched"};
   if(input.action==="inspect")return {status:"name_mismatch"};
   const corrected=String(input.correctedFirstName??"").trim();
   if(input.attested!==true || !/^\p{L}[\p{L}\p{M}'’\-]*$/u.test(corrected) ||
@@ -202,7 +234,9 @@ export async function decideCodeCorrection(tx:any,c:CodeCorrection,snapshot:Name
     await deleteCorrection(tx,scope,c.group_id,c.member_id);
     return "revoked" as const;
   }
-  if(!snapshot || !correctionMemberMatches(c,snapshot))return "unavailable" as const;
+  if(!snapshot)return "unavailable" as const;
+  const reviewed=await reviewedConflictState(tx,snapshot,scope,now);
+  if(!correctionMemberMatches(c,snapshot,reviewed.targets))return "unavailable" as const;
   const candidates=rows<CorrectionCandidate>(await tx.execute(sql`SELECT id,customerNumber,name,blocked FROM customers
     WHERE deletedAt IS NULL AND customerNumber=${Number(c.customer_code)} LIMIT 2 FOR UPDATE`));
   if(!correctedCandidate(c,candidates))return "unavailable" as const;
@@ -267,12 +301,13 @@ export async function setGroupMonitorCodeLink(tx: any, snapshot: NamesSnapshot, 
  */
 export async function attachGroupMonitorCodeCards(db:any, summary:Summary, snapshot:NamesSnapshot, scope:Scope, now:number) {
   const counts=codeCounts(snapshot);
+  const reviewed=await reviewedConflictState(db,snapshot,scope,now);
   const participants:EnrichedParticipant[]=summary.participants.map(row=>{
     const parsed=parseCustomerCodeLabel(row.label);
-    return {...row,customer:null,customerStatus:!parsed?"code_missing":
+    return {...row,customer:null,referenceArchived:reviewed.archived.has(row.id),customerStatus:!parsed?"code_missing":
       counts.get(parsed.code)!==1?"ambiguous":"confirmation_required"};
   });
-  const eligible=participants.filter(p=>p.customerStatus==="confirmation_required");
+  const eligible=participants.filter(p=>p.customerStatus==="confirmation_required"||reviewed.targets.has(p.id));
   if(!eligible.length) return {...summary,participants};
   let links:Verified[];
   try {
@@ -290,8 +325,10 @@ export async function attachGroupMonitorCodeCards(db:any, summary:Summary, snaps
       WHERE device_id=${scope.deviceId} AND binding_hash=${scope.binding} AND group_id=${snapshot.group.id}
       AND expires_at>${now} AND approved_at IS NOT NULL AND approved_at<=${now}`));
   }catch{/* The original exact-label links remain independent. */}
-  const correctedByMember=new Map(corrections.filter(c=>correctionMemberMatches(c,snapshot)).map(c=>[c.member_id,c]));
-  const verified=eligible.filter(p=>byMember.get(p.id)?.label_hash===digest(p.label) || correctedByMember.has(p.id));
+  const correctedByMember=new Map(corrections.filter(c=>correctionMemberMatches(c,snapshot,reviewed.targets)).map(c=>[c.member_id,c]));
+  // An ADM-only exact-label link never overrides ambiguity. Only the exact
+  // reference with its own current authenticated customer approval can do so.
+  const verified=eligible.filter(p=>correctedByMember.has(p.id)||(p.customerStatus==="confirmation_required"&&byMember.get(p.id)?.label_hash===digest(p.label)));
   if(!verified.length) return {...summary,participants};
   const codes=[...new Set(verified.map(p=>parseCustomerCodeLabel(p.label)!.code))];
   let candidates:CardRow[];

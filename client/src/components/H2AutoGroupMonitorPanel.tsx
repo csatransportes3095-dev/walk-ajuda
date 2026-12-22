@@ -37,6 +37,7 @@ const lookupLabels = {
 export default function H2AutoGroupMonitorPanel({ deviceId, deviceLabel, paired, loading }: Props) {
   const [period, setPeriod] = useState<1 | 7 | 30>(1);
   const [codeSearch,setCodeSearch]=useState("");
+  const [showArchived,setShowArchived]=useState(false);
   const [linkFeedback,setLinkFeedback]=useState<Record<string,string>>({});
   const mutation=trpc.h2AutoAdmin.groupMonitorCodeLink.useMutation();
   const query = trpc.h2AutoAdmin.groupMonitor.useQuery({ id: deviceId ?? "", period }, {
@@ -45,11 +46,13 @@ export default function H2AutoGroupMonitorPanel({ deviceId, deviceLabel, paired,
   const response = paired && !query.isError ? query.data : undefined;
   const summary = response?.summary ?? null;
   const codeFilter=codeSearch.replace(/^\s*\*?\s*/,"").trim();
-  const visibleParticipants=summary?.participants.filter(row=>{
+  const filteredParticipants=summary?.participants.filter(row=>{
     if(summary.mode!=="names_only"||!codeFilter)return true;
     const match=/^\s*\*?\s*([0-9]{1,10})\s+\p{L}/u.exec(row.label);
     return !!match&&/^\d{1,10}$/.test(codeFilter)&&Number(match[1])===Number(codeFilter);
   })??[];
+  const archivedCount=filteredParticipants.filter(row=>row.referenceArchived===true).length;
+  const visibleParticipants=filteredParticipants.filter(row=>showArchived||row.referenceArchived!==true);
   const changeLink=async (row:{id:string;label:string},action:"confirm"|"revoke")=>{
     if(!deviceId||!summary||summary.mode!=="names_only"||mutation.isPending)return;
     const key=deviceId+":"+summary.groupId+":"+row.id+":"+row.label;
@@ -119,7 +122,9 @@ export default function H2AutoGroupMonitorPanel({ deviceId, deviceLabel, paired,
               className="min-w-0 flex-1 rounded-lg border border-cyan-400/30 bg-slate-950 px-3 py-2 text-sm text-white"/>
             <button type="button" onClick={()=>setCodeSearch("")} className="rounded-lg border border-slate-600 px-3 py-2 text-xs font-semibold text-slate-200">Limpar</button>
           </div>
-          {codeFilter&&<p className="text-xs text-slate-400">{visibleParticipants.length} registros neste período. Para ampliar a consulta do relatório, selecione 30 dias.</p>}
+          {codeFilter&&<p className="text-xs text-slate-400">{visibleParticipants.length} registros visíveis neste período. Para ampliar a consulta do relatório, selecione 30 dias.</p>}
+          {archivedCount>0&&<button type="button" aria-pressed={showArchived} onClick={()=>setShowArchived(v=>!v)} className="rounded-lg border border-amber-400/40 px-3 py-2 text-xs font-bold text-amber-200">{showArchived?"Ocultar":"Mostrar"} referências arquivadas ({archivedCount})</button>}
+          {archivedCount>0&&<p className="text-xs text-slate-400">O arquivo é apenas um filtro visual. Os totais e o histórico original permanecem intactos.</p>}
         </div>}
         {summary && visibleParticipants.length ? <ul className="space-y-3">
           {visibleParticipants.map(row => {
@@ -137,6 +142,7 @@ export default function H2AutoGroupMonitorPanel({ deviceId, deviceLabel, paired,
                   {!namesOnly && <><p className="flex flex-wrap items-center gap-1 text-sm font-medium text-slate-200"><Phone className="h-4 w-4 shrink-0 text-cyan-300" />{row.phone ? displayPhone(row.phone) : "Telefone não informado"}</p>
                   <p className="text-xs text-slate-400">{lookupLabels[row.customerStatus]}</p></>}
                   {namesOnly && !customer && <p className="text-xs text-amber-200">{lookupLabels[row.customerStatus]}</p>}
+                  {namesOnly&&row.referenceArchived&&<p className="text-xs font-bold text-amber-200">Referência anterior arquivada · não vinculada</p>}
                   {namesOnly && row.customerStatus !== "code_missing" && <div className="flex flex-wrap items-center gap-2">
                     <button type="button" disabled={mutation.isPending || query.isFetching} onClick={()=>void changeLink(row,customer?"revoke":"confirm")}
                       className="rounded-lg border border-cyan-400/30 px-2 py-1 text-xs font-bold text-cyan-200 disabled:opacity-40">{customer?"REVOGAR VÍNCULO":"CONFIRMAR VÍNCULO"}</button>
@@ -162,7 +168,7 @@ export default function H2AutoGroupMonitorPanel({ deviceId, deviceLabel, paired,
             </li>;
           })}
         </ul> : <p role="status" className="rounded-xl bg-slate-900 p-4 text-sm leading-relaxed text-slate-300">
-          {summary ? (summary.mode==="names_only"&&codeFilter?"Nenhum registro com esse código no período selecionado.":"Nenhuma atividade observada neste período.") : "Sem dados confirmados. Nenhum total será estimado a partir do atendimento PV."}
+          {summary ? (archivedCount>0&&!showArchived?"As referências deste filtro estão arquivadas. Use Mostrar referências arquivadas.":summary.mode==="names_only"&&codeFilter?"Nenhum registro com esse código no período selecionado.":"Nenhuma atividade observada neste período.") : "Sem dados confirmados. Nenhum total será estimado a partir do atendimento PV."}
         </p>}
       </div>
       <p className="flex items-start gap-2 text-xs leading-relaxed text-slate-400">

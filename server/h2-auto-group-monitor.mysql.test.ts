@@ -355,4 +355,115 @@ describe.skipIf(!url)("H2 AUTO MONITOR HTTP + isolated MySQL", () => {
     expect(await action("mark_previous",oldKey)).toEqual({status:"stale"});
   },30000);
 
+  it("archives old observations, resolves the exact independently authorized reference and reblocks changed conflicts",async()=>{
+    const now=Date.now(),n=device(),t=token(),g=opaque();
+    const owner="11000003901",other="11000003902";
+    await pool.execute("INSERT INTO h2_auto_devices (id,token_hash) VALUES (?,?)",[n,hash(t)]);
+    await pool.execute("INSERT INTO customers (phone,customerNumber,name) VALUES (?,?,?),(?,?,?)",
+      [owner,3901,"Nome Ficticio",other,3902,"Outro Ficticio"]);
+    const entry=(label:string,at:number)=>({id:opaque(),label,observedSince:at,days:[{day:monitorDay(at),first:at,last:at,count:1}]});
+    const older=entry("*3901 Nome Antigo",now-6000);
+    const newer=entry("*3901 Nome Ficticio",now-1000);
+    const state={version:2,active:true,mode:"names_only",snapshotAt:now,
+      group:{id:g,title:"Grupo ficticio autorizado",enabledAt:now-60000,noticeAt:now-50000},members:[older,newer]};
+    const input={id:n,groupId:g,memberId:newer.id,label:newer.label};
+    const inspect=()=>reviewGroupMonitorLink({...input,action:"inspect"});
+    const request=()=>reviewGroupMonitorLink({...input,action:"request",correctedFirstName:"Nome",attested:true});
+    function conflict(result:Awaited<ReturnType<typeof inspect>>){
+      if(result.status!=="duplicate_group"||!result.conflict.review)throw Error("expected conflict");
+      return result.conflict;
+    }
+    const mark=(c:ReturnType<typeof conflict>)=>c.review!.states[c.observations.findIndex(r=>r.label===older.label)].referenceKey;
+    const archive=async()=>reviewGroupMonitorLink({...input,action:"mark_previous",referenceKey:mark(conflict(await inspect()))});
+    const report=()=>getGroupMonitor(n,30);
+    const read=async(id:string)=>(await report()).summary?.participants.find(r=>r.id===id);
+    expect(await post(n,t,state)).toMatchObject({status:200});
+    expect((await request()).status).toBe("duplicate_group");
+    expect(conflict(await archive()).canResolve).toBe(true);
+    expect(await read(older.id)).toMatchObject({referenceArchived:true,customer:null,customerStatus:"ambiguous"});
+    expect(await read(newer.id)).toMatchObject({referenceArchived:false,customer:null,customerStatus:"ambiguous"});
+    expect(await changeGroupMonitorCodeLink({...input,action:"confirm"})).toEqual({status:"ambiguous"});
+    const invite=await request();
+    if(invite.status!=="requested")throw Error("expected independent consent request");
+    const decide=(action:"inspect"|"approve"|"revoke",accepted=true)=>confirmGroupMonitorCorrection({token:invite.token,cpToken:"fixture-session-not-real",action,accepted});
+    vi.mocked(requireCustomerSession).mockResolvedValue({phone:other});
+    expect(await decide("approve")).toEqual({status:"unavailable"});
+    vi.mocked(requireCustomerSession).mockResolvedValue({phone:owner});
+    expect(await decide("approve",false)).toEqual({status:"unavailable"});
+    expect(await read(newer.id)).toMatchObject({customer:null});
+    expect(await decide("inspect")).toMatchObject({status:"ready",label:newer.label});
+    expect(await decide("approve")).toMatchObject({status:"approved"});
+    expect(await read(newer.id)).toMatchObject({customerStatus:"matched",customer:{customerNumber:3901},phone:null});
+    expect(await read(older.id)).toMatchObject({referenceArchived:true,customer:null});
+    expect((await report()).summary).toMatchObject({activeMembers:2,observedMessages:2});
+    // Existing, exact authorization is reused, never copied to the older reference.
+    expect(await post(n,t,{...state,snapshotAt:now+1})).toMatchObject({status:200});
+    expect(await read(newer.id)).toMatchObject({customerStatus:"matched"});
+    const key=mark(conflict(await inspect()));
+    await reviewGroupMonitorLink({...input,action:"undo_previous",referenceKey:key});
+    expect(await read(newer.id)).toMatchObject({customer:null,customerStatus:"ambiguous"});
+    expect(await read(older.id)).toMatchObject({referenceArchived:false,customer:null});
+    expect(conflict(await archive()).canResolve).toBe(true);
+    expect(await read(newer.id)).toMatchObject({customerStatus:"matched"});
+    const changed={...older,days:[{...older.days[0],count:2,last:now-5000}]};
+    expect(await post(n,t,{...state,snapshotAt:now+2,members:[changed,newer]})).toMatchObject({status:200});
+    expect(await read(older.id)).toMatchObject({referenceArchived:false,customer:null});
+    expect(await read(newer.id)).toMatchObject({customer:null,customerStatus:"ambiguous"});
+    expect(conflict(await archive()).canResolve).toBe(true);
+    expect(await read(newer.id)).toMatchObject({customerStatus:"matched"});
+    // Duplicate customers, changed identity and explicit revocation remain fail closed.
+    await pool.execute("INSERT INTO customers (phone,customerNumber,name) VALUES (?,?,?)",["11000003903",3901,"Nome Outro"]);
+    expect(await read(newer.id)).toMatchObject({customer:null});
+    await pool.execute("DELETE FROM customers WHERE phone=?",["11000003903"]);
+    await pool.execute("UPDATE customers SET blocked=1 WHERE customerNumber=3901");
+    expect(await read(newer.id)).toMatchObject({customer:null});
+    await pool.execute("UPDATE customers SET blocked=0 WHERE customerNumber=3901");
+    expect(await decide("revoke")).toEqual({status:"revoked"});
+    expect(await read(newer.id)).toMatchObject({customer:null,customerStatus:"ambiguous"});
+    expect((await report()).summary).toMatchObject({activeMembers:2,observedMessages:3});
+  },30000);
+
+  it("reuses a prior customer-approved reference but never treats a prior ADM-only link as independent consent",async()=>{
+    const now=Date.now(),n=device(),t=token(),g=opaque(),phone="11000004901";
+    await pool.execute("INSERT INTO h2_auto_devices (id,token_hash) VALUES (?,?)",[n,hash(t)]);
+    await pool.execute("INSERT INTO customers (phone,customerNumber,name) VALUES (?,?,?),(?,?,?)",
+      [phone,4901,"Nome Ficticio","11000004902",4902,"Pessoa Ficticia"]);
+    const entry=(label:string,at:number)=>({id:opaque(),label,observedSince:at,days:[{day:monitorDay(at),first:at,last:at,count:1}]});
+    const current=entry("*4901 Nomme Ficticio",now-1000),admOnly=entry("*4902 Pessoa Ficticia",now-1000);
+    const earlier=entry("*4901 Nome Antigo",now-7000),earlierAdm=entry("*4902 Pessoa Antiga",now-7000);
+    const state={version:2,active:true,mode:"names_only",snapshotAt:now,
+      group:{id:g,title:"Grupo ficticio autorizado",enabledAt:now-60000,noticeAt:now-50000},members:[current,admOnly]};
+    const input=(m:typeof current)=>({id:n,groupId:g,memberId:m.id,label:m.label});
+    const read=async(id:string)=>(await getGroupMonitor(n,30)).summary?.participants.find(r=>r.id===id);
+    const archive=async(m:typeof current,old:typeof current)=>{
+      const r=await reviewGroupMonitorLink({...input(m),action:"inspect"});
+      if(r.status!=="duplicate_group"||!r.conflict.review)throw Error("expected conflict");
+      const index=r.conflict.observations.findIndex(v=>v.label===old.label);
+      const ref=r.conflict.review.states[index];
+      return reviewGroupMonitorLink({...input(m),action:"mark_previous",referenceKey:ref.referenceKey});
+    };
+    expect(await post(n,t,state)).toMatchObject({status:200});
+    const prior=await reviewGroupMonitorLink({...input(current),action:"request",correctedFirstName:"Nome",attested:true});
+    if(prior.status!=="requested")throw Error("expected prior consent request");
+    vi.mocked(requireCustomerSession).mockResolvedValue({phone});
+    expect(await confirmGroupMonitorCorrection({token:prior.token,cpToken:"fixture-session-not-real",action:"approve",accepted:true})).toMatchObject({status:"approved"});
+    expect(await changeGroupMonitorCodeLink({...input(admOnly),action:"confirm"})).toEqual({status:"matched"});
+    expect(await read(current.id)).toMatchObject({customerStatus:"matched"});
+    expect(await read(admOnly.id)).toMatchObject({customerStatus:"matched"});
+    expect(await post(n,t,{...state,snapshotAt:now+1,members:[current,admOnly,earlier,earlierAdm]})).toMatchObject({status:200});
+    expect(await read(current.id)).toMatchObject({customer:null,customerStatus:"ambiguous"});
+    expect(await read(admOnly.id)).toMatchObject({customer:null,customerStatus:"ambiguous"});
+    expect(await archive(current,earlier)).toMatchObject({status:"duplicate_group",conflict:{canResolve:true}});
+    expect(await archive(admOnly,earlierAdm)).toMatchObject({status:"duplicate_group",conflict:{canResolve:true}});
+    expect(await read(current.id)).toMatchObject({customerStatus:"matched",customer:{customerNumber:4901}});
+    expect(await read(admOnly.id)).toMatchObject({customer:null,customerStatus:"ambiguous"});
+    expect(await read(earlier.id)).toMatchObject({customer:null,referenceArchived:true});
+    expect(await read(earlierAdm.id)).toMatchObject({customer:null,referenceArchived:true});
+    // An unseen empty observation still counts as a conflict and prevents resolution.
+    const unseen={...entry("*4901 Nome Oculto",now-10000),days:[]};
+    expect(await post(n,t,{...state,snapshotAt:now+2,members:[current,admOnly,earlier,earlierAdm,unseen]})).toMatchObject({status:200});
+    expect(await reviewGroupMonitorLink({...input(current),action:"inspect"})).toMatchObject({status:"duplicate_group",conflict:{total:3,outsideReport:1,canResolve:false}});
+    expect(await read(current.id)).toMatchObject({customer:null,customerStatus:"ambiguous"});
+  },30000);
+
 });
