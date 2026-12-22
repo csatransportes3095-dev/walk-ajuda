@@ -161,6 +161,9 @@ export async function decideCodeCorrection(tx:any,c:CodeCorrection,snapshot:Name
     Number(owners[0].blocked)!==0 || Number(owners[0].id)!==Number(c.customer_id))return "unavailable" as const;
   const scope={deviceId:c.device_id,binding:c.binding_hash};
   if(action==="revoke"){
+    await tx.execute(sql`DELETE FROM h2_auto_group_monitor_code_links
+      WHERE device_id=${c.device_id} AND binding_hash=${c.binding_hash} AND group_id=${c.group_id} AND member_id=${c.member_id}
+      AND customer_id=${c.customer_id}`);
     await deleteCorrection(tx,scope,c.group_id,c.member_id);
     return "revoked" as const;
   }
