@@ -36,6 +36,7 @@ const lookupLabels = {
 
 export default function H2AutoGroupMonitorPanel({ deviceId, deviceLabel, paired, loading }: Props) {
   const [period, setPeriod] = useState<1 | 7 | 30>(1);
+  const [codeSearch,setCodeSearch]=useState("");
   const [linkFeedback,setLinkFeedback]=useState<Record<string,string>>({});
   const mutation=trpc.h2AutoAdmin.groupMonitorCodeLink.useMutation();
   const query = trpc.h2AutoAdmin.groupMonitor.useQuery({ id: deviceId ?? "", period }, {
@@ -43,6 +44,12 @@ export default function H2AutoGroupMonitorPanel({ deviceId, deviceLabel, paired,
   });
   const response = paired && !query.isError ? query.data : undefined;
   const summary = response?.summary ?? null;
+  const codeFilter=codeSearch.replace(/^\s*\*?\s*/,"").trim();
+  const visibleParticipants=summary?.participants.filter(row=>{
+    if(summary.mode!=="names_only"||!codeFilter)return true;
+    const match=/^\s*\*?\s*([0-9]{1,10})\s+\p{L}/u.exec(row.label);
+    return !!match&&/^\d{1,10}$/.test(codeFilter)&&Number(match[1])===Number(codeFilter);
+  })??[];
   const changeLink=async (row:{id:string;label:string},action:"confirm"|"revoke")=>{
     if(!deviceId||!summary||summary.mode!=="names_only"||mutation.isPending)return;
     const key=deviceId+":"+summary.groupId+":"+row.id+":"+row.label;
@@ -104,8 +111,18 @@ export default function H2AutoGroupMonitorPanel({ deviceId, deviceLabel, paired,
       <div className="space-y-3 rounded-2xl border border-white/10 bg-[#081321] p-4">
         <h3 className="font-black text-white">Participação registrada por membro</h3>
         <p className="text-xs text-slate-400">Participante · mensagens observadas · última atividade · horário de Brasília</p>
-        {summary?.participants.length ? <ul className="space-y-3">
-          {summary.participants.map(row => {
+        {summary?.mode==="names_only"&&<div className="space-y-2">
+          <label htmlFor="h2-monitor-code-search" className="text-xs font-semibold text-slate-300">Pesquisar código no relatório</label>
+          <div className="flex flex-wrap gap-2">
+            <input id="h2-monitor-code-search" value={codeSearch} onChange={event=>setCodeSearch(event.target.value)}
+              placeholder="Ex.: 155 ou *155" maxLength={14} autoComplete="off"
+              className="min-w-0 flex-1 rounded-lg border border-cyan-400/30 bg-slate-950 px-3 py-2 text-sm text-white"/>
+            <button type="button" onClick={()=>setCodeSearch("")} className="rounded-lg border border-slate-600 px-3 py-2 text-xs font-semibold text-slate-200">Limpar</button>
+          </div>
+          {codeFilter&&<p className="text-xs text-slate-400">{visibleParticipants.length} registros neste período. Para ampliar a consulta do relatório, selecione 30 dias.</p>}
+        </div>}
+        {summary && visibleParticipants.length ? <ul className="space-y-3">
+          {visibleParticipants.map(row => {
             const namesOnly = summary.mode === "names_only";
             const customer = row.customer;
             const feedbackKey=deviceId+":"+summary.groupId+":"+row.id+":"+row.label;
@@ -145,7 +162,7 @@ export default function H2AutoGroupMonitorPanel({ deviceId, deviceLabel, paired,
             </li>;
           })}
         </ul> : <p role="status" className="rounded-xl bg-slate-900 p-4 text-sm leading-relaxed text-slate-300">
-          {summary ? "Nenhuma atividade observada neste período." : "Sem dados confirmados. Nenhum total será estimado a partir do atendimento PV."}
+          {summary ? (summary.mode==="names_only"&&codeFilter?"Nenhum registro com esse código no período selecionado.":"Nenhuma atividade observada neste período.") : "Sem dados confirmados. Nenhum total será estimado a partir do atendimento PV."}
         </p>}
       </div>
       <p className="flex items-start gap-2 text-xs leading-relaxed text-slate-400">
