@@ -29,8 +29,11 @@ describe("H2 AUTO MONITOR", () => {
     });
     const selected=entry("b".repeat(32),"*155 Nome Teste",today);
     const other=entry("c".repeat(32),"155 Nome Teste",yesterday);
-    const outside={id:"d".repeat(32),label:"155 OCULTO_SENTINEL",observedSince:now-10000,days:[]};
-    const unrelated=entry("e".repeat(32),"156 OUTRO_SENTINEL",today);
+    const outside={id:"d".repeat(32),label:"155 OcultoSentinela",observedSince:now-10000,days:[]};
+    const unrelated=entry("e".repeat(32),"156 OutroSentinela",today);
+    expect(parseCustomerCodeLabel(outside.label)?.code).toBe(155);
+    expect(parseCustomerCodeLabel(unrelated.label)?.code).toBe(156);
+    expect(parseCustomerCodeLabel("155 Nome_Invalido")).toBeNull();
     const snapshot=validateGroupMonitorSnapshot({
       version:2,active:true,mode:"names_only",snapshotAt:now,
       group:{id,title:"Teste",enabledAt:now-172800000,noticeAt:now-172800000},
@@ -44,7 +47,7 @@ describe("H2 AUTO MONITOR", () => {
       {label:other.label,selected:false,count:1,first:yesterday,last:yesterday},
     ]});
     const serialized=JSON.stringify(result);
-    for(const forbidden of ["OCULTO_SENTINEL","OUTRO_SENTINEL",selected.id,other.id,"phone","customer"]) {
+    for(const forbidden of ["OcultoSentinela","OutroSentinela",selected.id,other.id,"phone","customer"]) {
       expect(serialized).not.toContain(forbidden);
     }
     expect(describeCodeConflict(snapshot,selected.id,155,now+86400000*30).outsideReport).toBe(3);
