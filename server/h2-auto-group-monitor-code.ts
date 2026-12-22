@@ -4,7 +4,7 @@ import type { GroupMonitorSnapshot } from "./h2-auto-group-monitor-policy";
 import { LEASE_MS, summarizeGroupMonitor } from "./h2-auto-group-monitor-policy";
 import { annotateConflictReferences, readReferenceReviewMarks, referenceReviewStates, type ReferenceReviewAction } from "./h2-auto-group-monitor-reference-review";
 import { aliases, boundList, groupMonitorOrderPresence, photoUrl, rows, storedBrazilPhone,
-  type EnrichedParticipant, type LookupStatus } from "./h2-auto-group-monitor-customer";
+  type EnrichedParticipant, type LookupStatus, type RegistryCheck } from "./h2-auto-group-monitor-customer";
 
 type Summary = NonNullable<ReturnType<typeof summarizeGroupMonitor>>;
 type NamesSnapshot = Extract<GroupMonitorSnapshot, {version:2}>;
@@ -104,7 +104,6 @@ export async function ensureGroupMonitorCodeLinks(db: any) {
 
 export const CORRECTION_REQUEST_TTL_MS = 15 * 60 * 1000;
 type CorrectionCandidate = Candidate & { blocked: number };
-export type RegistryCheck = "matched"|"name_mismatch"|"duplicate_registry"|"not_found"|"blocked"|"unavailable";
 export type CodeCorrection = Verified & {
   device_id: string; binding_hash: string; group_id: string; customer_code: number;
   observed_since: number; first_hash: string; token_hash: string; owner_hash: string | null; approved_at: number | null; expires_at: number;
@@ -155,15 +154,35 @@ function correctedCandidate(c:CodeCorrection,candidates:readonly CorrectionCandi
 /** An explicit ADM check of the observed code/name, not an identity link.
  * Return only the comparison result; do not expose customer fields or write authorization.
  */
-async function compareReviewedReference(tx:any, label:string, code:number):Promise<RegistryCheck>{
+function registryComparison(label:string,candidates:readonly CorrectionCandidate[]):RegistryCheck{
+  const parsed=parseCustomerCodeLabel(label);
+  if(!parsed)return "name_mismatch";
+  const matches=candidates.filter(c=>Number(c.customerNumber)===parsed.code);
+  if(matches.length>1)return "duplicate_registry";
+  if(!matches.length)return "not_found";
+  if(Number(matches[0].blocked)!==0)return "blocked";
+  return exactCodeMatch(label,matches).customer?"matched":"name_mismatch";
+}
+async function compareReviewedReference(tx:any,label:string,code:number):Promise<RegistryCheck>{
   try {
     const candidates=rows<CorrectionCandidate>(await tx.execute(sql`SELECT id,customerNumber,name,blocked FROM customers
       WHERE deletedAt IS NULL AND customerNumber=${code} LIMIT 2`));
-    if(candidates.length>1)return "duplicate_registry";
-    if(!candidates.length)return "not_found";
-    if(Number(candidates[0].blocked)!==0)return "blocked";
-    return exactCodeMatch(label,candidates).customer?"matched":"name_mismatch";
+    return registryComparison(label,candidates);
   }catch{return "unavailable";}
+}
+
+/** Recompute only already reviewed reference codes on refresh, in one bounded
+ * lookup. The output is a comparison result, not a customer profile or link.
+ */
+async function reviewedRegistryChecks(db:any,participants:readonly EnrichedParticipant[]){
+  const targets=participants.filter(p=>p.referenceReviewed);
+  const codes=[...new Set(targets.map(p=>parseCustomerCodeLabel(p.label)?.code).filter((c):c is number=>c!==undefined))];
+  if(!codes.length)return;
+  try{
+    const candidates=rows<CorrectionCandidate>(await db.execute(sql`SELECT id,customerNumber,name,blocked FROM customers
+      WHERE deletedAt IS NULL AND customerNumber IN (${sql.join(codes.map(c=>sql`${c}`),sql`, `)})`));
+    for(const p of targets)p.referenceRegistryCheck=registryComparison(p.label,candidates);
+  }catch{for(const p of targets)p.referenceRegistryCheck="unavailable";}
 }
 
 /** Review only the original observed code. No free customer search or data disclosure.
@@ -325,6 +344,7 @@ export async function attachGroupMonitorCodeCards(db:any, summary:Summary, snaps
     return {...row,customer:null,referenceArchived:reviewed.archived.has(row.id),referenceReviewed:reviewed.targets.has(row.id),customerStatus:!parsed?"code_missing":
       counts.get(parsed.code)!==1?"ambiguous":"confirmation_required"};
   });
+  await reviewedRegistryChecks(db,participants);
   const eligible=participants.filter(p=>p.customerStatus==="confirmation_required"||reviewed.targets.has(p.id));
   if(!eligible.length) return {...summary,participants};
   let links:Verified[];
