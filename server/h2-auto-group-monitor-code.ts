@@ -14,6 +14,7 @@ type Verified = { member_id: string; customer_id: number; label_hash: string };
 export const CODE_LINK_TTL_MS = 30 * 24 * 60 * 60 * 1000;
 export const correctionTokenHash = (token: string) => createHash("sha256").update("h2-monitor-consent:"+token,"utf8").digest("hex");
 const digest = (label: string) => createHash("sha256").update(label,"utf8").digest("hex");
+const ownerDigest = (phone:string) => digest("h2-monitor-owner:"+phone);
 const firstName = (name: string) => name.trim().split(/\s+/u)[0]?.normalize("NFD")
   .replace(/\p{M}/gu, "").toLocaleLowerCase("pt-BR") ?? "";
 
@@ -58,7 +59,7 @@ export const CORRECTION_REQUEST_TTL_MS = 15 * 60 * 1000;
 type CorrectionCandidate = Candidate & { blocked: number };
 export type CodeCorrection = Verified & {
   device_id: string; binding_hash: string; group_id: string; customer_code: number;
-  observed_since: number; first_hash: string; token_hash: string; approved_at: number | null; expires_at: number;
+  observed_since: number; first_hash: string; token_hash: string; owner_hash: string | null; approved_at: number | null; expires_at: number;
 };
 export type ReviewResult = {status: "stale"|"code_missing"|"duplicate_group"|"duplicate_registry"|"not_found"|"blocked"|"name_mismatch"|"matched"|"name_invalid"|"already_linked"|"pending"} |
   {status:"requested";token:string;expiresAt:number};
@@ -68,7 +69,7 @@ export async function ensureGroupMonitorCorrections(db: any) {
     device_id VARCHAR(32) NOT NULL, binding_hash CHAR(64) NOT NULL, group_id CHAR(32) NOT NULL,
     member_id CHAR(32) NOT NULL, customer_id INT NOT NULL, customer_code INT NOT NULL,
     label_hash CHAR(64) NOT NULL, observed_since BIGINT NOT NULL, first_hash CHAR(64) NOT NULL,
-    token_hash CHAR(64) NOT NULL, approved_at BIGINT NULL, expires_at BIGINT NOT NULL,
+    token_hash CHAR(64) NOT NULL, owner_hash CHAR(64) NULL, approved_at BIGINT NULL, expires_at BIGINT NOT NULL,
     PRIMARY KEY(device_id,binding_hash,group_id,member_id), UNIQUE KEY correction_token(token_hash),
     INDEX correction_expiry(expires_at)
   )`)).then(()=>{}).catch(error=>{correctionReady=undefined;throw error;});
@@ -139,7 +140,7 @@ export async function reviewGroupMonitorCodeLink(tx:any,snapshot:NamesSnapshot,s
       ${digest(member.label)},${member.observedSince},${digest(firstName(corrected))},${correctionTokenHash(token)},NULL,${expiresAt})
     ON DUPLICATE KEY UPDATE customer_id=VALUES(customer_id),customer_code=VALUES(customer_code),label_hash=VALUES(label_hash),
       observed_since=VALUES(observed_since),first_hash=VALUES(first_hash),token_hash=VALUES(token_hash),
-      approved_at=NULL,expires_at=VALUES(expires_at)`);
+      owner_hash=NULL,approved_at=NULL,expires_at=VALUES(expires_at)`);
   return {status:"requested",token,expiresAt};
 }
 export async function findCodeCorrection(db:any,token:string,lock=false):Promise<CodeCorrection|undefined> {
@@ -171,12 +172,13 @@ export async function decideCodeCorrection(tx:any,c:CodeCorrection,snapshot:Name
   const candidates=rows<CorrectionCandidate>(await tx.execute(sql`SELECT id,customerNumber,name,blocked FROM customers
     WHERE deletedAt IS NULL AND customerNumber=${Number(c.customer_code)} LIMIT 2 FOR UPDATE`));
   if(!correctedCandidate(c,candidates))return "unavailable" as const;
+  if(c.approved_at!==null && c.owner_hash!==ownerDigest(phone))return "unavailable" as const;
   if(action==="inspect")return c.approved_at===null?"ready" as const:"approved" as const;
   if(c.approved_at!==null)return "approved" as const;
   // The consented correction replaces only this participant's previous linkage.
   await tx.execute(sql`DELETE FROM h2_auto_group_monitor_code_links
     WHERE device_id=${c.device_id} AND binding_hash=${c.binding_hash} AND group_id=${c.group_id} AND member_id=${c.member_id}`);
-  await tx.execute(sql`UPDATE h2_auto_group_monitor_code_corrections SET approved_at=${now},expires_at=${now+CODE_LINK_TTL_MS}
+  await tx.execute(sql`UPDATE h2_auto_group_monitor_code_corrections SET approved_at=${now},owner_hash=${ownerDigest(phone)},expires_at=${now+CODE_LINK_TTL_MS}
     WHERE token_hash=${c.token_hash} AND approved_at IS NULL`);
   return "approved" as const;
 }
@@ -270,7 +272,8 @@ export async function attachGroupMonitorCodeCards(db:any, summary:Summary, snaps
     if(correction){
       const matches=candidates.filter(c=>Number(c.customerNumber)===Number(correction.customer_code));
       const candidate=correctedCandidate(correction,matches);
-      if(!candidate){statuses.set(p.id,matches.length>1?"ambiguous":"confirmation_required");continue;}
+      const phone=storedBrazilPhone((candidate as CardRow|null)?.phone);
+      if(!candidate||!phone||correction.owner_hash!==ownerDigest(phone)){statuses.set(p.id,matches.length>1?"ambiguous":"confirmation_required");continue;}
       matched.set(p.id,candidate as CardRow);continue;
     }
     const match=exactCodeMatch(p.label,candidates);
@@ -304,6 +307,7 @@ export async function attachGroupMonitorCodeCards(db:any, summary:Summary, snaps
     const c=matched.get(p.id);
     if(!c) return statuses.has(p.id)?{...p,customerStatus:statuses.get(p.id)!}:p;
     const phone=storedBrazilPhone(c.phone);
+    if(correctedByMember.has(p.id)&&!unambiguous.has(phone))return {...p,customerStatus:"confirmation_required",customer:null};
     return {...p,customerStatus:"matched",customer:{customerNumber:Number(c.customerNumber),
       name:String(c.name).trim().slice(0,128),photoUrl:photoUrl(c.profilePhotoUrl),
       hasOrder:orders&&unambiguous.has(phone)?orders.has(phone):null}};
