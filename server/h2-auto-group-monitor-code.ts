@@ -68,27 +68,45 @@ function reviewedTarget(total:number,visible:readonly {id:string}[],states:reado
   return remaining.length===1?remaining[0].id:null;
 }
 
-/** Keep the full duplicate count. Review marks only qualify one reference for
- * separate, independently authenticated customer consent; never transfer a link.
+/** Keep the full duplicate count. A scoped review can permit a fresh ADM
+ * confirmation only for a unique current reference with a different first name
+ * from every archived observation. Review marks are never authorization.
+ * The link hash binds that separate confirmation to the exact review version.
  * Missing rows, changed observations, ties and failed reads fail closed.
  */
 async function reviewedConflictState(db:any,snapshot:NamesSnapshot,scope:Scope,now:number){
-  const archived=new Set<string>(),targets=new Set<string>();
+  const archived=new Set<string>(),targets=new Set<string>(),linkHashes=new Map<string,string>();
   const counts=codeCounts(snapshot);
-  if(![...counts.values()].some(n=>n>1))return {archived,targets};
+  if(![...counts.values()].some(n=>n>1))return {archived,targets,linkHashes};
   try{
     const marks=await readReferenceReviewMarks(db,snapshot,scope,now);
-    if(!marks.size)return {archived,targets};
+    if(!marks.size)return {archived,targets,linkHashes};
     for(const [code,total] of counts){
       if(total<2)continue;
       const {visible}=conflictRows(snapshot,code,now);
       const states=referenceReviewStates(snapshot,scope,visible,marks);
       visible.forEach((row,i)=>{if(states[i].reviewedAt!==null)archived.add(row.id);});
       const target=reviewedTarget(total,visible,states);
-      if(target)targets.add(target);
+      if(target){
+        targets.add(target);
+        const current=snapshot.members.find(m=>m.id===target);
+        const parsed=current&&parseCustomerCodeLabel(current.label);
+        const others=visible.filter(r=>r.id!==target);
+        // If a second reference has the same first name, the original
+        // name/code check cannot distinguish them. Keep the independent path.
+        if(current&&parsed&&others.every(r=>{
+          const prior=parseCustomerCodeLabel(r.label);
+          return !!prior&&prior.first!==parsed.first;
+        })){
+          const version=states.filter(v=>v.reviewedAt!==null)
+            .map(v=>[v.referenceKey,v.reviewedAt] as const).sort((a,b)=>a[0].localeCompare(b[0]));
+          linkHashes.set(target,digest(JSON.stringify(["h2-reviewed-adm-link-v1",scope.deviceId,scope.binding,
+            snapshot.group.id,current.id,current.label,current.observedSince,version])));
+        }
+      }
     }
-  }catch{return {archived:new Set<string>(),targets:new Set<string>()};}
-  return {archived,targets};
+  }catch{return {archived:new Set<string>(),targets:new Set<string>(),linkHashes:new Map<string,string>()};}
+  return {archived,targets,linkHashes};
 }
 
 let ready: Promise<void> | undefined;
@@ -306,7 +324,7 @@ export async function cleanupGroupMonitorCodeLinks(db: any, now: number) {
  * Independent identity verification and informed authorization are attested in ADM.
  */
 export async function setGroupMonitorCodeLink(tx: any, snapshot: NamesSnapshot, scope:Scope,
-  memberId:string, expectedLabel:string, action:"confirm"|"revoke", now:number):Promise<LookupStatus|"revoked"|"stale"> {
+  memberId:string, expectedLabel:string, action:"confirm"|"revoke", now:number,attestedReviewed=false):Promise<LookupStatus|"revoked"|"stale"> {
   const member = snapshot.members.find(m=>m.id===memberId && m.days.length>0);
   if (!member || member.label!==expectedLabel) return "stale";
   const groupId=snapshot.group.id;
@@ -319,14 +337,23 @@ export async function setGroupMonitorCodeLink(tx: any, snapshot: NamesSnapshot, 
   }
   const parsed=parseCustomerCodeLabel(member.label);
   if(!parsed) return "code_missing";
-  if(codeCounts(snapshot).get(parsed.code)!==1) return "ambiguous";
-  const candidates=rows<Candidate>(await tx.execute(sql`SELECT id,customerNumber,name FROM customers
+  let linkHash=digest(member.label);
+  const conflict=codeCounts(snapshot).get(parsed.code)!==1;
+  if(conflict){
+    if(!attestedReviewed)return "ambiguous";
+    const reviewed=await reviewedConflictState(tx,snapshot,scope,now);
+    const scopedHash=reviewed.linkHashes.get(member.id);
+    if(!scopedHash)return "ambiguous";
+    linkHash=scopedHash;
+  }
+  const candidates=rows<CorrectionCandidate>(await tx.execute(sql`SELECT id,customerNumber,name,blocked FROM customers
     WHERE deletedAt IS NULL AND customerNumber=${parsed.code} LIMIT 2`));
   const match=exactCodeMatch(member.label,candidates);
   if(!match.customer) return match.status;
+  if(conflict&&Number(candidates[0].blocked)!==0)return "not_authorized";
   await tx.execute(sql`INSERT INTO h2_auto_group_monitor_code_links
     (device_id,binding_hash,group_id,member_id,customer_id,label_hash,verified_at,expires_at)
-    VALUES (${scope.deviceId},${scope.binding},${groupId},${member.id},${match.customer.id},${digest(member.label)},${now},${now+CODE_LINK_TTL_MS})
+    VALUES (${scope.deviceId},${scope.binding},${groupId},${member.id},${match.customer.id},${linkHash},${now},${now+CODE_LINK_TTL_MS})
     ON DUPLICATE KEY UPDATE customer_id=VALUES(customer_id),label_hash=VALUES(label_hash),
       verified_at=VALUES(verified_at),expires_at=VALUES(expires_at)`);
   await deleteCorrection(tx,scope,groupId,member.id);
@@ -341,7 +368,7 @@ export async function attachGroupMonitorCodeCards(db:any, summary:Summary, snaps
   const reviewed=await reviewedConflictState(db,snapshot,scope,now);
   const participants:EnrichedParticipant[]=summary.participants.map(row=>{
     const parsed=parseCustomerCodeLabel(row.label);
-    return {...row,customer:null,referenceArchived:reviewed.archived.has(row.id),referenceReviewed:reviewed.targets.has(row.id),customerStatus:!parsed?"code_missing":
+    return {...row,customer:null,referenceArchived:reviewed.archived.has(row.id),referenceReviewed:reviewed.targets.has(row.id),referenceLinkEligible:reviewed.linkHashes.has(row.id),customerStatus:!parsed?"code_missing":
       counts.get(parsed.code)!==1?"ambiguous":"confirmation_required"};
   });
   await reviewedRegistryChecks(db,participants);
@@ -364,9 +391,14 @@ export async function attachGroupMonitorCodeCards(db:any, summary:Summary, snaps
       AND expires_at>${now} AND approved_at IS NOT NULL AND approved_at<=${now}`));
   }catch{/* The original exact-label links remain independent. */}
   const correctedByMember=new Map(corrections.filter(c=>correctionMemberMatches(c,snapshot,reviewed.targets)).map(c=>[c.member_id,c]));
-  // An ADM-only exact-label link never overrides ambiguity. Only the exact
-  // reference with its own current authenticated customer approval can do so.
-  const verified=eligible.filter(p=>correctedByMember.has(p.id)||(p.customerStatus==="confirmation_required"&&byMember.get(p.id)?.label_hash===digest(p.label)));
+  // A pre-conflict ADM link cannot be reused. Only a fresh, separately
+  // attested confirmation of this exact review version or the existing
+  // independently authenticated correction can qualify the reference.
+  const verified=eligible.filter(p=>{
+    if(correctedByMember.has(p.id))return true;
+    const expected=p.customerStatus==="confirmation_required"?digest(p.label):reviewed.linkHashes.get(p.id);
+    return !!expected&&byMember.get(p.id)?.label_hash===expected;
+  });
   if(!verified.length) return {...summary,participants};
   const codes=[...new Set(verified.map(p=>parseCustomerCodeLabel(p.label)!.code))];
   let candidates:CardRow[];
@@ -387,6 +419,7 @@ export async function attachGroupMonitorCodeCards(db:any, summary:Summary, snaps
     }
     const match=exactCodeMatch(p.label,candidates);
     if(!match.customer){statuses.set(p.id,match.status);continue;}
+    if(reviewed.linkHashes.has(p.id)&&Number((match.customer as CardRow).blocked)!==0){statuses.set(p.id,"not_authorized");continue;}
     if(Number(match.customer.id)!==Number(byMember.get(p.id)!.customer_id)){
       statuses.set(p.id,"confirmation_required");continue;
     }

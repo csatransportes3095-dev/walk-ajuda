@@ -148,6 +148,9 @@ export default function H2AutoGroupMonitorPanel({ deviceId, deviceLabel, paired,
                   {namesOnly && !customer && !row.referenceReviewed && !row.referenceArchived && row.customerStatus==="ambiguous" && <p className="text-xs text-amber-200">Há referências com o mesmo código. Revise o histórico.</p>}
                   {namesOnly && !customer && !row.referenceReviewed && !row.referenceArchived && row.customerStatus!=="ambiguous" && <p className="text-xs text-slate-400">Atividade registrada por nome. Consulta cadastral opcional.</p>}
                   {namesOnly && row.referenceReviewed && !customer && <p className="text-xs text-slate-400">Nome e código observados · atividade disponível sem login do cliente.</p>}
+                  {namesOnly && !customer && row.referenceLinkEligible && row.referenceRegistryCheck==="matched" && <button type="button"
+                    disabled={mutation.isPending||query.isFetching} onClick={()=>void changeLink(row,"confirm")}
+                    className="rounded-lg border border-cyan-400/40 bg-cyan-400/10 px-3 py-2 text-xs font-bold text-cyan-200 disabled:opacity-40">CONFIRMAR VÍNCULO CADASTRAL</button>}
                   {namesOnly && customer && <button type="button" disabled={mutation.isPending||query.isFetching} onClick={()=>void changeLink(row,"revoke")} className="rounded-lg border border-cyan-400/30 px-2 py-1 text-xs font-bold text-cyan-200 disabled:opacity-40">REVOGAR VÍNCULO</button>}
                   {namesOnly && !customer && row.customerStatus !== "code_missing" && <details className="text-xs text-slate-400">
                     <summary className="cursor-pointer">Consulta cadastral adicional (opcional)</summary>
@@ -160,7 +163,7 @@ export default function H2AutoGroupMonitorPanel({ deviceId, deviceLabel, paired,
                   {namesOnly && (!customer || row.referenceReviewed || row.referenceArchived) && deviceId && <H2AutoGroupMonitorLinkReview
                     key={feedbackKey} deviceId={deviceId} groupId={summary.groupId} row={row}
                     onRefresh={()=>{void query.refetch();}} />}
-                  {namesOnly && !customer && linkFeedback[feedbackKey] && !row.referenceReviewed && <p role="status" className="text-xs text-slate-300">{linkFeedback[feedbackKey]}</p>}
+                  {namesOnly && !customer && linkFeedback[feedbackKey] && <p role="status" className="text-xs text-slate-300">{linkFeedback[feedbackKey]}</p>}
                   {customer && <p role="status" className={"inline-flex items-center gap-1 rounded-lg border px-2 py-1 text-xs font-bold " +
                     (customer.hasOrder === true ? "border-emerald-400/30 bg-emerald-400/10 text-emerald-200" :
                      customer.hasOrder === false ? "border-amber-400/40 bg-amber-400/10 text-amber-200" : "border-white/15 text-slate-300")}>

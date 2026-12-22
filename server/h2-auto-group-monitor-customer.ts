@@ -6,7 +6,7 @@ type Participant = Summary["participants"][number];
 export type Customer = { customerNumber: number | null; name: string; photoUrl: string | null; hasOrder: boolean | null };
 export type LookupStatus = "not_authorized" | "unsupported_phone" | "ambiguous" | "not_found" | "matched" | "unavailable" | "code_missing" | "confirmation_required" | "name_mismatch";
 export type RegistryCheck = "matched"|"name_mismatch"|"duplicate_registry"|"not_found"|"blocked"|"unavailable";
-export type EnrichedParticipant = Participant & { customerStatus: LookupStatus; customer: Customer | null; referenceArchived?: boolean; referenceReviewed?: boolean; referenceRegistryCheck?: RegistryCheck };
+export type EnrichedParticipant = Participant & { customerStatus: LookupStatus; customer: Customer | null; referenceArchived?: boolean; referenceReviewed?: boolean; referenceRegistryCheck?: RegistryCheck; referenceLinkEligible?: boolean };
 type CustomerRow = { phone: string; customerNumber: number | null; name: string; profilePhotoUrl: string | null };
 
 function localBrazilPhone(phone: string | null): string {
