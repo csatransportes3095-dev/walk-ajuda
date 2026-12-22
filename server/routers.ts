@@ -13,7 +13,7 @@ import { getCpfVaultOrderMetadata } from "./cpfVault";
 import { vehicleVaultRouter } from "./routers/vehicleVault";
 import { sql } from "drizzle-orm";
 import { hasRegisteredCpf } from "../shared/broadcastCpfFilter";
-import { cnhCodeSchema, clientCnhCode, globalOrderGroupSchema, resolveOrderGroupLink, loginOptionalFields, cleanLoginText, escapeLoginHtml } from '../shared/orderLoginPresentation';
+import { cnhCodeSchema, clientCnhCode, globalOrderGroupSchema, resolveOrderGroupLink, loginOptionalFields, cleanLoginText } from '../shared/orderLoginPresentation';
 import { readOrderLoginDefaults, saveOrderGroupDefault, canReadOrderLoginExtras } from './orderLoginDefaults';
 import { isAdminJwtValid } from './_core/trpc';
 import {
@@ -5321,6 +5321,7 @@ export const appRouter = router({
               subject: `${statusLabel} — ${emailBranding.siteTitle}`,
               html: emailStatusCliente({
                 ...emailBranding,
+                deliveryNotification: ['entregue', 'pedido_entregue'].includes(input.status),
                 customerName: input.customerName || undefined,
                 statusLabel,
                 orderNumber: undefined,
@@ -5605,71 +5606,21 @@ export const appRouter = router({
             }
             const pedidoHtmlU = pedidoRows.length > 0 ? `<div style="background:#111827;border:1px solid #374151;border-radius:8px;padding:14px 16px;margin-bottom:20px;"><p style="color:#a855f7;font-size:11px;font-weight:bold;margin:0 0 10px;text-transform:uppercase;letter-spacing:1px;">Dados do Pedido</p><table style="width:100%;border-collapse:collapse;">${pedidoRows.join('')}</table></div>` : '';
 
-            // E-mail de entrega: renderizar EXCLUSIVAMENTE os logins liberados nesta operação.
-            let loginDataHtml = '';
+            // E-mails de entrega não devem consultar nem incluir credenciais.
             const FINAL_STATUSES_EMAIL = ['entregue', 'pedido_entregue'];
-            if (FINAL_STATUSES_EMAIL.includes(input.status) && releaseKeys?.length) {
-              try {
-                const dbL = await (await import('./db')).getDb();
-                const { orderLoginData: primaryTable, orderAdditionalLogins: additionalTable } = await import('../drizzle/schema');
-                const { eq: eqL } = await import('drizzle-orm');
-                if (dbL) {
-                  const [primaryRows, additionalRows, loginDefaults] = await Promise.all([
-                    dbL.select().from(primaryTable).where(eqL(primaryTable.registrationId, input.registrationId)).limit(1),
-                    dbL.select().from(additionalTable).where(eqL(additionalTable.registrationId, input.registrationId)),
-                    readOrderLoginDefaults(dbL),
-                  ]);
-                  const chosen = new Set(releaseKeys);
-                  const logins = [
-                    ...(chosen.has('primary') && primaryRows[0] ? [{ ...primaryRows[0], label: 'Login 1' }] : []),
-                    ...additionalRows.filter(row => chosen.has(String(row.id)) && row.releasedToClient === 1)
-                      .map(row => ({ ...row, label: row.label || 'Login ' + row.displayOrder })),
-                  ];
-                  for (const login of logins) {
-                    const fields: Array<[string, string | null | undefined]> = [
-                      ['Telefone', login.loginPhone],
-                      ['Login / E-mail', login.loginEmail],
-                      ['Senha', login.loginPassword],
-                      ['Código de Habilitação CNH', clientCnhCode(login.cnhCode)],
-                      ['Chave do Autenticador', login.authCode],
-                    ];
-                    const rows = fields.filter(([, value]) => Boolean(value?.trim())).map(([label, value]) =>
-                      '<tr><td style="color:#888;font-size:12px;padding:4px 8px 4px 0;">' +
-                      escapeLoginHtml(label) + '</td><td style="color:#fff;font-size:13px;font-family:monospace;word-break:break-all;padding:4px 0;">' +
-                      escapeLoginHtml(value || '') + '</td></tr>'
-                    );
-                    const group = resolveOrderGroupLink(loginDefaults, login.loginGroupLink);
-                    if (group) rows.push('<tr><td style="color:#888;font-size:12px;padding:4px 8px 4px 0;">Grupo</td><td style="color:#4ade80;font-size:12px;word-break:break-all;padding:4px 0;">' + escapeLoginHtml(group) + '</td></tr>');
-                    if (login.emailLink) rows.push('<tr><td style="color:#888;font-size:12px;padding:4px 8px 4px 0;">Link E-mail</td><td style="color:#a78bfa;font-size:12px;word-break:break-all;padding:4px 0;">' + escapeLoginHtml(login.emailLink) + '</td></tr>');
-                    if (rows.length) {
-                      loginDataHtml += '<div style="background:#0d2b1a;border:1px solid #22c55e40;border-radius:8px;padding:14px 16px;margin-bottom:20px;">' +
-                        '<p style="color:#22c55e;font-size:12px;font-weight:bold;margin:0 0 10px;">Seus Dados de Acesso — ' + escapeLoginHtml(login.label) + '</p>' +
-                        '<table style="width:100%;border-collapse:collapse;">' + rows.join('') + '</table></div>';
-                    }
-                    if (login.loginNotes) {
-                      loginDataHtml += '<div style="background:#0d1a2b;border:1px solid #3b82f640;border-radius:8px;padding:14px 16px;margin-bottom:20px;">' +
-                        '<p style="color:#60a5fa;font-size:12px;font-weight:bold;margin:0 0 8px;">Instruções — ' + escapeLoginHtml(login.label) + '</p>' +
-                        '<p style="color:#ccc;font-size:13px;margin:0;white-space:pre-line;line-height:1.7;">' + escapeLoginHtml(login.loginNotes) + '</p></div>';
-                    }
-                  }
-                }
-              } catch (error) {
-                console.error('[MultiLogin] Falha ao preparar credenciais selecionadas para o e-mail:', error);
-              }
-            }
             await sendMailDirect({
               from: '"H2 COLOMBIANO" <h2@h2colombiano.com>',
               to: input.customerEmail,
               subject: `${statusLabel} — ${emailBranding.siteTitle}`,
               html: emailStatusCliente({
                 ...emailBranding,
+                deliveryNotification: ['entregue', 'pedido_entregue'].includes(input.status),
                 customerName: input.customerName || undefined,
                 statusLabel,
                 orderNumber: input.orderNumber || undefined,
                 service: input.serviceName || undefined,
                 description: statusInfo?.description || undefined,
                 note: input.note || undefined,
-                                loginData: loginDataHtml || undefined,
                 pedidoHtml: pedidoHtmlU || undefined,
               }),
             });
@@ -5939,6 +5890,7 @@ export const appRouter = router({
             subject: `[Reenvio] ${statusLabel} — ${emailBranding.siteTitle}`,
               html: emailStatusCliente({
                 ...emailBranding,
+                deliveryNotification: ['entregue', 'pedido_entregue'].includes(input.status),
                 customerName: input.customerName || undefined,
                 statusLabel,
                 orderNumber: input.orderNumber || undefined,
@@ -7202,6 +7154,7 @@ export const appRouter = router({
               subject: `${statusLabel} — ${emailBranding.siteTitle}`,
               html: emailStatusCliente({
                 ...emailBranding,
+                deliveryNotification: ['entregue', 'pedido_entregue'].includes(input.status),
                 customerName: input.name || undefined,
                 statusLabel,
                 orderNumber: undefined,
@@ -7336,6 +7289,7 @@ export const appRouter = router({
               subject: `${statusLabel} — ${emailBranding.siteTitle}`,
               html: emailStatusCliente({
                 ...emailBranding,
+                deliveryNotification: ['entregue', 'pedido_entregue'].includes(input.status),
                 customerName: input.name || undefined,
                 statusLabel,
                 orderNumber: undefined,
