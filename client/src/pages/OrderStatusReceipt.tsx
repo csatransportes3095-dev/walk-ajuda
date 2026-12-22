@@ -3,7 +3,7 @@ import { useLocation, useRoute } from "wouter";
 import { trpc } from "@/lib/trpc";
 import { parseReceiptOrderNumber, orderStatusReceiptPath, type OrderStatusReceipt } from "@shared/orderStatusReceipt";
 
-type ReceiptView = { kind: "loading" | "auth" | "unavailable" } | { kind: "ready"; receipt: OrderStatusReceipt };
+type ReceiptView = { kind: "loading" } | { kind: "auth" } | { kind: "unavailable" } | { kind: "ready"; receipt: OrderStatusReceipt };
 
 function ReceiptDetails({ orderNumber }: { orderNumber: number }) {
   const [view, setView] = useState<ReceiptView>({ kind: "loading" });
@@ -26,6 +26,20 @@ function ReceiptDetails({ orderNumber }: { orderNumber: number }) {
     });
     return () => { active = false; };
   }, [orderNumber, refresh, mutateAsync]);
+
+  useEffect(() => {
+    // Revalidate on a session change in another tab or a return to this page.
+    const onStorage = (event: StorageEvent) => {
+      if (event.key === null || event.key === "cp_token") setRefresh(value => value + 1);
+    };
+    const onFocus = () => setRefresh(value => value + 1);
+    window.addEventListener("storage", onStorage);
+    window.addEventListener("focus", onFocus);
+    return () => {
+      window.removeEventListener("storage", onStorage);
+      window.removeEventListener("focus", onFocus);
+    };
+  }, []);
 
   const retry = () => setRefresh(value => value + 1);
   if (view.kind === "loading") return <p role="status">Validando sua sessão e seu pedido...</p>;
