@@ -99,7 +99,7 @@ export async function getGroupMonitor(id: string, period: GroupMonitorPeriod) {
 }
 
 /** Admin-only call site, with current pairing, group and label checked transactionally. */
-export async function changeGroupMonitorCodeLink(input:{id:string;groupId:string;memberId:string;label:string;action:"confirm"|"revoke"}) {
+export async function changeGroupMonitorCodeLink(input:{id:string;groupId:string;memberId:string;label:string;action:"confirm"|"revoke";attested?:boolean}) {
   const db=await database();
   await ensureGroupMonitorCodeLinks(db);
   await ensureGroupMonitorCorrections(db);
@@ -115,7 +115,7 @@ export async function changeGroupMonitorCodeLink(input:{id:string;groupId:string
     if(!row)return {status:"stale" as const};
     const parsed=groupMonitorSnapshot.safeParse(typeof row.snapshot_json==="string"?JSON.parse(row.snapshot_json):row.snapshot_json);
     if(!parsed.success||parsed.data.version!==2||parsed.data.group.id!==input.groupId)return {status:"stale" as const};
-    return {status:await setGroupMonitorCodeLink(tx,parsed.data,{deviceId:input.id,binding},input.memberId,input.label,input.action,now)};
+    return {status:await setGroupMonitorCodeLink(tx,parsed.data,{deviceId:input.id,binding},input.memberId,input.label,input.action,now,input.attested===true)};
   });
 }
 
