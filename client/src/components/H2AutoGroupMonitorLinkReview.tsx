@@ -16,7 +16,8 @@ const labels = {
 } as const;
 
 type Props = { deviceId: string; groupId: string; row: {id:string;label:string}; onRefresh:()=>void };
-type Conflict = {code:number;total:number;outsideReport:number;observations:{label:string;selected:boolean;count:number;first:number;last:number}[]};
+type Conflict = {code:number;total:number;outsideReport:number;observations:{label:string;selected:boolean;count:number;first:number;last:number}[];
+  review?:{states:{referenceKey:string;canMark:boolean;reviewedAt:number|null}[];outcome:"none"|"marked"|"undone"|"stale"}};
 const time = (value:number)=>new Date(value).toLocaleString("pt-BR",{timeZone:"America/Sao_Paulo",dateStyle:"short",timeStyle:"short"});
 
 export default function H2AutoGroupMonitorLinkReview({deviceId,groupId,row,onRefresh}:Props) {
@@ -31,12 +32,14 @@ export default function H2AutoGroupMonitorLinkReview({deviceId,groupId,row,onRef
   const review=trpc.h2AutoAdmin.groupMonitorLinkReview.useMutation();
   const code=/^\s*\*?\s*([0-9]{1,10})\s+/.exec(row.label)?.[1]??"Não identificado";
 
-  async function run(action:"inspect"|"request") {
-    setError("");setConflict(null);setShowConflict(false);setStatus(null);
+  async function run(action:"inspect"|"request"|"mark_previous"|"undo_previous",referenceKey?:string) {
+    setError("");
+    if(action==="inspect"||action==="request"){setConflict(null);setShowConflict(false);setStatus(null);}
     try {
       const result=await review.mutateAsync({
         id:deviceId,groupId,memberId:row.id,label:row.label,action,
         ...(action==="request"?{correctedFirstName:first.trim(),attested:true as const}:{}),
+        ...(referenceKey?{referenceKey}:{}),
       });
       if(result.status==="requested"){
         setInvitation({url:window.location.origin+"/confirmar-vinculo-monitor#"+result.token,expiresAt:result.expiresAt});
@@ -46,9 +49,10 @@ export default function H2AutoGroupMonitorLinkReview({deviceId,groupId,row,onRef
       }else {
         setStatus(result.status);setInvitation(null);
         if(result.status==="duplicate_group"){setConflict(result.conflict);setShowConflict(true);}
+        else {setConflict(null);setShowConflict(false);}
       }
     }catch{
-      setError("Não foi possível revisar agora. Nenhuma nova autorização foi concedida.");
+      setError("Não foi possível revisar agora. Nenhum vínculo foi liberado. Atualize o monitor e confira novamente.");
     }
   }
   async function copy(){
@@ -77,16 +81,31 @@ export default function H2AutoGroupMonitorLinkReview({deviceId,groupId,row,onRef
         </button>
         {showConflict&& <>
           <p className="text-xs text-slate-300">Registros observados neste grupo nos últimos 30 dias. Etiquetas iguais não comprovam que sejam a mesma pessoa.</p>
+          <p className="text-xs text-slate-300">Marque uma observação mais antiga para organizar a revisão. Isso não confirma identidade, não altera o histórico e não libera o vínculo. Uma nova atividade nessa referência invalida a marcação.</p>
+          {!conflict.review&&<p role="status" className="text-xs text-amber-200">Marcações administrativas temporariamente indisponíveis.</p>}
+          {conflict.review?.outcome==="marked"&&<p role="status" className="text-xs font-semibold text-emerald-200">Referência anterior registrada. Vínculo permanece bloqueado.</p>}
+          {conflict.review?.outcome==="undone"&&<p role="status" className="text-xs font-semibold text-emerald-200">Marcação desfeita. Histórico preservado.</p>}
+          {conflict.review?.outcome==="stale"&&<p role="status" className="text-xs text-amber-200">A referência mudou ou não é anterior. Confira a lista atualizada.</p>}
           <ul className="space-y-2">
-            {conflict.observations.map((entry,index)=><li key={index} className="rounded-lg border border-white/10 bg-slate-950/50 p-3">
-              <p className="break-words font-semibold text-slate-100">{entry.label}</p>
-              {entry.selected&&<p className="text-xs text-cyan-200">Registro em revisão</p>}
-              <p className="text-xs text-slate-300">{entry.count} mensagens observadas · Vínculo bloqueado por conflito</p>
-              <p className="text-xs text-slate-400">Primeira: {time(entry.first)} · Última: {time(entry.last)}</p>
-            </li>)}
+            {conflict.observations.map((entry,index)=>{
+              const mark=conflict.review?.states[index];
+              const marked=mark?.reviewedAt!=null;
+              return <li key={mark?.referenceKey??index} className="space-y-2 rounded-lg border border-white/10 bg-slate-950/50 p-3">
+                <p className="break-words font-semibold text-slate-100">{entry.label}</p>
+                {entry.selected&&<p className="text-xs text-cyan-200">Registro em revisão</p>}
+                {marked&&<p className="text-xs font-semibold text-amber-200">Referência anterior (revisão ADM) · {time(mark!.reviewedAt!)} · Identidade não confirmada</p>}
+                <p className="text-xs text-slate-300">{entry.count} mensagens observadas · Vínculo bloqueado por conflito</p>
+                <p className="text-xs text-slate-400">Primeira: {time(entry.first)} · Última: {time(entry.last)}</p>
+                {mark&&(mark.canMark||marked)&&<button type="button" disabled={review.isPending}
+                  onClick={()=>void run(marked?"undo_previous":"mark_previous",mark.referenceKey)}
+                  className="rounded-lg border border-amber-400/40 px-3 py-2 text-xs font-semibold text-amber-200 disabled:opacity-40">
+                  {marked?"Desfazer marcação":"Marcar como referência anterior"}
+                </button>}
+              </li>;
+            })}
           </ul>
           {conflict.outsideReport>0&&<p className="text-xs text-amber-200">Também existem {conflict.outsideReport} referências sem atividade visível no relatório de 30 dias, que ainda participam da verificação de duplicidade.</p>}
-          <p className="text-xs text-slate-400">A lista é uma consulta pontual. Verifique novamente após uma sincronização. Não permite escolher, fundir ou excluir identidades.</p>
+          <p className="text-xs text-slate-400">A lista é uma consulta pontual. Verifique novamente após uma sincronização. As marcações expiram em até 30 dias e não escolhem, fundem ou excluem identidades.</p>
         </>}
       </div>}
       {(status==="name_mismatch"||status==="name_invalid")&& <div className="space-y-3 border-t border-white/10 pt-3">
