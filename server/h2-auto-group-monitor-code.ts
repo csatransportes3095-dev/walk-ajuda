@@ -104,12 +104,13 @@ export async function ensureGroupMonitorCodeLinks(db: any) {
 
 export const CORRECTION_REQUEST_TTL_MS = 15 * 60 * 1000;
 type CorrectionCandidate = Candidate & { blocked: number };
+export type RegistryCheck = "matched"|"name_mismatch"|"duplicate_registry"|"not_found"|"blocked"|"unavailable";
 export type CodeCorrection = Verified & {
   device_id: string; binding_hash: string; group_id: string; customer_code: number;
   observed_since: number; first_hash: string; token_hash: string; owner_hash: string | null; approved_at: number | null; expires_at: number;
 };
 export type ReviewResult = {status: "stale"|"code_missing"|"duplicate_registry"|"not_found"|"blocked"|"name_mismatch"|"matched"|"name_invalid"|"already_linked"|"pending"} |
-  {status:"duplicate_group";conflict:ReturnType<typeof describeCodeConflict> & {review?:Awaited<ReturnType<typeof annotateConflictReferences>>;canResolve?:boolean}} |
+  {status:"duplicate_group";conflict:ReturnType<typeof describeCodeConflict> & {review?:Awaited<ReturnType<typeof annotateConflictReferences>>;canResolve?:boolean;registryCheck?:RegistryCheck}} |
   {status:"requested";token:string;expiresAt:number};
 let correctionReady: Promise<void> | undefined;
 export async function ensureGroupMonitorCorrections(db: any) {
@@ -151,6 +152,20 @@ function correctedCandidate(c:CodeCorrection,candidates:readonly CorrectionCandi
   return Number(row.id)===Number(c.customer_id) && Number(row.blocked)===0 &&
     digest(firstName(row.name))===c.first_hash ? row : null;
 }
+/** An explicit ADM check of the observed code/name, not an identity link.
+ * Return only the comparison result; do not expose customer fields or write authorization.
+ */
+async function compareReviewedReference(tx:any, label:string, code:number):Promise<RegistryCheck>{
+  try {
+    const candidates=rows<CorrectionCandidate>(await tx.execute(sql`SELECT id,customerNumber,name,blocked FROM customers
+      WHERE deletedAt IS NULL AND customerNumber=${code} LIMIT 2`));
+    if(candidates.length>1)return "duplicate_registry";
+    if(!candidates.length)return "not_found";
+    if(Number(candidates[0].blocked)!==0)return "blocked";
+    return exactCodeMatch(label,candidates).customer?"matched":"name_mismatch";
+  }catch{return "unavailable";}
+}
+
 /** Review only the original observed code. No free customer search or data disclosure.
  * A name correction is a pending request, not authorization to read a profile.
  */
@@ -173,7 +188,10 @@ export async function reviewGroupMonitorCodeLink(tx:any,snapshot:NamesSnapshot,s
         input.action==="mark_previous"||input.action==="undo_previous"
           ?{action:input.action,referenceKey:input.referenceKey!}:undefined);
       const canResolve=reviewedTarget(conflict.total,visible,review.states)===member.id;
-      if(input.action!=="request"||!canResolve)return {status:"duplicate_group",conflict:{...conflict,review,canResolve}};
+      if(input.action!=="request"||!canResolve){
+        const registryCheck=canResolve?await compareReviewedReference(tx,member.label,parsed.code):undefined;
+        return {status:"duplicate_group",conflict:{...conflict,review,canResolve,registryCheck}};
+      }
     }catch(error){
       if(isReviewChange)throw error;
       return {status:"duplicate_group",conflict};
