@@ -164,7 +164,7 @@ export function emailStatusCliente(opts: {
   const branding = resolveBranding({ siteTitle, siteDomain, siteBaseUrl });
 
   const greeting = customerName
-    ? `Olá, <strong style="color:#e0e0e0;">${customerName}</strong>!`
+    ? `Olá, <strong style="color:#e0e0e0;">${deliveryNotification ? nl2br(customerName) : customerName}</strong>!`
     : 'Olá!';
 
   const resumoRows: string[] = [];
@@ -204,7 +204,7 @@ export function emailStatusCliente(opts: {
     <p style="color:#888;font-size:13px;margin:0 0 12px;text-transform:uppercase;letter-spacing:1px;font-weight:600;">Atualização do seu pedido:</p>
 
     <div style="text-align:center;margin-bottom:24px;">
-      ${statusBadge(statusLabel, statusColor)}
+      ${statusBadge(deliveryNotification ? "Pedido entregue" : statusLabel, statusColor)}
     </div>
 
     ${resumoTable}
