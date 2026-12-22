@@ -4115,6 +4115,7 @@ export const appRouter = router({
               subject: `${statusLabel} — ${emailBranding.siteTitle}`,
               html: emailStatusCliente({
                 ...emailBranding,
+                deliveryNotification: ['entregue', 'pedido_entregue'].includes(input.status),
                 customerName: input.customerName || undefined,
                 statusLabel,
                 orderNumber: undefined,
@@ -4309,47 +4310,21 @@ export const appRouter = router({
               pedidoRows.push(`<tr><td style="color:#888;font-size:12px;padding:4px 8px 4px 0;">Previsão</td><td style="color:#22c55e;font-size:13px;font-weight:bold;padding:4px 0;">Í°Å¸""¦ ${previsaoU}</td></tr>`);
             }
             const pedidoHtmlU = pedidoRows.length > 0 ? `<div style="background:#111827;border:1px solid #374151;border-radius:8px;padding:14px 16px;margin-bottom:20px;"><p style="color:#a855f7;font-size:11px;font-weight:bold;margin:0 0 10px;text-transform:uppercase;letter-spacing:1px;">Dados do Pedido</p><table style="width:100%;border-collapse:collapse;">${pedidoRows.join('')}</table></div>` : '';
-            // Buscar dados de login para incluir no email se status for entregue
-            let loginDataHtml = '';
+            // E-mails de entrega não devem consultar nem incluir credenciais.
             const FINAL_STATUSES_EMAIL = ['entregue', 'pedido_entregue'];
-            if (FINAL_STATUSES_EMAIL.includes(input.status)) {
-              try {
-                const dbL = await (await import('./db')).getDb();
-                const { orderLoginData: oldTable } = await import('../drizzle/schema');
-                const { eq: eqL } = await import('drizzle-orm');
-                if (dbL) {
-                  const loginRows = await dbL.select().from(oldTable).where(eqL(oldTable.registrationId, input.registrationId)).limit(1);
-                  const ld = loginRows[0];
-                  if (ld) {
-                    const loginRows2: string[] = [];
-                    if (ld.loginEmail) loginRows2.push(`<tr><td style="color:#888;font-size:12px;padding:4px 8px 4px 0;">Login / Email</td><td style="color:#fff;font-size:13px;font-family:monospace;font-weight:bold;padding:4px 0;">${ld.loginEmail}</td></tr>`);
-                    if (ld.loginPassword) loginRows2.push(`<tr><td style="color:#888;font-size:12px;padding:4px 8px 4px 0;">Senha</td><td style="color:#fff;font-size:13px;font-family:monospace;font-weight:bold;padding:4px 0;">${ld.loginPassword}</td></tr>`);
-                    if (ld.authCode) loginRows2.push(`<tr><td style="color:#888;font-size:12px;padding:4px 8px 4px 0;">Autenticador</td><td style="color:#fff;font-size:12px;font-family:monospace;word-break:break-all;padding:4px 0;">${ld.authCode}</td></tr>`);
-                    if (ld.emailLink) loginRows2.push(`<tr><td style="color:#888;font-size:12px;padding:4px 8px 4px 0;">Link E-mail</td><td style="color:#a78bfa;font-size:12px;word-break:break-all;padding:4px 0;"><a href="${ld.emailLink}" style="color:#a78bfa;">${ld.emailLink}</a></td></tr>`);
-                    if (ld.loginGroupLink) loginRows2.push(`<tr><td style="color:#888;font-size:12px;padding:4px 8px 4px 0;">Link do Grupo</td><td style="color:#4ade80;font-size:12px;word-break:break-all;padding:4px 0;"><a href="${ld.loginGroupLink}" style="color:#4ade80;">${ld.loginGroupLink}</a></td></tr>`);
-                    if (loginRows2.length > 0) {
-                      loginDataHtml += `<div style="background:#0d2b1a;border:1px solid #22c55e40;border-radius:8px;padding:14px 16px;margin-bottom:20px;"><p style="color:#22c55e;font-size:11px;font-weight:bold;margin:0 0 10px;text-transform:uppercase;letter-spacing:1px;">Í°Å¸"Â Seus Dados de Acesso</p><table style="width:100%;border-collapse:collapse;">${loginRows2.join('')}</table></div>`;
-                    }
-                    if (ld.loginNotes) {
-                      loginDataHtml += `<div style="background:#0d1a2b;border:1px solid #3b82f640;border-radius:8px;padding:14px 16px;margin-bottom:20px;"><p style="color:#60a5fa;font-size:11px;font-weight:bold;margin:0 0 8px;text-transform:uppercase;letter-spacing:1px;">Í°Å¸"Â Instruções</p><p style="color:#ccc;font-size:13px;margin:0;white-space:pre-line;line-height:1.7;">${ld.loginNotes}</p></div>`;
-                    }
-                  }
-                }
-              } catch (_) {}
-            }
             await sendMailDirect({
               from: '"H2 COLOMBIANO" <h2@h2colombiano.com>',
               to: input.customerEmail,
               subject: `${statusLabel} — ${emailBranding.siteTitle}`,
               html: emailStatusCliente({
                 ...emailBranding,
+                deliveryNotification: ['entregue', 'pedido_entregue'].includes(input.status),
                 customerName: input.customerName || undefined,
                 statusLabel,
                 orderNumber: input.orderNumber || undefined,
                 service: input.serviceName || undefined,
                 description: statusInfo?.description || undefined,
                 note: input.note || undefined,
-                                loginData: loginDataHtml || undefined,
                 pedidoHtml: pedidoHtmlU || undefined,
               }),
             });
@@ -4632,6 +4607,7 @@ export const appRouter = router({
             subject: `[Reenvio] ${statusLabel} — ${emailBranding.siteTitle}`,
               html: emailStatusCliente({
                 ...emailBranding,
+                deliveryNotification: ['entregue', 'pedido_entregue'].includes(input.status),
                 customerName: input.customerName || undefined,
                 statusLabel,
                 orderNumber: input.orderNumber || undefined,
@@ -5570,6 +5546,7 @@ export const appRouter = router({
               subject: `${statusLabel} — ${emailBranding.siteTitle}`,
               html: emailStatusCliente({
                 ...emailBranding,
+                deliveryNotification: ['entregue', 'pedido_entregue'].includes(input.status),
                 customerName: input.name || undefined,
                 statusLabel,
                 orderNumber: undefined,
@@ -5717,6 +5694,7 @@ export const appRouter = router({
               subject: `${statusLabel} — ${emailBranding.siteTitle}`,
               html: emailStatusCliente({
                 ...emailBranding,
+                deliveryNotification: ['entregue', 'pedido_entregue'].includes(input.status),
                 customerName: input.name || undefined,
                 statusLabel,
                 orderNumber: undefined,
