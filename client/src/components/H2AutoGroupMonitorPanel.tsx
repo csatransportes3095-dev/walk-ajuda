@@ -102,7 +102,7 @@ export default function H2AutoGroupMonitorPanel({ deviceId, deviceLabel, paired,
       <div className="grid grid-cols-2 gap-3">
         <div className="rounded-2xl border border-emerald-400/20 bg-[#102535] p-3 sm:p-5">
           <Users className="mb-3 h-5 w-5 text-emerald-300" />
-          <p className="text-xs font-bold text-slate-300 sm:text-sm">Participantes ativos</p>
+          <p className="text-xs font-bold text-slate-300 sm:text-sm">Referências com atividade</p>
           <p className="mt-1 text-3xl font-black tabular-nums text-emerald-300 sm:text-4xl">{number(summary?.activeMembers)}</p>
         </div>
         <div className="rounded-2xl border border-cyan-400/20 bg-[#102535] p-3 sm:p-5">
@@ -112,7 +112,7 @@ export default function H2AutoGroupMonitorPanel({ deviceId, deviceLabel, paired,
         </div>
       </div>
       <div className="space-y-3 rounded-2xl border border-white/10 bg-[#081321] p-4">
-        <h3 className="font-black text-white">Participação registrada por membro</h3>
+        <h3 className="font-black text-white">Participação observada no grupo</h3>
         <p className="text-xs text-slate-400">Participante · mensagens observadas · última atividade · horário de Brasília</p>
         {summary?.mode==="names_only"&&<div className="space-y-2">
           <label htmlFor="h2-monitor-code-search" className="text-xs font-semibold text-slate-300">Pesquisar código no relatório</label>
@@ -141,17 +141,24 @@ export default function H2AutoGroupMonitorPanel({ deviceId, deviceLabel, paired,
                   {customer && row.label !== label && <p className="break-words text-xs text-slate-400">WhatsApp: {row.label}</p>}
                   {!namesOnly && <><p className="flex flex-wrap items-center gap-1 text-sm font-medium text-slate-200"><Phone className="h-4 w-4 shrink-0 text-cyan-300" />{row.phone ? displayPhone(row.phone) : "Telefone não informado"}</p>
                   <p className="text-xs text-slate-400">{lookupLabels[row.customerStatus]}</p></>}
-                  {namesOnly && !customer && <p className="text-xs text-amber-200">{lookupLabels[row.customerStatus]}</p>}
-                  {namesOnly&&row.referenceArchived&&<p className="text-xs font-bold text-amber-200">Referência anterior arquivada · não vinculada</p>}
-                  {namesOnly && row.customerStatus !== "code_missing" && <div className="flex flex-wrap items-center gap-2">
-                    <button type="button" disabled={mutation.isPending || query.isFetching} onClick={()=>void changeLink(row,customer?"revoke":"confirm")}
-                      className="rounded-lg border border-cyan-400/30 px-2 py-1 text-xs font-bold text-cyan-200 disabled:opacity-40">{customer?"REVOGAR VÍNCULO":"CONFIRMAR VÍNCULO"}</button>
-                    {!customer && <button type="button" disabled={mutation.isPending} onClick={()=>void changeLink(row,"revoke")} className="text-xs text-slate-300 underline">Revogar vínculo anterior</button>}
-                  </div>}
+                  {namesOnly && row.referenceReviewed && <p className="text-xs font-bold text-emerald-300">REFERÊNCIA ATUAL · REVISÃO ADM CONCLUÍDA</p>}
+                  {namesOnly && row.referenceArchived && <p className="text-xs font-bold text-amber-200">Referência anterior arquivada</p>}
+                  {namesOnly && !customer && !row.referenceReviewed && !row.referenceArchived && row.customerStatus==="ambiguous" && <p className="text-xs text-amber-200">Há referências com o mesmo código. Revise o histórico.</p>}
+                  {namesOnly && !customer && !row.referenceReviewed && !row.referenceArchived && row.customerStatus!=="ambiguous" && <p className="text-xs text-slate-400">Atividade registrada por nome. Consulta cadastral opcional.</p>}
+                  {namesOnly && row.referenceReviewed && !customer && <p className="text-xs text-slate-400">Nome e código observados · atividade disponível sem login do cliente.</p>}
+                  {namesOnly && customer && <button type="button" disabled={mutation.isPending||query.isFetching} onClick={()=>void changeLink(row,"revoke")} className="rounded-lg border border-cyan-400/30 px-2 py-1 text-xs font-bold text-cyan-200 disabled:opacity-40">REVOGAR VÍNCULO</button>}
+                  {namesOnly && !customer && row.customerStatus !== "code_missing" && <details className="text-xs text-slate-400">
+                    <summary className="cursor-pointer">Consulta cadastral adicional (opcional)</summary>
+                    <p className="mt-1">{lookupLabels[row.customerStatus]} A consulta adicional não é necessária para acompanhar a atividade.</p>
+                    <div className="mt-2 flex flex-wrap items-center gap-2">
+                      {!row.referenceArchived && !row.referenceReviewed && row.customerStatus!=="ambiguous" && <button type="button" disabled={mutation.isPending||query.isFetching} onClick={()=>void changeLink(row,"confirm")} className="rounded-lg border border-cyan-400/30 px-2 py-1 font-bold text-cyan-200 disabled:opacity-40">CONFIRMAR VÍNCULO CADASTRAL</button>}
+                      <button type="button" disabled={mutation.isPending} onClick={()=>void changeLink(row,"revoke")} className="text-slate-300 underline">Revogar vínculo anterior</button>
+                    </div>
+                  </details>}
                   {namesOnly && !customer && deviceId && <H2AutoGroupMonitorLinkReview
                     key={feedbackKey} deviceId={deviceId} groupId={summary.groupId} row={row}
                     onRefresh={()=>{void query.refetch();}} />}
-                  {namesOnly && !customer && linkFeedback[feedbackKey] && <p role="status" className="text-xs text-slate-300">{linkFeedback[feedbackKey]}</p>}
+                  {namesOnly && !customer && linkFeedback[feedbackKey] && !row.referenceReviewed && <p role="status" className="text-xs text-slate-300">{linkFeedback[feedbackKey]}</p>}
                   {customer && <p role="status" className={"inline-flex items-center gap-1 rounded-lg border px-2 py-1 text-xs font-bold " +
                     (customer.hasOrder === true ? "border-emerald-400/30 bg-emerald-400/10 text-emerald-200" :
                      customer.hasOrder === false ? "border-amber-400/40 bg-amber-400/10 text-amber-200" : "border-white/15 text-slate-300")}>
@@ -173,7 +180,7 @@ export default function H2AutoGroupMonitorPanel({ deviceId, deviceLabel, paired,
       </div>
       <p className="flex items-start gap-2 text-xs leading-relaxed text-slate-400">
         <ShieldCheck className="mt-0.5 h-4 w-4 shrink-0 text-emerald-300" />
-        {summary?.mode === "names_only" ? "Só nomes: a captura permanece sem telefone, foto ou consulta cadastral. O ADM consulta foto, nome e existência de pedido somente após confirmação individual autorizada, por até 30 dias. Código ou nome divergente não prova ausência de cadastro. Ausência de registro não prova inatividade. " : "Somente participação autorizada. Telefone, foto, cadastro e existência de pedidos dependem de autorização adicional e correspondência exata. "}Os totais são eventos observados e deduplicados, não todas as mensagens do WhatsApp. Dados ficam indisponíveis após 24 horas sem sincronização.
+        {summary?.mode === "names_only" ? "Só nomes: a captura permanece sem telefone, foto ou consulta cadastral. O ADM consulta foto, nome e existência de pedido somente após confirmação individual autorizada, por até 30 dias. Código ou nome divergente não prova ausência de cadastro. Ausência de registro não prova inatividade. " : "Somente participação autorizada. Telefone, foto, cadastro e existência de pedidos dependem de autorização adicional e correspondência exata. "}Os totais contam referências e eventos observados, não pessoas únicas nem todas as mensagens do WhatsApp. Primeira e última atividade não são horários de entrada e saída do grupo. Dados ficam indisponíveis após 24 horas sem sincronização.
       </p>
     </section>
   );
