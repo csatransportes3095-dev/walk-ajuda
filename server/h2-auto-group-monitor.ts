@@ -2,7 +2,7 @@ import type { Request, Response } from "express";
 import { createHash, timingSafeEqual } from "node:crypto";
 import { sql } from "drizzle-orm";
 import { getDb } from "./db";
-import { groupMonitorSnapshot, validateGroupMonitorSnapshot, summarizeGroupMonitor, LEASE_MS, type GroupMonitorPeriod } from "./h2-auto-group-monitor-policy";
+import { groupMonitorSnapshot, validateGroupMonitorSnapshot, summarizeGroupMonitor, LEASE_MS, type GroupMonitorPeriod, type GroupMonitorSnapshot } from "./h2-auto-group-monitor-policy";
 export { groupMonitorPeriod } from "./h2-auto-group-monitor-policy";
 import { attachGroupMonitorCustomerCards } from "./h2-auto-group-monitor-customer";
 import { attachGroupMonitorCodeCards, cleanupGroupMonitorCodeLinks, ensureGroupMonitorCodeLinks, setGroupMonitorCodeLink, ensureGroupMonitorCorrections, cleanupGroupMonitorCorrections, reviewGroupMonitorCodeLink, findCodeCorrection, decideCodeCorrection, type ReviewResult } from "./h2-auto-group-monitor-code";
@@ -157,12 +157,16 @@ export async function confirmGroupMonitorCorrection(input:{token:string;cpToken:
       WHERE device_id=${initial.device_id} AND binding_hash=${initial.binding_hash} AND received_at>=${now-LEASE_MS} FOR UPDATE`);
     const c=await findCodeCorrection(tx,input.token,true);
     if(!c || c.device_id!==initial.device_id || c.binding_hash!==initial.binding_hash)return {status:"unavailable" as const};
-    let snapshot=null;
+    let snapshot:Extract<GroupMonitorSnapshot,{version:2}>|null=null;
     const row=result[0]?.[0];
     if(row && binding===c.binding_hash){
       const parsed=groupMonitorSnapshot.safeParse(typeof row.snapshot_json==="string"?JSON.parse(row.snapshot_json):row.snapshot_json);
       if(parsed.success && parsed.data.version===2 && parsed.data.group.id===c.group_id)snapshot=parsed.data;
     }
-    return {status:await decideCodeCorrection(tx,c,snapshot,identity.phone,input.action,now)};
+    const status=await decideCodeCorrection(tx,c,snapshot,identity.phone,input.action,now);
+    if((status==="ready"||status==="approved") && snapshot){
+      return {status,group:snapshot.group.title,label:snapshot.members.find(m=>m.id===c.member_id)?.label??""};
+    }
+    return {status};
   });
 }
