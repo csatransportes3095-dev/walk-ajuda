@@ -515,7 +515,12 @@ describe.skipIf(!url)("H2 AUTO MONITOR HTTP + isolated MySQL", () => {
     await pool.execute("INSERT INTO accessCodes VALUES (61,'general')");
     await pool.execute("INSERT INTO accessCodePhones (id,codeId,phone,archived,deletedAt) VALUES (61,61,?,0,NULL)",[phone]);
     await pool.execute("INSERT INTO orderStatusHistory VALUES (61,61)");
-    const entry=(label:string,at:number)=>({id:opaque(),label,observedSince:at,days:[{day:monitorDay(at),first:at,last:at,count:1}]});
+    const entry=(label:string,at:number)=>{
+      // Keep both the first and second event in the same Brasilia day,
+      // including CI runs crossing midnight.
+      const first=monitorDay(at+1)===monitorDay(at)?at:at-1;
+      return {id:opaque(),label,observedSince:first,days:[{day:monitorDay(first),first,last:first,count:1}]};
+    };
     const old=entry("*6901 Nome Antigo",now-7000),current=entry("*6901 Nomme Atual",now-1000);
     const state={version:2,active:true,mode:"names_only",snapshotAt:now,
       group:{id:g,title:"Grupo ficticio autorizado",enabledAt:now-60000,noticeAt:now-50000},members:[old,current]};
@@ -543,7 +548,7 @@ describe.skipIf(!url)("H2 AUTO MONITOR HTTP + isolated MySQL", () => {
     expect(await read(current.id)).toMatchObject({customerStatus:"matched",phone:null,
       customer:{customerNumber:6901,name:"Nomme Atual",photoUrl:pic,hasOrder:true}});
     expect(await read(old.id)).toMatchObject({referenceArchived:true,customer:null});
-    const updated={...current,days:[{...current.days[0],count:2}]};
+    const updated={...current,days:[{...current.days[0],last:current.days[0].first+1,count:2}]};
     const next={...state,snapshotAt:now+1,members:[old,updated]};
     expect(await post(n,t,next)).toMatchObject({status:200});
     expect(await read(current.id)).toMatchObject({customerStatus:"matched",count:2});
@@ -561,7 +566,7 @@ describe.skipIf(!url)("H2 AUTO MONITOR HTTP + isolated MySQL", () => {
     await archive(old.label);
     expect(await read(current.id)).toMatchObject({referenceReviewed:true,customer:null});
     expect(await confirm()).toEqual({status:"matched"});
-    const changed={...old,days:[{...old.days[0],count:2}]};
+    const changed={...old,days:[{...old.days[0],last:old.days[0].first+1,count:2}]};
     expect(await post(n,t,{...next,snapshotAt:now+2,members:[changed,updated]})).toMatchObject({status:200});
     expect(await read(current.id)).toMatchObject({referenceReviewed:false,customer:null});
     await archive(old.label);
