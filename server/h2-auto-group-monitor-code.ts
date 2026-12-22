@@ -304,7 +304,7 @@ export async function attachGroupMonitorCodeCards(db:any, summary:Summary, snaps
   const reviewed=await reviewedConflictState(db,snapshot,scope,now);
   const participants:EnrichedParticipant[]=summary.participants.map(row=>{
     const parsed=parseCustomerCodeLabel(row.label);
-    return {...row,customer:null,referenceArchived:reviewed.archived.has(row.id),customerStatus:!parsed?"code_missing":
+    return {...row,customer:null,referenceArchived:reviewed.archived.has(row.id),referenceReviewed:reviewed.targets.has(row.id),customerStatus:!parsed?"code_missing":
       counts.get(parsed.code)!==1?"ambiguous":"confirmation_required"};
   });
   const eligible=participants.filter(p=>p.customerStatus==="confirmation_required"||reviewed.targets.has(p.id));
