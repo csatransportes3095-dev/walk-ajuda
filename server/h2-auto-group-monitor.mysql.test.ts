@@ -487,12 +487,12 @@ describe.skipIf(!url)("H2 AUTO MONITOR HTTP + isolated MySQL", () => {
     expect(await reviewGroupMonitorLink({...input,action:"mark_previous",referenceKey})).toMatchObject({
       status:"duplicate_group",conflict:{canResolve:true,registryCheck:"name_mismatch"},
     });
-    expect(await read(newer.id)).toMatchObject({referenceReviewed:true,referenceArchived:false,customer:null});
+    expect(await read(newer.id)).toMatchObject({referenceReviewed:true,referenceArchived:false,referenceRegistryCheck:"name_mismatch",customer:null});
     expect(await read(older.id)).toMatchObject({referenceReviewed:false,referenceArchived:true,customer:null});
     await pool.execute("UPDATE customers SET name=? WHERE customerNumber=5901",["Nomme Atual"]);
     expect(await inspect()).toMatchObject({status:"duplicate_group",conflict:{canResolve:true,registryCheck:"matched"}});
     expect(await post(n,t,{...state,snapshotAt:now+1})).toMatchObject({status:200});
-    expect(await read(newer.id)).toMatchObject({referenceReviewed:true,customer:null,count:1});
+    expect(await read(newer.id)).toMatchObject({referenceReviewed:true,referenceRegistryCheck:"matched",customer:null,count:1});
     const [links]=await pool.execute<any[]>("SELECT member_id FROM h2_auto_group_monitor_code_links WHERE device_id=?",[n]);
     const [corrections]=await pool.execute<any[]>("SELECT member_id FROM h2_auto_group_monitor_code_corrections WHERE device_id=?",[n]);
     expect(links).toHaveLength(0);
@@ -500,6 +500,7 @@ describe.skipIf(!url)("H2 AUTO MONITOR HTTP + isolated MySQL", () => {
     expect(requireCustomerSession).not.toHaveBeenCalled();
     await pool.execute("INSERT INTO customers (phone,customerNumber,name) VALUES (?,?,?)",["11000005902",5901,"Nomme Outro"]);
     expect(await inspect()).toMatchObject({status:"duplicate_group",conflict:{canResolve:true,registryCheck:"duplicate_registry"}});
+    expect(await read(newer.id)).toMatchObject({referenceReviewed:true,referenceRegistryCheck:"duplicate_registry",customer:null});
     await reviewGroupMonitorLink({...input,action:"undo_previous",referenceKey});
     expect(await read(newer.id)).toMatchObject({referenceReviewed:false,customer:null});
     expect(await read(older.id)).toMatchObject({referenceArchived:false,customer:null});
