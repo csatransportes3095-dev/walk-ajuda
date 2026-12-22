@@ -64,7 +64,7 @@ export default function H2AutoGroupMonitorLinkReview({deviceId,groupId,row,onRef
       <p className="break-words text-xs text-slate-300">Notificação original: <strong>{row.label}</strong></p>
       <p className="text-xs text-slate-300">Código recebido (fixo): <strong>{code}</strong></p>
       <button type="button" disabled={review.isPending} onClick={()=>void run("inspect")}
-        className="rounded-lg border border-cyan-400/40 px-3 py-2 font-semibold text-cyan-200 disabled:opacity-40">Pesquisar novamente pelo código</button>
+        className="rounded-lg border border-cyan-400/40 px-3 py-2 font-semibold text-cyan-200 disabled:opacity-40">{conflict?.canResolve?"Confirmar referência / pesquisar novamente":"Pesquisar novamente pelo código"}</button>
       {status && !conflict?.canResolve && <p role="status" className="text-xs leading-relaxed text-slate-300">{labels[status]}</p>}
       {status==="duplicate_group"&&conflict&& <div className="space-y-3 rounded-lg border border-amber-400/30 p-3">
         <p className="font-bold text-amber-200">Código #{conflict.code}: {conflict.total} referências no histórico</p>
