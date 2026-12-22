@@ -5,7 +5,8 @@ import { getDb } from "./db";
 import { groupMonitorSnapshot, validateGroupMonitorSnapshot, summarizeGroupMonitor, LEASE_MS, type GroupMonitorPeriod } from "./h2-auto-group-monitor-policy";
 export { groupMonitorPeriod } from "./h2-auto-group-monitor-policy";
 import { attachGroupMonitorCustomerCards } from "./h2-auto-group-monitor-customer";
-import { attachGroupMonitorCodeCards, cleanupGroupMonitorCodeLinks, ensureGroupMonitorCodeLinks, setGroupMonitorCodeLink } from "./h2-auto-group-monitor-code";
+import { attachGroupMonitorCodeCards, cleanupGroupMonitorCodeLinks, ensureGroupMonitorCodeLinks, setGroupMonitorCodeLink, ensureGroupMonitorCorrections, cleanupGroupMonitorCorrections, reviewGroupMonitorCodeLink, findCodeCorrection, decideCodeCorrection, type ReviewResult } from "./h2-auto-group-monitor-code";
+import { requireCustomerSession } from "./customerSession";
 
 let ready: Promise<void> | undefined;
 async function database() {
@@ -29,6 +30,7 @@ async function cleanup() {
     WHERE m.received_at < ${cutoff} OR d.id IS NULL OR d.token_hash IS NULL OR d.token_hash<>m.binding_hash`);
   // Optional metadata has its own cleanup; failures cannot interrupt activity ingestion.
   await cleanupGroupMonitorCodeLinks(db, Date.now()).catch(()=>{});
+  await cleanupGroupMonitorCorrections(db, Date.now()).catch(()=>{});
 }
 let cleanupStarted = false;
 export function startGroupMonitorCleanup() {
@@ -98,6 +100,7 @@ export async function getGroupMonitor(id: string, period: GroupMonitorPeriod) {
 export async function changeGroupMonitorCodeLink(input:{id:string;groupId:string;memberId:string;label:string;action:"confirm"|"revoke"}) {
   const db=await database();
   await ensureGroupMonitorCodeLinks(db);
+  await ensureGroupMonitorCorrections(db);
   return db.transaction(async tx=>{
     const now=Date.now();
     // Lock in the same order as the APK write path.
@@ -111,5 +114,55 @@ export async function changeGroupMonitorCodeLink(input:{id:string;groupId:string
     const parsed=groupMonitorSnapshot.safeParse(typeof row.snapshot_json==="string"?JSON.parse(row.snapshot_json):row.snapshot_json);
     if(!parsed.success||parsed.data.version!==2||parsed.data.group.id!==input.groupId)return {status:"stale" as const};
     return {status:await setGroupMonitorCodeLink(tx,parsed.data,{deviceId:input.id,binding},input.memberId,input.label,input.action,now)};
+  });
+}
+
+/** Review is bound to the same live participant and lock order as existing confirmations. */
+export async function reviewGroupMonitorLink(input:{id:string;groupId:string;memberId:string;label:string;
+  action:"inspect"|"request";correctedFirstName?:string;attested?:boolean}):Promise<ReviewResult>{
+  const db=await database();
+  await ensureGroupMonitorCodeLinks(db);
+  await ensureGroupMonitorCorrections(db);
+  return db.transaction(async tx=>{
+    const now=Date.now();
+    const devices:any=await tx.execute(sql`SELECT token_hash FROM h2_auto_devices WHERE id=${input.id} FOR UPDATE`);
+    const binding=devices[0]?.[0]?.token_hash;
+    if(typeof binding!=="string"||! /^[a-f0-9]{64}$/.test(binding))return {status:"stale"};
+    const result:any=await tx.execute(sql`SELECT snapshot_json FROM h2_auto_group_monitor
+      WHERE device_id=${input.id} AND binding_hash=${binding} AND received_at>=${now-LEASE_MS} FOR UPDATE`);
+    const row=result[0]?.[0];
+    if(!row)return {status:"stale"};
+    const parsed=groupMonitorSnapshot.safeParse(typeof row.snapshot_json==="string"?JSON.parse(row.snapshot_json):row.snapshot_json);
+    if(!parsed.success||parsed.data.version!==2||parsed.data.group.id!==input.groupId)return {status:"stale"};
+    return reviewGroupMonitorCodeLink(tx,parsed.data,{deviceId:input.id,binding},input,now);
+  });
+}
+
+/** Customer explicitly authorizes this one scoped correction from an authenticated H2 account.
+ * The invitation itself is never an authentication credential.
+ */
+export async function confirmGroupMonitorCorrection(input:{token:string;cpToken:string;action:"inspect"|"approve"|"revoke"}){
+  const identity=await requireCustomerSession(input.cpToken);
+  const db=await database();
+  await ensureGroupMonitorCodeLinks(db);
+  await ensureGroupMonitorCorrections(db);
+  const initial=await findCodeCorrection(db,input.token);
+  if(!initial)return {status:"unavailable" as const};
+  return db.transaction(async tx=>{
+    const now=Date.now();
+    // Same lock order as APK ingestion and ADM revocation.
+    const devices:any=await tx.execute(sql`SELECT token_hash FROM h2_auto_devices WHERE id=${initial.device_id} FOR UPDATE`);
+    const binding=devices[0]?.[0]?.token_hash;
+    const result:any=await tx.execute(sql`SELECT snapshot_json FROM h2_auto_group_monitor
+      WHERE device_id=${initial.device_id} AND binding_hash=${initial.binding_hash} AND received_at>=${now-LEASE_MS} FOR UPDATE`);
+    const c=await findCodeCorrection(tx,input.token,true);
+    if(!c || c.device_id!==initial.device_id || c.binding_hash!==initial.binding_hash)return {status:"unavailable" as const};
+    let snapshot=null;
+    const row=result[0]?.[0];
+    if(row && binding===c.binding_hash){
+      const parsed=groupMonitorSnapshot.safeParse(typeof row.snapshot_json==="string"?JSON.parse(row.snapshot_json):row.snapshot_json);
+      if(parsed.success && parsed.data.version===2 && parsed.data.group.id===c.group_id)snapshot=parsed.data;
+    }
+    return {status:await decideCodeCorrection(tx,c,snapshot,identity.phone,input.action,now)};
   });
 }
