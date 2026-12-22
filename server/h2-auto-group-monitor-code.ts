@@ -1,7 +1,7 @@
 import { createHash, randomBytes } from "node:crypto";
 import { sql } from "drizzle-orm";
-import type { GroupMonitorSnapshot, summarizeGroupMonitor } from "./h2-auto-group-monitor-policy";
-import { LEASE_MS } from "./h2-auto-group-monitor-policy";
+import type { GroupMonitorSnapshot } from "./h2-auto-group-monitor-policy";
+import { LEASE_MS, summarizeGroupMonitor } from "./h2-auto-group-monitor-policy";
 import { aliases, boundList, groupMonitorOrderPresence, photoUrl, rows, storedBrazilPhone,
   type EnrichedParticipant, type LookupStatus } from "./h2-auto-group-monitor-customer";
 
@@ -44,6 +44,19 @@ function codeCounts(snapshot: NamesSnapshot) {
   return counts;
 }
 
+/** Explain the exact ambiguity check without querying customers or expanding
+ * the report's existing 30-day visibility. Entries outside that report are
+ * counted, never identified. Identical labels remain separate observations.
+ */
+export function describeCodeConflict(snapshot: NamesSnapshot, memberId:string, code:number, now:number) {
+  const matching=snapshot.members.filter(m=>parseCustomerCodeLabel(m.label)?.code===code);
+  const matchingIds=new Set(matching.map(m=>m.id));
+  const visible=(summarizeGroupMonitor(snapshot,30,now)?.participants??[])
+    .filter(row=>matchingIds.has(row.id))
+    .map(row=>({label:row.label,selected:row.id===memberId, count:row.count,first:row.first,last:row.last}));
+  return {code,total:matching.length,outsideReport:matching.length-visible.length,observations:visible};
+}
+
 let ready: Promise<void> | undefined;
 export async function ensureGroupMonitorCodeLinks(db: any) {
   if (!ready) ready = Promise.resolve(db.execute(sql`CREATE TABLE IF NOT EXISTS h2_auto_group_monitor_code_links (
@@ -61,7 +74,8 @@ export type CodeCorrection = Verified & {
   device_id: string; binding_hash: string; group_id: string; customer_code: number;
   observed_since: number; first_hash: string; token_hash: string; owner_hash: string | null; approved_at: number | null; expires_at: number;
 };
-export type ReviewResult = {status: "stale"|"code_missing"|"duplicate_group"|"duplicate_registry"|"not_found"|"blocked"|"name_mismatch"|"matched"|"name_invalid"|"already_linked"|"pending"} |
+export type ReviewResult = {status: "stale"|"code_missing"|"duplicate_registry"|"not_found"|"blocked"|"name_mismatch"|"matched"|"name_invalid"|"already_linked"|"pending"} |
+  {status:"duplicate_group";conflict:ReturnType<typeof describeCodeConflict>} |
   {status:"requested";token:string;expiresAt:number};
 let correctionReady: Promise<void> | undefined;
 export async function ensureGroupMonitorCorrections(db: any) {
@@ -113,7 +127,7 @@ export async function reviewGroupMonitorCodeLink(tx:any,snapshot:NamesSnapshot,s
   if(!member || member.label!==input.label)return {status:"stale"};
   const parsed=parseCustomerCodeLabel(member.label);
   if(!parsed)return {status:"code_missing"};
-  if(codeCounts(snapshot).get(parsed.code)!==1)return {status:"duplicate_group"};
+  if(codeCounts(snapshot).get(parsed.code)!==1)return {status:"duplicate_group",conflict:describeCodeConflict(snapshot,member.id,parsed.code,now)};
   const candidates=rows<CorrectionCandidate>(await tx.execute(sql`SELECT id,customerNumber,name,blocked FROM customers
     WHERE deletedAt IS NULL AND customerNumber=${parsed.code} LIMIT 2`));
   if(candidates.length>1)return {status:"duplicate_registry"};
