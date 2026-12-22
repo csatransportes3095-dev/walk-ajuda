@@ -1,3 +1,5 @@
+import { orderStatusReceiptPath, parseReceiptOrderNumber } from "../shared/orderStatusReceipt";
+
 /**
  * Templates de e-mail profissionais "” H2 COLOMBIANO
  * Todos os e-mails do sistema usam estas funções para garantir
@@ -162,12 +164,14 @@ export function emailStatusCliente(opts: {
   const branding = resolveBranding({ siteTitle, siteDomain, siteBaseUrl });
 
   const greeting = customerName
-    ? `Olá, <strong style="color:#e0e0e0;">${customerName}</strong>!`
+    ? `Olá, <strong style="color:#e0e0e0;">${deliveryNotification ? nl2br(customerName) : customerName}</strong>!`
     : 'Olá!';
 
   const resumoRows: string[] = [];
-  if (orderNumber) resumoRows.push(infoRow('Nº Pedido:', `<strong>#${orderNumber}</strong>`));
-  if (service) resumoRows.push(infoRow('Serviço:', service));
+  const displayOrderNumber = deliveryNotification ? parseReceiptOrderNumber(orderNumber) : orderNumber;
+  if (displayOrderNumber) resumoRows.push(infoRow('Nº Pedido:', `<strong>#${displayOrderNumber}</strong>`));
+  if (!deliveryNotification && service) resumoRows.push(infoRow('Serviço:', service));
+  const trackingPath = deliveryNotification ? orderStatusReceiptPath(orderNumber) : '/acompanhar';
 
   const resumoTable = resumoRows.length > 0 ? `
     <table cellpadding="0" cellspacing="0" style="width:100%;background:#0a0a18;border:1px solid #1e1e3a;border-radius:8px;margin-bottom:20px;">
@@ -188,7 +192,7 @@ export function emailStatusCliente(opts: {
 
   // Delivery emails are notifications only. Never embed credentials or free-form delivery notes.
   const deliveryNotice = deliveryNotification ? `
-    <p style="color:#aaa;font-size:13px;line-height:1.7;margin:16px 0;">Por segurança, este e-mail é apenas uma notificação de entrega. Consulte o status do pedido pelos canais oficiais.</p>` : '';
+    <p style="color:#aaa;font-size:13px;line-height:1.7;margin:16px 0;">Por segurança, este e-mail é apenas uma notificação de entrega. Entre na sua conta H2 para consultar o status e as orientações gerais de segurança.</p>` : '';
 
   const pixel = trackingPixelUrl
     ? `<img src="${trackingPixelUrl}" width="1" height="1" style="display:block;border:0;" alt="" />`
@@ -200,17 +204,17 @@ export function emailStatusCliente(opts: {
     <p style="color:#888;font-size:13px;margin:0 0 12px;text-transform:uppercase;letter-spacing:1px;font-weight:600;">Atualização do seu pedido:</p>
 
     <div style="text-align:center;margin-bottom:24px;">
-      ${statusBadge(statusLabel, statusColor)}
+      ${statusBadge(deliveryNotification ? "Pedido entregue" : statusLabel, statusColor)}
     </div>
 
     ${resumoTable}
-    ${pedidoHtml || ''}
+    ${deliveryNotification ? '' : pedidoHtml || ''}
     ${descBlock}
     ${deliveryNotice}
     ${noteBlock}
 
-    ${ctaButton(' Acompanhar Meu Pedido', withBaseUrl(branding.siteBaseUrl, '/acompanhar'))}
-    <p style="color:#555;font-size:11px;text-align:center;margin:4px 0 0;">Use seu telefone para consultar em ${branding.siteDomain}/acompanhar</p>
+    ${ctaButton(deliveryNotification ? 'Consultar Meu Pedido' : ' Acompanhar Meu Pedido', withBaseUrl(branding.siteBaseUrl, trackingPath))}
+    <p style="color:#555;font-size:11px;text-align:center;margin:4px 0 0;">${deliveryNotification ? 'A consulta exige autenticação na conta H2.' : `Use seu telefone para consultar em ${branding.siteDomain}/acompanhar`}</p>
     ${pixel}
   `;
 

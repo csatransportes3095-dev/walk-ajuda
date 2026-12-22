@@ -7,6 +7,11 @@ on:
       - 'server/emailTemplates.ts'
       - 'server/routers.ts'
       - 'server/emailDeliveryPrivacy.test.ts'
+      - 'server/orderStatusReceipt.ts'
+      - 'server/orderStatusReceipt.test.ts'
+      - 'shared/orderStatusReceipt.ts'
+      - 'client/src/pages/OrderStatusReceipt.tsx'
+      - 'client/src/App.tsx'
       - 'vitest.config.ts'
       - 'package.json'
       - 'pnpm-lock.yaml'
@@ -18,7 +23,7 @@ permissions:
 jobs:
   delivery-email-privacy:
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 25
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -36,4 +41,6 @@ jobs:
       - name: Install dependencies for isolated regression tests
         run: pnpm install --no-frozen-lockfile --ignore-scripts
       - name: Run delivery email regression tests
-        run: pnpm exec vitest run server/emailDeliveryPrivacy.test.ts
+        run: pnpm exec vitest run server/emailDeliveryPrivacy.test.ts server/orderStatusReceipt.test.ts
+      - name: Validate application compilation
+        run: pnpm exec vite build && pnpm exec esbuild server/_core/index.ts --platform=node --packages=external --bundle --format=esm --outdir=/tmp/h2-order-receipt-build

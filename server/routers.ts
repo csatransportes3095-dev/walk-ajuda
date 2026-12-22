@@ -234,6 +234,7 @@ import { getAdminJwtSecret } from "./adminJwt";
 import { configureRaffleAutomation, performRaffleDraw, updateRafflePrizeStatus } from "./raffleAutomation";
 import { MAX_RAFFLE_PRIZES, MAX_PRIZE_DESCRIPTION_LENGTH, readPrizeDescriptions, readPrizeWinners, publicPrizeWinners } from "../shared/rafflePrizes";
 import { requireCustomerSession } from "./customerSession";
+import { readOrderStatusReceipt } from "./orderStatusReceipt";
 import { authorizeValidraCart,validraCartPrepareInput,validraCartSubmitInput,validraCartDocumentInput,validraCartAudioInput } from "./validraCartApi";
 import { clientReferralsRouter } from "./clientReferralsRouter";
 import { resolveReferralDeclaration, restrictedReferralAccessError } from "./referral";
@@ -4384,6 +4385,13 @@ export const appRouter = router({
   backup: backupRouter,
 
   orderStatus: router({
+    // Read-only receipt; POST avoids putting session credentials into the request URL.
+    readReceipt: publicProcedure
+      .input(z.object({ cpToken: z.string().min(32).max(256), orderNumber: z.number().int().min(1).max(2147483647) }))
+      .mutation(async ({ input, ctx }) => {
+        ctx.res.setHeader('Cache-Control', 'no-store');
+        return readOrderStatusReceipt(input.cpToken, input.orderNumber);
+      }),
     // Buscar nome do cliente pelo telefone (para exibir na página de acompanhamento)
     getClientName: publicProcedure
       .input(z.object({ phone: z.string() }))
@@ -7157,7 +7165,7 @@ export const appRouter = router({
                 deliveryNotification: ['entregue', 'pedido_entregue'].includes(input.status),
                 customerName: input.name || undefined,
                 statusLabel,
-                orderNumber: undefined,
+                orderNumber: ['entregue', 'pedido_entregue'].includes(input.status) ? adminOrderNum : undefined,
                 service: undefined,
                 description: descriptionHtml3 ? descriptionHtml3.replace(/<[^>]+>/g, '').trim() : undefined,
                 note: input.note || undefined,
@@ -7292,7 +7300,7 @@ export const appRouter = router({
                 deliveryNotification: ['entregue', 'pedido_entregue'].includes(input.status),
                 customerName: input.name || undefined,
                 statusLabel,
-                orderNumber: undefined,
+                orderNumber: ['entregue', 'pedido_entregue'].includes(input.status) ? orderNum : undefined,
                 service: undefined,
                 description: undefined,
                 note: input.note || undefined,
