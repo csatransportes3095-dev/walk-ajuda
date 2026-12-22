@@ -1,0 +1,53 @@
+name: H2 Monitor link review - isolated consent
+
+on:
+  pull_request:
+    branches: [fix/h2ads-proxy-failover-20261213]
+    paths:
+      - 'server/h2-auto-group-monitor*.ts'
+      - 'server/h2-auto-remote.ts'
+      - 'server/routers.ts'
+      - 'client/src/components/H2AutoGroupMonitor*.tsx'
+      - 'client/src/pages/H2MonitorConsent.tsx'
+      - 'client/src/App.tsx'
+      - '.github/workflows/h2-monitor-link-review-ci.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  monitor-link-review:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    services:
+      mysql:
+        image: mysql:8.4
+        env:
+          MYSQL_DATABASE: h2_monitor_ci
+          MYSQL_USER: monitor_ci
+          MYSQL_PASSWORD: fixture_only_password
+          MYSQL_ROOT_PASSWORD: fixture_root_password
+        ports:
+          - 3306/tcp
+        options: >-
+          --health-cmd="mysqladmin ping -h 127.0.0.1 --silent"
+          --health-interval=10s
+          --health-timeout=5s
+          --health-retries=12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: pnpm
+      - name: Install isolated test dependencies
+        run: pnpm install --no-frozen-lockfile --ignore-scripts
+      - name: Monitor policy and disposable MySQL regression tests
+        env:
+          H2_GROUP_MONITOR_TEST_DATABASE_URL: mysql://monitor_ci:fixture_only_password@127.0.0.1:${{ job.services.mysql.ports[3306] }}/h2_monitor_ci
+        run: pnpm exec vitest run server/h2-auto-group-monitor-policy.test.ts server/h2-auto-group-monitor.mysql.test.ts
+      - name: Validate frontend and backend compilation
+        run: pnpm exec vite build && pnpm exec esbuild server/_core/index.ts --platform=node --packages=external --bundle --format=esm --outdir=/tmp/h2-monitor-link-review
