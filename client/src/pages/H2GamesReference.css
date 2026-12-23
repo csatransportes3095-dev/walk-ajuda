@@ -182,3 +182,17 @@
  .h2g-premium.h2g-reference.h2g-jacare .jd-receipt-total b{font-size:clamp(25px,6.5vw,36px)}
  .h2g-premium.h2g-reference.h2g-jacare .h2g-receipt-metrics{padding-top:3px;gap:2px}
 }
+
+/* Catalog artwork comes from real DOM card/tile components, not a new image. */
+.h2g-premium.h2g-reference.h2g-lobby .h2p-preview{position:relative;width:min(100%,180px);height:110px;display:grid;place-items:center;isolation:isolate;z-index:1}
+.h2g-premium.h2g-reference.h2g-lobby .h2p-preview-cards .h2p-card{position:absolute;width:clamp(44px,13vw,72px);aspect-ratio:5/7;left:50%;top:50%;transform-origin:50% 85%;border-radius:5px}
+.h2g-premium.h2g-reference.h2g-lobby .h2p-preview-cards .h2p-card:nth-child(1){transform:translate(-78%,-50%) rotate(-17deg)}
+.h2g-premium.h2g-reference.h2g-lobby .h2p-preview-cards .h2p-card:nth-child(2){transform:translate(-50%,-54%) rotate(0)}
+.h2g-premium.h2g-reference.h2g-lobby .h2p-preview-cards .h2p-card:nth-child(3){transform:translate(-22%,-50%) rotate(17deg)}
+.h2g-premium.h2g-reference.h2g-lobby .h2p-preview-cards .h2p-card-rank{font-size:clamp(13px,3.6vw,19px)}
+.h2g-premium.h2g-reference.h2g-lobby .h2p-preview-cards .h2p-card>strong{font-size:clamp(23px,6vw,34px)}
+.h2g-premium.h2g-reference.h2g-lobby .h2p-preview-cards .h2p-card-pips{font-size:clamp(9px,2.4vw,14px)}
+.h2g-premium.h2g-reference.h2g-lobby .h2p-preview-domino{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:4px;transform:rotate(-12deg)}
+.h2g-premium.h2g-reference.h2g-lobby .h2p-preview-domino .h2p-tile{width:clamp(47px,14vw,68px);aspect-ratio:2/1;min-height:23px}
+.h2g-premium.h2g-reference.h2g-lobby .h2p-preview-wheel>div{width:clamp(75px,26vw,120px);aspect-ratio:1;border-radius:50%;border:6px solid #bba47c;display:grid;place-items:center;box-shadow:0 6px 13px #0009,inset 0 0 0 1px #0006}
+.h2g-premium.h2g-reference.h2g-lobby .h2p-preview-wheel span{width:55%;aspect-ratio:1;border-radius:50%;background:#26362d;border:3px solid #bba47c;display:grid;place-items:center;color:#f0e2c5;font-weight:850;font-size:18px}
