@@ -430,6 +430,32 @@ try{
           return Math.abs((p.x+p.width/2)-(w.x+w.width/2))<2&&p.y<w.y+w.height*.2;
         });
         assert(aligned,"Actual roulette result must align with the physical marker");
+        // Check every possible stationary orientation, not only the random result.
+        // This probes geometry only; restore the real transform without changing game state.
+        const geometry=await page.evaluate(()=>{
+          const ring=document.querySelector(".h2p-wheel-ring"),viewport=document.querySelector(".h2p-wheel-viewport");
+          const originalStyle=ring.getAttribute("style"),bounds=viewport.getBoundingClientRect();
+          const cx=bounds.x+bounds.width/2,cy=bounds.y+bounds.height/2,radius=Math.min(bounds.width,bounds.height)/2;
+          const pockets=[...ring.querySelectorAll(".h2p-wheel-pocket")];
+          let maxOverflow=0,maxRadius=0;
+          try{
+            ring.style.transition="none";
+            for(let n=0;n<37;n++){
+              ring.style.transform="rotate("+(n*360/37)+"deg)";
+              maxOverflow=Math.max(maxOverflow,document.documentElement.scrollWidth-document.documentElement.clientWidth);
+              for(const p of pockets){
+                const r=p.getBoundingClientRect();
+                maxRadius=Math.max(maxRadius,...[[r.left,r.top],[r.right,r.top],[r.left,r.bottom],[r.right,r.bottom]].map(([x,y])=>Math.hypot(x-cx,y-cy)));
+              }
+            }
+          }finally{
+            ring.setAttribute("style",originalStyle??"");
+          }
+          return {maxOverflow,maxRadius,radius,pockets:pockets.length};
+        });
+        assert.equal(geometry.pockets,37);
+        assert(geometry.maxOverflow<=1,"Wheel creates horizontal overflow in some orientation: "+JSON.stringify(geometry));
+        assert(geometry.maxRadius<=geometry.radius+1,"Wheel labels exceed the physical circular viewport: "+JSON.stringify(geometry));
       }else{
         const hand=arena.locator(".h2p-player .h2p-card");
         const before=await hand.evaluateAll(cards=>cards.map(c=>c.dataset.pieceId));
