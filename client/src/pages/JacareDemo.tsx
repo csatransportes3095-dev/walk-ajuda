@@ -233,10 +233,10 @@ function Hub({cpToken}:{cpToken:string}){
         return <button key={item.id} type="button" className="bj-game-card h2g-game-card h2g-practice-tile" data-game={item.id} onClick={()=>setGame(item.id)}>
           <div className="bj-game-art h2g-cover h2g-cover--practice" aria-hidden="true"><H2PracticePreview game={item.id}/></div>
           <div className="h2g-card-copy"><h3>{item.label}</h3><span className="h2g-card-kicker">{item.description}</span></div>
-          <span className="h2g-game-action">Abrir treino <ChevronRight size={18} aria-hidden="true"/></span>
+          <span className="h2g-game-action">{item.id==="roulette"?"Abrir treino":"Abrir jogo"} <ChevronRight size={18} aria-hidden="true"/></span>
         </button>;
       })}
-    </div></section><p className="bj-hub-note">Jacaré e Blackjack: {formatDemoBRL(1000)} fictícios gratuitos a cada 24h (1.000 créditos).<br/>Os outros jogos são treinos locais sem carteira. Presença aproximada registrada no Jacaré e Blackjack.</p>
+    </div></section><p className="bj-hub-note">Jacaré e Blackjack: {formatDemoBRL(1000)} fictícios gratuitos a cada 24h (1.000 créditos).<br/>Truco, Poker, Dominó e Tranca: treino solo ou multiplayer sem carteira. Roleta: treino local. Presença aproximada registrada no Jacaré e Blackjack.</p>
   </div></main>;
 }
 function ScopedHub({cpToken}:{cpToken:string}){

@@ -240,3 +240,7 @@ button.h2p-card{cursor:pointer}
 .h2p-mode-tabs button[aria-pressed=true]{box-shadow:inset 0 0 0 1px #e6d2a5}
 .h2p-human-truco .h2p-played>div>small{font-size:10px;color:#e5e8db}
 .h2p-save-alert button{border:1px solid #c6ad80;background:#392e20;border-radius:6px;padding:8px;color:#f4e8d1;min-height:44px}
+
+.h2p-human-poker .h2p-actions,.h2p-human-domino .h2p-actions{width:100%;justify-self:center;max-width:520px}
+.h2p-human-tranca .h2p-meld-title:disabled{opacity:.85}
+.h2p-human-tranca .h2p-meld-zone{min-width:0}

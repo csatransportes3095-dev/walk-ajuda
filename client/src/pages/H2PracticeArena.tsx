@@ -363,16 +363,122 @@ function HumanTruco({variant,cpToken}:{variant:TrucoVariant;cpToken:string}){
  </>;
 }
 
+// The same card and tile components as Solo; all multiplayer changes come from
+// the authenticated server. Never reconstruct an opponent's hidden hand locally.
+function HumanTable({game,cpToken}:{game:"poker"|"domino"|"tranca";cpToken:string}){
+ const mutation=trpc.jacareDemo.humanTable.useMutation(),mutate=mutation.mutateAsync;
+ type Response=Awaited<ReturnType<typeof mutate>>;
+ type Command=Parameters<typeof mutate>[0]["command"];
+ type Action=Extract<Command,{kind:"act"}>["action"];
+ const [view,setView]=useState<Response|null>(null),[error,setError]=useState(""),[busy,setBusy]=useState(false);
+ const [selected,setSelected]=useState<string[]>([]),[target,setTarget]=useState<number|undefined>(),[sort,setSort]=useState<"suit"|"rank">("suit");
+ const alive=useRef(false),polling=useRef(false),commandBusy=useRef(false),generation=useRef(0),pendingJoin=useRef<string|null>(null);
+ const {tableRef,capture}=useH2TableMotion(),audio=useTableAudio();
+ const poll=useCallback(async()=>{
+   if(polling.current||commandBusy.current)return;
+   const epoch=generation.current;polling.current=true;
+   try{
+     const next=await mutate({cpToken,game,command:{kind:"status"}});
+     if(alive.current&&generation.current===epoch){setView(next);setError("");}
+   }catch{if(alive.current&&generation.current===epoch)setError("Conexão interrompida. Aguardando nova consulta à mesa.");}
+   finally{polling.current=false;}
+ },[mutate,cpToken,game]);
+ useEffect(()=>{
+   alive.current=true;void poll();
+   const timer=window.setInterval(()=>{if(document.visibilityState==="visible")void poll();},2500);
+   const focus=()=>void poll();window.addEventListener("focus",focus);document.addEventListener("visibilitychange",focus);
+   return()=>{alive.current=false;generation.current++;clearInterval(timer);window.removeEventListener("focus",focus);document.removeEventListener("visibilitychange",focus);};
+ },[poll]);
+ async function send(command:Command){
+   if(commandBusy.current)return;
+   commandBusy.current=true;generation.current++;setBusy(true);
+   try{
+     capture();
+     const next=await mutate({cpToken,game,command});
+     if(alive.current){
+       setView(next);setError("");
+       if(command.kind==="join")pendingJoin.current=null;
+       if(command.kind==="act"&&command.action.type!=="forfeit")audio?.cue(game==="domino"?"tile":"card");
+     }
+   }catch(e){if(alive.current)setError(e instanceof Error?e.message:"Não foi possível confirmar a jogada.");}
+   finally{commandBusy.current=false;if(alive.current)setBusy(false);}
+ }
+ const room=view?.room,state=room?.state,self=room?.self??0,disabled=busy||!view||!!error;
+ const canPlay=!disabled&&room?.phase==="playing"&&state?.turn===self;
+ const finished=room?.phase==="finished";
+ useEffect(()=>{setSelected([]);setTarget(undefined);},[room?.id,room?.revision]);
+ const join=()=>{pendingJoin.current??=crypto.randomUUID();void send({kind:"join",requestId:pendingJoin.current});};
+ function action(type:"start"|"leave"){if(room)void send({kind:type,roomId:room.id,revision:room.revision});}
+ function act(value:Action){if(room&&!disabled)void send({kind:"act",roomId:room.id,revision:room.revision,action:value});}
+ const toggle=(id:string)=>{if(canPlay)setSelected(old=>old.includes(id)?old.filter(x=>x!==id):[...old,id]);};
+ const turnLabel=finished?"Partida concluída":state?.turn===self?"Sua vez":"Aguardando adversário";
+ const result:TrickResult|null=state?.winner===null||state?.winner===undefined?null:state.winner==="tie"?"tie":state.winner===self?"player":"cpu";
+ function groups(melds:{id:number;cards:Card[]}[],interactive:boolean){
+   return <div className="h2p-melds">{melds.map(m=><div className="h2p-meld" key={m.id} data-drop-zone={interactive?"meld:"+m.id:undefined} data-selected={interactive&&target===m.id}>
+    <button type="button" className="h2p-meld-title" disabled={!interactive||!canPlay} aria-pressed={interactive&&target===m.id} onClick={()=>{
+     if(state?.game==="tranca"&&state.phase==="play"&&selected.length)act({type:"tranca-meld",ids:selected,target:m.id});
+     else setTarget(old=>old===m.id?undefined:m.id);
+    }}>{m.cards.length>=7?(m.cards.some(c=>c.rank===2)?"Canastra suja":"Canastra limpa"):"Jogo "+m.id} · {m.cards.length}</button><Hand cards={orderedMeld(m.cards)} compact/></div>)}</div>;
+ }
+ return <>
+ <p className="h2p-demo-note">Multiplayer · clientes reais · sem movimentação da carteira</p>
+ {error&&<div className="h2p-save-alert" role="alert">{error} <button type="button" onClick={()=>void poll()}>Consultar mesa</button></div>}
+ {!view?<p role="status">Consultando sua mesa…</p>:!room||room.phase==="cancelled"?<section className="h2p-result"><strong>Mesa para dois jogadores</strong><span>Encontre outro cliente cadastrado. Nenhum computador ocupa as vagas.</span><div className="h2p-actions"><button type="button" disabled={disabled} onClick={join}>Entrar na mesa multiplayer</button></div></section>:
+ room.phase==="waiting"?<section className="h2p-result"><strong>Aguardando jogadores reais</strong><span data-testid="h2-multi-player-count">{room.players.length}/2 jogadores</span><span>{room.players.map(p=>p.label).join(" · ")}</span><div className="h2p-actions"><button type="button" disabled={disabled||room.players.length<2} onClick={()=>action("start")}>Iniciar partida</button><button type="button" className="h2p-secondary" disabled={disabled} onClick={()=>action("leave")}>Sair da mesa</button></div><span>A sala de espera expira em até 10 minutos.</span></section>:
+ state&&<>
+ {state.game==="poker"&&<section ref={tableRef} className="h2p-table h2p-poker h2p-human-poker" data-revision={room.revision}>
+  <div className="h2p-lane h2p-opponent"><span>ADVERSÁRIO REAL</span>{state.opponentHand?<><Hand cards={state.opponentHand}/><b>{state.opponentRank!==null?POKER_HANDS[state.opponentRank]:""}</b></>:<Backs count={state.opponentCount} opponent="adversário"/>}</div>
+  <div className="h2p-poker-center"><div data-deal-source data-drop-zone="exchange"><Stock count={state.stockCount} label={finished?"Baralho encerrado":selected.length?"Trocar cartas":"Manter mão"} disabled={!canPlay} onClick={()=>act({type:"poker-draw",ids:selected})}/></div><div className="h2p-table-emblem"><Spade size={32}/><span>FIVE-CARD DRAW</span><small>{finished?"Rodada concluída":state.exchanged[self]?"Troca confirmada":canPlay?"Selecione cartas para trocar":"Aguarde sua vez"}</small></div></div>
+  <Turn busy={busy}>{turnLabel}</Turn>
+  <div className="h2p-lane h2p-player"><span>SUAS CARTAS</span><Hand cards={state.hand} selected={selected} onSelect={canPlay?toggle:undefined} onDrop={canPlay?(id,zone)=>{if(zone==="exchange")act({type:"poker-draw",ids:[...new Set([...selected,id])]});}:undefined}/><b>{POKER_HANDS[state.handRank]}</b></div>
+  <div className="h2p-actions"><button type="button" disabled={!canPlay} onClick={()=>act({type:"poker-draw",ids:[]})}>Manter mão</button></div>
+ </section>}
+ {state.game==="domino"&&<><div className="h2p-score"><div><small>SUAS PEÇAS</small><b>{state.hand.length}</b></div><span>DUPLO-SEIS</span><div><small>ADVERSÁRIO</small><b>{state.opponentCount}</b></div></div>
+ <section ref={tableRef} className="h2p-table h2p-domino h2p-human-domino" data-revision={room.revision}>
+ <div className="h2p-domino-opponent"><span>ADVERSÁRIO REAL</span><div aria-hidden="true">{Array.from({length:Math.min(state.opponentCount,7)},(_,i)=><i key={i}/>)}</div><small>{state.opponentCount} peças</small></div>
+ <div className="h2p-domino-board"><div className="h2p-domino-chain" aria-label="Peças na mesa">{state.chain.length?state.chain.map(t=><TileFace key={t.id} tile={t}/>):<span className="h2p-empty-slot">Mesa vazia · jogue a primeira peça</span>}</div><div className="h2p-chain-ends">
+ {(["left","right"] as const).slice(0,1).map(side=><button key={side} type="button" data-drop-zone={side} aria-label="Jogar à esquerda" disabled={!canPlay||!state.hand.some(t=>t.id===selected[0]&&dominoSides(t,state.chain).includes(side))} onClick={()=>act({type:"domino-place",id:selected[0],side})}><ArrowLeft size={18}/><b>{state.chain[0]?.a??"—"}</b><span>Esquerda</span></button>)}
+ <div data-deal-source><Stock kind="tiles" count={state.stockCount} label="Comprar peça" disabled={!canPlay||state.hasMove||!state.stockCount} onClick={()=>act({type:"domino-draw"})}/></div>
+ <button type="button" data-drop-zone="right" aria-label="Jogar à direita" disabled={!canPlay||!state.hand.some(t=>t.id===selected[0]&&dominoSides(t,state.chain).includes("right"))} onClick={()=>act({type:"domino-place",id:selected[0],side:"right"})}><b>{state.chain.at(-1)?.b??"—"}</b><ArrowRight size={18}/><span>Direita</span></button></div></div>
+ <Turn busy={busy}>{turnLabel}</Turn>
+ <div className="h2p-lane h2p-player"><span>SUAS PEÇAS</span><div className="h2p-hand h2p-domino-hand">{state.hand.map(t=><TileFace key={t.id} tile={t} selected={t.id===selected[0]} onClick={canPlay?()=>setSelected(old=>old[0]===t.id?[]:[t.id]):undefined} onDrop={canPlay?zone=>{if((zone==="left"||zone==="right")&&dominoSides(t,state.chain).includes(zone))act({type:"domino-place",id:t.id,side:zone});}:undefined}/>)}</div></div>
+ {!finished&&<div className="h2p-actions"><button type="button" disabled={!canPlay||state.hasMove||!!state.stockCount} onClick={()=>act({type:"domino-pass"})}>Passar</button></div>}
+ </section></>}
+ {state.game==="tranca"&&<><div className="h2p-score"><div><small>VOCÊ</small><b>{state.me.score}</b></div><span>PONTUAÇÃO</span><div><small>ADVERSÁRIO</small><b>{state.opponent.score}</b></div></div>
+ <section ref={tableRef} className="h2p-table h2p-tranca h2p-human-tranca" data-revision={room.revision} data-phase={state.phase}>
+  <div className="h2p-lane h2p-opponent"><span>ADVERSÁRIO REAL · {state.opponent.handCount} CARTAS</span><Backs count={state.opponent.handCount} opponent="adversário"/>{groups(state.opponent.melds,false)}<small>{state.opponent.redThrees.length} três vermelhos</small></div>
+  <div className="h2p-tranca-piles"><div data-deal-source><Stock count={state.stockCount} label="Comprar monte" disabled={!canPlay||state.phase!=="draw"} onClick={()=>act({type:"tranca-draw"})}/></div>
+  <div data-drop-zone="discard"><button type="button" className="h2p-discard-target" disabled={!canPlay||(state.phase==="draw"?state.pileLocked:state.phase!=="play"||selected.length!==1)} aria-label={state.phase==="play"?"Descartar":"Comprar lixo e baixar"} onClick={()=>state.phase==="draw"?act({type:"tranca-pile",ids:selected,target}):act({type:"tranca-discard",id:selected[0]})}>{state.top?<CardFace card={state.top}/>:<span className="h2p-empty-card"><ArrowDown/></span>}<b>{state.discardCount}</b><small>{state.phase==="play"?"Lixo · descartar":state.pileLocked?"Lixo trancado":"Lixo · comprar"}</small></button></div>
+  <div className="h2p-dead"><span className="h2p-stack" aria-hidden="true"><Layers/><b>H2</b></span><b>{state.me.deadCount}</b><small>Morto</small></div></div>
+  <div className="h2p-lane h2p-meld-zone"><span>SEUS JOGOS · {state.me.redThrees.length} TRÊS VERMELHOS</span>{groups(state.me.melds,true)}
+   <button type="button" className="h2p-drop-meld" data-drop-zone="meld:new" disabled={!canPlay||state.phase!=="play"||!validMeld(state.hand.filter(c=>selected.includes(c.id)))} onClick={()=>act({type:"tranca-meld",ids:selected})}><Plus size={18}/> Baixar novo jogo</button>
+   {target!==undefined&&<small>Jogo {target} selecionado</small>}</div>
+  <Turn busy={busy}>{finished?turnLabel:state.turn!==self?"Aguardando adversário":state.phase==="draw"?"Sua vez · compre do monte ou do lixo":"Sua vez · baixe jogos ou descarte"}</Turn>
+  <div className="h2p-lane h2p-player"><div className="h2p-hand-caption"><span>SUAS CARTAS · {state.hand.length}</span><button type="button" aria-label="Ordenar cartas" onClick={()=>{capture();setSort(old=>old==="suit"?"rank":"suit");}}><Shuffle size={14}/> {sort==="suit"?"Naipes":"Valores"}</button></div><Hand cards={sortedHand(state.hand,sort)} selected={selected} onSelect={canPlay?toggle:undefined} onDrop={canPlay?(id,zone)=>{
+   const ids=[...new Set([...selected,id])];
+   if(zone==="discard"){if(state.phase==="draw"&&!state.pileLocked)act({type:"tranca-pile",ids,target});else if(state.phase==="play")act({type:"tranca-discard",id});}
+   else if(state.phase==="play"&&zone==="meld:new")act({type:"tranca-meld",ids});
+   else if(state.phase==="play"&&zone.startsWith("meld:"))act({type:"tranca-meld",ids,target:Number(zone.slice(5))});
+  }:undefined}/><small>{selected.length?selected.length+" selecionada(s)":turnLabel}</small></div>
+ </section></>}
+ {view.deadline!==null&&!finished&&<small className="h2p-demo-note">Prazo da decisão: {Math.max(0,Math.ceil((view.deadline-view.serverNow)/1000))} s</small>}
+ <section className="h2p-result" role="status" data-outcome={result??"idle"}><strong>{result==="player"?"Você venceu":result==="cpu"?"Adversário venceu":result==="tie"?"Empate":turnLabel}</strong><span>{state.forfeited?"Partida encerrada por desistência ou prazo.":"Sem apostas, prêmios ou movimentação de créditos."}</span></section>
+ <div className="h2p-actions">{finished?<button type="button" disabled={disabled} onClick={join}>Nova mesa multiplayer</button>:<button type="button" className="h2p-secondary" disabled={disabled} onClick={()=>{if(window.confirm("Desistir desta partida multiplayer?"))act({type:"forfeit"});}}>Desistir da partida</button>}</div>
+ </>}
+ <details className="h2p-help"><summary>Regras da mesa multiplayer</summary><p>{game==="poker"?"Cinco cartas por cliente. Cada jogador pode trocar uma vez ou manter a mão. As duas mãos são reveladas apenas depois das duas decisões.":game==="domino"?"Duplo-seis com 28 peças. Jogue nas extremidades, compre se não houver jogada e passe se o monte estiver vazio. Vence quem termina as peças ou tem menos pontos no bloqueio.":"Tranca de dois jogadores, dois baralhos e um morto por pessoa. Baixe trincas ou sequências, com até um curinga. Três pretos trancam o lixo; três vermelhos são expostos. Para bater após o morto, é necessária uma canastra."} Prazo de 90 segundos por decisão; a falta de resposta encerra a partida quando consultada. Nenhuma movimentação da carteira fictícia.</p></details>
+ </>;
+}
+
 export default function H2PracticeArena({game,onBack,cpToken}:{game:PracticeGameId;onBack:()=>void;cpToken:string}){
  const info=H2_GAMES.find(item=>item.id===game)!;
  const audio=usePracticeAudio(),[settings,setSettings]=useState(false);
  const [mode,setMode]=usePracticeSave<"solo"|"multiplayer">("mode-"+game,()=>"solo",(v):v is "solo"|"multiplayer"=>v==="solo"||v==="multiplayer");
- const supportsMulti=game==="truco-paulista"||game==="truco-mineiro",multi=supportsMulti&&mode==="multiplayer";
+ const supportsMulti=game!=="roulette",multi=supportsMulti&&mode==="multiplayer";
  return <PracticeAudio.Provider value={audio}><main onPointerDown={()=>{if(audio.prefs.enabled)audio.unlock()}} className="h2g-skin h2p-page" data-game={game}><div className="h2p-shell">
  <header className="h2p-head"><button type="button" aria-label="Voltar aos jogos" onClick={onBack}><ArrowLeft/></button><div><small>{multi?"H2 GAMES · MULTIPLAYER":"H2 GAMES · TREINO"}</small><h1>{info.label}</h1></div><button type="button" aria-label="Configurações de áudio" aria-expanded={settings} onClick={()=>setSettings(v=>!v)}>{audio.prefs.enabled?<Volume2/>:<VolumeX/>}</button></header>
  {settings&&<section className="h2p-audio-panel"><label><input type="checkbox" checked={audio.prefs.enabled} onChange={e=>audio.update({...audio.prefs,enabled:e.target.checked})}/> Efeitos sonoros</label><label>Volume <input type="range" min={0} max={1} step={.05} value={audio.prefs.volume} aria-label="Volume" onChange={e=>audio.update({...audio.prefs,volume:Number(e.target.value)})}/></label><label><input type="checkbox" checked={audio.prefs.voice} onChange={e=>audio.update({...audio.prefs,voice:e.target.checked})}/> Voz em português</label></section>}
  {supportsMulti&&<div className="h2p-actions h2p-mode-tabs" aria-label="Modo de jogo"><button type="button" aria-pressed={!multi} onClick={()=>setMode("solo")}>Solo</button><button type="button" aria-pressed={multi} onClick={()=>setMode("multiplayer")}>Multiplayer</button></div>}
- {multi&&supportsMulti?<HumanTruco variant={game} cpToken={cpToken}/>:<>
+ {multi&&game!=="roulette"?(game==="truco-paulista"||game==="truco-mineiro"?<HumanTruco variant={game} cpToken={cpToken}/>:<HumanTable game={game} cpToken={cpToken}/>):<>
  <p className="h2p-demo-note">Demonstração local · sem apostas, prêmios ou movimentação da carteira</p>
  {game==="truco-paulista"||game==="truco-mineiro"?<Truco variant={game}/>:game==="poker"?<Poker/>:game==="domino"?<Domino/>:game==="roulette"?<Roulette/>:<Tranca/>}
  </>}
