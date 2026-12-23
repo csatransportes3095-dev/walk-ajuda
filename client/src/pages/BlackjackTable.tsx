@@ -200,14 +200,14 @@ function drawHand(
     const progress = cue && !reducedMotion
       ? Math.min(1, Math.max(0, (elapsed - cue.delay) / TABLE_CARD_DEAL_DURATION_MS))
       : 1;
-    if (cue && !reducedMotion && elapsed < cue.delay) return;
+    if (cue && !cue.inPlace && !reducedMotion && elapsed < cue.delay) return;
     const eased = 1 - (1 - progress) ** 3;
     const targetX = centerX - handWidth / 2 + index * spacing;
     const targetY = topY + Math.abs(index - (cards.length - 1) / 2) * cardWidth * 0.035;
-    const sourceX = width * 0.83 - cardWidth / 2;
-    const sourceY = height * 0.49;
-    const x = cue && !reducedMotion ? sourceX + (targetX - sourceX) * eased : targetX;
-    const y = cue && !reducedMotion ? sourceY + (targetY - sourceY) * eased : targetY;
+    const sourceX = premium ? width * 0.86 - cardWidth / 2 : width * 0.83 - cardWidth / 2;
+    const sourceY = premium ? height * 0.48 - cardHeight / 2 : height * 0.49;
+    const x = cue && !cue.inPlace && !reducedMotion ? sourceX + (targetX - sourceX) * eased : targetX;
+    const y = cue && !cue.inPlace && !reducedMotion ? sourceY + (targetY - sourceY) * eased : targetY;
     const flipProgress = cue?.flip && !reducedMotion
       ? Math.min(1, Math.max(0, (elapsed - cue.delay) / TABLE_CARD_FLIP_DURATION_MS))
       : 1;
@@ -215,8 +215,8 @@ function drawHand(
     const scaleX = cue?.flip && !reducedMotion
       ? Math.max(0.035, Math.abs(Math.cos(Math.PI * flipProgress)))
       : 1;
-    const rotation = (index - (cards.length - 1) / 2) * 0.045 + (cue && !reducedMotion ? (1 - eased) * 0.12 : 0);
-    drawCard(ctx, x, y, cardWidth, cardHeight, hidden ? null : card, rotation, scaleX, cue && !reducedMotion ? Math.max(0.1, progress) : 1, premium);
+    const rotation = (index - (cards.length - 1) / 2) * 0.045 + (cue && !cue.inPlace && !reducedMotion ? (1 - eased) * 0.12 : 0);
+    drawCard(ctx, x, y, cardWidth, cardHeight, hidden ? null : card, rotation, scaleX, cue && !cue.inPlace && !reducedMotion ? Math.max(0.1, progress) : 1, premium);
   });
 }
 
@@ -323,6 +323,8 @@ export default function BlackjackTable({
   clipSources,
   dealerStateOverride,
   mediaMode = "video",
+  onDrawCard,
+  canDrawCard = false,
 }: {
   room: PublicRoom | null | undefined;
   multiplayer: boolean;
@@ -332,6 +334,8 @@ export default function BlackjackTable({
   clipSources?: Partial<Record<DealerClipState, string | null>>;
   dealerStateOverride?: DealerClipState | null;
   mediaMode?: "video" | "static";
+  onDrawCard?: () => void;
+  canDrawCard?: boolean;
 }) {
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const [presentation, setPresentation] = useState<DealerClipState>("idle");
@@ -528,6 +532,7 @@ export default function BlackjackTable({
           );
         })}
         <div className="bt-scene-shade" aria-hidden="true" />
+        {staticScene&&onDrawCard&&<button type="button" className="bt-physical-deck" aria-label="Comprar carta do baralho" disabled={!canDrawCard} onClick={onDrawCard}><span aria-hidden="true">♠<small>H2</small></span></button>}
         <canvas ref={canvasRef} className="bt-cards-canvas" aria-hidden="true" />
 
         <div className="bt-dealer-meta">
