@@ -794,7 +794,7 @@
   .h2g-premium.h2g-bj-workspace .bj-head .gr-head-actions button {width:44px;padding:0}
   .h2g-premium.h2g-bj-workspace .bj-wallet {padding:5px 9px;min-height:46px}
   .h2g-premium.h2g-bj-workspace .bt-scene-static {
-    height:clamp(188px,calc(100dvh - 340px),325px);
+    height:clamp(185px,calc(100dvh - 365px),400px);
   }
   .h2g-premium.h2g-bj-workspace .bj-controls-dock {gap:5px;padding:5px}
   .h2g-premium.h2g-bj-workspace .bj-round-status {min-height:48px;padding:6px 8px}
@@ -813,3 +813,7 @@
 }
 /* Very short or zoomed viewports may scroll naturally: never crop the controls,
    scale down the whole page or force a fixed overflow-hidden viewport. */
+
+@media(max-width:767px){
+  .h2g-premium.h2g-bj-workspace .bt-stage:has(.bt-seats:not(.bt-seats-single):not(:empty)) .bt-scene-static {height:clamp(165px,calc(100dvh - 410px),355px)}
+}
