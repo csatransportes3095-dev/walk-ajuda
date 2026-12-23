@@ -28,3 +28,8 @@
 .jd-open-card .jd-footer{font-size:11px}
 @media(max-width:380px){.jd-card-hub{padding-inline:5px}.jd-open-card .jd-embedded-game{padding:4px}.jd-open-card .jd-back{font-size:11px}.jd-open-card .jd-top h1{font-size:15px}}
 @media(prefers-reduced-motion:reduce){.jd-sprite-screen .jd-sprite-belt,.jd-sprite-screen .jd-live-strip{animation:none!important;will-change:auto}}
+
+@media(prefers-reduced-motion:no-preference){
+ .jd-sprite-screen .jd-reel-rest-motion{animation:h2-reel-settle 140ms cubic-bezier(.22,.8,.28,1)}
+ @keyframes h2-reel-settle{from{transform:translate3d(0,-7px,0)}to{transform:translate3d(0,0,0)}}
+}
