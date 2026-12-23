@@ -15,7 +15,7 @@ export function shuffle<T>(items:readonly T[],rng:RNG=randomInt):T[]{
 export function deck(copies=1,ranks=Array.from({length:13},(_,i)=>i+2)):Card[]{
  return Array.from({length:copies},(_,copy)=>SUITS.flatMap(suit=>ranks.map(rank=>({id:copy+"-"+suit+"-"+rank,suit,rank})))).flat();
 }
-export const rankLabel=(rank:number)=>({11:"J",12:"Q",13:"K",14:"A"}[rank]??String(rank));
+export const rankLabel=(rank:number)=>(({11:"J",12:"Q",13:"K",14:"A"} as Record<number,string>)[rank]??String(rank));
 export const suitLabel:Record<Suit,string>={clubs:"♣",diamonds:"♦",hearts:"♥",spades:"♠"};
 export const cardLabel=(c:Card)=>rankLabel(c.rank)+suitLabel[c.suit];
 
