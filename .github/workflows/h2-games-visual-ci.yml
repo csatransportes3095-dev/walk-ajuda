@@ -6,7 +6,13 @@ on:
     paths:
       - 'client/src/pages/JacareDemo*'
       - 'client/src/pages/Blackjack*'
-      - 'client/src/pages/H2GamesVisual.css'
+      - 'client/src/pages/H2Games*.css'
+      - 'client/src/pages/H2PracticeArena*'
+      - 'client/src/components/JacareDemoSettings.tsx'
+      - 'server/routers/jacareDemo.ts'
+      - 'shared/h2GameCatalog.ts'
+      - 'shared/h2PracticeGames*'
+      - 'shared/h2Tranca.ts'
       - 'client/src/pages/GameRoom.css'
       - 'client/public/jacare-media/**'
       - 'client/public/blackjack-media/**'
@@ -40,13 +46,17 @@ jobs:
           export default {
             test: {
               environment: "node",
-              include: ["shared/jacareDaily.test.ts", "shared/blackjackDemo.test.ts", "shared/blackjackPresentation.test.ts"],
+              include: ["shared/jacareDaily.test.ts", "shared/blackjackDemo.test.ts", "shared/blackjackPresentation.test.ts", "shared/h2PracticeGames.test.ts"],
             },
           };
           EOF
           pnpm exec vitest run --config "$RUNNER_TEMP/h2-games-vitest.config.mjs"
-      - name: Compile actual frontend
-        run: pnpm exec vite build
+      - name: Type-check local game engines
+        run: pnpm exec tsc --noEmit --strict --target ES2022 --module ESNext --moduleResolution bundler --skipLibCheck shared/h2GameCatalog.ts shared/h2PracticeGames.ts shared/h2Tranca.ts
+      - name: Compile actual frontend and backend
+        run: |
+          pnpm exec vite build
+          pnpm exec esbuild server/_core/index.ts --platform=node --packages=external --bundle --format=esm --outdir="$RUNNER_TEMP/h2-games-server"
       - name: Install isolated browser test dependencies
         run: |
           npm install --prefix "$RUNNER_TEMP/h2-games-browser" --no-save --ignore-scripts playwright@1.56.1
