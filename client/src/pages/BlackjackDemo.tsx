@@ -7,6 +7,7 @@ import {tableMotion,type TableMotion} from "@shared/blackjackPresentation";
 import {useBlackjackAudio} from "./useBlackjackAudio";
 import "./GameRoom.css";
 import "./BlackjackDemo.css";
+import "./H2GamesVisual.css";
 type View={balance:number;nextGrantAt:number;serverNow:number;room:PublicRoom|null};
 const fmt=(n:number)=>n.toLocaleString("pt-BR",{maximumFractionDigits:1});
 const outcomes={win:"Vitória",blackjack:"Blackjack natural",push:"Empate",loss:"Derrota"} as const;
@@ -93,7 +94,7 @@ export default function BlackjackDemo({cpToken,onBack}:{cpToken:string;onBack:()
   const multiplayer=room?.mode==="multiplayer"&&(active||finished)||!active&&mode==="multiplayer";
   const net=self?self.payoutHalf/2-self.cost:0;
   const validCost=Number.isInteger(cost)&&cost>=1&&cost<=50&&cost<=(data?.balance??0);
-  return <main className="bj-page bj-compact bj-readable bj-table-screen gr-page"><div className="bj-shell">
+  return <main className="bj-page bj-compact bj-readable bj-table-screen gr-page h2g-skin h2g-blackjack"><div className="bj-shell">
     <header className="bj-head">
       <button type="button" onClick={onBack} disabled={busy} aria-label="Voltar aos jogos"><ArrowLeft size={18}/> Jogos</button>
       <h1>BLACKJACK <em>21</em></h1>
@@ -113,6 +114,7 @@ export default function BlackjackDemo({cpToken,onBack}:{cpToken:string;onBack:()
     </div>
     {error&&<div className="bj-error" role="alert"><span>{error}</span><button disabled={busy} onClick={()=>void reload()}>Consultar novamente</button>{pendingJoin.current&&!active&&<button disabled={busy} onClick={()=>{pendingJoin.current=null;void reload();}}>Voltar à seleção</button>}</div>}
     <div className="bj-controls-dock">
+      <h2 className="h2g-panel-heading">Controles da mesa</h2>
       {waiting&&<div className="bj-actions"><button disabled={busy||room.seats.length<2} onClick={()=>void command("start")}>Iniciar rodada</button><button disabled={busy} onClick={()=>void command("leave")}>Sair e devolver</button></div>}
       {playing&&<div className="bj-actions"><button disabled={!yours||busy} onClick={()=>void command("hit")}>Pedir carta</button><button disabled={!yours||busy} onClick={()=>void command("stand")}>Parar</button></div>}
       {!active&&<>
