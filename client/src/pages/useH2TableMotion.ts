@@ -58,5 +58,8 @@ export function useH2TableMotion(){
  useLayoutEffect(()=>()=>{
   stop();pending.current=null;initialized.current=false;
  },[]);
- return {tableRef,capture};
+ function deal(source?:HTMLElement|null){
+  capture(source);if(pending.current)pending.current.positions.clear();
+ }
+ return {tableRef,capture,deal};
 }
