@@ -5,6 +5,7 @@ import { type Mode,type PublicRoom } from "@shared/blackjackDemo";
 import BlackjackTable from "./BlackjackTable";
 import {tableMotion,type TableMotion} from "@shared/blackjackPresentation";
 import {useBlackjackAudio} from "./useBlackjackAudio";
+import {usePracticeSave} from "./usePracticeSave";
 import "./GameRoom.css";
 import "./BlackjackDemo.css";
 import "./H2GamesVisual.css";
@@ -13,7 +14,9 @@ type View={balance:number;nextGrantAt:number;serverNow:number;room:PublicRoom|nu
 const fmt=(n:number)=>n.toLocaleString("pt-BR",{maximumFractionDigits:1});
 const outcomes={win:"Vitória",blackjack:"Blackjack natural",push:"Empate",loss:"Derrota"} as const;
 export default function BlackjackDemo({cpToken,onBack}:{cpToken:string;onBack:()=>void}){
-  const [data,setData]=useState<View|null>(null),[mode,setMode]=useState<Mode>("solo"),[cost,setCost]=useState(10);
+  const [data,setData]=useState<View|null>(null);
+  const [mode,setMode]=usePracticeSave<Mode>("blackjack-mode",()=>"solo",(v):v is Mode=>v==="solo"||v==="multiplayer");
+  const [cost,setCost]=usePracticeSave("blackjack-cost",()=>10,(v):v is number=>typeof v==="number"&&Number.isInteger(v)&&v>=1&&v<=50);
   const [busy,setBusy]=useState(false),[error,setError]=useState("");
   const rulesDialog=useRef<HTMLDialogElement>(null);
   const previousRoom=useRef<PublicRoom|null|undefined>(undefined);
@@ -68,6 +71,7 @@ export default function BlackjackDemo({cpToken,onBack}:{cpToken:string;onBack:()
       const timer=window.setTimeout(()=>void reload(),Math.max(100,room.deadline-data.serverNow+100));
       return()=>clearTimeout(timer);
     }
+    if(room?.mode==="solo")return;
     const poll=window.setInterval(()=>void reload(),2500);
     return()=>clearInterval(poll);
   },[active,room?.phase,room?.turn,room?.self,room?.deadline,data?.serverNow,reload]);
@@ -110,7 +114,7 @@ export default function BlackjackDemo({cpToken,onBack}:{cpToken:string;onBack:()
       {finished&&!outcomesVisible?<div><strong>Dealer revelando sua mão</strong><span>O resultado aparece após a revelação completa.</span></div>:
       finished&&self?.outcome?<><div className="h2g-bj-receipt-title"><strong>{outcomes[self.outcome]}</strong><span>RESULTADO DA RODADA</span></div><b className="bj-net-value">{net>0?"+":""}{fmt(net)} <small>líquido</small></b><div className="h2g-bj-receipt-details"><span>Usado: <b>{fmt(self.cost)}</b></span><span>Devolvido: <b>{fmt(self.payoutHalf/2)}</b></span></div></>:
       waiting?<><div><strong>Aguardando jogadores reais</strong><span>Mínimo de 2 para iniciar</span></div><b>{room.seats.length}/5</b></>:
-      playing?<><div><strong>{yours?"Sua vez":(room.turn!==null?room.seats[room.turn].label:"Dealer")+" está jogando"}</strong><span>Após 90 s sem ação, a mão para.</span></div></>:
+      playing?<><div><strong>{yours?"Sua vez":(room.turn!==null?room.seats[room.turn].label:"Dealer")+" está jogando"}</strong><span>{room.mode==="solo"?"Sua mão fica salva ao sair.":"Mesa compartilhada · 90 s por turno."}</span></div></>:
       <div><strong>{busy?"Confirmando com o servidor":"Escolha o valor da rodada"}</strong><span>Créditos fictícios, sem valor monetário.</span></div>}
     </div>
     {error&&<div className="bj-error" role="alert"><span>{error}</span><button disabled={busy} onClick={()=>void reload()}>Consultar novamente</button>{pendingJoin.current&&!active&&<button disabled={busy} onClick={()=>{pendingJoin.current=null;void reload();}}>Voltar à seleção</button>}</div>}
@@ -119,13 +123,12 @@ export default function BlackjackDemo({cpToken,onBack}:{cpToken:string;onBack:()
       {playing&&<div className="bj-actions"><button disabled={!yours||busy||revealPending} onClick={()=>void command("hit")}>Pedir carta</button><button disabled={!yours||busy||revealPending} onClick={()=>void command("stand")}>Parar</button></div>}
       {!active&&<>
         <div className="bj-setup"><div className="bj-mode-tabs" aria-label="Escolher mesa"><button type="button" aria-pressed={mode==="solo"} disabled={busy||!!pendingJoin.current} onClick={()=>setMode("solo")}>Solo · Dealer</button><button type="button" aria-pressed={mode==="multiplayer"} disabled={busy||!!pendingJoin.current} onClick={()=>setMode("multiplayer")}>Multiplayer</button></div>
-        <label className="bj-stake"><span>Valor</span><input aria-label="Valor da rodada" type="number" inputMode="numeric" min={1} max={50} step={1} value={cost} disabled={busy||!!pendingJoin.current} onChange={e=>setCost(Number(e.target.value))}/></label></div>
-        <div className="bj-quick" aria-label="Valores em créditos fictícios">{[1,5,10,20,50].map(n=><button key={n} disabled={busy||!!pendingJoin.current} aria-pressed={n===cost} onClick={()=>setCost(n)}>{n}</button>)}</div>
+        <label className="bj-stake bj-stake-menu"><span>Valor</span><select aria-label="Valor da rodada" value={cost} disabled={busy||!!pendingJoin.current} onChange={e=>setCost(Number(e.target.value))}>{[1,5,10,15,20,50,...([1,5,10,15,20,50].includes(cost)?[]:[cost])].sort((a,b)=>a-b).map(n=><option key={n} value={n}>{n}</option>)}</select></label></div>
         {data&&cost>data.balance&&!pendingJoin.current&&<p className="bj-balance-note" role="status">Saldo insuficiente para {fmt(cost)} créditos.</p>}
-        <button className="bj-primary" disabled={busy||!data||(!pendingJoin.current&&!validCost)} onClick={()=>void enter()}>{pendingJoin.current?"Confirmar solicitação anterior":mode==="solo"?"Distribuir cartas":"Entrar na mesa"}{!pendingJoin.current&&validCost?" · "+fmt(cost)+" créditos":""}</button>
+        <button className="bj-primary" disabled={busy||!data||(!pendingJoin.current&&!validCost)} onClick={()=>void enter()}>{pendingJoin.current?"Confirmar solicitação anterior":mode==="solo"?"Iniciar mão":"Entrar na mesa"}{!pendingJoin.current&&validCost?" · "+fmt(cost)+" créditos":""}</button>
       </>}
       <footer className="bj-footer"><ShieldCheck size={13}/> Demo gratuita · 18+ · sem valor monetário</footer>
     </div>
-    <dialog className="bj-rules-dialog" ref={rulesDialog}><div className="bj-dialog-head"><h2>Regras e pagamentos</h2><button type="button" onClick={()=>rulesDialog.current?.close()} aria-label="Fechar regras">×</button></div><div className="bj-preferences"><span>Som ambiente</span><button type="button" className="bt-ambient-toggle" onClick={()=>void toggleAmbient()} aria-label={ambientEnabled?"Desativar ambiente":"Ativar ambiente"} aria-pressed={ambientEnabled}>{ambientEnabled?"Ligado":"Desligado"}</button></div><p>Objetivo: aproximar-se de 21 sem ultrapassar e superar o dealer. Ás vale 1 ou 11; figuras valem 10. Um baralho de 52 cartas é embaralhado no servidor a cada rodada. O dealer compra até atingir 17 e para também em 17 suave. Não há divisão de mão, dobra ou seguro. Empate devolve 1×, vitória comum devolve 2× e Blackjack natural devolve 2,5× o valor utilizado; derrota não devolve créditos. Cada cliente usa de 1 a 50 créditos fictícios. Em mesas multiplayer, cada mão disputa contra o mesmo dealer. Após 90 segundos sem ação, o sistema para a mão quando a mesa é consultada. Uma mesa em espera pode ser cancelada pelo cliente com devolução integral. Sem bots, depósitos, saques, compras ou conversão em dinheiro.</p><button className="bj-primary" type="button" onClick={()=>rulesDialog.current?.close()}>Fechar</button></dialog>
+    <dialog className="bj-rules-dialog" ref={rulesDialog}><div className="bj-dialog-head"><h2>Regras e pagamentos</h2><button type="button" onClick={()=>rulesDialog.current?.close()} aria-label="Fechar regras">×</button></div><div className="bj-preferences"><span>Som ambiente</span><button type="button" className="bt-ambient-toggle" onClick={()=>void toggleAmbient()} aria-label={ambientEnabled?"Desativar ambiente":"Ativar ambiente"} aria-pressed={ambientEnabled}>{ambientEnabled?"Ligado":"Desligado"}</button></div><p>Objetivo: aproximar-se de 21 sem ultrapassar e superar o dealer. Ás vale 1 ou 11; figuras valem 10. Um baralho de 52 cartas é embaralhado no servidor a cada rodada. O dealer compra até atingir 17 e para também em 17 suave. Não há divisão de mão, dobra ou seguro. Empate devolve 1×, vitória comum devolve 2× e Blackjack natural devolve 2,5× o valor utilizado; derrota não devolve créditos. Cada cliente usa de 1 a 50 créditos fictícios. Em mesas multiplayer, cada mão disputa contra o mesmo dealer. No solo, a mão fica salva sem limite de tempo. No multiplayer, após 90 segundos sem ação, o sistema para a mão quando a mesa é consultada. Uma mesa em espera pode ser cancelada pelo cliente com devolução integral. Sem bots, depósitos, saques, compras ou conversão em dinheiro.</p><button className="bj-primary" type="button" onClick={()=>rulesDialog.current?.close()}>Fechar</button></dialog>
   </div></main>;
 }
