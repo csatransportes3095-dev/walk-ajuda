@@ -879,6 +879,8 @@ try{
           await page.getByRole("button",{name:"Vermelho",exact:true}).click();
           await page.getByRole("button",{name:"Confirmar previsão",exact:true}).click();
         }else if(game==="poker"){
+          assert.equal(await page.getByRole("button",{name:"Manter mão",exact:true}).count(),1,"The explicit keep-hand action must have a distinct accessible name");
+          assert(await page.getByRole("button",{name:"Confirmar pelo baralho",exact:true}).isEnabled());
           await page.getByRole("button",{name:"Manter mão",exact:true}).click();
         }else{
           page.once("dialog",dialog=>dialog.accept());
