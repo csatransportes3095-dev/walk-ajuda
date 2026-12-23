@@ -88,7 +88,7 @@ export function drawPoker(hand:PokerHand,selected:readonly string[]):PokerHand{
 
 // Double-six draw dominoes, oriented chain, legal moves and blocked-hand scoring.
 export type Tile={id:string;a:number;b:number};
-export type DominoState={player:Tile[];cpu:Tile[];stock:Tile[];chain:Tile[];passed:boolean;winner:TrickResult|null;note:string};
+export type DominoState={player:Tile[];cpu:Tile[];stock:Tile[];chain:Tile[];passed:boolean;winner:TrickResult|null;note:string;cpuPending?:boolean};
 export function dominoSet():Tile[]{
  const tiles:Tile[]=[];for(let a=0;a<=6;a++)for(let b=a;b<=6;b++)tiles.push({id:a+"-"+b,a,b});return tiles;
 }
@@ -116,16 +116,24 @@ function dominoCpu(state:DominoState){
  else{state.passed=true;state.note="Computador passou. Sua vez.";}
  return state;
 }
-export function dominoAction(state:DominoState,action:{type:"place";id:string;side:"left"|"right"}|{type:"draw"}|{type:"pass"}):DominoState{
- if(state.winner)return state;
+export function advanceDominoCpu(state:DominoState):DominoState{
+ if(!state.cpuPending||state.winner)return state;
+ return dominoCpu({...structuredClone(state),cpuPending:false});
+}
+function nextDominoTurn(state:DominoState,deferCpu:boolean){
+ if(!deferCpu)return dominoCpu(state);
+ return {...state,cpuPending:true,note:"Computador está jogando."};
+}
+export function dominoAction(state:DominoState,action:{type:"place";id:string;side:"left"|"right"}|{type:"draw"}|{type:"pass"},deferCpu=false):DominoState{
+ if(state.winner||state.cpuPending)return state;
  const s=structuredClone(state),hasMove=s.player.some(t=>dominoSides(t,s.chain).length);
  if(action.type==="draw"){if(hasMove||!s.stock.length)return state;s.player.push(s.stock.shift()!);s.note="Peça comprada.";return s;}
- if(action.type==="pass"){if(hasMove||s.stock.length)return state;if(s.passed){const a=pips(s.player),b=pips(s.cpu);s.winner=a===b?"tie":a<b?"player":"cpu";s.note="Jogo fechado.";return s;}s.passed=true;return dominoCpu(s);}
+ if(action.type==="pass"){if(hasMove||s.stock.length)return state;if(s.passed){const a=pips(s.player),b=pips(s.cpu);s.winner=a===b?"tie":a<b?"player":"cpu";s.note="Jogo fechado.";return s;}s.passed=true;return nextDominoTurn(s,deferCpu);}
  const tile=s.player.find(t=>t.id===action.id);
  if(!tile||!dominoSides(tile,s.chain).includes(action.side))return state;
  placeTile(tile,s.chain,action.side);s.player=s.player.filter(t=>t.id!==tile.id);s.passed=false;
  if(!s.player.length){s.winner="player";s.note="Você terminou as peças." ;return s;}
- return dominoCpu(s);
+ return nextDominoTurn(s,deferCpu);
 }
 
 // European wheel: equally likely 0–36. Practice predictions only; no bets.
