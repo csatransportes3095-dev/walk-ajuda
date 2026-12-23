@@ -14,6 +14,7 @@ import "./H2GamesReference.css";
 import {H2_GAMES,H2_GAME_IDS,type H2GameId} from "@shared/h2GameCatalog";
 import {PracticeScope,sessionScope,usePracticeSave} from "./usePracticeSave";
 import H2PracticeArena,{H2PracticePreview} from "./H2PracticeArena";
+import H2SharedDraw from "./H2SharedDraw";
 type View={balance:number;nextGrantAt:number;serverNow:number;sequence:number;granted:number;last:DemoResult|null;housePercent:number;fund:number};
 const chance=(weight:number)=>(weight*100/ODDS_SCALE).toLocaleString("pt-BR",{maximumFractionDigits:4})+"%";
 const labels:Record<Animal,string>={croc:"Jacaré",fish:"Peixe",duck:"Pato",turtle:"Tartaruga",bonus:"Bônus"};
@@ -35,7 +36,7 @@ function LineOverlay({line}:{line:number}){
     {PAYLINES[line].map((r,c)=><circle key={c} cx={50+c*100} cy={50+r*100} r="5" fill="#fff0b4" stroke="#805d2d" strokeWidth="1.5"/>)}
   </svg>;
 }
-function Reels({result,pending,rolling,stopped,animate}:{result:DemoResult|null|undefined;pending:DemoResult|null;rolling:boolean;stopped:number;animate:boolean}){
+function Reels({result,pending,rolling,stopped,animate}:{result:Pick<DemoResult,"board"|"line">|null|undefined;pending:Pick<DemoResult,"board"|"line">|null;rolling:boolean;stopped:number;animate:boolean}){
   const sprite=useJacareReelSprite();
   const final=pending??result;
   const board=final?.board??idleBoard;
@@ -81,7 +82,7 @@ function playTone(ctx:AudioContext,animal:Animal,volume:number){
   gain.gain.setValueAtTime(.001,t);gain.gain.exponentialRampToValueAtTime(Math.max(.001,.065*volume),t+.06);gain.gain.exponentialRampToValueAtTime(.001,t+.43);
   osc.connect(filter);filter.connect(gain);gain.connect(ctx.destination);osc.start(t);osc.stop(t+.45);
 }
-function Game({cpToken,onBack}:{cpToken:string;onBack:()=>void}){
+function Game({cpToken,onBack,onMulti}:{cpToken:string;onBack:()=>void;onMulti:()=>void}){
   const [result,setResult]=useState<View|null>(null),[error,setError]=useState("");
   const [cost,setCost]=usePracticeSave("jacare-cost",()=>1,(v):v is number=>typeof v==="number"&&Number.isInteger(v)&&v>=1&&v<=50);
   const [rolling,setRolling]=useState(false),[pending,setPending]=useState<DemoResult|null>(null),[stopped,setStopped]=useState(0);
@@ -144,7 +145,7 @@ function Game({cpToken,onBack}:{cpToken:string;onBack:()=>void}){
       <div className="jd-daily"><Gift size={19}/><div><b>Recarga gratuita</b><span>+{formatDemoWholeBRL(1000)} / 24h · {result?clock(remaining):"—"}</span></div></div>
     </div>
     <section className="jd-machine gr-cabinet jd-cinema">
-      <div className="jd-machine-top"><span className="h2g-stage-label">4 × 3 · 5 linhas</span><button type="button" className="jd-rules-link" disabled={!result||rolling} onClick={()=>setGuide(true)}><List size={16}/> Tabela e chances</button></div>
+      <div className="jd-machine-top"><button type="button" className="jd-rules-link" disabled={rolling} title="Modo solo · abrir sala compartilhada" onClick={onMulti}>Multiplayer</button><button type="button" className="jd-rules-link" disabled={!result||rolling} onClick={()=>setGuide(true)}><List size={16}/> Tabela e chances</button></div>
       <div className="h2g-board-region">
         <div className="jd-cabinet-screen"><div className="jd-stage"><Reels result={last} pending={pending} rolling={rolling} stopped={stopped} animate={animate}/></div></div>
       </div>
@@ -180,6 +181,19 @@ function Game({cpToken,onBack}:{cpToken:string;onBack:()=>void}){
   </div></main>;
 }
 
+function JacareModes({cpToken,onBack}:{cpToken:string;onBack:()=>void}){
+ const [mode,setMode]=usePracticeSave<"solo"|"multiplayer">("mode-jacare",()=>"solo",(v):v is "solo"|"multiplayer"=>v==="solo"||v==="multiplayer");
+ if(mode==="solo")return <Game cpToken={cpToken} onBack={onBack} onMulti={()=>setMode("multiplayer")}/>;
+ return <main className="h2g-skin h2p-page h2g-jacare h2g-stage-v2 h2g-premium h2g-reference jd-readable jd-sprite-screen" data-game="jacare"><div className="h2p-shell">
+  <header className="h2p-head"><button type="button" aria-label="Voltar aos jogos" onClick={onBack}><ArrowLeft/></button><div><small>H2 GAMES · MULTIPLAYER</small><h1>Jacaré Dourado</h1></div><Crown aria-hidden="true"/></header>
+  <div className="h2p-actions h2p-mode-tabs" aria-label="Modo de jogo"><button type="button" aria-pressed={false} onClick={()=>setMode("solo")}>Solo</button><button type="button" aria-pressed={true} onClick={()=>setMode("multiplayer")}>Multiplayer</button></div>
+  <H2SharedDraw game="jacare" cpToken={cpToken} renderJacare={board=><section className="h2p-table h2p-shared-jacare-board" data-result-ready={!!board}>
+   <div className="jd-cabinet-screen"><div className="jd-stage">{board?<Reels result={{board,line:null}} pending={null} rolling={false} stopped={4} animate={false}/>:<div className="jd-reels" aria-label="Painel aguardando resultado">{Array.from({length:4},(_,col)=><div className="jd-reel" key={col}>{Array.from({length:3},(_,row)=><div className="jd-cell h2p-shared-placeholder" key={row}>?</div>)}</div>)}</div>}</div></div>
+   <p className="h2p-demo-note">Preveja a figura na célula destacada · segunda coluna, segunda linha.</p>
+  </section>}/>
+ </div></main>;
+}
+
 const validGame=(v:unknown):v is "hub"|H2GameId=>v==="hub"||H2_GAME_IDS.includes(v as H2GameId);
 function Hub({cpToken}:{cpToken:string}){
   const [game,setGame]=usePracticeSave<"hub"|H2GameId>("active-game",()=>"hub",validGame),[balance,setBalance]=useState<number|null>(null),[error,setError]=useState("");
@@ -204,7 +218,7 @@ function Hub({cpToken}:{cpToken:string}){
   // A game already open can finish; a hidden game cannot be reopened.
   if(game!=="hub"&&!restored)return <main className="jd-page">{visibility.isError?<><p role="alert">Não foi possível recuperar o jogo.</p><button onClick={()=>void visibility.refetch()}>Tentar novamente</button><button onClick={()=>setGame("hub")}>Voltar aos jogos</button></>:<p role="status">Recuperando partida…</p>}</main>;
   if(game==="blackjack")return <BlackjackDemo cpToken={cpToken} onBack={()=>setGame("hub")}/>;
-  if(game==="jacare")return <Game cpToken={cpToken} onBack={()=>setGame("hub")}/>;
+  if(game==="jacare")return <JacareModes cpToken={cpToken} onBack={()=>setGame("hub")}/>;
   if(game!=="hub")return <H2PracticeArena key={game} game={game} cpToken={cpToken} onBack={()=>setGame("hub")}/>;
   return <main className="bj-hub gr-page gr-lobby h2g-skin h2g-lobby h2g-premium h2g-reference"><div className="bj-hub-shell">
     <header className="bj-hub-head"><a href="/" aria-label="Voltar ao site"><ArrowLeft size={20}/><span>Voltar ao site</span></a><h1><Crown size={23} aria-hidden="true"/><span>H2</span> GAMES</h1><small>DEMO · 18+</small></header>
@@ -221,7 +235,7 @@ function Hub({cpToken}:{cpToken:string}){
     <div className="bj-game-grid" data-visible-games={visibleCount}>
       {showJacare&&<button type="button" className="bj-game-card h2g-game-card" onClick={()=>setGame("jacare")}>
         <div className="bj-game-art h2g-cover h2g-cover--croc" aria-hidden="true"><img src="/jacare-media/h2-approved-croc-cover.svg" alt="" draggable={false}/></div>
-        <div className="h2g-card-copy"><h3>JACARÉ DOURADO</h3><span className="h2g-card-kicker">COMBINAÇÕES · DEMO</span></div>
+        <div className="h2g-card-copy"><h3>JACARÉ DOURADO</h3><span className="h2g-card-kicker">COMBINAÇÕES · SOLO / MULTI</span></div>
         <span className="h2g-game-action">Abrir jogo <ChevronRight size={18} aria-hidden="true"/></span>
       </button>}
       {showBlackjack&&<button type="button" className="bj-game-card h2g-game-card" onClick={()=>setGame("blackjack")}>
@@ -233,10 +247,10 @@ function Hub({cpToken}:{cpToken:string}){
         return <button key={item.id} type="button" className="bj-game-card h2g-game-card h2g-practice-tile" data-game={item.id} onClick={()=>setGame(item.id)}>
           <div className="bj-game-art h2g-cover h2g-cover--practice" aria-hidden="true"><H2PracticePreview game={item.id}/></div>
           <div className="h2g-card-copy"><h3>{item.label}</h3><span className="h2g-card-kicker">{item.description}</span></div>
-          <span className="h2g-game-action">{item.id==="roulette"?"Abrir treino":"Abrir jogo"} <ChevronRight size={18} aria-hidden="true"/></span>
+          <span className="h2g-game-action">Abrir jogo <ChevronRight size={18} aria-hidden="true"/></span>
         </button>;
       })}
-    </div></section><p className="bj-hub-note">Jacaré e Blackjack: {formatDemoBRL(1000)} fictícios gratuitos a cada 24h (1.000 créditos).<br/>Truco, Poker, Dominó e Tranca: treino solo ou multiplayer sem carteira. Roleta: treino local. Presença aproximada registrada no Jacaré e Blackjack.</p>
+    </div></section><p className="bj-hub-note">Jacaré e Blackjack: {formatDemoBRL(1000)} fictícios gratuitos a cada 24h (1.000 créditos).<br/>Truco, Poker, Dominó, Tranca e Roleta: solo ou multiplayer sem carteira. Jacaré multiplayer: previsão gratuita sem movimentar créditos. Presença aproximada registrada no Jacaré e Blackjack.</p>
   </div></main>;
 }
 function ScopedHub({cpToken}:{cpToken:string}){

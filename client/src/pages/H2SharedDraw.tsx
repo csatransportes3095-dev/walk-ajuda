@@ -1,0 +1,82 @@
+import {useCallback,useEffect,useRef,useState,type CSSProperties,type ReactNode} from "react";
+import {trpc} from "@/lib/trpc";
+import {WHEEL,rouletteColor} from "@shared/h2PracticeGames";
+import {ANIMALS,type Animal} from "@shared/jacareDaily";
+import "./H2PracticeArena.css";
+
+const choicesLabel={red:"Vermelho",black:"Preto",green:"Zero",fish:"Peixe",duck:"Pato",turtle:"Tartaruga",croc:"Jacaré",bonus:"Bônus"} as const;
+type Choice=keyof typeof choicesLabel;
+function SharedWheel({number}:{number:number|null}){
+ const angle=number===null?0:360-WHEEL.indexOf(number as typeof WHEEL[number])*360/37;
+ return <section className="h2p-table h2p-roulette">
+  <div className="h2p-wheel" role="img" aria-label={number===null?"Roleta europeia de 37 casas":"Roleta europeia · "+number+" · "+choicesLabel[rouletteColor(number)]}>
+   <div className="h2p-wheel-viewport"><div className="h2p-wheel-ring" style={{transform:"rotate("+angle+"deg)"}}>{WHEEL.map((n,i)=><span key={n} className={"h2p-wheel-pocket h2p-pocket-"+rouletteColor(n)} style={{"--i":i} as CSSProperties} data-current={number===n}>{n}</span>)}</div></div><span className="h2p-wheel-marker" aria-hidden="true"/>
+   <div className="h2p-wheel-center"><small>RESULTADO</small><b>{number??"—"}</b><span>{number===null?"0–36":choicesLabel[rouletteColor(number)]}</span></div>
+  </div><p>37 casas · um único número para os dois jogadores.</p>
+ </section>;
+}
+// Server-authoritative shared draw. A click only submits the selected prediction.
+// No balance, cost, payout or local random outcome is created.
+export default function H2SharedDraw({game,cpToken,renderJacare}:{game:"roulette"|"jacare";cpToken:string;renderJacare?:(board:Animal[][]|null)=>ReactNode}){
+ const mutation=trpc.jacareDemo.sharedDraw.useMutation(),mutate=mutation.mutateAsync;
+ type Response=Awaited<ReturnType<typeof mutate>>;
+ type Command=Parameters<typeof mutate>[0]["command"];
+ const [view,setView]=useState<Response|null>(null),[error,setError]=useState(""),[busy,setBusy]=useState(false),[selected,setSelected]=useState<Choice|null>(null);
+ const alive=useRef(false),polling=useRef(false),commandBusy=useRef(false),generation=useRef(0),pendingJoin=useRef<string|null>(null);
+ const poll=useCallback(async()=>{
+   if(polling.current||commandBusy.current)return;
+   const epoch=generation.current;polling.current=true;
+   try{
+     const next=await mutate({cpToken,game,command:{kind:"status"}});
+     if(alive.current&&generation.current===epoch){setView(next);setError("");}
+   }catch{if(alive.current&&generation.current===epoch)setError("Conexão interrompida. Aguardando nova consulta à mesa.");}
+   finally{polling.current=false;}
+ },[mutate,cpToken,game]);
+ useEffect(()=>{
+   alive.current=true;void poll();
+   const timer=window.setInterval(()=>{if(document.visibilityState==="visible")void poll();},2500);
+   const focus=()=>void poll();window.addEventListener("focus",focus);document.addEventListener("visibilitychange",focus);
+   return()=>{alive.current=false;generation.current++;clearInterval(timer);window.removeEventListener("focus",focus);document.removeEventListener("visibilitychange",focus);};
+ },[poll]);
+ async function send(command:Command){
+   if(commandBusy.current)return;
+   commandBusy.current=true;generation.current++;setBusy(true);
+   try{
+     const next=await mutate({cpToken,game,command});
+     if(alive.current){
+       setView(next);setError("");
+       if(command.kind==="join"){pendingJoin.current=null;setSelected(null);}
+     }
+   }catch(e){if(alive.current)setError(e instanceof Error?e.message:"Não foi possível confirmar a previsão.");}
+   finally{commandBusy.current=false;if(alive.current)setBusy(false);}
+ }
+ const room=view?.room,state=room?.state,disabled=busy||!view||!!error;
+ const canPlay=!disabled&&room?.phase==="playing"&&state?.turn===room.self&&state.ownChoice===null;
+ const finished=room?.phase==="finished",result=state?.result;
+ const options:readonly Choice[]=game==="roulette"?["red","black","green"]:ANIMALS;
+ const join=()=>{pendingJoin.current??=crypto.randomUUID();void send({kind:"join",requestId:pendingJoin.current});};
+ function action(kind:"start"|"leave"){if(room)void send({kind,roomId:room.id,revision:room.revision});}
+ function act(value:Extract<Command,{kind:"act"}>["action"]){if(room&&!disabled)void send({kind:"act",roomId:room.id,revision:room.revision,action:value});}
+ const outcome=state?.winner===null||state?.winner===undefined?"Aguardando resultado":state.winner==="tie"?"Empate":state.winner===room?.self?"Você venceu":"Adversário venceu";
+ return <div className="h2p-shared-draw">
+  <p className="h2p-demo-note">Multiplayer · clientes reais · previsão gratuita, sem apostas ou prêmios</p>
+  {error&&<div className="h2p-save-alert" role="alert">{error} <button type="button" onClick={()=>void poll()}>Consultar mesa</button></div>}
+  {!view?<p role="status">Consultando sua mesa…</p>:!room||room.phase==="cancelled"?<section className="h2p-result"><strong>Mesa para dois jogadores</strong><span>Os dois clientes recebem o mesmo resultado.</span><div className="h2p-actions"><button type="button" disabled={disabled} onClick={join}>Entrar na mesa multiplayer</button></div></section>:
+  room.phase==="waiting"?<section className="h2p-result"><strong>Aguardando jogadores reais</strong><span data-testid="h2-multi-player-count">{room.players.length}/2 jogadores</span><span>{room.players.map(p=>p.label).join(" · ")}</span><div className="h2p-actions"><button type="button" disabled={disabled||room.players.length<2} onClick={()=>action("start")}>Iniciar partida</button><button type="button" className="h2p-secondary" disabled={disabled} onClick={()=>action("leave")}>Sair da mesa</button></div><span>A sala de espera expira em até 10 minutos.</span></section>:
+  state&&<section className={"h2p-human-"+game+" h2p-shared-round"} data-revision={room.revision}>
+   <div className="h2p-score"><div><small>VOCÊ</small><b>{state.ownChoice?"✓":"—"}</b></div><span>PREVISÕES</span><div><small>ADVERSÁRIO</small><b>{state.opponentReady?"✓":"—"}</b></div></div>
+   {game==="roulette"?<SharedWheel number={result?.game==="roulette"?result.number:null}/>:renderJacare?.(result?.game==="jacare"?result.board:null)}
+   <section className="h2p-result" role="status" aria-live="polite">
+    <strong data-testid="h2-shared-result">{result?.game==="roulette"?result.number+" · "+choicesLabel[result.color]:result?.game==="jacare"?choicesLabel[result.symbol]:state.forfeited?"Partida encerrada":"Aguardando resultado"}</strong>
+    <span>{finished?outcome:state.ownChoice!==null?"Previsão confirmada · aguardando adversário":state.turn===room.self?"Sua vez de escolher":"Aguardando adversário"}</span>
+    <span>Sua previsão: {state.ownChoice?choicesLabel[state.ownChoice]:"—"} · Adversário: {state.opponentChoice?choicesLabel[state.opponentChoice]:state.opponentReady?"Confirmada":"—"}</span>
+    {state.forfeited&&<span>Encerrada por desistência ou prazo; nenhum sorteio realizado.</span>}
+   </section>
+   {!finished&&<><div className="h2p-actions h2p-predictions" aria-label="Escolha sua previsão">{options.map(choice=><button type="button" key={choice} disabled={!canPlay} className="h2p-secondary" aria-pressed={(state.ownChoice??selected)===choice} onClick={()=>setSelected(choice)}>{choicesLabel[choice]}</button>)}</div>
+   <div className="h2p-actions"><button type="button" disabled={!canPlay||selected===null} onClick={()=>{if(selected!==null)act({type:"predict",choice:selected});}}>Confirmar previsão</button></div>
+   {view.deadline!==null&&<small className="h2p-demo-note">Prazo da decisão: {Math.max(0,Math.ceil((view.deadline-view.serverNow)/1000))} s</small>}</>}
+   <div className="h2p-actions">{finished?<button type="button" disabled={disabled} onClick={join}>Nova mesa multiplayer</button>:<button type="button" className="h2p-secondary" disabled={disabled} onClick={()=>{if(window.confirm("Desistir desta partida multiplayer?"))act({type:"forfeit"});}}>Desistir da partida</button>}</div>
+  </section>}
+  <details className="h2p-help"><summary>Regras da sala compartilhada</summary><p>{game==="roulette"?"Preveja vermelho, preto ou zero. Cada um dos 37 números tem a mesma chance (1/37).":"Preveja a figura da célula marcada na segunda coluna, segunda linha. Cada uma das cinco figuras tem chance de 1/5 nessa célula. Esta é uma variante gratuita de previsão, independente das probabilidades e da tabela de prêmios do modo solo."} O servidor revela um único resultado depois das duas previsões. Se ambos acertarem ou ambos errarem, há empate. Se apenas um acertar, vence a rodada. Prazo de 90 segundos por decisão. Não utiliza créditos, não concede prêmios e não movimenta a carteira.</p></details>
+ </div>;
+}

@@ -1,5 +1,6 @@
 import {useCallback,useEffect,useRef,useState,type ReactNode,type CSSProperties,type PointerEvent as ReactPointerEvent} from "react";
 import {trpc} from "@/lib/trpc";
+import H2SharedDraw from "./H2SharedDraw";
 import {ArrowLeft,RotateCcw,Spade,ArrowDown,Layers,Plus,ArrowRight,Shuffle,Volume2,VolumeX} from "lucide-react";
 import {H2_GAMES,type H2GameId,type PracticeGameId} from "@shared/h2GameCatalog";
 import {cardLabel,rankLabel,suitLabel,TRUCO_RANKS,startPoker,drawPoker,pokerScore,POKER_HANDS,startDomino,dominoAction,advanceDominoCpu,dominoSides,WHEEL,rouletteColor,spinWheel,type Card,type Tile,type TrucoVariant,type TrickResult} from "@shared/h2PracticeGames";
@@ -473,12 +474,12 @@ export default function H2PracticeArena({game,onBack,cpToken}:{game:PracticeGame
  const info=H2_GAMES.find(item=>item.id===game)!;
  const audio=usePracticeAudio(),[settings,setSettings]=useState(false);
  const [mode,setMode]=usePracticeSave<"solo"|"multiplayer">("mode-"+game,()=>"solo",(v):v is "solo"|"multiplayer"=>v==="solo"||v==="multiplayer");
- const supportsMulti=game!=="roulette",multi=supportsMulti&&mode==="multiplayer";
+ const multi=mode==="multiplayer";
  return <PracticeAudio.Provider value={audio}><main onPointerDown={()=>{if(audio.prefs.enabled)audio.unlock()}} className="h2g-skin h2p-page" data-game={game}><div className="h2p-shell">
  <header className="h2p-head"><button type="button" aria-label="Voltar aos jogos" onClick={onBack}><ArrowLeft/></button><div><small>{multi?"H2 GAMES · MULTIPLAYER":"H2 GAMES · TREINO"}</small><h1>{info.label}</h1></div><button type="button" aria-label="Configurações de áudio" aria-expanded={settings} onClick={()=>setSettings(v=>!v)}>{audio.prefs.enabled?<Volume2/>:<VolumeX/>}</button></header>
  {settings&&<section className="h2p-audio-panel"><label><input type="checkbox" checked={audio.prefs.enabled} onChange={e=>audio.update({...audio.prefs,enabled:e.target.checked})}/> Efeitos sonoros</label><label>Volume <input type="range" min={0} max={1} step={.05} value={audio.prefs.volume} aria-label="Volume" onChange={e=>audio.update({...audio.prefs,volume:Number(e.target.value)})}/></label><label><input type="checkbox" checked={audio.prefs.voice} onChange={e=>audio.update({...audio.prefs,voice:e.target.checked})}/> Voz em português</label></section>}
- {supportsMulti&&<div className="h2p-actions h2p-mode-tabs" aria-label="Modo de jogo"><button type="button" aria-pressed={!multi} onClick={()=>setMode("solo")}>Solo</button><button type="button" aria-pressed={multi} onClick={()=>setMode("multiplayer")}>Multiplayer</button></div>}
- {multi&&game!=="roulette"?(game==="truco-paulista"||game==="truco-mineiro"?<HumanTruco variant={game} cpToken={cpToken}/>:<HumanTable game={game} cpToken={cpToken}/>):<>
+ <div className="h2p-actions h2p-mode-tabs" aria-label="Modo de jogo"><button type="button" aria-pressed={!multi} onClick={()=>setMode("solo")}>Solo</button><button type="button" aria-pressed={multi} onClick={()=>setMode("multiplayer")}>Multiplayer</button></div>
+ {multi?(game==="roulette"?<H2SharedDraw game={game} cpToken={cpToken}/>:game==="truco-paulista"||game==="truco-mineiro"?<HumanTruco variant={game} cpToken={cpToken}/>:<HumanTable game={game} cpToken={cpToken}/>):<>
  <p className="h2p-demo-note">Demonstração local · sem apostas, prêmios ou movimentação da carteira</p>
  {game==="truco-paulista"||game==="truco-mineiro"?<Truco variant={game}/>:game==="poker"?<Poker/>:game==="domino"?<Domino/>:game==="roulette"?<Roulette/>:<Tranca/>}
  </>}

@@ -244,3 +244,12 @@ button.h2p-card{cursor:pointer}
 .h2p-human-poker .h2p-actions,.h2p-human-domino .h2p-actions{width:100%;justify-self:center;max-width:520px}
 .h2p-human-tranca .h2p-meld-title:disabled{opacity:.85}
 .h2p-human-tranca .h2p-meld-zone{min-width:0}
+
+/* Free shared prediction rooms reuse the existing wheel and approved Jacare art. */
+.h2p-shared-draw,.h2p-shared-round{display:grid;gap:8px;min-width:0}
+.h2p-shared-round .h2p-result>span{overflow-wrap:anywhere}
+.h2p-shared-jacare-board .jd-cabinet-screen{width:100%;min-width:0;max-width:580px;justify-self:center}
+.h2p-shared-jacare-board .jd-reels{grid-template-columns:repeat(4,minmax(0,1fr))}
+.h2p-shared-jacare-board .h2p-shared-placeholder{display:grid;place-items:center;color:#dfca94;background:#132b22;font-size:clamp(20px,5vw,36px);font-weight:800}
+.h2p-shared-jacare-board .jd-reel:nth-child(2) .jd-cell:nth-child(2){outline:3px solid #ffe0a0;outline-offset:-3px;z-index:2;box-shadow:inset 0 0 0 5px #805a2780}
+.h2p-shared-jacare-board .jd-reel:nth-child(2) .jd-cell:nth-child(2):after{content:"";position:absolute;inset:1px;border:2px solid #ffe0a0;border-radius:4px;pointer-events:none;z-index:5}
