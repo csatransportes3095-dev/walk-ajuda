@@ -259,7 +259,7 @@ try{
     assert.deepEqual(videoRequests,[]);
     await layout("blackjack-hand");
     const beforeRound=balance;
-    await page.getByRole("button",{name:"Pedir carta"}).click();
+    await page.getByRole("button",{name:"Comprar carta do baralho"}).click();
     await page.waitForFunction(()=>document.querySelector(".bt-sr-only[aria-live]")?.textContent.includes("J de copas"));
     await blackjackViewport("playing");
     await page.getByRole("button",{name:"Parar",exact:true}).click();
@@ -303,40 +303,111 @@ try{
     await page.locator('.h2g-practice-tile[data-game="tranca"]').waitFor({state:"visible"});
     assert.equal(await page.locator(".h2g-game-card").count(),8);
     await layout("lobby-eight");
+    // The regular regression checks use reduced motion. Also exercise the
+    // actual transfer animations and touch gestures on the main mobile size.
+    const motionEnabled=label==="mobile";
+    await page.emulateMedia({reducedMotion:motionEnabled?"no-preference":"reduce"});
+    await page.evaluate(()=>{
+      window.__h2Motion=[];
+      const animate=Element.prototype.animate;
+      Element.prototype.animate=function(keyframes,options){
+        const result=animate.call(this,keyframes,options);
+        if(this instanceof HTMLElement&&this.dataset.pieceId){
+          window.__h2Motion.push({id:this.dataset.pieceId,keyframes,zone:this.closest("[data-drop-zone]")?.getAttribute("data-drop-zone"),player:!!this.closest(".h2p-player")});
+        }
+        return result;
+      };
+    });
+    const settleMotion=()=>page.waitForFunction(()=>!document.querySelector(".h2p-page [data-moving=true]"),{},{timeout:4000});
+    const clearMotion=()=>page.evaluate(()=>{window.__h2Motion=[];});
     for(const id of allGames.slice(2)){
       await page.locator('.h2g-practice-tile[data-game="'+id+'"]').click();
       const arena=page.locator('.h2p-page[data-game="'+id+'"]');
       await arena.waitFor({state:"visible"});
+      await settleMotion();
       await layout(id+"-start");
+      await clearMotion();
       if(id.startsWith("truco-")){
         for(let i=0;i<3;i++){
-          const cards=arena.locator(".h2p-lane").last().locator("button.h2p-card");
+          const cards=arena.locator(".h2p-player button.h2p-card");
           if(!await cards.count())break;
-          await cards.first().click();
+          await cards.first().click({position:{x:8,y:12}});
+          await page.waitForFunction(()=>document.querySelector(".h2p-truco")?.dataset.phase!=="cpu");
+          await settleMotion();
         }
         assert.notEqual(await arena.locator(".h2p-result").getAttribute("data-outcome"),"idle");
       }else if(id==="poker"){
-        await arena.locator("button.h2p-card").first().click();
-        await arena.getByRole("button",{name:"Trocar e revelar"}).click();
+        const first=arena.locator(".h2p-player button.h2p-card").first(),oldId=await first.getAttribute("data-piece-id");
+        await first.click({position:{x:8,y:12}});
+        assert.equal(await first.getAttribute("aria-pressed"),"true");
+        await arena.getByRole("button",{name:"Trocar cartas",exact:true}).click();
+        await settleMotion();
+        assert.equal(await arena.locator('.h2p-player [data-piece-id="'+oldId+'"]').count(),0);
         assert.notEqual(await arena.locator(".h2p-result").getAttribute("data-outcome"),"idle");
+        if(motionEnabled)assert(await page.evaluate(()=>window.__h2Motion.some(m=>m.player)),"Poker must animate the actual replacement into the player's hand");
       }else if(id==="domino"){
         await arena.locator("button.h2p-tile").first().click();
+        const chosen=await arena.locator(".h2p-player button[aria-pressed=true]").getAttribute("data-piece-id");
         await arena.getByRole("button",{name:"Jogar à direita"}).click();
-        assert(await arena.locator(".h2p-domino-chain .h2p-tile").count()>0);
+        await page.waitForFunction(()=>document.querySelector(".h2p-domino")?.dataset.phase!=="cpu");
+        await settleMotion();
+        assert.equal(await arena.locator('.h2p-domino-chain [data-piece-id="'+chosen+'"]').count(),1);
+        if(motionEnabled)assert(await page.evaluate(id=>window.__h2Motion.some(m=>m.id===id&&!m.player),chosen),"Played tile must transfer to the actual chain");
       }else if(id==="roulette"){
         await arena.getByRole("button",{name:"Sortear número"}).click();
+        await arena.locator(".h2p-wheel-pocket[data-current=true]").waitFor({state:"visible"});
         assert.equal(await arena.locator(".h2p-wheel-pocket[data-current=true]").count(),1);
+        const aligned=await page.evaluate(()=>{
+          const p=document.querySelector(".h2p-wheel-pocket[data-current=true]").getBoundingClientRect(),w=document.querySelector(".h2p-wheel").getBoundingClientRect();
+          return Math.abs((p.x+p.width/2)-(w.x+w.width/2))<2&&p.y<w.y+w.height*.2;
+        });
+        assert(aligned,"Actual roulette result must align with the physical marker");
       }else{
-        await arena.getByRole("button",{name:"Comprar monte"}).click();
-        await arena.locator(".h2p-tranca-hand button.h2p-card").first().click();
-        await arena.getByRole("button",{name:"Descartar",exact:true}).click();
-        assert(await arena.getByRole("button",{name:"Comprar monte"}).isEnabled());
+        const hand=arena.locator(".h2p-player .h2p-card");
+        const before=await hand.evaluateAll(cards=>cards.map(c=>c.dataset.pieceId));
+        const stock=arena.getByRole("button",{name:"Comprar monte",exact:true});
+        await stock.click();
+        await settleMotion();
+        const after=await hand.evaluateAll(cards=>cards.map(c=>c.dataset.pieceId));
+        const bought=after.filter(id=>!before.includes(id));
+        assert.equal(after.length,before.length+1,"Clicking the physical stock must add exactly one actual card");
+        assert.equal(bought.length,1);
+        if(motionEnabled)assert(await page.evaluate(id=>window.__h2Motion.some(m=>m.id===id&&m.player),bought[0]),"Bought card must move from the stock into the real hand");
+        const card=arena.locator(".h2p-player button.h2p-card").first(),chosen=await card.getAttribute("data-piece-id");
+        if(motionEnabled){
+          // Real Chromium touch pointer events, not synthetic click handlers.
+          await card.scrollIntoViewIfNeeded();
+          const a=await card.boundingBox(),target=await arena.getByRole("button",{name:"Descartar",exact:true}).boundingBox();
+          const cdp=await context.newCDPSession(page),x=a.x+8,y=a.y+12,tx=target.x+target.width/2,ty=target.y+target.height/2;
+          assert(y>=0&&y<height&&ty>=0&&ty<height,"Hand and discard target must be reachable together on mobile");
+          await cdp.send("Input.dispatchTouchEvent",{type:"touchStart",touchPoints:[{x,y}]});
+          for(let i=1;i<=6;i++)await cdp.send("Input.dispatchTouchEvent",{type:"touchMove",touchPoints:[{x:x+(tx-x)*i/6,y:y+(ty-y)*i/6}]});
+          await cdp.send("Input.dispatchTouchEvent",{type:"touchEnd",touchPoints:[]});
+          await cdp.detach();
+          await page.waitForFunction(id=>window.__h2Motion.some(m=>m.id===id&&m.zone==="discard"),chosen,{timeout:4000});
+        }else{
+          await card.click({position:{x:8,y:12}});
+          assert.equal(await card.getAttribute("aria-pressed"),"true");
+          await arena.getByRole("button",{name:"Descartar",exact:true}).click();
+        }
+        await page.waitForFunction(()=>document.querySelector(".h2p-tranca")?.dataset.phase==="draw");
+        await settleMotion();
+        assert.equal(await arena.locator('.h2p-player [data-piece-id="'+chosen+'"]').count(),0);
+        assert(await stock.isEnabled());
+        const orderBefore=await hand.evaluateAll(cards=>cards.map(c=>c.dataset.pieceId));
+        await arena.getByRole("button",{name:"Ordenar cartas"}).click();
+        await settleMotion();
+        const orderAfter=await hand.evaluateAll(cards=>cards.map(c=>c.dataset.pieceId));
+        assert.deepEqual([...orderBefore].sort(),[...orderAfter].sort(),"Sorting must not change the hand");
+        assert(await hand.evaluateAll(cards=>cards.every((c,i)=>i===0||Number(cards[i-1].dataset.rank)<=Number(c.dataset.rank))),"Sort by rank must actually reorder the hand");
       }
+      if(!motionEnabled)assert.equal(await page.evaluate(()=>window.__h2Motion.length),0,"Reduced-motion mode must not animate piece transfers");
       await layout(id+"-played");
       assert.equal(balance,savedBalance,"Local practice cannot change the shared wallet");
       await arena.getByRole("button",{name:"Voltar aos jogos"}).click();
       await page.locator('.h2g-practice-tile[data-game="tranca"]').waitFor({state:"visible"});
     }
+    await page.emulateMedia({reducedMotion:"reduce"});
     await page.goto(origin+"/h2-games-visual-fixture.html?admin=1");
     await page.getByText("8 de 8 jogos visíveis na configuração salva.").waitFor({state:"visible"});
     await page.getByRole("button",{name:"Ocultar todos"}).click();
