@@ -1,6 +1,6 @@
 import {useEffect,useRef,useState,type ReactNode,type CSSProperties,type PointerEvent as ReactPointerEvent} from "react";
 import {ArrowLeft,RotateCcw,Info,Spade,ArrowDown,Layers,Plus,ArrowRight,Shuffle} from "lucide-react";
-import {H2_GAMES,type PracticeGameId} from "@shared/h2GameCatalog";
+import {H2_GAMES,type H2GameId,type PracticeGameId} from "@shared/h2GameCatalog";
 import {cardLabel,rankLabel,suitLabel,startTruco,playTruco,TRUCO_RANKS,startPoker,drawPoker,pokerScore,POKER_HANDS,startDomino,dominoAction,advanceDominoCpu,dominoSides,WHEEL,rouletteColor,spinWheel,type Card,type Tile,type TrucoVariant,type TrickResult} from "@shared/h2PracticeGames";
 import {startTranca,trancaAction,advanceTrancaCpu,trancaScore,blackThree,validMeld,type TrancaAction} from "@shared/h2Tranca";
 import "./H2PracticeArena.css";
@@ -264,6 +264,21 @@ function Tranca(){
  <div className="h2p-actions"><button type="button" className="h2p-secondary" disabled={state.phase==="cpu"} onClick={reset}><RotateCcw size={16}/> Nova partida</button></div>
  <details className="h2p-help"><summary>Regras do treino</summary><p>Duas pessoas, dois baralhos, 11 cartas e um morto de 11 cartas por jogador. Baixe trincas ou sequências do mesmo naipe, com até um dois como curinga. Três vermelhos são baixados automaticamente; três pretos trancam o lixo. Sete ou mais cartas formam canastra. Para comprar o lixo, selecione as cartas e, opcionalmente, um jogo existente que use a carta do topo. Para bater depois do morto, é necessária uma canastra. O computador compra do monte e usa uma estratégia simples. É uma variante individual de treino, sem duplas ou série de partidas.</p></details>
  </>;
+}
+// Decorative catalog previews use the same live card and tile styling as
+// the table. They are not game outcomes or a generated screenshot.
+export function H2PracticePreview({game}:{game:H2GameId}){
+ if(game==="domino"){
+  const tiles=[{id:"preview-a",a:6,b:4},{id:"preview-b",a:4,b:3},{id:"preview-c",a:3,b:3}];
+  return <div className="h2p-preview h2p-preview-domino" aria-hidden="true">{tiles.map(t=><TileFace key={t.id} tile={t}/>)}</div>;
+ }
+ if(game==="roulette"){
+  const colors={green:"#32664a",red:"#883a40",black:"#1e2722"};
+  const ring=WHEEL.map((n,i)=>colors[rouletteColor(n)]+" "+(i*100/37)+"% "+((i+1)*100/37)+"%").join(",");
+  return <div className="h2p-preview h2p-preview-wheel" aria-hidden="true"><div style={{background:"conic-gradient("+ring+")"}}><span>H2</span></div></div>;
+ }
+ const cards:Card[]=game==="tranca"?[{id:"a",rank:8,suit:"hearts"},{id:"b",rank:9,suit:"hearts"},{id:"c",rank:10,suit:"hearts"}]:game==="truco-mineiro"?[{id:"a",rank:7,suit:"diamonds"},{id:"b",rank:14,suit:"spades"},{id:"c",rank:4,suit:"clubs"}]:game==="truco-paulista"?[{id:"a",rank:3,suit:"hearts"},{id:"b",rank:7,suit:"diamonds"},{id:"c",rank:12,suit:"clubs"}]:[{id:"a",rank:12,suit:"hearts"},{id:"b",rank:13,suit:"clubs"},{id:"c",rank:14,suit:"spades"}];
+ return <div className="h2p-preview h2p-preview-cards" aria-hidden="true">{cards.map(card=><CardFace key={card.id} card={card}/>)}</div>;
 }
 export default function H2PracticeArena({game,onBack}:{game:PracticeGameId;onBack:()=>void}){
  const info=H2_GAMES.find(item=>item.id===game)!;
