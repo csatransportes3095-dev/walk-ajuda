@@ -294,6 +294,9 @@ try{
     await page.getByRole("button",{name:/Entrar na mesa/}).click();
     await page.getByRole("button",{name:"Iniciar rodada"}).waitFor({state:"visible"});
     assert.equal(await page.locator(".bt-seats .bt-seat").count(),5);
+    assert.equal(await page.locator(".bj-seat-count").innerText(),"5/5");
+    assert(await page.locator(".bj-seat-count").evaluate(el=>getComputedStyle(el).whiteSpace==="nowrap"&&el.scrollWidth<=el.clientWidth+1),"Occupancy must remain on one line");
+    assert(await page.locator(".bt-seats-multiplayer .bt-seat-summary").evaluateAll(els=>els.every(el=>el.textContent==="Na mesa"&&el.scrollWidth<=el.clientWidth+1&&getComputedStyle(el).overflowWrap==="normal")),"Waiting labels must be readable");
     await blackjackViewport("waiting");
     await layout("blackjack-multiplayer-waiting");
     await page.getByRole("button",{name:"Sair e devolver"}).click();
@@ -412,6 +415,8 @@ try{
         await settleMotion();
         assert.equal(await arena.locator('.h2p-player [data-piece-id="'+oldId+'"]').count(),0);
         assert.notEqual(await arena.locator(".h2p-result").getAttribute("data-outcome"),"idle");
+        assert(await arena.getByRole("button",{name:"Baralho encerrado",exact:true}).isDisabled());
+        assert.equal(await arena.locator(".h2p-table-emblem small").innerText(),"Rodada concluída");
         if(motionEnabled)assert(await page.evaluate(()=>window.__h2Motion.some(m=>m.player)),"Poker must animate the actual replacement into the player's hand");
       }else if(id==="domino"){
         await arena.locator("button.h2p-tile").first().click();
@@ -425,6 +430,7 @@ try{
         await arena.getByRole("button",{name:"Sortear número"}).click();
         await arena.locator(".h2p-wheel-pocket[data-current=true]").waitFor({state:"visible"});
         assert.equal(await arena.locator(".h2p-wheel-pocket[data-current=true]").count(),1);
+        assert.match(await arena.locator(".h2p-wheel").getAttribute("aria-label"),/Roleta europeia · \d+ · (Vermelho|Preto|Zero)/);
         const aligned=await page.evaluate(()=>{
           const p=document.querySelector(".h2p-wheel-pocket[data-current=true]").getBoundingClientRect(),w=document.querySelector(".h2p-wheel").getBoundingClientRect();
           return Math.abs((p.x+p.width/2)-(w.x+w.width/2))<2&&p.y<w.y+w.height*.2;
@@ -467,6 +473,10 @@ try{
         const bought=after.filter(id=>!before.includes(id));
         assert.equal(after.length,before.length+1,"Clicking the physical stock must add exactly one actual card");
         assert.equal(bought.length,1);
+        if(width<=640){
+          const dimensions=await arena.locator(".h2p-tranca-piles").evaluate(el=>({height:el.getBoundingClientRect().height,buttons:[...el.querySelectorAll("button")].map(b=>b.getBoundingClientRect().height)}));
+          assert(dimensions.height<=100&&dimensions.buttons.every(h=>h>=44),"Compact piles must preserve touch targets: "+JSON.stringify(dimensions));
+        }
         if(motionEnabled)assert(await page.evaluate(id=>window.__h2Motion.some(m=>m.id===id&&m.player),bought[0]),"Bought card must move from the stock into the real hand");
         const card=arena.locator(".h2p-player button.h2p-card").first(),chosen=await card.getAttribute("data-piece-id");
         if(motionEnabled){

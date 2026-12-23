@@ -113,7 +113,7 @@ export default function BlackjackDemo({cpToken,onBack}:{cpToken:string;onBack:()
     <div className="bj-round-status" data-outcome={outcomesVisible?(net>0?"profit":net===0?"refund":"loss"):"pending"} role="status" aria-live="polite" aria-busy={busy}>
       {finished&&!outcomesVisible?<div><strong>Dealer revelando sua mão</strong><span>O resultado aparece após a revelação completa.</span></div>:
       finished&&self?.outcome?<><div className="h2g-bj-receipt-title"><strong>{outcomes[self.outcome]}</strong><span>RESULTADO DA RODADA</span></div><b className="bj-net-value">{net>0?"+":""}{fmt(net)} <small>líquido</small></b><div className="h2g-bj-receipt-details"><span>Usado: <b>{fmt(self.cost)}</b></span><span>Devolvido: <b>{fmt(self.payoutHalf/2)}</b></span></div></>:
-      waiting?<><div><strong>Aguardando jogadores reais</strong><span>Mínimo de 2 para iniciar</span></div><b>{room.seats.length}/5</b></>:
+      waiting?<><div><strong>Aguardando jogadores reais</strong><span>Mínimo de 2 para iniciar</span></div><b className="bj-seat-count" aria-label={room.seats.length+" de 5 jogadores"}>{room.seats.length}/5</b></>:
       playing?<><div><strong>{yours?"Sua vez":(room.turn!==null?room.seats[room.turn].label:"Dealer")+" está jogando"}</strong><span>{room.mode==="solo"?"Sua mão fica salva ao sair.":"Mesa compartilhada · 90 s por turno."}</span></div></>:
       <div><strong>{busy?"Confirmando com o servidor":"Escolha o valor da rodada"}</strong><span>Créditos fictícios, sem valor monetário.</span></div>}
     </div>

@@ -562,7 +562,7 @@ export default function BlackjackTable({
             >
               <span className="bt-seat-name">{seat.label}</span>
               <span className="bt-seat-summary">
-                {seat.cards.length ? `${handValue(seat.cards)} pts` : "Aguardando"}
+                {seat.cards.length ? `${handValue(seat.cards)} pts` : room?.phase==="waiting" ? "Na mesa" : "Aguardando"}
                 {outcome && (
                   <>
                     <span className={singleStaticSeat?"bt-sr-only":"bt-seat-outcome-separator"} aria-hidden="true"> · </span>

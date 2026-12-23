@@ -204,3 +204,14 @@
 
 .h2g-premium .bj-volume-control{display:flex;align-items:center;gap:10px;min-height:44px;font-size:13px}
 .h2g-premium .bj-volume-control input[type=range]{flex:1;min-width:90px;accent-color:#c7d7b4}
+
+/* Preserve full participant labels and keep the occupancy count on one line. */
+.h2g-premium.h2g-reference.h2g-bj-workspace .bj-round-status .bj-seat-count{white-space:nowrap;overflow-wrap:normal;flex:0 0 auto;font-variant-numeric:tabular-nums}
+.h2g-premium.h2g-reference.h2g-bj-workspace .bt-seats-multiplayer :is(.bt-seat-name,.bt-seat-summary,.bt-seat-outcome){overflow-wrap:normal;word-break:normal;white-space:normal;line-height:1.25}
+.h2g-premium.h2g-reference.h2g-bj-workspace .bt-seats-multiplayer .bt-seat-name{overflow:visible;text-overflow:clip}
+@media(max-width:380px){
+ .h2g-premium.h2g-reference.h2g-bj-workspace .bt-seats-multiplayer :is(.bt-seat-name,.bt-seat-summary,.bt-seat-outcome){font-size:10px}
+}
+/* Keep numeric values readable without increasing the height of the control panel. */
+.h2g-premium.h2g-reference.h2g-jacare :is(.jd-stake-select strong,.h2g-receipt-metrics b){font-variant-numeric:tabular-nums}
+.h2g-premium.h2g-reference.h2g-jacare .jd-quick button:focus-visible{outline:2px solid #fff1ba;outline-offset:1px}
