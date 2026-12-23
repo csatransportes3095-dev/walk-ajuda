@@ -215,11 +215,11 @@ try{
     assert.equal(await page.locator(".bt-scene-static .bt-felt").count(),1);
     assert.equal(await page.locator(".bt-stage video,.bt-scene-poster").count(),0,"Demo must not mount background video or poster");
     assert.deepEqual(videoRequests,[],"Demo must not download background videos");
-    assert(await page.getByRole("button",{name:/Distribuir cartas/}).isEnabled());
+    assert(await page.getByRole("button",{name:/Iniciar mão/}).isEnabled());
     async function blackjackViewport(phase){
       if(width>640)return;
       const elements=await page.evaluate(phase=>{
-        const selectors=[".bj-head",".bj-wallet",".bt-scene-static",".bj-round-status",...(phase==="setup"?[".bj-setup",".bj-quick",".bj-controls-dock > .bj-primary"]:[".bj-actions"])];
+        const selectors=[".bj-head",".bj-wallet",".bt-scene-static",".bj-round-status",...(phase==="setup"?[".bj-setup",".bj-stake-menu select",".bj-controls-dock > .bj-primary"]:[".bj-actions"])];
         const seats=document.querySelector(".bt-seats");if(seats?.children.length)selectors.push(".bt-seats");
         const viewport=window.visualViewport;
         return selectors.map(selector=>{
@@ -239,12 +239,16 @@ try{
       assert(touchTargets.every(b=>b.height>=44&&b.width>=44&&b.uncovered),"Primary controls must be tappable, not covered: "+JSON.stringify(touchTargets));
     }
     await blackjackViewport("setup");
+    const picker=page.getByRole("combobox",{name:"Valor da rodada"});
+    assert.deepEqual(await picker.locator("option").evaluateAll(o=>o.map(x=>Number(x.value))),[1,5,10,15,20,50]);
+    assert.equal(await page.locator(".bj-quick").count(),0);
+    await picker.selectOption("15");assert.equal(await picker.inputValue(),"15");await picker.selectOption("10");
     await page.getByRole("button",{name:"Regras e pagamentos"}).click();
     await page.locator("dialog.bj-rules-dialog[open]").waitFor({state:"visible"});
     assert.equal(await page.locator("dialog .bj-preferences button").count(),1,"Ambient sound setting remains available");
     await page.getByRole("button",{name:"Fechar regras"}).click();
     await layout("blackjack");
-    await page.getByRole("button",{name:/Distribuir cartas/}).click();
+    await page.getByRole("button",{name:/Iniciar mão/}).click();
     await page.getByRole("button",{name:"Pedir carta"}).waitFor({state:"visible"});
     await page.locator(".bt-seat-summary").getByText("19 pts",{exact:true}).waitFor({state:"visible"});
     assert.equal(await page.locator(".bt-seats-single").count(),1,"Solo score must be inside the table");
@@ -263,6 +267,13 @@ try{
     const beforeRound=balance;
     await page.getByRole("button",{name:"Comprar carta do baralho"}).click();
     await page.waitForFunction(()=>document.querySelector(".bt-sr-only[aria-live]")?.textContent.includes("J de copas"));
+    if(label==="mobile"){
+      const savedRoom=bjRoom.id,savedRevision=bjRoom.revision,savedBalance=balance;
+      await page.reload();
+      await page.waitForFunction(()=>document.querySelector(".bt-sr-only[aria-live]")?.textContent.includes("J de copas"));
+      assert.equal(bjRoom.id,savedRoom);assert.equal(bjRoom.revision,savedRevision);assert.equal(balance,savedBalance);
+      await page.waitForFunction(()=>!document.querySelector(".bt-physical-deck")?.disabled);
+    }
     await blackjackViewport("playing");
     await page.getByRole("button",{name:"Parar",exact:true}).click();
     await page.locator(".bj-round-status[data-outcome=profit]").waitFor({state:"visible"});
@@ -330,14 +341,69 @@ try{
       await layout(id+"-start");
       await clearMotion();
       if(id.startsWith("truco-")){
-        for(let i=0;i<3;i++){
+
+        const table=arena.locator(".h2p-truco");
+        assert.equal(await table.getAttribute("data-round"),"1");
+        assert.equal(await table.locator(".h2p-trick-lights span").count(),3);
+        assert.equal((await table.locator(".h2p-trick-lights").innerText()).trim(),"","No numbered trick labels");
+        const raise=arena.getByRole("button",{name:"Truco",exact:true});
+        assert(await raise.isEnabled());assert(await arena.getByRole("button",{name:"Correr",exact:true}).isEnabled());
+        if(motionEnabled){
+          await page.evaluate(()=>{window.__h2Speech=[];if("speechSynthesis" in window)window.speechSynthesis.speak=u=>window.__h2Speech.push(u.text);});
+          await arena.getByRole("button",{name:"Configurações de áudio"}).click();
+          await arena.getByLabel("Efeitos sonoros").check();
+          await arena.getByRole("button",{name:"Configurações de áudio"}).click();
+        }
+        await raise.click();
+        if(motionEnabled&&await page.evaluate(()=>"speechSynthesis" in window)){
+          assert(await page.evaluate(()=>window.__h2Speech.includes("Truco!")),"A confirmed raise must trigger the Portuguese utterance");
+        }
+        // Interrupt a match; the stored hand, including a pending call, must remain.
+        const key=await page.evaluate(id=>Object.keys(localStorage).find(k=>k.startsWith("h2.practice.v4.")&&k.endsWith("."+id)),id);
+        assert(key);
+        const saved=await page.evaluate(k=>JSON.parse(localStorage.getItem(k)),key);
+        await arena.getByRole("button",{name:"Voltar aos jogos"}).click();
+        await page.locator('.h2g-practice-tile[data-game="'+id+'"]').click();
+        await table.waitFor({state:"visible"});
+        const restored=await page.evaluate(k=>JSON.parse(localStorage.getItem(k)),key);
+        assert.equal(restored.round,saved.round);assert.deepEqual(restored.hand.player,saved.hand.player);
+        await settleMotion();
+        for(let i=0;i<22;i++){
+          const phase=await table.getAttribute("data-phase");
+          if(phase==="finished"||Number(await table.getAttribute("data-round"))>1)break;
+          if(phase==="cpu"){await page.waitForFunction(()=>document.querySelector(".h2p-truco")?.dataset.phase!=="cpu");continue;}
+          if(phase==="offer"){await arena.getByRole("button",{name:/^Aceitar /}).click();continue;}
           const cards=arena.locator(".h2p-player button.h2p-card");
-          if(!await cards.count())break;
-          await cards.first().click({position:{x:8,y:12}});
-          await page.waitForFunction(()=>document.querySelector(".h2p-truco")?.dataset.phase!=="cpu");
+          if(await cards.count())await cards.first().click({position:{x:8,y:12}});
           await settleMotion();
         }
-        assert.notEqual(await arena.locator(".h2p-result").getAttribute("data-outcome"),"idle");
+        const ended=await page.evaluate(k=>JSON.parse(localStorage.getItem(k)),key);
+        assert(ended.hand.winner||ended.round>1,"First hand must finish");
+        const completed=ended.score.some(n=>n>=12);
+        if(!completed&&ended.round===1){
+          await page.waitForFunction(()=>Number(document.querySelector(".h2p-truco")?.dataset.round)>1,{},{timeout:8000});
+          const next=await page.evaluate(k=>JSON.parse(localStorage.getItem(k)),key);
+          assert.deepEqual(next.score,ended.score,"Automatic hand must preserve the match score");
+        }
+        assert.equal(await arena.getByRole("button",{name:"Nova mão",exact:true}).count(),0);
+        await settleMotion();
+        if(motionEnabled&&id==="truco-paulista"){
+          // Verify reload retains the active arena and current hand.
+          const snapshot=await page.evaluate(k=>JSON.parse(localStorage.getItem(k)),key);
+          await page.reload();
+          await table.waitFor({state:"visible"});
+          const recovered=await page.evaluate(k=>JSON.parse(localStorage.getItem(k)),key);
+          assert.equal(recovered.round,snapshot.round);assert.deepEqual(recovered.hand.player,snapshot.hand.player);
+          await settleMotion();
+          await page.evaluate(()=>{
+            window.__h2Motion=[];const animate=Element.prototype.animate;
+            Element.prototype.animate=function(keyframes,options){
+              const result=animate.call(this,keyframes,options);
+              if(this instanceof HTMLElement&&this.dataset.pieceId)window.__h2Motion.push({id:this.dataset.pieceId,keyframes,zone:this.closest("[data-drop-zone]")?.getAttribute("data-drop-zone"),player:!!this.closest(".h2p-player")});
+              return result;
+            };
+          });
+        }
       }else if(id==="poker"){
         const first=arena.locator(".h2p-player button.h2p-card").first(),oldId=await first.getAttribute("data-piece-id");
         await first.click({position:{x:8,y:12}});
@@ -405,6 +471,15 @@ try{
       }
       if(!motionEnabled)assert.equal(await page.evaluate(()=>window.__h2Motion.length),0,"Reduced-motion mode must not animate piece transfers");
       await layout(id+"-played");
+      if(!id.startsWith("truco-")){
+        const key=await page.evaluate(id=>Object.keys(localStorage).find(k=>k.startsWith("h2.practice.v4.")&&k.endsWith("."+id)),id);
+        assert(key);
+        const previous=await page.evaluate(k=>localStorage.getItem(k),key);
+        await arena.getByRole("button",{name:"Voltar aos jogos"}).click();
+        await page.locator('.h2g-practice-tile[data-game="'+id+'"]').click();
+        await arena.waitFor({state:"visible"});await settleMotion();
+        assert.equal(await page.evaluate(k=>localStorage.getItem(k),key),previous,"Resume must not reset "+id);
+      }
       assert.equal(balance,savedBalance,"Local practice cannot change the shared wallet");
       await arena.getByRole("button",{name:"Voltar aos jogos"}).click();
       await page.locator('.h2g-practice-tile[data-game="tranca"]').waitFor({state:"visible"});
