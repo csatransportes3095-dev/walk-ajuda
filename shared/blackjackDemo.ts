@@ -59,7 +59,7 @@ function advance(room:Room,now:number){
     const s=room.seats[i];
     if(s.done)continue;
     if(handValue(s.cards)>=21){s.done=true;continue;}
-    room.turn=i;room.deadline=now+TURN_MS;return;
+    room.turn=i;room.deadline=room.mode==="multiplayer"?now+TURN_MS:null;return;
   }
   finish(room);
 }
@@ -79,7 +79,7 @@ export function play(room:Room,customerId:number,action:"hit"|"stand",now:number
   advance(room,now);
 }
 export function expireTurn(room:Room,now:number){
-  if(room.phase!=="playing"||room.deadline===null||now<room.deadline||room.turn===null)return false;
+  if(room.mode==="solo"||room.phase!=="playing"||room.deadline===null||now<room.deadline||room.turn===null)return false;
   const seat=room.seats[room.turn];
   play(room,seat.customerId,"stand",now);
   return true;
@@ -87,7 +87,7 @@ export function expireTurn(room:Room,now:number){
 export function publicRoom(room:Room,id:number){
   const self=room.seats.findIndex(s=>s.customerId===id);
   if(self<0)throw Error("not_your_room");
-  return {id:room.id,mode:room.mode,phase:room.phase,revision:room.revision,turn:room.turn,deadline:room.deadline,self,
+  return {id:room.id,mode:room.mode,phase:room.phase,revision:room.revision,turn:room.turn,deadline:room.mode==="solo"?null:room.deadline,self,
     dealer:room.dealer.map((c,i)=>room.phase!=="finished"&&i>0?null:c),
     seats:room.seats.map((s,i)=>({label:s.customerId===id?"Você":"Jogador "+(i+1),cost:s.cost,cards:s.cards,done:s.done,outcome:room.phase==="finished"?s.outcome:null,payoutHalf:room.phase==="finished"?s.payoutHalf:0}))};
 }
