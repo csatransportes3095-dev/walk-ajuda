@@ -122,7 +122,7 @@ function drawCard(
     ctx.font = `700 ${Math.max(13, width * 0.3)}px Georgia, serif`;
     ctx.fillText(card.rank, left + width * 0.11, top + height * 0.065);
     ctx.font = `700 ${Math.max(10, width * 0.2)}px Georgia, serif`;
-    ctx.fillText(suits[card.suit], left + width * 0.13, top + height * 0.36);
+    ctx.fillText(suits[card.suit], left + width * 0.13, top + height * (premium ? 0.27 : 0.36));
     ctx.textAlign = "center";
     ctx.textBaseline = "middle";
     ctx.font = `700 ${Math.max(23, width * 0.58)}px Georgia, serif`;
@@ -135,6 +135,22 @@ function drawCard(
       ctx.fillText(card.rank,0,-height*.058);
       ctx.font=`700 ${width*.26}px Georgia,serif`;
       ctx.fillText(suits[card.suit],0,height*.105);
+    } else if (premium && width >= 42 && Number(card.rank)>=2 && Number(card.rank)<=10) {
+      const n=Number(card.rank);
+      // Conventional pip arrangements, with indices kept readable in overlapping hands.
+      const rows:Record<number,[number,number][]>={
+        2:[[0,-.26],[0,.26]],
+        3:[[0,-.26],[0,0],[0,.26]],
+        4:[[-.17,-.25],[.17,-.25],[-.17,.25],[.17,.25]],
+        5:[[-.17,-.25],[.17,-.25],[0,0],[-.17,.25],[.17,.25]],
+        6:[[-.17,-.25],[.17,-.25],[-.17,0],[.17,0],[-.17,.25],[.17,.25]],
+        7:[[-.17,-.25],[.17,-.25],[-.17,0],[.17,0],[0,-.13],[-.17,.25],[.17,.25]],
+        8:[[-.17,-.25],[.17,-.25],[-.17,0],[.17,0],[0,-.13],[0,.13],[-.17,.25],[.17,.25]],
+        9:[[-.17,-.29],[.17,-.29],[-.17,-.10],[.17,-.10],[0,0],[-.17,.10],[.17,.10],[-.17,.29],[.17,.29]],
+        10:[[-.17,-.29],[.17,-.29],[-.17,-.10],[.17,-.10],[0,-.20],[0,.20],[-.17,.10],[.17,.10],[-.17,.29],[.17,.29]],
+      };
+      ctx.font=`700 ${Math.max(8,width*.22)}px Georgia,serif`;
+      for(const [px,py] of rows[n])ctx.fillText(suits[card.suit],px*width,py*height);
     } else {
       ctx.fillText(suits[card.suit], 0, 0);
     }
@@ -146,7 +162,7 @@ function drawCard(
     ctx.font = `700 ${Math.max(13, width * 0.3)}px Georgia, serif`;
     ctx.fillText(card.rank, 0, 0);
     ctx.font = `700 ${Math.max(10, width * 0.2)}px Georgia, serif`;
-    ctx.fillText(suits[card.suit], width * 0.02, height * 0.3);
+    ctx.fillText(suits[card.suit], width * 0.02, height * (premium ? 0.20 : 0.3));
     ctx.restore();
   }
 
@@ -174,7 +190,7 @@ function drawHand(
   premium: boolean,
 ) {
   if (!cards.length) return;
-  const spacing = cardWidth * (cards.length > 4 ? 0.57 : 0.7);
+  const spacing = cardWidth * (premium ? (cards.length > 4 ? 0.64 : 0.84) : (cards.length > 4 ? 0.57 : 0.7));
   const handWidth = cardWidth + Math.max(0, cards.length - 1) * spacing;
 
   cards.forEach((card, index) => {
@@ -230,8 +246,9 @@ function drawScene(
 
   const elapsed = now - startedAt;
   const narrow = rect.width <= 600;
-  const dealerBaseWidth = staticScene ? Math.min(96, rect.width * 0.18, rect.height * 0.21) : Math.min(82, rect.width * 0.115, rect.height * 0.17);
-  const dealerSpacingFactor = room.dealer.length > 4 ? 0.57 : 0.7;
+  // Give each hand its own vertical lane, independent of viewport aspect ratio.
+  const dealerBaseWidth = staticScene ? Math.min(104, rect.width * 0.21, rect.height * 0.205) : Math.min(82, rect.width * 0.115, rect.height * 0.17);
+  const dealerSpacingFactor = staticScene ? (room.dealer.length > 4 ? 0.64 : 0.84) : (room.dealer.length > 4 ? 0.57 : 0.7);
   const dealerHandFactor = 1 + Math.max(0, room.dealer.length - 1) * dealerSpacingFactor;
   const dealerCardWidth = Math.min(dealerBaseWidth, rect.width * 0.58 / dealerHandFactor);
   const dealerCardHeight = dealerCardWidth * 1.42;
@@ -242,7 +259,7 @@ function drawScene(
     room.id,
     motion,
     rect.width / 2,
-    rect.height * (staticScene ? 0.20 : narrow ? 0.39 : 0.38),
+    rect.height * (staticScene ? 0.185 : narrow ? 0.39 : 0.38),
     dealerCardWidth,
     dealerCardHeight,
     rect.width,
@@ -255,11 +272,11 @@ function drawScene(
   const seatCount = Math.max(1, room.seats.length);
   const seatWidth = rect.width * 0.94 / seatCount;
   const longestHand = Math.max(2, ...room.seats.map((seat) => seat.cards.length));
-  const playerSpacingFactor = longestHand > 4 ? 0.57 : 0.7;
+  const playerSpacingFactor = staticScene ? (longestHand > 4 ? 0.64 : 0.84) : (longestHand > 4 ? 0.57 : 0.7);
   const playerHandFactor = 1 + Math.max(0, longestHand - 1) * playerSpacingFactor;
   const playerCardWidth = Math.min(dealerBaseWidth, seatWidth / playerHandFactor * 0.88);
   const playerCardHeight = playerCardWidth * 1.42;
-  const playerTopY = rect.height * (staticScene ? 0.64 : narrow ? 0.67 : 0.68);
+  const playerTopY = rect.height * (staticScene ? 0.625 : narrow ? 0.67 : 0.68);
   room.seats.forEach((seat, index) => {
     const centerX = rect.width * 0.03 + seatWidth * (index + 0.5);
     drawHand(
@@ -482,11 +499,12 @@ export default function BlackjackTable({
       : clipLabels[activePresentation];
   const screenReaderDealer = dealer.map((card, index) => index === 0 || outcomesVisible ? card : null);
   const seatColumns = `repeat(${Math.max(1, seats.length)}, minmax(0, 1fr))`;
+  const singleStaticSeat=staticScene&&room?.mode==="solo"&&seats.length===1;
 
   return (
-    <section className="bt-stage" aria-label="Mesa de Blackjack com dealer virtual">
+    <section className={"bt-stage"+(staticScene?" bt-stage-static":"")+(singleStaticSeat?" bt-stage-single":"")} aria-label="Mesa de Blackjack com dealer virtual">
       <div className={"bt-scene"+(staticScene?" bt-scene-static":"")} data-dealer-state={activePresentation}>
-        {staticScene?<div className="bt-felt" aria-hidden="true"><div className="bt-felt-rim"/><span className="bt-felt-brand">H2 <b>21</b></span><span className="bt-felt-dealer">DEALER</span><span className="bt-felt-player">JOGADORES</span></div>:<img className="bt-scene-poster" src={BLACKJACK_DEALER_POSTER} alt="" draggable={false} />}
+        {staticScene?<div className="bt-felt" aria-hidden="true"><div className="bt-felt-rim"/><span className="bt-felt-brand">H2 <b>21</b></span><span className="bt-felt-dealer">DEALER</span>{!singleStaticSeat&&<span className="bt-felt-player">{seats.length>1?"JOGADORES":"VOCÊ"}</span>}</div>:<img className="bt-scene-poster" src={BLACKJACK_DEALER_POSTER} alt="" draggable={false} />}
         {!staticScene&&clipStates.map((state) => {
           const src = resolvedClipSources[state];
           if (!src) return null;
@@ -525,7 +543,7 @@ export default function BlackjackTable({
           {seats.map((seat) => `${seat.label}: ${seat.cards.map(cardName).join(", ") || "aguardando cartas"}.`).join(" ")}
         </div>
       </div>
-      <div className={`bt-seats${multiplayer ? " bt-seats-multiplayer" : ""}`} style={{ gridTemplateColumns: seatColumns }} aria-label="Jogadores e resultados">
+      <div className={`bt-seats${multiplayer ? " bt-seats-multiplayer" : ""}${singleStaticSeat?" bt-seats-single":""}`} style={{ gridTemplateColumns: seatColumns }} aria-label="Jogadores e resultados">
         {seats.map((seat, index) => {
           const isSelf = index === room?.self;
           const isTurn = room?.phase === "playing" && room.turn === index;
@@ -542,8 +560,8 @@ export default function BlackjackTable({
                 {seat.cards.length ? `${handValue(seat.cards)} pts` : "Aguardando"}
                 {outcome && (
                   <>
-                    <span className="bt-seat-outcome-separator" aria-hidden="true"> · </span>
-                    <span className="bt-seat-outcome">{outcomes[outcome]}</span>
+                    <span className={singleStaticSeat?"bt-sr-only":"bt-seat-outcome-separator"} aria-hidden="true"> · </span>
+                    <span className={singleStaticSeat?"bt-sr-only":"bt-seat-outcome"}>{outcomes[outcome]}</span>
                   </>
                 )}
               </span>
