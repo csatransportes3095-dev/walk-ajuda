@@ -51,7 +51,7 @@ export default function H2SharedDraw({game,cpToken,renderJacare}:{game:"roulette
    finally{commandBusy.current=false;if(alive.current)setBusy(false);}
  }
  const room=view?.room,state=room?.state,disabled=busy||!view||!!error;
- const canPlay=!disabled&&room?.phase==="playing"&&state?.turn===room.self&&state.ownChoice===null;
+ const canPlay=!disabled&&room?.phase==="playing"&&!!state&&state.turn===room.self&&state.ownChoice===null;
  const finished=room?.phase==="finished",result=state?.result;
  const options:readonly Choice[]=game==="roulette"?["red","black","green"]:ANIMALS;
  const join=()=>{pendingJoin.current??=crypto.randomUUID();void send({kind:"join",requestId:pendingJoin.current});};

@@ -5,3 +5,5 @@ export {humanTrucoRules} from "../server/h2MultiplayerTruco";
 
 export {humanTableRules} from "../server/h2MultiplayerTables";
 export {dominoSides} from "../shared/h2PracticeGames";
+
+export {sharedDrawRules} from "../server/h2MultiplayerDraw";
