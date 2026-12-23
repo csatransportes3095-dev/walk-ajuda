@@ -5,6 +5,33 @@ import AdminActionPasswordDialog from "@/components/AdminActionPasswordDialog";
 import JacareDemoExtraCredits from "@/components/JacareDemoExtraCredits";
 import JacareRoundAudit from "@/components/JacareRoundAudit";
 import GameActivityMonitor from "@/components/GameActivityMonitor";
+import {H2_GAMES,H2_GAME_IDS,type H2GameId} from "@shared/h2GameCatalog";
+export function GamesVisibilityControl(){
+ const utils=trpc.useUtils();
+ const config=trpc.jacareDemo.lobbyVisibility.useQuery(undefined,{retry:false});
+ const [draft,setDraft]=useState<H2GameId[]|null>(null);
+ const games=draft??config.data?.games??[];
+ const save=trpc.jacareDemo.setLobbyVisibility.useMutation({onSuccess:data=>{
+   utils.jacareDemo.lobbyVisibility.setData(undefined,data);setDraft(null);
+   void utils.jacareDemo.lobbyVisibility.invalidate();
+   toast.success("Jogos disponíveis no lobby atualizados.");
+ },onError:e=>toast.error(e.message)});
+ function toggle(id:H2GameId){setDraft(H2_GAME_IDS.filter(game=>game===id?!games.includes(game):games.includes(game)));}
+ const locked=!config.data||config.isError||save.isPending;
+ return <section aria-label="Jogos disponíveis na rota" className="rounded-xl border border-amber-600/60 bg-black/30 p-4 space-y-3">
+   <h3 className="text-xl font-bold text-amber-200">Ativador de jogos · H2 Games</h3>
+   <p className="text-sm text-white/70">Controle individual dos oito jogos da rota /jacare. Ocultar um jogo não encerra partidas abertas. As novas modalidades de treino não movimentam a carteira.</p>
+   {config.isPending&&<p role="status">Consultando configuração…</p>}
+   {config.isError&&<p role="alert" className="text-red-300">Configuração indisponível. <button type="button" className="underline" onClick={()=>void config.refetch()}>Tentar novamente</button></p>}
+   {config.data&&<><div className="flex flex-wrap gap-2"><button type="button" disabled={locked} onClick={()=>setDraft([...H2_GAME_IDS])} className="rounded-lg border border-white/20 px-3 py-2">Mostrar todos</button><button type="button" disabled={locked} onClick={()=>setDraft([])} className="rounded-lg border border-white/20 px-3 py-2">Ocultar todos</button></div>
+   <div className="grid gap-2 sm:grid-cols-2">{H2_GAMES.map(item=><button key={item.id} type="button" role="switch" aria-label={item.label} aria-checked={games.includes(item.id)} disabled={locked} onClick={()=>toggle(item.id)} className={"min-h-14 rounded-xl border px-4 py-3 flex items-center justify-between gap-3 text-left disabled:opacity-50 "+(games.includes(item.id)?"bg-emerald-950 border-emerald-500":"bg-black/40 border-white/20")}>
+   <span><b className="block">{item.label}</b><small className="text-white/60">{item.description}</small></span><span className={games.includes(item.id)?"text-emerald-300":"text-white/60"}>{games.includes(item.id)?"VISÍVEL":"OCULTO"}</span>
+   </button>)}</div></>}
+   {config.data&&!games.length&&<p className="text-sm text-amber-200">Nenhum jogo será oferecido na tela inicial.</p>}
+   <button type="button" disabled={locked||!draft||JSON.stringify(draft)===JSON.stringify(config.data?.games)} onClick={()=>draft&&save.mutate({games:draft})} className="rounded-lg bg-emerald-600 px-5 py-3 font-bold disabled:opacity-50">{save.isPending?"Salvando…":"Salvar jogos visíveis"}</button>
+   {config.data&&<p role="status" className="text-xs text-white/60">{config.data.games.length} de {H2_GAMES.length} jogos visíveis na configuração salva.</p>}
+ </section>;
+}
 export default function JacareDemoSettings(){
   const query=trpc.jacareDemo.adminConfig.useQuery(undefined,{retry:false});
   const blackjack=trpc.jacareDemo.blackjackAdmin.useQuery(undefined,{retry:false});
@@ -18,7 +45,9 @@ export default function JacareDemoSettings(){
   const save=trpc.jacareDemo.update.useMutation({onSuccess:data=>{utils.jacareDemo.adminConfig.setData(undefined,data);setOpen(false);setDraft(null);toast.success("Percentual do jogo atualizado.");},onError:e=>toast.error(e.message)});
   return <section className="rounded-2xl border border-emerald-700/50 bg-[#0b1f1b] p-5 space-y-4 text-white">
     <div className="text-xs font-bold uppercase tracking-widest text-emerald-300">Exclusivo ADM • demonstração</div>
-    <h2 className="text-2xl font-bold">Jacaré Dourado</h2>
+    <h2 className="text-2xl font-bold">H2 Games</h2>
+    <GamesVisibilityControl/>
+    <h3 className="text-xl font-bold">Jacaré Dourado · Configuração da demonstração</h3>
     <p className="text-sm text-white/70">Fundo compartilhado entre todas as contas: o percentual de cada rodada alimenta o orçamento global. Prêmios seguem multiplicadores fixos, com chances divulgadas e limite de saldo disponível. Alterações valem para rodadas futuras, sem reclassificar o saldo já acumulado. Cada conta recebe 1.000 créditos fictícios a cada 24 horas, mantendo o saldo acumulado. Sem depósitos, saques ou conversão em reais.</p>
     {query.isError&&<p role="alert" className="text-red-300">Não foi possível consultar a configuração. <button type="button" className="underline" onClick={()=>void query.refetch()}>Tentar novamente</button></p>}
     <GameActivityMonitor/>

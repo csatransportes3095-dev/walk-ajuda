@@ -8,6 +8,7 @@ import {useBlackjackAudio} from "./useBlackjackAudio";
 import "./GameRoom.css";
 import "./BlackjackDemo.css";
 import "./H2GamesVisual.css";
+import "./H2GamesReference.css";
 type View={balance:number;nextGrantAt:number;serverNow:number;room:PublicRoom|null};
 const fmt=(n:number)=>n.toLocaleString("pt-BR",{maximumFractionDigits:1});
 const outcomes={win:"Vitória",blackjack:"Blackjack natural",push:"Empate",loss:"Derrota"} as const;
@@ -94,7 +95,7 @@ export default function BlackjackDemo({cpToken,onBack}:{cpToken:string;onBack:()
   const multiplayer=room?.mode==="multiplayer"&&(active||finished)||!active&&mode==="multiplayer";
   const net=self?self.payoutHalf/2-self.cost:0;
   const validCost=Number.isInteger(cost)&&cost>=1&&cost<=50&&cost<=(data?.balance??0);
-  return <main className="bj-page bj-compact bj-readable bj-table-screen gr-page h2g-skin h2g-blackjack h2g-stage-v2 h2g-premium h2g-bj-workspace"><div className="bj-shell">
+  return <main className="bj-page bj-compact bj-readable bj-table-screen gr-page h2g-skin h2g-blackjack h2g-stage-v2 h2g-premium h2g-bj-workspace h2g-reference"><div className="bj-shell">
     <header className="bj-head">
       <button className="bj-back" type="button" onClick={onBack} disabled={busy} aria-label="Voltar aos jogos"><ArrowLeft size={20}/><span>Jogos</span></button>
       <h1>BLACKJACK <em>21</em></h1>
@@ -107,7 +108,7 @@ export default function BlackjackDemo({cpToken,onBack}:{cpToken:string;onBack:()
     <BlackjackTable room={room} multiplayer={multiplayer} motion={motion} outcomesVisible={outcomesVisible} onPresentationComplete={onPresentationComplete} mediaMode="static"/>
     <div className="bj-round-status" data-outcome={outcomesVisible?(net>0?"profit":net===0?"refund":"loss"):"pending"} role="status" aria-live="polite" aria-busy={busy}>
       {finished&&!outcomesVisible?<div><strong>Dealer revelando sua mão</strong><span>O resultado aparece após a revelação completa.</span></div>:
-      finished&&self?.outcome?<><div><strong>{outcomes[self.outcome]}</strong><span>Usado: {fmt(self.cost)} · Devolvido: {fmt(self.payoutHalf/2)}</span></div><b className="bj-net-value">{net>0?"+":""}{fmt(net)} <small>líquido</small></b></>:
+      finished&&self?.outcome?<><div className="h2g-bj-receipt-title"><strong>{outcomes[self.outcome]}</strong><span>RESULTADO DA RODADA</span></div><b className="bj-net-value">{net>0?"+":""}{fmt(net)} <small>líquido</small></b><div className="h2g-bj-receipt-details"><span>Usado: <b>{fmt(self.cost)}</b></span><span>Devolvido: <b>{fmt(self.payoutHalf/2)}</b></span></div></>:
       waiting?<><div><strong>Aguardando jogadores reais</strong><span>Mínimo de 2 para iniciar</span></div><b>{room.seats.length}/5</b></>:
       playing?<><div><strong>{yours?"Sua vez":(room.turn!==null?room.seats[room.turn].label:"Dealer")+" está jogando"}</strong><span>Após 90 s sem ação, a mão para.</span></div></>:
       <div><strong>{busy?"Confirmando com o servidor":"Escolha o valor da rodada"}</strong><span>Créditos fictícios, sem valor monetário.</span></div>}

@@ -20,10 +20,11 @@ import superjson from "superjson";
 import {trpc} from "./lib/trpc";
 import "./index.css";
 import JacareDemo from "./pages/JacareDemo";
+import {GamesVisibilityControl} from "./components/JacareDemoSettings";
 const queryClient=new QueryClient({defaultOptions:{queries:{retry:false},mutations:{retry:false}}});
 const client=trpc.createClient({links:[httpBatchLink({url:"/api/trpc",transformer:superjson})]});
 createRoot(document.getElementById("root")!).render(
-  <trpc.Provider client={client} queryClient={queryClient}><QueryClientProvider client={queryClient}><JacareDemo/></QueryClientProvider></trpc.Provider>
+  <trpc.Provider client={client} queryClient={queryClient}><QueryClientProvider client={queryClient}>{new URLSearchParams(location.search).has("admin")?<GamesVisibilityControl/>:<JacareDemo/>}</QueryClientProvider></trpc.Provider>
 );
 `;
 const delay=ms=>new Promise(resolve=>setTimeout(resolve,ms));
@@ -53,7 +54,8 @@ try{
     const page=await context.newPage();
     const errors=[],videoRequests=[];
     let balance=12345678,sequence=1,last=null,spinCount=0;
-    let bjRoom=null;
+    let bjRoom=null,visibleGames=["jacare","blackjack"];
+    const allGames=["jacare","blackjack","truco-paulista","truco-mineiro","poker","domino","roulette","tranca"];
     page.on("pageerror",error=>errors.push(error.message));
     await page.addInitScript(()=>localStorage.setItem("cp_token","visual-fixture-not-a-real-session"));
     await context.route("**/*",async route=>{
@@ -113,7 +115,9 @@ try{
           name==="jacareDemo.blackjackStatus"?bjView():
           name==="jacareDemo.blackjackJoin"?joinFixture(input):
           name==="jacareDemo.blackjackAction"?actionFixture(input):
-          name==="jacareDemo.gamePresence"?{success:true}:null;
+          name==="jacareDemo.gamePresence"?{success:true}:
+          name==="jacareDemo.lobbyVisibility"?{games:[...visibleGames]}:
+          name==="jacareDemo.setLobbyVisibility"?(visibleGames=allGames.filter(id=>input.games.includes(id)),{games:[...visibleGames]}):null;
         assert(data!==null,"Unexpected fixture procedure: "+name);
         return {result:{data:{json:data}}};
       });
@@ -142,7 +146,7 @@ try{
     assert.equal(await page.locator(".h2g-cover--croc img").getAttribute("src"),"/jacare-media/h2-approved-croc-cover.svg");
     assert.equal(await page.locator(".h2g-cover--cards img").getAttribute("src"),"/jacare-media/h2-approved-blackjack-cover.svg");
     await layout("lobby");
-    await page.getByRole("button",{name:/Jacaré Dourado/}).click();
+    await page.getByRole("button",{name:/Jacaré Dourado/i}).click();
     await page.locator(".h2g-odds-summary").waitFor({state:"visible"});
     assert.equal(await page.locator(".bj-hub-head").count(),0,"Game must not be nested in the lobby");
     assert.equal(await page.locator("main").count(),1);
@@ -204,7 +208,7 @@ try{
       await layout("jacare-"+outcome);
     }
     await page.getByRole("button",{name:"Fechar jogo"}).click();
-    await page.getByRole("button",{name:/Blackjack 21/}).click();
+    await page.getByRole("button",{name:/Blackjack 21/i}).click();
     await page.locator(".h2g-blackjack .bt-scene").waitFor({state:"visible"});
     await page.locator(".h2g-blackjack .bj-wallet strong").getByText(balance.toLocaleString("pt-BR"),{exact:false}).waitFor({state:"visible"});
     assert.equal(await page.locator(".bt-scene-static .bt-felt").count(),1);
@@ -284,6 +288,75 @@ try{
     await blackjackViewport("setup");
     await page.getByRole("button",{name:"Voltar aos jogos"}).click();
     await page.locator(".h2g-game-card").first().waitFor({state:"visible"});
+    // Exercise the real admin component against the same synthetic API.
+    const savedBalance=balance;
+    await page.goto(origin+"/h2-games-visual-fixture.html?admin=1");
+    const switches=page.getByRole("switch");
+    await switches.first().waitFor({state:"visible"});
+    assert.equal(await switches.count(),8);
+    assert.equal(await page.getByRole("switch",{name:"Truco Paulista"}).getAttribute("aria-checked"),"false");
+    await page.getByRole("button",{name:"Mostrar todos"}).click();
+    await page.getByRole("button",{name:"Salvar jogos visíveis"}).click();
+    await page.getByText("8 de 8 jogos visíveis na configuração salva.").waitFor({state:"visible"});
+    assert.deepEqual(visibleGames,allGames);
+    await page.goto(origin+"/h2-games-visual-fixture.html");
+    await page.locator('.h2g-practice-tile[data-game="tranca"]').waitFor({state:"visible"});
+    assert.equal(await page.locator(".h2g-game-card").count(),8);
+    await layout("lobby-eight");
+    for(const id of allGames.slice(2)){
+      await page.locator('.h2g-practice-tile[data-game="'+id+'"]').click();
+      const arena=page.locator('.h2p-page[data-game="'+id+'"]');
+      await arena.waitFor({state:"visible"});
+      await layout(id+"-start");
+      if(id.startsWith("truco-")){
+        for(let i=0;i<3;i++){
+          const cards=arena.locator(".h2p-lane").last().locator("button.h2p-card");
+          if(!await cards.count())break;
+          await cards.first().click();
+        }
+        assert.notEqual(await arena.locator(".h2p-result").getAttribute("data-outcome"),"idle");
+      }else if(id==="poker"){
+        await arena.locator("button.h2p-card").first().click();
+        await arena.getByRole("button",{name:"Trocar e revelar"}).click();
+        assert.notEqual(await arena.locator(".h2p-result").getAttribute("data-outcome"),"idle");
+      }else if(id==="domino"){
+        await arena.locator("button.h2p-tile").first().click();
+        await arena.getByRole("button",{name:"Jogar à direita"}).click();
+        assert(await arena.locator(".h2p-domino-chain .h2p-tile").count()>0);
+      }else if(id==="roulette"){
+        await arena.getByRole("button",{name:"Sortear número"}).click();
+        assert.equal(await arena.locator(".h2p-wheel-pocket[data-current=true]").count(),1);
+      }else{
+        await arena.getByRole("button",{name:"Comprar monte"}).click();
+        await arena.locator(".h2p-tranca-hand button.h2p-card").first().click();
+        await arena.getByRole("button",{name:"Descartar",exact:true}).click();
+        assert(await arena.getByRole("button",{name:"Comprar monte"}).isEnabled());
+      }
+      await layout(id+"-played");
+      assert.equal(balance,savedBalance,"Local practice cannot change the shared wallet");
+      await arena.getByRole("button",{name:"Voltar aos jogos"}).click();
+      await page.locator('.h2g-practice-tile[data-game="tranca"]').waitFor({state:"visible"});
+    }
+    await page.goto(origin+"/h2-games-visual-fixture.html?admin=1");
+    await page.getByText("8 de 8 jogos visíveis na configuração salva.").waitFor({state:"visible"});
+    await page.getByRole("button",{name:"Ocultar todos"}).click();
+    await page.getByRole("switch",{name:"Tranca",exact:true}).click();
+    await page.getByRole("button",{name:"Salvar jogos visíveis"}).click();
+    await page.getByText("1 de 8 jogos visíveis na configuração salva.").waitFor({state:"visible"});
+    await page.goto(origin+"/h2-games-visual-fixture.html");
+    await page.locator('.h2g-practice-tile[data-game="tranca"]').waitFor({state:"visible"});
+    assert.equal(await page.locator(".h2g-game-card").count(),1);
+    assert.deepEqual(visibleGames,["tranca"]);
+    await layout("lobby-only-tranca");
+    await page.goto(origin+"/h2-games-visual-fixture.html?admin=1");
+    await page.getByText("1 de 8 jogos visíveis na configuração salva.").waitFor({state:"visible"});
+    await page.getByRole("button",{name:"Ocultar todos"}).click();
+    await page.getByRole("button",{name:"Salvar jogos visíveis"}).click();
+    await page.getByText("0 de 8 jogos visíveis na configuração salva.").waitFor({state:"visible"});
+    await page.goto(origin+"/h2-games-visual-fixture.html");
+    await page.getByText("Nenhum jogo está disponível no momento.").waitFor({state:"visible"});
+    assert.equal(await page.locator(".h2g-game-card").count(),0);
+    await layout("lobby-empty");
     await context.close();
   }
 }finally{

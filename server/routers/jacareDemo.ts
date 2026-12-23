@@ -1,9 +1,11 @@
+import {H2_GAME_IDS,normalizeGameVisibility} from "../../shared/h2GameCatalog";
 import { randomInt,randomUUID } from "node:crypto";
 import { parse as parseCookieHeader } from "cookie";
 import jwt from "jsonwebtoken";
 import { getAdminJwtSecret } from "../adminJwt";
 import { begin as beginBlackjack,play as playBlackjack,expireTurn,newSeat,publicRoom,shuffledDeck,type Room,type Mode } from "../../shared/blackjackDemo";
-import { sql } from "drizzle-orm";
+import { eq,sql } from "drizzle-orm";
+import { siteSettings } from "../../drizzle/schema";
 import { z } from "zod";
 import { TRPCError } from "@trpc/server";
 import { adminProcedure,publicProcedure,router } from "../_core/trpc";
@@ -459,7 +461,26 @@ async function grantCredits(input:GrantInput,operator:string){
     return {...grantView({request_id:input.requestId,customer_id:id,credits:input.credits,reason:input.reason,operator_id:operator,balance_before_whole:before,balance_after_whole:after,half_credit:w.half,created_at_ms:w.now}),duplicate:false};
   },{isolationLevel:"read committed"});
 }
+// The lobby visibility is independent of the wallet and active sessions.
+const gameVisibilitySchema=z.array(z.enum(H2_GAME_IDS)).max(H2_GAME_IDS.length).refine(ids=>new Set(ids).size===ids.length);
+const gameVisibilityKey="h2_games_lobby_visibility";
+async function readGameVisibility(){
+  const db=await getDb();
+  if(!db)throw new TRPCError({code:"SERVICE_UNAVAILABLE",message:"Não foi possível consultar os jogos disponíveis."});
+  const rows=await db.select({value:siteSettings.settingValue}).from(siteSettings).where(eq(siteSettings.settingKey,gameVisibilityKey)).limit(1);
+  return {games:normalizeGameVisibility(rows.length?rows[0].value:undefined)};
+}
 export const jacareDemoRouter=router({
+  lobbyVisibility:publicProcedure.query(readGameVisibility),
+  setLobbyVisibility:adminProcedure.input(z.object({games:gameVisibilitySchema})).mutation(async({input})=>{
+    const db=await getDb();
+    if(!db)throw new TRPCError({code:"SERVICE_UNAVAILABLE",message:"Configuração indisponível."});
+    const games=H2_GAME_IDS.filter(id=>input.games.includes(id));
+    await db.insert(siteSettings).values({settingKey:gameVisibilityKey,settingValue:JSON.stringify(games)}).onDuplicateKeyUpdate({set:{settingValue:JSON.stringify(games)}});
+    const saved=await readGameVisibility();
+    if(JSON.stringify(saved.games)!==JSON.stringify(games))throw new TRPCError({code:"CONFLICT",message:"Outra alteração ocorreu. Atualize o painel e confirme novamente."});
+    return saved;
+  }),
   gamePresence:publicProcedure.input(sessionInput.extend({game:gameActivityGame,engaged:z.boolean()})).mutation(async({input})=>recordGameActivity(await customerId(input.cpToken),input.game,input.engaged)),
   gameActivity:adminProcedure.input(gameActivityFilter).query(({input})=>gameActivityOverview(input)),
   gameActivityRounds:adminProcedure.input(gameActivityDetailInput).query(async({input})=>{await storage();return gameActivityRounds(input.id);}),
