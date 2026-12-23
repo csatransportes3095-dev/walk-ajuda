@@ -50,7 +50,7 @@ try{
   assert(ready,"Local fixture did not start");
   browser=await chromium.launch({headless:true});
   for(const [label,width,height] of [["desktop",1440,900],["mobile",390,844],["mobile-browser",390,650],["short-browser",360,600],["small",320,640]]){
-    const context=await browser.newContext({viewport:{width,height},reducedMotion:"reduce",deviceScaleFactor:width<=640?2:1,isMobile:width<=640,hasTouch:width<=640});
+    const context=await browser.newContext({viewport:{width,height},reducedMotion:label==="mobile"?"no-preference":"reduce",deviceScaleFactor:width<=640?2:1,isMobile:width<=640,hasTouch:width<=640});
     const page=await context.newPage();
     const errors=[],videoRequests=[];
     let balance=12345678,sequence=1,last=null,spinCount=0;
@@ -198,6 +198,7 @@ try{
     await layout("jacare");
     for(const [outcome,net,labelText] of [["refund","0","Devolução integral"],["profit","+2","Ganho líquido"],["loss","-1","Sem prêmio"]]){
       await page.getByRole("button",{name:"GIRAR",exact:true}).click();
+      if(label==="mobile")await page.locator('.jd-reel[data-reel-state="moving"]').first().waitFor({state:"visible"});
       const receipt=page.locator(".h2g-result[data-outcome="+outcome+"]");
       await receipt.waitFor({state:"visible"});
       assert.equal(await receipt.locator(".jd-receipt-total b").innerText(),net);
@@ -257,6 +258,7 @@ try{
     });
     assert.equal(await page.locator(".bt-stage video").count(),0);
     assert.deepEqual(videoRequests,[]);
+    await page.waitForFunction(()=>!document.querySelector(".bt-physical-deck")?.disabled);
     await layout("blackjack-hand");
     const beforeRound=balance;
     await page.getByRole("button",{name:"Comprar carta do baralho"}).click();
