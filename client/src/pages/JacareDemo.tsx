@@ -1,4 +1,4 @@
-import { useCallback,useEffect,useRef,useState } from "react";
+import { useCallback,useEffect,useLayoutEffect,useRef,useState } from "react";
 import { ArrowLeft, Coins, Gift, Info, Wallet, RotateCw, Minus, Plus, ShieldCheck, Clock, List, X, Volume2, VolumeX } from "lucide-react";
 import { trpc } from "@/lib/trpc";
 import { PAYLINES,ODDS_SCALE,quoteRound,type Animal,type DemoResult } from "@shared/jacareDaily";
@@ -175,6 +175,7 @@ function Game({cpToken,onBack}:{cpToken:string;onBack:()=>void}){
 function Hub({cpToken}:{cpToken:string}){
   const [game,setGame]=useState<"hub"|"jacare"|"blackjack">("hub"),[balance,setBalance]=useState<number|null>(null),[error,setError]=useState("");
   useGameActivity(cpToken,game);
+  useLayoutEffect(()=>{window.scrollTo({top:0,left:0,behavior:"instant"});},[game]);
   const status=trpc.jacareDemo.status.useMutation();
   const statusAsync=status.mutateAsync;
   useEffect(()=>{
@@ -188,12 +189,12 @@ function Hub({cpToken}:{cpToken:string}){
   if(game==="jacare")return <Game cpToken={cpToken} onBack={()=>setGame("hub")}/>;
   return <main className="bj-hub gr-page gr-lobby h2g-skin h2g-lobby"><div className="bj-hub-shell">
     <header className="bj-hub-head"><a href="/"><ArrowLeft size={18}/> Voltar ao site</a><h1><span>H2</span> GAMES</h1><small>DEMO · 18+</small></header>
-    {<div className="bj-wallet h2g-lobby-wallet"><Wallet size={26}/><div><small>CARTEIRA COMPARTILHADA</small><strong>{balance===null?"—":count(balance)}</strong><span>Créditos fictícios · sem valor monetário</span></div><span className="h2g-wallet-note">Saldo compartilhado pelos dois jogos</span></div>}
+    <div className="bj-wallet h2g-lobby-wallet"><Wallet size={26}/><div><small>CARTEIRA COMPARTILHADA</small><strong>{balance===null?"—":count(balance)}</strong><span>Créditos fictícios · sem valor monetário</span></div><span className="h2g-wallet-note">Saldo compartilhado pelos dois jogos</span></div>
     {error&&<p role="alert">{error} <a href="/login">Entrar</a></p>}
-    {<section className="h2g-library" aria-labelledby="h2g-library-title"><div className="h2g-section-head"><div><p>H2 GAMES / BIBLIOTECA</p><h2 id="h2g-library-title">Escolha seu jogo</h2></div><span>2 demonstrações</span></div><div className="bj-game-grid">
+    <section className="h2g-library" aria-labelledby="h2g-library-title"><div className="h2g-section-head"><div><p>H2 GAMES / BIBLIOTECA</p><h2 id="h2g-library-title">Escolha seu jogo</h2></div><span>2 demonstrações</span></div><div className="bj-game-grid">
       <button type="button" className="bj-game-card h2g-game-card" onClick={()=>setGame("jacare")}>
         <div className="bj-game-art h2g-cover h2g-cover--croc" aria-hidden="true"><span className="h2g-cover-mark">JD</span><img src="/jacare-media/h2-croc-cover.svg" alt="" draggable={false}/></div>
-        <div className="h2g-card-copy"><span className="h2g-card-kicker">01 / COMBINAÇÕES</span><h3>Jacaré Dourado</h3><p>Quatro colunas, três linhas visuais e cinco linhas de premiação.</p></div>
+        <div className="h2g-card-copy"><span className="h2g-card-kicker">01 / COMBINAÇÕES</span><h3>Jacaré Dourado</h3><p>Quatro colunas, três linhas visuais e cinco combinações de premiação.</p></div>
         <span className="h2g-game-action">Abrir jogo <span aria-hidden="true">→</span></span>
       </button>
       <button type="button" className="bj-game-card h2g-game-card" onClick={()=>setGame("blackjack")}>
@@ -201,7 +202,7 @@ function Hub({cpToken}:{cpToken:string}){
         <div className="h2g-card-copy"><span className="h2g-card-kicker">02 / CARTAS</span><h3>Blackjack 21</h3><p>Dealer virtual. Jogue no modo solo ou em uma mesa com outros participantes.</p></div>
         <span className="h2g-game-action">Abrir jogo <span aria-hidden="true">→</span></span>
       </button>
-    </div></section>}{<p className="bj-hub-note">1.000 créditos gratuitos a cada 24h · sem valor monetário<br/>Presença e duração aproximada de uso registradas para administração dos jogos.</p>}
+    </div></section><p className="bj-hub-note">1.000 créditos gratuitos a cada 24h · sem valor monetário<br/>Presença e duração aproximada de uso registradas para administração dos jogos.</p>
   </div></main>;
 }
 export default function JacareDemo(){
