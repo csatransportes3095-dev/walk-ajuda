@@ -89,7 +89,7 @@ function Truco({variant}:{variant:TrucoVariant}){
  function apply(next:TrucoMatch,kind:"card"|"none"="none"){
   if(next===match)return;
   capture(tableRef.current?.querySelector<HTMLElement>("[data-cpu-hand]"));
-  const call=next.offer&&next.offer!==match.offer?callName(next.offer.value,variant)+"!":next.reason!==match.reason&&next.reason==="Pedido aceito"?"Aceito!":next.reason==="Computador correu"&&match.reason!==next.reason?"Corri.":next.reason==="Você correu"&&match.reason!==next.reason?"Corri.":undefined;
+  const call=next.offer&&next.offer!==match.offer?callName(next.offer.value,variant)+"!":next.reason!==match.reason&&next.reason==="Pedido aceito"?"Aceito!":next.reason==="Computador correu"&&match.reason!==next.reason?"Corri.":next.reason==="Você correu"&&match.reason!==next.reason?"Corri.":next.hand.winner&&!match.hand.winner?(next.hand.winner==="player"?"Boa mão!":next.hand.winner==="cpu"?"Mão do computador.":"Empatou."):undefined;
   audio?.cue(kind,call);setMatch(next);
  }
  function play(id:string){if(canPlay)apply(playMatchCard(match,"player",id),"card");}
