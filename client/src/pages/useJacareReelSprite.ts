@@ -33,7 +33,7 @@ function createStrip():Promise<string|null>{
       }catch{resolve(null);}
     };
     image.onerror=()=>resolve(null);
-    image.src="/jacare-media/h2-symbols-v2.svg";
+    image.src="/jacare-media/h2-approved-atlas.svg";
   });
 }
 export function useJacareReelSprite(){
