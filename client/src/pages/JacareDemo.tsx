@@ -10,7 +10,8 @@ import BlackjackDemo from "./BlackjackDemo";
 import {useGameActivity} from "./useGameActivity";
 import "./H2GamesVisual.css";
 import "./H2GamesReference.css";
-import {H2_GAMES,type H2GameId} from "@shared/h2GameCatalog";
+import {H2_GAMES,H2_GAME_IDS,type H2GameId} from "@shared/h2GameCatalog";
+import {PracticeScope,sessionScope,usePracticeSave} from "./usePracticeSave";
 import H2PracticeArena,{H2PracticePreview} from "./H2PracticeArena";
 type View={balance:number;nextGrantAt:number;serverNow:number;sequence:number;granted:number;last:DemoResult|null;housePercent:number;fund:number};
 const chance=(weight:number)=>(weight*100/ODDS_SCALE).toLocaleString("pt-BR",{maximumFractionDigits:4})+"%";
@@ -80,7 +81,8 @@ function playTone(ctx:AudioContext,animal:Animal){
   osc.connect(filter);filter.connect(gain);gain.connect(ctx.destination);osc.start(t);osc.stop(t+.45);
 }
 function Game({cpToken,onBack}:{cpToken:string;onBack:()=>void}){
-  const [result,setResult]=useState<View|null>(null),[cost,setCost]=useState(1),[error,setError]=useState("");
+  const [result,setResult]=useState<View|null>(null),[error,setError]=useState("");
+  const [cost,setCost]=usePracticeSave("jacare-cost",()=>1,(v):v is number=>typeof v==="number"&&Number.isInteger(v)&&v>=1&&v<=50);
   const [rolling,setRolling]=useState(false),[pending,setPending]=useState<DemoResult|null>(null),[stopped,setStopped]=useState(0);
   const [loading,setLoading]=useState(true),[guide,setGuide]=useState(false),[sound,setSound]=useState(false);
   const [motion,setMotion]=useState(()=>!reducedMotion()),[systemReduce,setSystemReduce]=useState(reducedMotion);
@@ -176,10 +178,13 @@ function Game({cpToken,onBack}:{cpToken:string;onBack:()=>void}){
   </div></main>;
 }
 
+const validGame=(v:unknown):v is "hub"|H2GameId=>v==="hub"||H2_GAME_IDS.includes(v as H2GameId);
 function Hub({cpToken}:{cpToken:string}){
-  const [game,setGame]=useState<"hub"|H2GameId>("hub"),[balance,setBalance]=useState<number|null>(null),[error,setError]=useState("");
-  const visibility=trpc.jacareDemo.lobbyVisibility.useQuery(undefined,{enabled:game==="hub",staleTime:0,refetchInterval:game==="hub"?15000:false,refetchOnWindowFocus:true,retry:1});
+  const [game,setGame]=usePracticeSave<"hub"|H2GameId>("active-game",()=>"hub",validGame),[balance,setBalance]=useState<number|null>(null),[error,setError]=useState("");
+  const visibility=trpc.jacareDemo.lobbyVisibility.useQuery(undefined,{staleTime:0,refetchInterval:game==="hub"?15000:false,refetchOnWindowFocus:true,retry:1});
   const visibleGames=visibility.isError?[]:visibility.data?.games??[];
+  const [restored,setRestored]=useState(false);
+  useEffect(()=>{if(restored||visibility.isPending||visibility.isError)return;if(game!=="hub"&&!visibleGames.includes(game))setGame("hub");setRestored(true);},[restored,visibility.isPending,visibility.isError,visibility.data,game]);
   const showJacare=visibleGames.includes("jacare"),showBlackjack=visibleGames.includes("blackjack");
   const visibleCount=visibleGames.length;
   useGameActivity(cpToken,game==="jacare"||game==="blackjack"?game:"hub");
@@ -193,6 +198,9 @@ function Hub({cpToken}:{cpToken:string}){
     statusAsync({cpToken}).then(v=>{if(live)setBalance(v.balance);}).catch(()=>{if(live)setError("Não foi possível consultar o saldo. Confira seu login.");});
     return()=>{live=false;};
   },[game,cpToken,statusAsync]);
+  // Verify admin visibility before restoring a route after a page reload.
+  // A game already open can finish; a hidden game cannot be reopened.
+  if(game!=="hub"&&!restored)return <main className="jd-page">{visibility.isError?<><p role="alert">Não foi possível recuperar o jogo.</p><button onClick={()=>void visibility.refetch()}>Tentar novamente</button><button onClick={()=>setGame("hub")}>Voltar aos jogos</button></>:<p role="status">Recuperando partida…</p>}</main>;
   if(game==="blackjack")return <BlackjackDemo cpToken={cpToken} onBack={()=>setGame("hub")}/>;
   if(game==="jacare")return <Game cpToken={cpToken} onBack={()=>setGame("hub")}/>;
   if(game!=="hub")return <H2PracticeArena key={game} game={game} onBack={()=>setGame("hub")}/>;
@@ -229,6 +237,12 @@ function Hub({cpToken}:{cpToken:string}){
     </div></section><p className="bj-hub-note">Jacaré e Blackjack: 1.000 créditos gratuitos a cada 24h, sem valor monetário.<br/>Os outros jogos são treinos locais sem carteira. Presença aproximada registrada no Jacaré e Blackjack.</p>
   </div></main>;
 }
+function ScopedHub({cpToken}:{cpToken:string}){
+  const [scope,setScope]=useState<string|null|undefined>(undefined);
+  useEffect(()=>{let live=true;void sessionScope(cpToken).then(value=>{if(live)setScope(value)});return()=>{live=false};},[cpToken]);
+  if(scope===undefined)return <main className="jd-page"><p role="status">Recuperando partida…</p></main>;
+  return <PracticeScope.Provider value={scope}><Hub cpToken={cpToken}/></PracticeScope.Provider>;
+}
 export default function JacareDemo(){
   const [cpToken,setCpToken]=useState(readToken);
   useEffect(()=>{
@@ -238,5 +252,5 @@ export default function JacareDemo(){
     return()=>{clearInterval(timer);window.removeEventListener("storage",sync);window.removeEventListener("focus",sync);};
   },[]);
   if(!cpToken)return <main className="jd-page"><div className="jd-login"><ShieldCheck size={42}/><h1>Entre no site principal</h1><p>Use seu cadastro H2 para acessar a demonstração.</p><a href="/login">Entrar</a></div></main>;
-  return <Hub key={cpToken} cpToken={cpToken}/>;
+  return <ScopedHub key={cpToken} cpToken={cpToken}/>;
 }
