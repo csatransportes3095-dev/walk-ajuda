@@ -11,8 +11,7 @@ import {useGameActivity} from "./useGameActivity";
 import "./H2GamesVisual.css";
 import "./H2GamesReference.css";
 import {H2_GAMES,type H2GameId} from "@shared/h2GameCatalog";
-import H2PracticeArena from "./H2PracticeArena";
-import {Spade,Club,Dices,Disc3,Layers} from "lucide-react";
+import H2PracticeArena,{H2PracticePreview} from "./H2PracticeArena";
 type View={balance:number;nextGrantAt:number;serverNow:number;sequence:number;granted:number;last:DemoResult|null;housePercent:number;fund:number};
 const chance=(weight:number)=>(weight*100/ODDS_SCALE).toLocaleString("pt-BR",{maximumFractionDigits:4})+"%";
 const labels:Record<Animal,string>={croc:"Jacaré",fish:"Peixe",duck:"Pato",turtle:"Tartaruga",bonus:"Bônus"};
@@ -43,9 +42,9 @@ function Reels({result,pending,rolling,stopped,animate}:{result:DemoResult|null|
     {[0,1,2,3].map(col=>{
       const moving=animate&&rolling&&col>=stopped;
       const strip:Animal[]=["croc","fish","duck","turtle","fish","duck"];
-      return <div className={"jd-reel"+(moving?" jd-reel-moving":"")} key={col}>
+      return <div className={"jd-reel"+(moving?" jd-reel-moving":"")} data-reel-state={moving?"moving":"settled"} key={col}>
         {moving?(sprite?<img className="jd-sprite-belt" src={sprite} alt="" aria-hidden="true" draggable={false}/>:<div className="jd-reel-strip jd-live-strip" aria-hidden="true">{[...strip,...strip].map((kind,i)=><Asset key={i} kind={kind}/>)}</div>):
-          <div className="jd-reel-rest">{board[col].map((kind,i)=><div className={"jd-cell"+(line!==null&&PAYLINES[line][col]===i?" jd-winning-cell":"")} key={i}><Asset kind={kind}/></div>)}</div>}
+          <div className={"jd-reel-rest"+(animate&&(rolling||!!result)?" jd-reel-rest-motion":"")}>{board[col].map((kind,i)=><div className={"jd-cell"+(line!==null&&PAYLINES[line][col]===i?" jd-winning-cell":"")} key={i}><Asset kind={kind}/></div>)}</div>}
       </div>;
     })}
     {line!==null&&<LineOverlay line={line}/>}
@@ -221,9 +220,8 @@ function Hub({cpToken}:{cpToken:string}){
         <span className="h2g-game-action">Abrir jogo <ChevronRight size={18} aria-hidden="true"/></span>
       </button>}
       {H2_GAMES.filter(item=>item.id!=="jacare"&&item.id!=="blackjack"&&visibleGames.includes(item.id)).map(item=>{
-        const Art=item.id==="roulette"?Disc3:item.id==="domino"?Dices:item.id==="tranca"?Layers:item.id==="truco-mineiro"?Club:Spade;
         return <button key={item.id} type="button" className="bj-game-card h2g-game-card h2g-practice-tile" data-game={item.id} onClick={()=>setGame(item.id)}>
-          <div className="bj-game-art h2g-cover h2g-cover--practice" aria-hidden="true"><Art strokeWidth={1.4}/><span>H2</span></div>
+          <div className="bj-game-art h2g-cover h2g-cover--practice" aria-hidden="true"><H2PracticePreview game={item.id}/></div>
           <div className="h2g-card-copy"><h3>{item.label}</h3><span className="h2g-card-kicker">{item.description}</span></div>
           <span className="h2g-game-action">Abrir treino <ChevronRight size={18} aria-hidden="true"/></span>
         </button>;
