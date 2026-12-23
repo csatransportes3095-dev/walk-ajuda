@@ -65,7 +65,7 @@ export async function runLoad(conn:Connection){
  };
  async function seed(n:number):Promise<Client[]>{
    const list:Client[]=[];
-   // Fresh accounts for every wave. Session fixtures are bound by the actual OTP digest.
+   // Fresh accounts per concurrency level. Session fixtures are bound by the actual OTP digest.
    for(let i=0;i<n;i++){
      const id=10000+n*100+i,phone=String(id).padStart(11,"0"),email="load-"+id+"@example.invalid",token="h2otp_"+randomBytes(32).toString("hex");
      await conn.execute("INSERT INTO customers(id,phone,email,name) VALUES(?,?,?,?)",[id,phone,email,"Load fixture "+id]);

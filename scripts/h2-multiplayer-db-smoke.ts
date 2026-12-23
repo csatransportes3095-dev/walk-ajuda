@@ -119,6 +119,8 @@ async function main(){
   const expired=(await status("roulette",202)).room;assert.equal(expired.phase,"finished");assert.equal(expired.state.forfeited,true);
   assert.equal(expired.state.result,null);
   console.log("PASS server-side waiting and turn expiry");
+  const expiredAgain=await Promise.all([status("roulette",101),status("roulette",202)]);
+  assert(expiredAgain.every(x=>x.room.phase==="finished"&&x.room.revision===expired.revision),"Expiry must settle only once");
   // Existing Blackjack wallet, including idempotent joins and exact refunds.
   const bjJoin=(id:number,requestId:string)=>caller().blackjackJoin({cpToken:tok(id),requestId,mode:"multiplayer",cost:1});
   const bjStatus=(id:number)=>caller().blackjackStatus({cpToken:tok(id)});
@@ -147,6 +149,30 @@ async function main(){
   assert.equal((ledger as any[]).length,2);
   for(const row of ledger as any[])assert.equal(await wallet(Number(row.customer_id)),1000-Number(row.cost)+Number(row.payout_half)/2);
   console.log("PASS authenticated MySQL concurrent room blackjack and wallet ledger");
+  // A regular poll must not skip a due daily grant or expired multiplayer turn.
+  const beforeGrant=await wallet(606);
+  await conn.execute("UPDATE jacare_demo_daily_v3 SET next_grant_at=? WHERE customer_id=606",[Date.now()-100]);
+  const grants=await Promise.all([bjStatus(606),bjStatus(606)]);
+  assert(grants.every(x=>x.balance===beforeGrant+1000),"Exactly one daily grant across concurrent status calls");
+  const [xa,xb]=await Promise.all([bjJoin(303,randomUUID()),bjJoin(606,randomUUID())]);
+  assert.equal(xa.room!.id,xb.room!.id);
+  await bjAct(303,(await bjStatus(303)).room,"start");
+  const initial=(await bjStatus(303)).room!;
+  if(initial.phase==="playing"){
+    const [rows]=await conn.execute("SELECT state_json FROM jacare_blackjack_rooms_v1 WHERE id=?",[initial.id]);
+    const durable=JSON.parse((rows as any[])[0].state_json);durable.deadline=1;
+    await conn.execute("UPDATE jacare_blackjack_rooms_v1 SET state_json=? WHERE id=?",[JSON.stringify(durable),initial.id]);
+    const updated=await Promise.all([bjStatus(303),bjStatus(606)]);
+    assert(updated.every(x=>x.room!.revision===initial.revision+1),"Expired Blackjack turn must advance once");
+    for(let i=0;i<4;i++){
+      const a=(await bjStatus(303)).room!,b=(await bjStatus(606)).room!;
+      if(a.phase==="finished")break;
+      const id=a.self===a.turn?303:606;
+      await bjAct(id,id===303?a:b,"stand");
+    }
+  }
+  assert.equal((await bjStatus(303)).room!.phase,"finished");
+  console.log("PASS read snapshot falls back for daily grants and expired Blackjack turns");
   // OTP mode: seed only synthetic session bindings using the production digest.
   // No email is sent and the real verifier checks customer status and binding.
   const {ensureCustomerOtpTables}=await import("../server/customerOtpAccess");

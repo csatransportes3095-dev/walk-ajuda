@@ -328,6 +328,28 @@ async function blackjackView(tx:Tx,id:number,room:Room|null){
 type BlackjackCommand={kind:"join";requestId:string;mode:Mode;cost:number}|{kind:"action";roomId:string;revision:number;action:"start"|"hit"|"stand"|"leave"}|{kind:"status"};
 async function blackjack(id:number,command:BlackjackCommand){
   const db=await storage();
+  // Read the room and its settled wallet in a single consistent snapshot.
+  // No credit writes on the common poll path. Due grants, missing wallets
+  // and expired turns always fall back to the existing transactional path.
+  if(command.kind==="status"){
+    type Snapshot={balance:number|string;next_grant_at:number|string;half_credit:number|string;state_json:string|null};
+    const [rows]=await db.execute(sql`SELECT w.balance,w.next_grant_at,COALESCE(h.half_credit,0) AS half_credit,r.state_json
+      FROM jacare_demo_daily_v3 w
+      LEFT JOIN jacare_demo_half_v1 h ON h.customer_id=w.customer_id
+      LEFT JOIN jacare_blackjack_members_v1 m ON m.customer_id=w.customer_id
+      LEFT JOIN jacare_blackjack_rooms_v1 r ON r.id=m.room_id
+      WHERE w.customer_id=${id} LIMIT 1`);
+    const row=(rows as unknown as Snapshot[])[0];
+    if(row){
+      const now=Date.now(),half=Number(row.half_credit),refill=dailyGrant(Number(row.balance),Number(row.next_grant_at),now);
+      if(half!==0&&half!==1)throw Error("invalid_half_credit");
+      const room=row.state_json?JSON.parse(row.state_json) as Room:null;
+      const due=room?.mode==="multiplayer"&&room.phase==="playing"&&room.deadline!==null&&now>=room.deadline;
+      if(!refill.granted&&!due){
+        return {balance:refill.balance+half/2,nextGrantAt:refill.nextGrantAt,serverNow:now,room:room?publicRoom(room,id):null};
+      }
+    }
+  }
   return db.transaction(async tx=>{
     // One lock order for every Blackjack operation, including concurrent room joins and settlement.
     await tx.execute(sql`SELECT id FROM jacare_blackjack_match_v1 WHERE id=1 FOR UPDATE`);

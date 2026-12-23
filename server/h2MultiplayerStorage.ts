@@ -1,6 +1,7 @@
 // Shared persistent multiplayer service: authenticated humans, no wallet access.
 // All writes are transactional; a per-game row lock serializes matchmaking,
-// commands, and expiry. No table is created until the new API is called.
+// commands, and expiry. Ordinary status reads use one committed snapshot.
+// No table is created until the new API is called.
 import {randomUUID,randomInt} from "node:crypto";
 import {sql} from "drizzle-orm";
 import {TRPCError} from "@trpc/server";
@@ -58,6 +59,22 @@ const knownErrors=new Set(["illegal_action","room_not_waiting","room_not_playing
 async function runRoom<S,A,V extends {turn:number|null}>(customer:number,rules:MultiplayerRules<S,A,V>,command:RoomCommand<A>,visible:boolean,forfeit:A){
  const db=await storage(),game=rules.game;
  type Room=MultiplayerRoom<S>;
+ // Polling is read-mostly (one request per visible client every 2.5 seconds).
+ // A single autocommit SELECT sees membership + room at the same committed
+ // snapshot. It must not queue behind unrelated matches or acquire write locks.
+ // If an expiry is due, use the unchanged locked path, re-read and settle once.
+ if(command.kind==="status"){
+   const [rows]=await db.execute(sql`SELECT r.state_json,r.expires_at_ms
+     FROM h2_multiplayer_members_v1 m
+     INNER JOIN h2_multiplayer_rooms_v1 r ON r.id=m.room_id AND r.game=m.game
+     WHERE m.game=${game} AND m.customer_id=${customer} LIMIT 1`);
+   const row=(rows as unknown as RoomRow[])[0],now=Date.now();
+   if(!row)return result(null,customer,rules,null,now);
+   const room=JSON.parse(row.state_json) as Room;
+   const expires=row.expires_at_ms===null?null:Number(row.expires_at_ms);
+   if(!room.customers.includes(customer)||room.phase==="cancelled")return result(null,customer,rules,null,now);
+   if(expires===null||(Number.isSafeInteger(expires)&&expires>now))return result(room,customer,rules,expires,now);
+ }
  return db.transaction(async tx=>{
    await tx.execute(sql`SELECT game FROM h2_multiplayer_match_v1 WHERE game=${game} FOR UPDATE`);
    const now=Date.now();
