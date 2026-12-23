@@ -136,7 +136,7 @@ function Poker(){
  <SaveNotice failed={saveFailed}/>
  <section ref={tableRef} className="h2p-table h2p-poker">
   <div className="h2p-lane h2p-opponent"><span>COMPUTADOR</span>{hand.winner?<><Hand cards={hand.cpu}/><b>{POKER_HANDS[pokerScore(hand.cpu)[0]]}</b></>:<Backs count={5}/>}</div>
-  <div className="h2p-poker-center"><div ref={stockRef} data-deal-source data-drop-zone="exchange"><Stock count={hand.stock.length} label={selected.length?"Trocar cartas":"Manter e revelar"} disabled={!!hand.winner} onClick={()=>exchange()}/></div><div className="h2p-table-emblem"><Spade size={32}/><span>FIVE-CARD DRAW</span><small>{selected.length?selected.length+" selecionada(s)":"Selecione cartas para trocar"}</small></div></div>
+  <div className="h2p-poker-center"><div ref={stockRef} data-deal-source data-drop-zone="exchange"><Stock count={hand.stock.length} label={hand.winner?"Baralho encerrado":selected.length?"Trocar cartas":"Manter e revelar"} disabled={!!hand.winner} onClick={()=>exchange()}/></div><div className="h2p-table-emblem"><Spade size={32}/><span>FIVE-CARD DRAW</span><small>{hand.winner?"Rodada concluída":selected.length?selected.length+" selecionada(s)":"Selecione cartas para trocar"}</small></div></div>
   <Turn>{hand.winner?"Mãos reveladas":"Toque nas cartas e depois no baralho"}</Turn>
   <div className="h2p-lane h2p-player"><span>SUAS CARTAS</span><Hand cards={hand.player} selected={selected} onSelect={hand.winner?undefined:toggle} onDrop={hand.winner?undefined:(id,zone)=>{if(zone==="exchange")exchange([...new Set([...selected,id])]);}}/><b>{POKER_HANDS[pokerScore(hand.player)[0]]}</b></div>
  </section>
