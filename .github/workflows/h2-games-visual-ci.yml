@@ -1,0 +1,65 @@
+name: H2 Games - visual regression checks
+
+on:
+  pull_request:
+    branches: [fix/h2ads-proxy-failover-20261213]
+    paths:
+      - 'client/src/pages/JacareDemo*'
+      - 'client/src/pages/Blackjack*'
+      - 'client/src/pages/H2GamesVisual.css'
+      - 'client/src/pages/GameRoom.css'
+      - 'client/public/jacare-media/**'
+      - 'client/public/blackjack-media/**'
+      - 'shared/jacareDaily*'
+      - 'shared/blackjack*'
+      - 'scripts/h2-games-visual-smoke.mjs'
+      - '.github/workflows/h2-games-visual-ci.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  games-visual:
+    # Playwright 1.56.1 supports Ubuntu 24.04, not the newer latest image.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: pnpm
+      - name: Install project dependencies
+        run: pnpm install --frozen-lockfile --ignore-scripts
+      - name: Verify existing demo game and presentation rules
+        run: |
+          cat > "$RUNNER_TEMP/h2-games-vitest.config.mjs" <<'EOF'
+          export default {
+            test: {
+              environment: "node",
+              include: ["shared/jacareDaily.test.ts", "shared/blackjackDemo.test.ts", "shared/blackjackPresentation.test.ts"],
+            },
+          };
+          EOF
+          pnpm exec vitest run --config "$RUNNER_TEMP/h2-games-vitest.config.mjs"
+      - name: Compile actual frontend
+        run: pnpm exec vite build
+      - name: Install isolated browser test dependencies
+        run: |
+          npm install --prefix "$RUNNER_TEMP/h2-games-browser" --no-save --ignore-scripts playwright@1.56.1
+          "$RUNNER_TEMP/h2-games-browser/node_modules/.bin/playwright" install --with-deps chromium
+      - name: Render actual game components with simulated API and no real session
+        run: |
+          cp scripts/h2-games-visual-smoke.mjs "$RUNNER_TEMP/h2-games-browser/smoke.mjs"
+          node "$RUNNER_TEMP/h2-games-browser/smoke.mjs"
+      - name: Save desktop and mobile screenshots
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: h2-games-visual-screens
+          path: h2-games-visual-artifacts/
+          if-no-files-found: ignore
+          retention-days: 7
