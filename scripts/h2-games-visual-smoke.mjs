@@ -214,7 +214,7 @@ try{
     async function blackjackViewport(phase){
       if(width>640)return;
       const elements=await page.evaluate(phase=>{
-        const selectors=[".bj-head",".bj-wallet",".bt-scene-static",".bj-round-status",...(phase==="setup"?[".bj-setup",".bj-quick",".bj-primary"]:[".bj-actions"])];
+        const selectors=[".bj-head",".bj-wallet",".bt-scene-static",".bj-round-status",...(phase==="setup"?[".bj-setup",".bj-quick",".bj-controls-dock > .bj-primary"]:[".bj-actions"])];
         const seats=document.querySelector(".bt-seats");if(seats?.children.length)selectors.push(".bt-seats");
         const viewport=window.visualViewport;
         return selectors.map(selector=>{
@@ -223,8 +223,15 @@ try{
         });
       },phase);
       assert(elements.every(e=>e.visible&&Math.abs(e.scrollY)<=1),"Blackjack "+phase+" must fit the visible browser viewport: "+JSON.stringify(elements));
-      const actions=page.locator(phase==="setup"?".bj-primary":".bj-actions button");
-      assert(await actions.evaluateAll(buttons=>buttons.every(b=>{const r=b.getBoundingClientRect(),hit=document.elementFromPoint(r.x+r.width/2,r.y+r.height/2);return r.height>=44&&r.width>=44&&!!hit&&b.contains(hit);})), "Primary controls must be tappable, not covered");
+      // The rules dialog also has .bj-primary, but is closed during this check.
+      // Measure only the actual round controls, not a hidden dialog button.
+      const actions=page.locator(phase==="setup"?".bj-controls-dock > .bj-primary":".bj-controls-dock .bj-actions button");
+      assert.equal(await actions.count(),phase==="setup"?1:2,"Expected round controls must be present");
+      const touchTargets=await actions.evaluateAll(buttons=>buttons.map(b=>{
+        const r=b.getBoundingClientRect(),hit=document.elementFromPoint(r.x+r.width/2,r.y+r.height/2);
+        return {label:b.textContent,width:r.width,height:r.height,hit:hit?.tagName,hitClass:hit?.className,uncovered:!!hit&&b.contains(hit)};
+      }));
+      assert(touchTargets.every(b=>b.height>=44&&b.width>=44&&b.uncovered),"Primary controls must be tappable, not covered: "+JSON.stringify(touchTargets));
     }
     await blackjackViewport("setup");
     await page.getByRole("button",{name:"Regras e pagamentos"}).click();
