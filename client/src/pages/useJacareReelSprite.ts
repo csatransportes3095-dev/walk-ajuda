@@ -13,9 +13,9 @@ function createStrip():Promise<string|null>{
         canvas.width=w;canvas.height=h*12;
         const ctx=canvas.getContext("2d");
         if(!ctx||image.naturalWidth<2||image.naturalHeight<2){resolve(null);return;}
-        const sw=image.naturalWidth/2,sh=image.naturalHeight/2;
+        const sw=image.naturalWidth/5,sh=image.naturalHeight;
         // Two identical six-cell cycles create a seamless belt.
-        const cycle=[[0,0],[1,0],[0,1],[0,0],[0,1],[1,0]];
+        const cycle=[[3,0],[0,0],[1,0],[2,0],[0,0],[1,0]];
         for(let i=0;i<12;i++){
           const [x,y]=cycle[i%cycle.length],top=i*h;
           ctx.save();
@@ -33,7 +33,7 @@ function createStrip():Promise<string|null>{
       }catch{resolve(null);}
     };
     image.onerror=()=>resolve(null);
-    image.src="/jacare-media/animals.webp";
+    image.src="/jacare-media/h2-symbols-v2.svg";
   });
 }
 export function useJacareReelSprite(){
