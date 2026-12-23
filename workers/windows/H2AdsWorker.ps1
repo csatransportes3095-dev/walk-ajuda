@@ -454,6 +454,8 @@ function Get-H2AdsSnapshotFailureCode([object]$ErrorRecord) {
     } catch { }
   }
   $reason = "$message $details"
+  if ($reason -match "snapshot_compression_stop_failed") { return "snapshot_compression_stop_failed" }
+  if ($reason -match "snapshot_compression_timeout") { return "snapshot_compression_timeout" }
   if ($reason -match "profile_busy_local") { return "profile_busy_local" }
   if ($reason -match "profile_not_ready") { return "profile_not_ready" }
   if ($reason -match "(?i)snapshot bloqueado enquanto.*browser.*aberto") { return "server_browser_open" }
@@ -487,15 +489,42 @@ function Restore-H2AdsAbandonedSnapshotQueue {
   }
 }
 
+# A native tar process has its own deadline; the HTTP timeout does not bound it.
+# Keep the original process handle and never kill processes by executable name.
+function Wait-H2AdsSnapshotCompressor([System.Diagnostics.Process]$Process, [int]$TimeoutMs = 300000) {
+  if ($Process.WaitForExit($TimeoutMs)) { return $Process.ExitCode }
+  try {
+    if (!$Process.HasExited) { $Process.Kill() }
+  } catch {
+    if (!$Process.HasExited) { throw "snapshot_compression_stop_failed" }
+  }
+  if (!$Process.WaitForExit(10000)) { throw "snapshot_compression_stop_failed" }
+  throw "snapshot_compression_timeout"
+}
+
+function Invoke-H2AdsSnapshotCompression([string]$ArchivePath, [string]$ProfileDirectory, [int]$TimeoutMs = 300000) {
+  $tarCommand = Get-Command tar.exe -CommandType Application -ErrorAction Stop
+  $arguments = "-czf `"$ArchivePath`" -C `"$ProfileDirectory`" ."
+  $compressor = Start-Process -FilePath $tarCommand.Source -ArgumentList $arguments -WindowStyle Hidden -PassThru -ErrorAction Stop
+  try {
+    # Retain the native handle for identity-safe cancellation and exit status.
+    $null = $compressor.Handle
+    return (Wait-H2AdsSnapshotCompressor $compressor $TimeoutMs)
+  } finally {
+    $compressor.Dispose()
+  }
+}
+
 function Send-H2AdsProfileSnapshot([object]$Config, [int]$InstanceId) {
   $profileDirectory = Join-Path $ProfilesDirectory "instance-$InstanceId"
   if (!(Test-H2AdsProfileHasBrowserData $profileDirectory)) { return $false }
   if (Test-H2AdsProfileBusy $profileDirectory) { throw "profile_busy_local" }
   if (!(Get-Command tar.exe -ErrorAction SilentlyContinue)) { throw "tar.exe não está disponível para criar o snapshot H2ADS." }
   $archivePath = Join-Path $env:TEMP "h2ads-profile-$InstanceId-$([guid]::NewGuid().ToString('N')).tar.gz"
+  $cleanupArchive = $true
   try {
-    & tar.exe -czf $archivePath -C $profileDirectory .
-    if ($LASTEXITCODE -ne 0 -or !(Test-Path $archivePath)) { throw "Não foi possível compactar o perfil H2ADS." }
+    $compressionExit = Invoke-H2AdsSnapshotCompression $archivePath $profileDirectory
+    if ($compressionExit -ne 0 -or !(Test-Path -LiteralPath $archivePath)) { throw "Não foi possível compactar o perfil H2ADS." }
     $file = Get-Item $archivePath
     if ($file.Length -lt 1) { throw "Snapshot H2ADS vazio." }
     if (Test-H2AdsProfileBusy $profileDirectory) { throw "profile_busy_local" }
@@ -505,8 +534,12 @@ function Send-H2AdsProfileSnapshot([object]$Config, [int]$InstanceId) {
     $headers["X-H2ADS-Snapshot-SHA256"] = $sha256
     Invoke-WebRequest -UseBasicParsing -Method Post -Uri "$($Config.panelUrl)/api/h2ads/worker/profiles/$InstanceId/snapshot" -Headers $headers -ContentType "application/octet-stream" -InFile $archivePath -TimeoutSec 45 | Out-Null
     return $true
+  } catch {
+    # If termination cannot be confirmed, do not remove an archive still in use.
+    if ($_.Exception.Message -eq "snapshot_compression_stop_failed") { $cleanupArchive = $false }
+    throw
   } finally {
-    Remove-Item -Force $archivePath -ErrorAction SilentlyContinue
+    if ($cleanupArchive) { Remove-Item -LiteralPath $archivePath -Force -ErrorAction SilentlyContinue }
   }
 }
 
@@ -527,6 +560,7 @@ function Test-H2AdsDeletionPriority {
 }
 
 function Start-H2AdsSnapshotQueueWorker {
+  if (Test-H2AdsSnapshotUpdateActive) { return }
   if (Test-H2AdsDeletionPriority) { return }
   if (!(Test-Path $SnapshotQueueDirectory)) { return }
   $pending = Get-ChildItem -LiteralPath $SnapshotQueueDirectory -Filter "*.pending" -File -ErrorAction SilentlyContinue | Select-Object -First 1
@@ -1039,6 +1073,91 @@ function Invoke-PendingBrowserCommand([object]$Config) {
   }
 }
 
+# Match only the official installed script and exact mode, never another
+# PowerShell script or a browser/session process. The old updater creates the
+# .previous file before replacing the script and invokes -EnableExtensionBrowser.
+function Get-H2AdsInstalledWorkerProcesses([string]$Mode) {
+  $escapedPath = [regex]::Escape($InstalledScriptPath)
+  $escapedMode = [regex]::Escape($Mode)
+  $pattern = '(?i)(?:^|\s)-File\s+(?:"' + $escapedPath + '"|' + $escapedPath + ')\s+-' + $escapedMode + '(?:\s|$)'
+  return @(Get-CimInstance Win32_Process -Filter "Name = 'powershell.exe' OR Name = 'pwsh.exe'" -ErrorAction Stop |
+    Where-Object { $_.CommandLine -match $pattern })
+}
+
+function Test-H2AdsSnapshotUpdateActive {
+  # A stale rollback file alone must never suspend the queue indefinitely.
+  if (!(Test-Path -LiteralPath "$InstalledScriptPath.previous")) { return $false }
+  return (@(Get-H2AdsInstalledWorkerProcesses "Update").Count -gt 0)
+}
+
+function Get-H2AdsSnapshotTarInstanceId([object]$NativeProcess) {
+  if ($NativeProcess.Name -ne 'tar.exe') { return $null }
+  $tempRoot = [regex]::Escape($env:TEMP.TrimEnd('\'))
+  $profileRoot = [regex]::Escape($ProfilesDirectory.TrimEnd('\'))
+  $pattern = '(?i)(?:^|\s)-czf\s+"?' + $tempRoot + '\\h2ads-profile-(?<id>[1-9]\d*)-[a-f0-9]{32}\.tar\.gz"?\s+-C\s+"?' + $profileRoot + '\\instance-\k<id>"?\s+\.(?:\s|$)'
+  $match = [regex]::Match([string]$NativeProcess.CommandLine, $pattern)
+  if (!$match.Success) { return $null }
+  return $match.Groups['id'].Value
+}
+
+function Test-H2AdsSnapshotTarActive {
+  # A surviving compressor must not overlap a new compression round.
+  foreach ($native in @(Get-CimInstance Win32_Process -Filter "Name = 'tar.exe'" -ErrorAction Stop)) {
+    if (Get-H2AdsSnapshotTarInstanceId $native) { return $true }
+  }
+  return $false
+}
+
+function Stop-H2AdsVerifiedSnapshotProcess([object]$Recorded) {
+  $process = Get-Process -Id ([int]$Recorded.ProcessId) -ErrorAction SilentlyContinue
+  if (!$process) { return }
+  try {
+    $null = $process.Handle
+    if (!$Recorded.CreationDate -or
+        $process.ProcessName -ne [IO.Path]::GetFileNameWithoutExtension([string]$Recorded.Name) -or
+        [Math]::Abs(($process.StartTime.ToUniversalTime() - $Recorded.CreationDate.ToUniversalTime()).TotalMilliseconds) -ge 1000) {
+      throw "snapshot_update_process_identity_unverified"
+    }
+    if (!$process.HasExited) {
+      try { $process.Kill() } catch { if (!$process.HasExited) { throw } }
+    }
+    if (!$process.WaitForExit(10000)) { throw "snapshot_update_process_stop_failed" }
+  } finally {
+    $process.Dispose()
+  }
+}
+
+function Get-H2AdsOwnedSnapshotTarChildren([object]$WorkerProcess) {
+  $workerPid = [int]$WorkerProcess.ProcessId
+  foreach ($native in @(Get-CimInstance Win32_Process -Filter "ParentProcessId = $workerPid AND Name = 'tar.exe'" -ErrorAction Stop)) {
+    if (!$native.CreationDate -or !$WorkerProcess.CreationDate -or
+        $native.CreationDate -lt $WorkerProcess.CreationDate -or !(Get-H2AdsSnapshotTarInstanceId $native)) {
+      throw "snapshot_update_child_identity_unverified"
+    }
+    $native
+  }
+}
+
+function Stop-H2AdsSnapshotWorkersForUpdate {
+  if (!(Test-H2AdsSnapshotUpdateActive)) { throw "snapshot_update_context_unverified" }
+  foreach ($worker in @(Get-H2AdsInstalledWorkerProcesses "SnapshotQueueWorker")) {
+    if ([int]$worker.ProcessId -eq $PID) { throw "snapshot_update_process_identity_unverified" }
+    # Validate children before stopping the parent. Then scan again for a child
+    # spawned in the interval. Leave every .pending/.working marker untouched.
+    $children = @(Get-H2AdsOwnedSnapshotTarChildren $worker)
+    Stop-H2AdsVerifiedSnapshotProcess $worker
+    $children += @(Get-H2AdsOwnedSnapshotTarChildren $worker)
+    foreach ($child in @($children | Sort-Object ProcessId, CreationDate -Unique)) {
+      Stop-H2AdsVerifiedSnapshotProcess $child
+    }
+  }
+  # Refuse a successful update if a verified old worker/compressor survived.
+  # Never kill an unowned orphan or remove its archive.
+  if (@(Get-H2AdsInstalledWorkerProcesses "SnapshotQueueWorker").Count -gt 0 -or (Test-H2AdsSnapshotTarActive)) {
+    throw "snapshot_update_process_stop_failed"
+  }
+}
+
 function Stop-ExistingWorkerProcesses {
   try {
     $processes = Get-CimInstance Win32_Process -Filter "Name = 'powershell.exe' OR Name = 'pwsh.exe'" | Where-Object {
@@ -1128,7 +1247,7 @@ function Get-H2AdsSnapshotQueueCandidates([DateTime]$NowUtc) {
           $lastFailureAt = (Get-Item -LiteralPath $lastErrorPath -ErrorAction Stop).LastWriteTimeUtc
           # Preserve the existing retry deadlines even after a new close request.
           $delayMinutes = 1
-          if ($previousFailure -eq "assignment_rejected") { $delayMinutes = 30 }
+          if ($previousFailure -in @("assignment_rejected", "snapshot_compression_timeout", "snapshot_compression_stop_failed")) { $delayMinutes = 30 }
           elseif ($previousFailure -in @("profile_busy_local", "server_browser_open", "http_409_unclassified") -or $previousFailure -match '\b409\b') { $delayMinutes = 5 }
           elseif ($previousFailure -in @("encryption_key_unavailable", "storage_unavailable", "authentication_rejected", "rate_limited", "database_unavailable")) { $delayMinutes = 5 }
           $retryAt = $lastFailureAt.AddMinutes($delayMinutes)
@@ -1154,6 +1273,8 @@ function Invoke-H2AdsSnapshotQueueRound([object]$config) {
   $seen = @{}
   while ($true) {
     if (Test-H2AdsDeletionPriority) { break }
+    if (Test-H2AdsSnapshotUpdateActive) { break }
+    if (Test-H2AdsSnapshotTarActive) { break }
     if ($attempts -ge 8) { break }
     $candidate = $null
     foreach ($next in @(Get-H2AdsSnapshotQueueCandidates ([DateTime]::UtcNow))) {
@@ -1189,7 +1310,7 @@ function Invoke-H2AdsSnapshotQueueRound([object]$config) {
         $lastError = Get-H2AdsSnapshotFailureCode $_
         # Conflicts, busy profiles and missing configuration do not improve
         # with immediate repetition. Retry them in a later queue cycle.
-        if ($lastError -in @("profile_busy_local", "server_browser_open", "http_409_unclassified", "encryption_key_unavailable", "storage_unavailable", "assignment_rejected")) { break }
+        if ($lastError -in @("profile_busy_local", "server_browser_open", "http_409_unclassified", "encryption_key_unavailable", "storage_unavailable", "assignment_rejected", "snapshot_compression_timeout", "snapshot_compression_stop_failed")) { break }
       }
     }
 
@@ -1224,6 +1345,7 @@ function Invoke-H2AdsSnapshotQueueRound([object]$config) {
 }
 
 if ($SnapshotQueueWorker) {
+  if (Test-H2AdsSnapshotUpdateActive) { exit 0 }
   if (!(Test-Path $ConfigPath)) { exit 0 }
   $config = Get-Content -Raw -Path $ConfigPath | ConvertFrom-Json
   New-Item -ItemType Directory -Force -Path $SnapshotQueueDirectory | Out-Null
@@ -1235,6 +1357,8 @@ if ($SnapshotQueueWorker) {
     exit 0
   }
   try {
+    # Do not claim markers while an update or an orphan compressor is active.
+    if ((Test-H2AdsSnapshotUpdateActive) -or (Test-H2AdsSnapshotTarActive)) { exit 0 }
     # Restore only abandoned requests while holding the exclusive snapshot mutex.
     Restore-H2AdsAbandonedSnapshotQueue
     Invoke-H2AdsSnapshotQueueRound $config
@@ -1247,6 +1371,9 @@ if ($SnapshotQueueWorker) {
 
 if ($EnableExtensionBrowser) {
   Install-H2AdsTestingBrowser
+  # Migration from 1.4.16 / PR896: the old -Update invokes this new script
+  # after replacing the file, but never stopped the old snapshot subprocess.
+  if (Test-H2AdsSnapshotUpdateActive) { Stop-H2AdsSnapshotWorkersForUpdate }
   Write-Output "Chrome for Testing H2ADS instalado e firewall isolado validado. Chrome original preservado."
   exit 0
 }
@@ -1281,10 +1408,11 @@ if ($Update) {
   if (!(Test-Path $downloadPath) -or (Get-Item $downloadPath).Length -lt 1000) { throw "O agente atualizado não foi baixado corretamente." }
   $previousScriptPath = "$InstalledScriptPath.previous"
   Copy-Item -Path $InstalledScriptPath -Destination $previousScriptPath -Force
-  Stop-ExistingWorkerProcesses
-  Copy-Item -Path $downloadPath -Destination $InstalledScriptPath -Force
-  Remove-Item -Force $downloadPath -ErrorAction SilentlyContinue
   try {
+    Stop-ExistingWorkerProcesses
+    Stop-H2AdsSnapshotWorkersForUpdate
+    Copy-Item -Path $downloadPath -Destination $InstalledScriptPath -Force
+    Remove-Item -Force $downloadPath -ErrorAction SilentlyContinue
     # Executa o script recém-baixado para aplicar a versão nova do CFT.
     & powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $InstalledScriptPath -EnableExtensionBrowser
     if ($LASTEXITCODE -ne 0) { throw "A atualização do Chrome for Testing terminou com código $LASTEXITCODE." }

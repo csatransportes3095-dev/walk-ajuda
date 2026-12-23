@@ -18,6 +18,9 @@ $script:busyProfiles = @{}
 $script:deleting = $false
 $script:onSend = $null
 function Start-H2AdsSnapshotQueueWorker { }
+function Test-H2AdsSnapshotUpdateActive { return $false }
+function Test-H2AdsSnapshotTarActive { return $false }
+$script:timeoutProfiles = @{}
 function Test-H2AdsDeletionPriority { return $script:deleting }
 function Test-H2AdsProfileBusy([string]$ProfileDirectory) {
   return $script:busyProfiles.ContainsKey([int]([IO.Path]::GetFileName($ProfileDirectory) -replace '^instance-',''))
@@ -25,11 +28,12 @@ function Test-H2AdsProfileBusy([string]$ProfileDirectory) {
 function Start-Sleep { param([int]$Seconds) }
 function Send-H2AdsProfileSnapshot([object]$Config,[int]$InstanceId) {
   $script:calls.Add($InstanceId)
+  if ($script:timeoutProfiles.ContainsKey($InstanceId)) { throw 'snapshot_compression_timeout' }
   if ($script:reject.ContainsKey($InstanceId)) { throw 'assignment_rejected' }
   if ($script:onSend) { & $script:onSend $InstanceId }
   return $true
 }
-function Get-H2AdsSnapshotFailureCode($ErrorRecord) { return 'assignment_rejected' }
+function Get-H2AdsSnapshotFailureCode($ErrorRecord) { return $ErrorRecord.Exception.Message }
 function New-Pending([int]$id,[int]$age,[string]$suffix='fixture') {
   $p = Join-Path $SnapshotQueueDirectory "20261214000000-instance-$id-$suffix.pending"
   [string]$id | Set-Content -LiteralPath $p -Encoding ASCII -NoNewline
@@ -130,12 +134,51 @@ try {
   Queue-H2AdsProfileSnapshot 108 -RecentClose
   Assert-True (@(Get-ChildItem -LiteralPath $SnapshotQueueDirectory -Filter '*-instance-108-*.pending').Count -eq 2) 'Explicit close did not refresh priority'
   Assert-True (Test-Path -LiteralPath $fallback) 'Explicit close overwrote existing marker'
+  # Compression timeout retains the marker, defers retry, and advances the queue.
+  Get-ChildItem -LiteralPath $SnapshotQueueDirectory -File | Remove-Item -Force
+  $script:reject.Clear()
+  $script:calls.Clear()
+  $slow = New-Pending 201 0
+  $next = New-Pending 202 2
+  $script:timeoutProfiles[201] = $true
+  Invoke-H2AdsSnapshotQueueRound @{}
+  Assert-True (($script:calls -join ',') -eq '201,202') 'Timeout must not retry three times or block the next profile'
+  Assert-True (Test-Path -LiteralPath $slow) 'Timed out marker lost'
+  Assert-True (!(Test-Path -LiteralPath $next)) 'Next profile not acknowledged'
+  Assert-True ((Get-Content -Raw (Join-Path $SnapshotQueueDirectory 'instance-201.last-error.txt')) -eq 'snapshot_compression_timeout') 'Timeout diagnostic missing'
+  $script:calls.Clear()
+  Invoke-H2AdsSnapshotQueueRound @{}
+  Assert-True ($script:calls.Count -eq 0) 'Timeout cooldown bypassed'
+  Assert-True ((Get-Content -LiteralPath $sentinel -Raw).Trim() -eq 'preserve') 'Profile modified'
   # Deletion priority is unchanged.
   $script:deleting=$true
   $script:calls.Clear()
   New-Pending 99 1 | Out-Null
   Invoke-H2AdsSnapshotQueueRound @{}
   Assert-True ($script:calls.Count -eq 0) 'Deletion priority violated'
+  # Native deadline test uses a disposable PowerShell process, never a real profile.
+  foreach ($name in @('Wait-H2AdsSnapshotCompressor','Get-H2AdsSnapshotTarInstanceId')) {
+    $definition = $ast.Find({ param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq $name }, $true)
+    Assert-True ($null -ne $definition) "Missing $name"
+    . ([scriptblock]::Create($definition.Extent.Text))
+  }
+  $child = Start-Process -FilePath powershell.exe -ArgumentList '-NoProfile -NonInteractive -Command Start-Sleep -Seconds 60' -PassThru -WindowStyle Hidden
+  try {
+    $null = $child.Handle
+    $timedOut = $false
+    try { Wait-H2AdsSnapshotCompressor $child 250 | Out-Null } catch { $timedOut = $_.Exception.Message -eq 'snapshot_compression_timeout' }
+    Assert-True $timedOut 'Native deadline did not report timeout'
+    Assert-True $child.HasExited 'Timed out process survived'
+  } finally {
+    if (!$child.HasExited) { $child.Kill(); $child.WaitForExit() }
+    $child.Dispose()
+  }
+  $archive = Join-Path $env:TEMP 'h2ads-profile-201-0123456789abcdef0123456789abcdef.tar.gz'
+  $profile = Join-Path $ProfilesDirectory 'instance-201'
+  $native = [pscustomobject]@{ Name='tar.exe'; CommandLine=('tar.exe -czf "'+$archive+'" -C "'+$profile+'" .') }
+  Assert-True ((Get-H2AdsSnapshotTarInstanceId $native) -eq '201') 'Owned tar identity not recognized'
+  $native.CommandLine = $native.CommandLine.Replace('instance-201','instance-202')
+  Assert-True (!(Get-H2AdsSnapshotTarInstanceId $native)) 'Unrelated profile accepted'
   Write-Host 'Snapshot queue fairness tests passed'
 } finally {
   Remove-Item -LiteralPath $root -Recurse -Force
