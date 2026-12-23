@@ -610,3 +610,210 @@
   .h2g-premium .jd-animal-turtle .jd-animal-name {font-size:8px}
   .h2g-premium .bt-dealer-state {font-size:10px}
 }
+
+
+/* H2 visual fidelity / compact workspace. No additional image assets.
+   Use consistent metallic trim, a darker background, and the existing art.
+   Preserve the information required to understand the actual round. */
+.h2g-skin.h2g-premium {
+  --h2g-text:#fff7e4;
+  --h2g-muted:#c6d7cd;
+  --h2g-gold:#ffdc83;
+  --h2g-line:#ad8139;
+  --h2g-metal:linear-gradient(125deg,#684016 0%,#c58a35 16%,#ffe49b 27%,#b97722 43%,#f5ce75 58%,#ffebad 70%,#80501c 86%,#d4a957 100%);
+  background:radial-gradient(ellipse at 50% 0,#143d28 0,transparent 48%),
+    radial-gradient(ellipse at 100% 28%,#122b22 0,transparent 50%),#060d0a;
+}
+.h2g-premium.h2g-lobby .h2g-premium-hero {
+  background:radial-gradient(ellipse at 50% 48%,#312239 0%,#1d1628 32%,transparent 70%),
+    radial-gradient(ellipse at 0 30%,#174a29,transparent 45%),#07180e;
+  border-color:#d2a357;
+}
+.h2g-premium.h2g-lobby .h2g-premium-hero:before {
+  inset:9px 13%;border:2px solid #b7904e;
+  box-shadow:inset 0 0 12px #995cd539,0 0 0 3px #0c130e,0 0 0 4px #b78c664f;
+}
+.h2g-premium.h2g-lobby .h2g-game-card {
+  background:linear-gradient(120deg,#183d26,#08160e 76%) padding-box,var(--h2g-metal) border-box;
+}
+.h2g-premium.h2g-lobby .h2g-game-card:has(.h2g-cover--cards) {
+  background:linear-gradient(120deg,#422b44,#130d1c 76%) padding-box,var(--h2g-metal) border-box;
+}
+.h2g-premium.h2g-lobby .h2g-card-copy h3 {color:#ffe3a0}
+.h2g-premium.h2g-lobby .h2g-game-action {border-color:#d6b16b;background:linear-gradient(#284f36,#102519)}
+.h2g-premium.h2g-jacare .jd-machine.jd-cinema {
+  background:radial-gradient(ellipse at 45% 0,#225337,#0b2015 51%,#07140e 85%) padding-box,var(--h2g-metal) border-box;
+}
+.h2g-premium.h2g-jacare .jd-cabinet-screen {
+  background:#0b110c padding-box,var(--h2g-metal) border-box;
+  box-shadow:0 0 0 1px #e0b66575,inset 0 0 0 1px #61431e,0 4px 12px #0007;
+}
+.h2g-premium.h2g-jacare .jd-cabinet-screen .jd-reels {background:#b48643}
+.h2g-premium.h2g-jacare .jd-cabinet-screen .jd-cell {border-bottom-color:#d6b06b80}
+.h2g-premium.h2g-jacare .jd-prize-card {
+  background:linear-gradient(135deg,#1b3426,#09180f 75%) padding-box,var(--h2g-metal) border-box;
+  border:1px solid transparent;
+}
+.h2g-premium.h2g-jacare .jd-receipt-total b {font-size:clamp(25px,6vw,36px)}
+.h2g-premium.h2g-jacare .jd-prize-card[data-outcome="profit"] .jd-receipt-total b {color:#bce8c8}
+.h2g-premium.h2g-jacare .jd-prize-card[data-outcome="loss"] .jd-receipt-total b,
+.h2g-premium.h2g-jacare .jd-prize-card[data-outcome="partial"] .jd-receipt-total b {color:#f0bdaf}
+
+/* Blackjack: one scene, one receipt, one controls area.
+   Keep the real cards on their existing canvas, not in a background asset. */
+.h2g-premium.h2g-bj-workspace {padding:10px 10px max(8px,env(safe-area-inset-bottom));min-height:100dvh}
+.h2g-premium.h2g-bj-workspace .bj-shell {gap:8px;align-content:start}
+.h2g-premium.h2g-bj-workspace .bj-head {
+  display:grid;grid-template-columns:auto minmax(0,1fr) auto;align-items:center;
+  gap:4px;min-height:44px;padding:0 0 3px;
+}
+.h2g-premium.h2g-bj-workspace .bj-head h1 {
+  font:850 clamp(18px,4.2vw,30px)/1.1 system-ui,sans-serif;
+  letter-spacing:-.035em;text-align:center;white-space:nowrap;color:#ffdc83;
+}
+.h2g-premium.h2g-bj-workspace .bj-head h1 em {color:#ffe9ad}
+.h2g-premium.h2g-bj-workspace .bj-head .gr-head-actions {gap:2px}
+.h2g-premium.h2g-bj-workspace .bj-head .gr-head-actions button,
+.h2g-premium.h2g-bj-workspace .bj-head .bj-back {
+  width:auto;min-width:44px;min-height:44px;height:44px;padding:0 7px;
+  justify-content:center;flex-shrink:0;
+}
+.h2g-premium.h2g-bj-workspace .bj-wallet {
+  min-height:50px;gap:8px;padding:6px 10px;border-radius:12px;
+  background:linear-gradient(120deg,#1a3927,#081610 82%);
+  border-color:#b78c4f;
+}
+.h2g-premium.h2g-bj-workspace .bj-wallet strong {font-size:clamp(17px,4.6vw,26px);line-height:1.13}
+.h2g-premium.h2g-bj-workspace .bj-wallet small {font-size:10px;line-height:1.15}
+.h2g-premium.h2g-bj-workspace .bj-cost b {font-size:14px;line-height:1.2}
+.h2g-premium.h2g-bj-workspace .bt-stage {margin:0;min-width:0}
+.h2g-premium.h2g-bj-workspace .bt-scene-static {
+  aspect-ratio:auto;height:clamp(270px,43dvh,430px);min-height:0;max-height:none;
+  border:1px solid transparent;border-radius:16px;
+  background:#07160f padding-box,var(--h2g-metal) border-box;
+  box-shadow:0 2px 0 #533b1e,0 5px 18px #0007;
+}
+.h2g-premium.h2g-bj-workspace .bt-felt {
+  background:
+    radial-gradient(ellipse 7% 6% at 10% 10%,#ffcd7766,transparent 100%),
+    radial-gradient(ellipse 5% 7% at 88% 13%,#ffba6966,transparent 100%),
+    radial-gradient(ellipse 12% 14% at 23% 0%,#aa622f55,transparent 100%),
+    radial-gradient(ellipse 10% 12% at 72% 0%,#986c5344,transparent 100%),
+    repeating-linear-gradient(90deg,#18161900 0 12%,#13111380 12% 14%,#5b41302a 14% 15%,transparent 15% 24%),
+    linear-gradient(180deg,#2a1d23,#0c2517 34%,#07120d 100%);
+}
+.h2g-premium.h2g-bj-workspace .bt-felt:before {
+  inset:9% 2.5% 2.5%;border:2px solid #d4a651;border-radius:42% 42% 29% 29%;
+  background:
+    repeating-linear-gradient(124deg,transparent 0 3px,#d1caa20a 3px 4px),
+    repeating-linear-gradient(35deg,transparent 0 4px,#07130c22 4px 5px),
+    radial-gradient(ellipse at 50% 23%,#29663d,#13482a 51%,#0a2a1b 92%);
+  box-shadow:0 0 0 2px #2c2118,0 0 0 4px #855a28,0 0 0 5px #d6b16d7d,
+    inset 0 0 0 1px #f2d19855,inset 0 0 25px #06140b88,0 7px 14px #0009;
+}
+.h2g-premium.h2g-bj-workspace .bt-felt-rim {
+  inset:12% 5% 5%;border-radius:42% 42% 29% 29%;border-color:#d3b57265;
+}
+.h2g-premium.h2g-bj-workspace .bt-felt-brand {top:49%;color:#d5bd8520;font-size:clamp(26px,5vw,50px)}
+.h2g-premium.h2g-bj-workspace .bt-felt-dealer {top:12%;font-size:10px;letter-spacing:.13em}
+.h2g-premium.h2g-bj-workspace .bt-felt-player {top:53%;font-size:10px;letter-spacing:.11em}
+.h2g-premium.h2g-bj-workspace .bt-dealer-meta {top:3%;left:4%;right:4%;gap:4px}
+.h2g-premium.h2g-bj-workspace .bt-dealer-state,.h2g-premium.h2g-bj-workspace .bt-dealer-score {
+  padding:3px 6px;border-radius:6px;background:#07160fee;
+  border-color:#b18c4c80;line-height:1;
+}
+.h2g-premium.h2g-bj-workspace .bt-dealer-state {font-size:11px}
+.h2g-premium.h2g-bj-workspace .bt-dealer-score span {font-size:9px}
+.h2g-premium.h2g-bj-workspace .bt-dealer-score b {font-size:12px}
+.h2g-premium.h2g-bj-workspace .bt-scene-static .bt-scene-shade {
+  background:linear-gradient(180deg,#0003,transparent 17%,transparent 89%,#0003);
+}
+.h2g-premium.h2g-bj-workspace .bt-seats:empty {display:none}
+.h2g-premium.h2g-bj-workspace .bt-seats-single {
+  position:absolute;top:50%;left:0;right:0;z-index:5;margin:0;
+  justify-items:center;pointer-events:none;
+}
+.h2g-premium.h2g-bj-workspace .bt-seats-single .bt-seat {
+  display:flex;align-items:center;justify-content:center;gap:7px;
+  padding:2px 8px;background:#0b2519df;border:1px solid #c9ac6a75;border-radius:7px;
+  box-shadow:none;
+}
+.h2g-premium.h2g-bj-workspace .bt-seats-single .bt-seat-name,
+.h2g-premium.h2g-bj-workspace .bt-seats-single .bt-seat-summary {font-size:12px;line-height:1.2;text-shadow:none}
+.h2g-premium.h2g-bj-workspace .bt-seats:not(.bt-seats-single) {margin:5px 0 0;gap:3px}
+.h2g-premium.h2g-bj-workspace .bt-seats:not(.bt-seats-single) .bt-seat {padding:4px 2px;gap:1px;border-radius:7px}
+.h2g-premium.h2g-bj-workspace .bt-seats:not(.bt-seats-single) .bt-seat-name,
+.h2g-premium.h2g-bj-workspace .bt-seats:not(.bt-seats-single) .bt-seat-summary,
+.h2g-premium.h2g-bj-workspace .bt-seats:not(.bt-seats-single) .bt-seat-outcome {font-size:11px;line-height:1.2}
+.h2g-premium.h2g-bj-workspace .bj-round-status {
+  min-height:52px;padding:7px 10px;border-radius:11px;
+  background:linear-gradient(120deg,#173526,#091b12);
+}
+.h2g-premium.h2g-bj-workspace .bj-round-status strong {font-size:clamp(15px,3.9vw,20px)}
+.h2g-premium.h2g-bj-workspace .bj-round-status span {font-size:11px;line-height:1.25}
+.h2g-premium.h2g-bj-workspace .bj-net-value {font-size:clamp(22px,6vw,32px);line-height:1.15;font-weight:850}
+.h2g-premium.h2g-bj-workspace .bj-net-value small {font-size:10px}
+.h2g-premium.h2g-bj-workspace .bj-controls-dock {
+  gap:6px;padding:8px;border-radius:12px;
+  background:linear-gradient(140deg,#172d20,#09170f);
+  border-color:#b18a48;
+}
+.h2g-premium.h2g-bj-workspace .bj-setup {
+  display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:stretch;gap:5px;
+}
+.h2g-premium.h2g-bj-workspace .bj-mode-tabs {min-width:0;gap:4px;align-items:stretch}
+.h2g-premium.h2g-bj-workspace .bj-mode-tabs button {
+  min-width:0;min-height:44px;font-size:12px;line-height:1.2;padding:4px 3px;
+  background:#173927;border-color:#796b48;
+}
+.h2g-premium.h2g-bj-workspace .bj-mode-tabs button[aria-pressed=true] {
+  background:linear-gradient(180deg,#ead49c,#bb9750);
+  color:#182018;border-color:#f2dba6;
+}
+.h2g-premium.h2g-bj-workspace .bj-stake {display:flex;align-items:center;gap:4px;font-size:11px}
+.h2g-premium.h2g-bj-workspace .bj-stake input {width:49px;height:44px;font-size:17px;padding:4px;border-color:#b49659}
+.h2g-premium.h2g-bj-workspace .bj-quick {gap:4px}
+.h2g-premium.h2g-bj-workspace .bj-quick button {min-height:44px;font-size:14px;padding:4px 2px}
+.h2g-premium.h2g-bj-workspace .bj-primary,
+.h2g-premium.h2g-bj-workspace .bj-actions button {min-height:44px;line-height:1.2;font-size:14px}
+.h2g-premium.h2g-bj-workspace .bj-actions {gap:6px}
+.h2g-premium.h2g-bj-workspace .bj-actions button {flex:1 1 0;min-width:0}
+.h2g-premium.h2g-bj-workspace .bj-footer {min-height:14px;padding:0;border:0;font-size:10px;line-height:1.2}
+.h2g-premium.h2g-bj-workspace .bj-preferences {
+  display:flex;align-items:center;justify-content:space-between;gap:10px;
+  padding:8px 0;border-bottom:1px solid #88734366;font-size:14px;
+}
+.h2g-premium.h2g-bj-workspace .bj-preferences button {min-height:44px;padding:6px 12px;border-radius:8px}
+
+@media(max-width:767px) {
+  .h2g-premium.h2g-bj-workspace {padding:5px 7px max(6px,env(safe-area-inset-bottom))}
+  .h2g-premium.h2g-bj-workspace .bj-shell {gap:5px}
+  .h2g-premium.h2g-bj-workspace .bj-head .bj-back span,
+  .h2g-premium.h2g-bj-workspace .bj-head .bj-rules-trigger span {display:none}
+  .h2g-premium.h2g-bj-workspace .bj-head h1 {font-size:clamp(16px,4.6vw,23px)}
+  .h2g-premium.h2g-bj-workspace .bj-head .gr-head-actions button {width:44px;padding:0}
+  .h2g-premium.h2g-bj-workspace .bj-wallet {padding:5px 9px;min-height:46px}
+  .h2g-premium.h2g-bj-workspace .bt-scene-static {
+    height:clamp(185px,calc(100dvh - 365px),400px);
+  }
+  .h2g-premium.h2g-bj-workspace .bj-controls-dock {gap:5px;padding:5px}
+  .h2g-premium.h2g-bj-workspace .bj-round-status {min-height:48px;padding:6px 8px}
+  .h2g-premium.h2g-bj-workspace .bt-felt-dealer {top:12%}
+  .h2g-premium.h2g-bj-workspace .bt-dealer-meta {top:3%}
+  .h2g-premium.h2g-bj-workspace .bt-dealer-state,
+  .h2g-premium.h2g-bj-workspace .bt-dealer-score {padding:3px 4px}
+  .h2g-premium.h2g-bj-workspace .bt-seats-single {top:50%}
+}
+@media(max-width:360px) {
+  .h2g-premium.h2g-bj-workspace .bj-head h1 {font-size:16px}
+  .h2g-premium.h2g-bj-workspace .bj-mode-tabs button {font-size:11px}
+  .h2g-premium.h2g-bj-workspace .bj-stake {font-size:10px}
+  .h2g-premium.h2g-bj-workspace .bj-wallet strong {font-size:17px}
+  .h2g-premium.h2g-bj-workspace .bt-dealer-state {font-size:10px}
+}
+/* Very short or zoomed viewports may scroll naturally: never crop the controls,
+   scale down the whole page or force a fixed overflow-hidden viewport. */
+
+@media(max-width:767px){
+  .h2g-premium.h2g-bj-workspace .bt-stage:has(.bt-seats:not(.bt-seats-single):not(:empty)) .bt-scene-static {height:clamp(165px,calc(100dvh - 410px),355px)}
+}
