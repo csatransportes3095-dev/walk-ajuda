@@ -3,6 +3,10 @@ import {spawn} from "node:child_process";
 import {mkdir,writeFile,rm,access} from "node:fs/promises";
 import path from "node:path";
 import {chromium} from "playwright";
+import {randomUUID,randomInt} from "node:crypto";
+import {createWaitingRoom,joinWaitingRoom,leaveWaitingRoom,beginMultiplayer,actMultiplayer,multiplayerView,humanTrucoRules,humanTableRules,dominoSides,sharedDrawRules} from "./multiplayer-fixture.mjs";
+// Independent expectations for BRL-only presentation; fixture balances remain credits.
+const brl=n=>new Intl.NumberFormat("pt-BR",{style:"currency",currency:"BRL"}).format(n).replace(/\u00a0/g," ");
 
 // Run from the repository root with Playwright installed outside the project.
 // Only the actual React game components and styles are mounted. All API responses
@@ -58,7 +62,31 @@ try{
     const allGames=["jacare","blackjack","truco-paulista","truco-mineiro","poker","domino","roulette","tranca"];
     page.on("pageerror",error=>errors.push(error.message));
     await page.addInitScript(()=>localStorage.setItem("cp_token","visual-fixture-not-a-real-session"));
-    await context.route("**/*",async route=>{
+    const humanRooms=new Map();
+    const humanRules=new Map(["truco-paulista","truco-mineiro"].map(game=>[game,humanTrucoRules(game,randomInt)]));
+    for(const game of ["poker","domino","tranca"])humanRules.set(game,humanTableRules(game,randomInt));
+    for(const game of ["roulette","jacare"])humanRules.set(game,sharedDrawRules(game,randomInt));
+    function humanFixture(input){
+      const id=input.cpToken==="visual-fixture-not-a-real-session"?101:input.cpToken==="visual-fixture-second-not-a-real-session"?202:null;
+      assert(id!==null,"Fixture only accepts two synthetic sessions");
+      const {game,command}=input,rules=humanRules.get(game);
+      assert(rules,"Unknown multiplayer fixture game");
+      let room=humanRooms.get(game);
+      const member=()=>room?.customers.includes(id);
+      if(command.kind==="join"){
+        if(!room||room.phase==="finished"||room.phase==="cancelled")room=createWaitingRoom(randomUUID(),id,rules);
+        else if(!member())room=joinWaitingRoom(room,id,rules);
+      }else if(command.kind!=="status"&&member()&&room.id===command.roomId&&room.revision===command.revision){
+        if(command.kind==="start")room=beginMultiplayer(room,id,command.revision,rules);
+        else if(command.kind==="leave")room=leaveWaitingRoom(room,id,command.revision);
+        else room=actMultiplayer(room,id,command.revision,command.action,rules);
+      }
+      if(room)humanRooms.set(game,room);
+      const serverNow=Date.now();
+      return {serverNow,deadline:member()&&room.phase==="playing"?serverNow+90000:null,
+        room:member()&&room.phase!=="cancelled"?multiplayerView(room,id,rules):null};
+    }
+    const routeFixture=async route=>{
       const url=new URL(route.request().url());
       if(url.origin!==origin)return route.abort();
       if(/\.(webm|mp4)$/i.test(url.pathname))videoRequests.push(url.pathname);
@@ -115,6 +143,7 @@ try{
           name==="jacareDemo.blackjackStatus"?bjView():
           name==="jacareDemo.blackjackJoin"?joinFixture(input):
           name==="jacareDemo.blackjackAction"?actionFixture(input):
+          (name==="jacareDemo.humanTruco"||name==="jacareDemo.humanTable"||name==="jacareDemo.sharedDraw")?humanFixture(input):
           name==="jacareDemo.gamePresence"?{success:true}:
           name==="jacareDemo.lobbyVisibility"?{games:[...visibleGames]}:
           name==="jacareDemo.setLobbyVisibility"?(visibleGames=allGames.filter(id=>input.games.includes(id)),{games:[...visibleGames]}):null;
@@ -122,7 +151,8 @@ try{
         return {result:{data:{json:data}}};
       });
       return route.fulfill({status:200,contentType:"application/json",body:JSON.stringify(url.searchParams.get("batch")==="1"?result:result[0])});
-    });
+    };
+    await context.route("**/*",routeFixture);
     async function layout(screen){
       await page.locator(".h2g-skin").first().waitFor({state:"visible"});
       await page.evaluate(()=>document.fonts.ready);
@@ -136,7 +166,9 @@ try{
     const croc=page.locator(".h2g-cover--croc img");
     await croc.waitFor({state:"visible"});
     await page.waitForFunction(()=>{const image=document.querySelector(".h2g-cover--croc img");return image?.complete&&image.naturalWidth>0;});
-    await page.getByText("12.345.678",{exact:true}).waitFor({state:"visible"});
+    await page.getByText(brl(balance),{exact:true}).waitFor({state:"visible"});
+    assert.equal(await page.locator(".h2g-lobby-wallet small").innerText(),"CARTEIRA FICTÍCIA");
+    assert.match(await page.locator(".h2g-lobby-wallet").innerText(),/sem valor monetário/);
     assert.equal(await page.locator(".h2g-game-card").count(),2);
     const cols=await page.locator(".bj-game-grid").evaluate(el=>getComputedStyle(el).gridTemplateColumns.split(" ").length);
     assert.equal(cols,width>640?2:1);
@@ -196,14 +228,14 @@ try{
     await page.getByRole("button",{name:"Fechar tabela"}).click();
     await page.evaluate(()=>window.scrollTo({top:0,behavior:"instant"}));
     await layout("jacare");
-    for(const [outcome,net,labelText] of [["refund","0","Devolução integral"],["profit","+2","Ganho líquido"],["loss","-1","Sem prêmio"]]){
+    for(const [outcome,net,labelText] of [["refund",brl(0),"Devolução integral"],["profit","+"+brl(2),"Ganho líquido"],["loss",brl(-1),"Sem prêmio"]]){
       await page.getByRole("button",{name:"GIRAR",exact:true}).click();
       if(label==="mobile")await page.locator('.jd-reel[data-reel-state="moving"]').first().waitFor({state:"visible"});
       const receipt=page.locator(".h2g-result[data-outcome="+outcome+"]");
       await receipt.waitFor({state:"visible"});
       assert.equal(await receipt.locator(".jd-receipt-total b").innerText(),net);
       assert.equal(await receipt.locator(".jd-receipt-copy strong").innerText(),labelText);
-      assert.equal(await page.locator(".jd-wallet strong").innerText(),balance.toLocaleString("pt-BR"));
+      assert.equal(await page.locator(".jd-wallet strong").innerText(),brl(balance));
       assert.equal(await page.locator(".jd-cabinet-screen .jd-cell").count(),12);
       await primaryViewport();
       await layout("jacare-"+outcome);
@@ -211,15 +243,15 @@ try{
     await page.getByRole("button",{name:"Fechar jogo"}).click();
     await page.getByRole("button",{name:/Blackjack 21/i}).click();
     await page.locator(".h2g-blackjack .bt-scene").waitFor({state:"visible"});
-    await page.locator(".h2g-blackjack .bj-wallet strong").getByText(balance.toLocaleString("pt-BR"),{exact:false}).waitFor({state:"visible"});
+    await page.locator(".h2g-blackjack .bj-wallet strong").getByText(brl(balance),{exact:false}).waitFor({state:"visible"});
     assert.equal(await page.locator(".bt-scene-static .bt-felt").count(),1);
     assert.equal(await page.locator(".bt-stage video,.bt-scene-poster").count(),0,"Demo must not mount background video or poster");
     assert.deepEqual(videoRequests,[],"Demo must not download background videos");
-    assert(await page.getByRole("button",{name:/Distribuir cartas/}).isEnabled());
+    assert(await page.getByRole("button",{name:/Iniciar mão/}).isEnabled());
     async function blackjackViewport(phase){
       if(width>640)return;
       const elements=await page.evaluate(phase=>{
-        const selectors=[".bj-head",".bj-wallet",".bt-scene-static",".bj-round-status",...(phase==="setup"?[".bj-setup",".bj-quick",".bj-controls-dock > .bj-primary"]:[".bj-actions"])];
+        const selectors=[".bj-head",".bj-wallet",".bt-scene-static",".bj-round-status",...(phase==="setup"?[".bj-setup",".bj-stake-menu select",".bj-controls-dock > .bj-primary"]:[".bj-actions"])];
         const seats=document.querySelector(".bt-seats");if(seats?.children.length)selectors.push(".bt-seats");
         const viewport=window.visualViewport;
         return selectors.map(selector=>{
@@ -239,12 +271,16 @@ try{
       assert(touchTargets.every(b=>b.height>=44&&b.width>=44&&b.uncovered),"Primary controls must be tappable, not covered: "+JSON.stringify(touchTargets));
     }
     await blackjackViewport("setup");
+    const picker=page.getByRole("combobox",{name:"Valor da rodada"});
+    assert.deepEqual(await picker.locator("option").evaluateAll(o=>o.map(x=>Number(x.value))),[1,5,10,15,20,50]);
+    assert.equal(await page.locator(".bj-quick").count(),0);
+    await picker.selectOption("15");assert.equal(await picker.inputValue(),"15");await picker.selectOption("10");
     await page.getByRole("button",{name:"Regras e pagamentos"}).click();
     await page.locator("dialog.bj-rules-dialog[open]").waitFor({state:"visible"});
     assert.equal(await page.locator("dialog .bj-preferences button").count(),1,"Ambient sound setting remains available");
     await page.getByRole("button",{name:"Fechar regras"}).click();
     await layout("blackjack");
-    await page.getByRole("button",{name:/Distribuir cartas/}).click();
+    await page.getByRole("button",{name:/Iniciar mão/}).click();
     await page.getByRole("button",{name:"Pedir carta"}).waitFor({state:"visible"});
     await page.locator(".bt-seat-summary").getByText("19 pts",{exact:true}).waitFor({state:"visible"});
     assert.equal(await page.locator(".bt-seats-single").count(),1,"Solo score must be inside the table");
@@ -263,13 +299,20 @@ try{
     const beforeRound=balance;
     await page.getByRole("button",{name:"Comprar carta do baralho"}).click();
     await page.waitForFunction(()=>document.querySelector(".bt-sr-only[aria-live]")?.textContent.includes("J de copas"));
+    if(label==="mobile"){
+      const savedRoom=bjRoom.id,savedRevision=bjRoom.revision,savedBalance=balance;
+      await page.reload();
+      await page.waitForFunction(()=>document.querySelector(".bt-sr-only[aria-live]")?.textContent.includes("J de copas"));
+      assert.equal(bjRoom.id,savedRoom);assert.equal(bjRoom.revision,savedRevision);assert.equal(balance,savedBalance);
+      await page.waitForFunction(()=>!document.querySelector(".bt-physical-deck")?.disabled);
+    }
     await blackjackViewport("playing");
     await page.getByRole("button",{name:"Parar",exact:true}).click();
     await page.locator(".bj-round-status[data-outcome=profit]").waitFor({state:"visible"});
     assert.equal(await page.locator(".bj-round-status strong").innerText(),"Vitória");
-    assert.equal(await page.locator(".bj-net-value").innerText(),"+10 líquido");
+    assert.equal((await page.locator(".bj-net-value").innerText()).replace(/\s+/g," "),"+"+brl(10)+" líquido fictício");
     assert.equal(balance,beforeRound+20);
-    await page.locator(".bj-wallet strong").getByText(balance.toLocaleString("pt-BR"),{exact:false}).waitFor({state:"visible"});
+    await page.locator(".bj-wallet strong").getByText(brl(balance),{exact:false}).waitFor({state:"visible"});
     await blackjackViewport("setup");
     await layout("blackjack-finished");
     // Check that the actual card canvas has a safety margin at its edges once the hand is settled.
@@ -283,6 +326,11 @@ try{
     await page.getByRole("button",{name:/Entrar na mesa/}).click();
     await page.getByRole("button",{name:"Iniciar rodada"}).waitFor({state:"visible"});
     assert.equal(await page.locator(".bt-seats .bt-seat").count(),5);
+    assert.equal(await page.locator(".bj-seat-count").innerText(),"5/5");
+    assert.equal(await page.locator(".bj-round-status strong").innerText(),"Mesa completa");
+    assert(await page.getByRole("button",{name:"Iniciar rodada",exact:true}).isEnabled());
+    assert(await page.locator(".bj-seat-count").evaluate(el=>getComputedStyle(el).whiteSpace==="nowrap"&&el.scrollWidth<=el.clientWidth+1),"Occupancy must remain on one line");
+    assert(await page.locator(".bt-seats-multiplayer .bt-seat-summary").evaluateAll(els=>els.every(el=>el.textContent==="Na mesa"&&el.scrollWidth<=el.clientWidth+1&&getComputedStyle(el).overflowWrap==="normal")),"Waiting labels must be readable");
     await blackjackViewport("waiting");
     await layout("blackjack-multiplayer-waiting");
     await page.getByRole("button",{name:"Sair e devolver"}).click();
@@ -330,14 +378,69 @@ try{
       await layout(id+"-start");
       await clearMotion();
       if(id.startsWith("truco-")){
-        for(let i=0;i<3;i++){
+
+        const table=arena.locator(".h2p-truco");
+        assert.equal(await table.getAttribute("data-round"),"1");
+        assert.equal(await table.locator(".h2p-trick-lights span").count(),3);
+        assert.equal((await table.locator(".h2p-trick-lights").innerText()).trim(),"","No numbered trick labels");
+        const raise=arena.getByRole("button",{name:"Truco",exact:true});
+        assert(await raise.isEnabled());assert(await arena.getByRole("button",{name:"Correr",exact:true}).isEnabled());
+        if(motionEnabled){
+          await page.evaluate(()=>{window.__h2Speech=[];if("speechSynthesis" in window)window.speechSynthesis.speak=u=>window.__h2Speech.push(u.text);});
+          await arena.getByRole("button",{name:"Configurações de áudio"}).click();
+          await arena.getByLabel("Efeitos sonoros").check();
+          await arena.getByRole("button",{name:"Configurações de áudio"}).click();
+        }
+        await raise.click();
+        if(motionEnabled&&await page.evaluate(()=>"speechSynthesis" in window)){
+          assert(await page.evaluate(()=>window.__h2Speech.includes("Truco!")),"A confirmed raise must trigger the Portuguese utterance");
+        }
+        // Interrupt a match; the stored hand, including a pending call, must remain.
+        const key=await page.evaluate(id=>Object.keys(localStorage).find(k=>k.startsWith("h2.practice.v4.")&&k.endsWith("."+id)),id);
+        assert(key);
+        const saved=await page.evaluate(k=>JSON.parse(localStorage.getItem(k)),key);
+        await arena.getByRole("button",{name:"Voltar aos jogos"}).click();
+        await page.locator('.h2g-practice-tile[data-game="'+id+'"]').click();
+        await table.waitFor({state:"visible"});
+        const restored=await page.evaluate(k=>JSON.parse(localStorage.getItem(k)),key);
+        assert.equal(restored.round,saved.round);assert.deepEqual(restored.hand.player,saved.hand.player);
+        await settleMotion();
+        for(let i=0;i<22;i++){
+          const phase=await table.getAttribute("data-phase");
+          if(phase==="finished"||Number(await table.getAttribute("data-round"))>1)break;
+          if(phase==="cpu"){await page.waitForFunction(()=>document.querySelector(".h2p-truco")?.dataset.phase!=="cpu");continue;}
+          if(phase==="offer"){await arena.getByRole("button",{name:/^Aceitar /}).click();continue;}
           const cards=arena.locator(".h2p-player button.h2p-card");
-          if(!await cards.count())break;
-          await cards.first().click({position:{x:8,y:12}});
-          await page.waitForFunction(()=>document.querySelector(".h2p-truco")?.dataset.phase!=="cpu");
+          if(await cards.count())await cards.first().click({position:{x:8,y:12}});
           await settleMotion();
         }
-        assert.notEqual(await arena.locator(".h2p-result").getAttribute("data-outcome"),"idle");
+        const ended=await page.evaluate(k=>JSON.parse(localStorage.getItem(k)),key);
+        assert(ended.hand.winner||ended.round>1,"First hand must finish");
+        const completed=ended.score.some(n=>n>=12);
+        if(!completed&&ended.round===1){
+          await page.waitForFunction(()=>Number(document.querySelector(".h2p-truco")?.dataset.round)>1,{},{timeout:8000});
+          const next=await page.evaluate(k=>JSON.parse(localStorage.getItem(k)),key);
+          assert.deepEqual(next.score,ended.score,"Automatic hand must preserve the match score");
+        }
+        assert.equal(await arena.getByRole("button",{name:"Nova mão",exact:true}).count(),0);
+        await settleMotion();
+        if(motionEnabled&&id==="truco-paulista"){
+          // Verify reload retains the active arena and current hand.
+          const snapshot=await page.evaluate(k=>JSON.parse(localStorage.getItem(k)),key);
+          await page.reload();
+          await table.waitFor({state:"visible"});
+          const recovered=await page.evaluate(k=>JSON.parse(localStorage.getItem(k)),key);
+          assert.equal(recovered.round,snapshot.round);assert.deepEqual(recovered.hand.player,snapshot.hand.player);
+          await settleMotion();
+          await page.evaluate(()=>{
+            window.__h2Motion=[];const animate=Element.prototype.animate;
+            Element.prototype.animate=function(keyframes,options){
+              const result=animate.call(this,keyframes,options);
+              if(this instanceof HTMLElement&&this.dataset.pieceId)window.__h2Motion.push({id:this.dataset.pieceId,keyframes,zone:this.closest("[data-drop-zone]")?.getAttribute("data-drop-zone"),player:!!this.closest(".h2p-player")});
+              return result;
+            };
+          });
+        }
       }else if(id==="poker"){
         const first=arena.locator(".h2p-player button.h2p-card").first(),oldId=await first.getAttribute("data-piece-id");
         await first.click({position:{x:8,y:12}});
@@ -346,6 +449,8 @@ try{
         await settleMotion();
         assert.equal(await arena.locator('.h2p-player [data-piece-id="'+oldId+'"]').count(),0);
         assert.notEqual(await arena.locator(".h2p-result").getAttribute("data-outcome"),"idle");
+        assert(await arena.getByRole("button",{name:"Baralho encerrado",exact:true}).isDisabled());
+        assert.equal(await arena.locator(".h2p-table-emblem small").innerText(),"Rodada concluída");
         if(motionEnabled)assert(await page.evaluate(()=>window.__h2Motion.some(m=>m.player)),"Poker must animate the actual replacement into the player's hand");
       }else if(id==="domino"){
         await arena.locator("button.h2p-tile").first().click();
@@ -359,11 +464,39 @@ try{
         await arena.getByRole("button",{name:"Sortear número"}).click();
         await arena.locator(".h2p-wheel-pocket[data-current=true]").waitFor({state:"visible"});
         assert.equal(await arena.locator(".h2p-wheel-pocket[data-current=true]").count(),1);
+        assert.match(await arena.locator(".h2p-wheel").getAttribute("aria-label"),/Roleta europeia · \d+ · (Vermelho|Preto|Zero)/);
         const aligned=await page.evaluate(()=>{
           const p=document.querySelector(".h2p-wheel-pocket[data-current=true]").getBoundingClientRect(),w=document.querySelector(".h2p-wheel").getBoundingClientRect();
           return Math.abs((p.x+p.width/2)-(w.x+w.width/2))<2&&p.y<w.y+w.height*.2;
         });
         assert(aligned,"Actual roulette result must align with the physical marker");
+        // Check every possible stationary orientation, not only the random result.
+        // This probes geometry only; restore the real transform without changing game state.
+        const geometry=await page.evaluate(()=>{
+          const ring=document.querySelector(".h2p-wheel-ring"),viewport=document.querySelector(".h2p-wheel-viewport");
+          const originalStyle=ring.getAttribute("style"),bounds=viewport.getBoundingClientRect();
+          const cx=bounds.x+bounds.width/2,cy=bounds.y+bounds.height/2,radius=Math.min(bounds.width,bounds.height)/2;
+          const pockets=[...ring.querySelectorAll(".h2p-wheel-pocket")];
+          let maxOverflow=0,maxRadius=0;
+          try{
+            ring.style.transition="none";
+            for(let n=0;n<37;n++){
+              ring.style.transform="rotate("+(n*360/37)+"deg)";
+              maxOverflow=Math.max(maxOverflow,document.documentElement.scrollWidth-document.documentElement.clientWidth);
+              for(const p of pockets){
+                const r=p.getBoundingClientRect();
+                // The axis-aligned bounding box contains empty corners after rotation. Use the actual square\'s circumscribed radius, plus the result outline.
+                maxRadius=Math.max(maxRadius,Math.hypot(r.x+r.width/2-cx,r.y+r.height/2-cy)+Math.hypot(p.offsetWidth,p.offsetHeight)/2+(p.dataset.current==="true"?3:0));
+              }
+            }
+          }finally{
+            ring.setAttribute("style",originalStyle??"");
+          }
+          return {maxOverflow,maxRadius,radius,pockets:pockets.length};
+        });
+        assert.equal(geometry.pockets,37);
+        assert(geometry.maxOverflow<=1,"Wheel creates horizontal overflow in some orientation: "+JSON.stringify(geometry));
+        assert(geometry.maxRadius<=geometry.radius+1,"Wheel labels exceed the physical circular viewport: "+JSON.stringify(geometry));
       }else{
         const hand=arena.locator(".h2p-player .h2p-card");
         const before=await hand.evaluateAll(cards=>cards.map(c=>c.dataset.pieceId));
@@ -374,6 +507,12 @@ try{
         const bought=after.filter(id=>!before.includes(id));
         assert.equal(after.length,before.length+1,"Clicking the physical stock must add exactly one actual card");
         assert.equal(bought.length,1);
+        if(width<=640){
+          const dimensions=await arena.locator(".h2p-tranca-piles").evaluate(el=>({height:el.getBoundingClientRect().height,buttons:[...el.querySelectorAll("button")].map(b=>b.getBoundingClientRect().height)}));
+          assert(dimensions.height<=84&&dimensions.buttons.every(h=>h>=44),"Compact piles must preserve touch targets: "+JSON.stringify(dimensions));
+          const sortButton=await arena.getByRole("button",{name:"Ordenar cartas",exact:true}).boundingBox();
+          assert(sortButton&&sortButton.height>=44&&sortButton.width>=44,"Sort must have a 44px touch target");
+        }
         if(motionEnabled)assert(await page.evaluate(id=>window.__h2Motion.some(m=>m.id===id&&m.player),bought[0]),"Bought card must move from the stock into the real hand");
         const card=arena.locator(".h2p-player button.h2p-card").first(),chosen=await card.getAttribute("data-piece-id");
         if(motionEnabled){
@@ -405,9 +544,282 @@ try{
       }
       if(!motionEnabled)assert.equal(await page.evaluate(()=>window.__h2Motion.length),0,"Reduced-motion mode must not animate piece transfers");
       await layout(id+"-played");
+      if(!id.startsWith("truco-")){
+        const key=await page.evaluate(id=>Object.keys(localStorage).find(k=>k.startsWith("h2.practice.v4.")&&k.endsWith("."+id)),id);
+        assert(key);
+        const previous=await page.evaluate(k=>localStorage.getItem(k),key);
+        await arena.getByRole("button",{name:"Voltar aos jogos"}).click();
+        await page.locator('.h2g-practice-tile[data-game="'+id+'"]').click();
+        await arena.waitFor({state:"visible"});await settleMotion();
+        assert.equal(await page.evaluate(k=>localStorage.getItem(k),key),previous,"Resume must not reset "+id);
+      }
       assert.equal(balance,savedBalance,"Local practice cannot change the shared wallet");
       await arena.getByRole("button",{name:"Voltar aos jogos"}).click();
       await page.locator('.h2g-practice-tile[data-game="tranca"]').waitFor({state:"visible"});
+    }
+    // Exercise two independent storage partitions using the actual room rules.
+    // Only transport/persistence is simulated, not the game transitions.
+    if(label==="desktop"){
+      const otherContext=await browser.newContext({viewport:{width:390,height:844},isMobile:true,hasTouch:true,reducedMotion:"reduce",deviceScaleFactor:2});
+      const other=await otherContext.newPage();
+      const otherErrors=[];other.on("pageerror",error=>otherErrors.push(error.message));
+      await other.addInitScript(()=>localStorage.setItem("cp_token","visual-fixture-second-not-a-real-session"));
+      await otherContext.route("**/*",routeFixture);
+      try{
+        await other.goto(origin+"/h2-games-visual-fixture.html");
+        for(const game of ["truco-paulista","truco-mineiro"]){
+          for(const participant of [page,other]){
+            await participant.bringToFront();
+            await participant.locator('.h2g-practice-tile[data-game="'+game+'"]').click();
+            await participant.getByRole("button",{name:"Multiplayer",exact:true}).click();
+            await participant.getByRole("button",{name:"Entrar na mesa multiplayer",exact:true}).click();
+            await participant.getByText("Aguardando jogadores reais",{exact:true}).waitFor({state:"visible"});
+          }
+          await page.bringToFront();
+          await page.getByText("2/2 jogadores",{exact:true}).waitFor({state:"visible"});
+          assert.equal(await page.locator(".h2p-room-seat[data-occupied=true]").count(),2);
+          assert.equal(await page.locator(".h2p-room-seat[data-self=true]").count(),1);
+          assert.equal(await page.locator(".h2p-room-lobby").getAttribute("data-ready"),"true");
+          await page.getByRole("button",{name:"Iniciar partida",exact:true}).click();
+          const table=page.locator(".h2p-human-truco"),otherTable=other.locator(".h2p-human-truco");
+          await table.waitFor({state:"visible"});
+          assert.equal(await table.getAttribute("data-turn"),"self");
+          const clock=page.locator(".h2p-decision-clock");
+          if(await clock.count()){
+            const first=Number(await clock.getAttribute("data-remaining"));
+            assert(first>0&&first<=90);
+            // The visual clock advances locally; no new command is sent.
+            await page.waitForFunction(first=>Number(document.querySelector(".h2p-decision-clock")?.getAttribute("data-remaining"))<first,first,{timeout:2000});
+          }
+          await other.bringToFront();await otherTable.waitFor({state:"visible"});
+          assert.equal(await otherTable.getAttribute("data-turn"),"other");
+          const a=humanRooms.get(game),firstHand=a.state.hand.player.map(c=>c.id),secondHand=a.state.hand.cpu.map(c=>c.id);
+          assert(firstHand.every(id=>!secondHand.includes(id)));
+          assert.deepEqual(await table.locator(".h2p-player [data-piece-id]").evaluateAll(els=>els.map(el=>el.dataset.pieceId)),firstHand);
+          assert.deepEqual(await otherTable.locator(".h2p-player [data-piece-id]").evaluateAll(els=>els.map(el=>el.dataset.pieceId)),secondHand);
+          for(const id of secondHand)assert.equal(await table.locator('[data-piece-id="'+id+'"]').count(),0,"Other player's private hand must not be in the DOM");
+          assert.equal(await otherTable.locator(".h2p-player button.h2p-card").count(),0,"Second client cannot play out of turn");
+          await page.bringToFront();await page.getByRole("button",{name:"Truco",exact:true}).click();
+          await other.bringToFront();await other.getByRole("button",{name:/^Aceitar /}).click();
+          await page.bringToFront();
+          await table.locator(".h2p-player button.h2p-card").first().click({position:{x:8,y:12}});
+          await other.bringToFront();
+          await otherTable.locator('.h2p-played [data-piece-id="'+firstHand[0]+'"]').waitFor({state:"visible"});
+          await otherTable.locator(".h2p-player button.h2p-card").first().click({position:{x:8,y:12}});
+          await otherTable.locator('.h2p-played [data-piece-id="'+secondHand[0]+'"]').waitFor({state:"visible"});
+          await page.bringToFront();await page.reload();
+          await table.waitFor({state:"visible"});
+          assert.deepEqual(await table.locator(".h2p-player [data-piece-id]").evaluateAll(els=>els.map(el=>el.dataset.pieceId)),firstHand.slice(1),"Reload must preserve the same private hand");
+          assert.equal(humanRooms.get(game).state.hand.tricks.length,1);
+          await layout(game+"-multiplayer");
+          await other.screenshot({path:path.join(output,"second-client-"+game+"-multiplayer.png"),fullPage:true,animations:"disabled"});
+          page.once("dialog",dialog=>dialog.accept());
+          await page.getByRole("button",{name:"Desistir da partida",exact:true}).click();
+          await page.getByRole("button",{name:"Nova mesa multiplayer",exact:true}).waitFor({state:"visible"});
+          await other.bringToFront();
+          await other.getByRole("button",{name:"Nova mesa multiplayer",exact:true}).waitFor({state:"visible"});
+          for(const participant of [page,other]){
+            await participant.bringToFront();
+            await participant.getByRole("button",{name:"Solo",exact:true}).click();
+            await participant.getByRole("button",{name:"Voltar aos jogos",exact:true}).click();
+            await participant.locator('.h2g-practice-tile[data-game="tranca"]').waitFor({state:"visible"});
+          }
+          assert.equal(balance,savedBalance,"Human matches cannot alter the credit wallet");
+          console.log("PASS two independent synthetic client sessions "+game);
+        }
+        // New human table variants, with distinct browser sessions and real rule adapters.
+        for(const game of ["poker","domino","tranca"]){
+          for(const participant of [page,other]){
+            await participant.bringToFront();
+            await participant.locator('.h2g-practice-tile[data-game="'+game+'"]').click();
+            await participant.getByRole("button",{name:"Multiplayer",exact:true}).click();
+            await participant.getByRole("button",{name:"Entrar na mesa multiplayer",exact:true}).click();
+            await participant.getByText("Aguardando jogadores reais",{exact:true}).waitFor({state:"visible"});
+          }
+          await page.bringToFront();
+          await page.getByText("2/2 jogadores",{exact:true}).waitFor({state:"visible"});
+          assert.equal(await page.locator(".h2p-room-seat[data-occupied=true]").count(),2);
+          assert.equal(await page.locator(".h2p-room-seat[data-self=true]").count(),1);
+          assert.equal(await page.locator(".h2p-room-lobby").getAttribute("data-ready"),"true");
+          await page.getByRole("button",{name:"Iniciar partida",exact:true}).click();
+          const selector=".h2p-human-"+game,table=page.locator(selector),otherTable=other.locator(selector),rules=humanRules.get(game);
+          await table.waitFor({state:"visible"});
+          assert.equal(await table.getAttribute("data-turn"),"self");
+          const clock=page.locator(".h2p-decision-clock");
+          if(await clock.count()){
+            const first=Number(await clock.getAttribute("data-remaining"));
+            assert(first>0&&first<=90);
+            // The visual clock advances locally; no new command is sent.
+            await page.waitForFunction(first=>Number(document.querySelector(".h2p-decision-clock")?.getAttribute("data-remaining"))<first,first,{timeout:2000});
+          }
+          await other.bringToFront();await otherTable.waitFor({state:"visible"});
+          assert.equal(await otherTable.getAttribute("data-turn"),"other");
+          const privateView=id=>multiplayerView(humanRooms.get(game),id,rules).state;
+          const first=privateView(101),second=privateView(202);
+          const ids=v=>v.hand.map(c=>c.id).sort();
+          const handIds=async t=>(await t.locator(".h2p-player [data-piece-id]").evaluateAll(els=>els.map(el=>el.dataset.pieceId))).sort();
+          const rev=()=>humanRooms.get(game).revision;
+          const sync=async(participant,n)=>{await participant.bringToFront();await participant.waitForFunction(({selector,n})=>Number(document.querySelector(selector)?.dataset.revision)===n,{selector,n});};
+          assert.deepEqual(await handIds(table),ids(first));
+          assert.deepEqual(await handIds(otherTable),ids(second));
+          for(const id of ids(second))assert.equal(await table.locator('[data-piece-id="'+id+'"]').count(),0,"Other player's hidden hand must not be in the DOM");
+          assert.equal(await otherTable.locator(".h2p-player button[data-piece-id]").count(),0,"No actions before turn");
+          await page.bringToFront();
+          if(game==="poker"){
+            const card=table.locator(".h2p-player button.h2p-card").first(),id=await card.getAttribute("data-piece-id");
+            await card.click({position:{x:8,y:12}});
+            await table.getByRole("button",{name:"Trocar cartas",exact:true}).click();
+            await page.waitForFunction(()=>Number(document.querySelector(".h2p-human-poker")?.dataset.revision)===3);
+            assert.equal(privateView(101).opponentHand,null);
+            assert.equal(await table.locator('.h2p-player [data-piece-id="'+id+'"]').count(),0);
+            await sync(other,3);
+            assert.equal(privateView(202).opponentHand,null);
+            await otherTable.locator(".h2p-actions button").click();
+            await other.getByRole("button",{name:"Nova mesa multiplayer",exact:true}).waitFor({state:"visible"});
+            await sync(page,4);
+            assert.equal(await table.locator(".h2p-opponent [data-piece-id]").count(),5);
+            assert.equal(humanRooms.get(game).phase,"finished");
+          }else if(game==="domino"){
+            const tile=first.hand.find(t=>second.hand.some(x=>x.a===t.a||x.b===t.a||x.a===t.b||x.b===t.b))??first.hand[0];
+            await table.locator('.h2p-player button[data-piece-id="'+tile.id+'"]').click();
+            await table.getByRole("button",{name:"Jogar à direita",exact:true}).click();
+            await sync(other,3);
+            assert.equal(await otherTable.locator('.h2p-domino-chain [data-piece-id="'+tile.id+'"]').count(),1);
+            let n=3;
+            while(humanRooms.get(game).phase==="playing"&&privateView(202).turn===1&&!privateView(202).hasMove&&privateView(202).stockCount){
+              await otherTable.getByRole("button",{name:"Comprar peça",exact:true}).click();await sync(other,++n);
+            }
+            const v=privateView(202),next=v.hand.find(t=>dominoSides(t,v.chain).length);
+            if(next){
+              const end=dominoSides(next,v.chain)[0];
+              await otherTable.locator('.h2p-player button[data-piece-id="'+next.id+'"]').click();
+              await otherTable.getByRole("button",{name:end==="left"?"Jogar à esquerda":"Jogar à direita",exact:true}).click();
+            }else await otherTable.getByRole("button",{name:"Passar",exact:true}).click();
+            await sync(page,n+1);
+            assert.equal(privateView(101).turn,0);
+          }else{
+            await table.getByRole("button",{name:"Comprar monte",exact:true}).click();await sync(page,3);
+            assert.equal(privateView(101).phase,"play");
+            const card=table.locator(".h2p-player button.h2p-card").first(),id=await card.getAttribute("data-piece-id");
+            await card.click({position:{x:8,y:12}});
+            await table.getByRole("button",{name:"Descartar",exact:true}).click();
+            await sync(other,4);
+            assert.equal(privateView(202).top.id,id);
+            await otherTable.getByRole("button",{name:"Comprar monte",exact:true}).click();await sync(other,5);
+            const rival=otherTable.locator(".h2p-player button.h2p-card").first(),rivalId=await rival.getAttribute("data-piece-id");
+            await rival.click({position:{x:8,y:12}});
+            await otherTable.getByRole("button",{name:"Descartar",exact:true}).click();
+            await sync(page,6);
+            assert.equal(privateView(101).top.id,rivalId);
+          }
+          const before=ids(privateView(101)),beforeRevision=rev();
+          await page.bringToFront();await page.reload();await table.waitFor({state:"visible"});
+          assert.deepEqual(await handIds(table),before,"Reload preserves the same private cards or tiles");
+          assert.equal(rev(),beforeRevision);
+          await layout(game+"-multiplayer");
+          await other.bringToFront();
+          const otherSize=await other.evaluate(()=>({width:document.documentElement.clientWidth,scroll:document.documentElement.scrollWidth}));
+          assert(otherSize.scroll<=otherSize.width+1,game+" mobile overflow "+JSON.stringify(otherSize));
+          await other.screenshot({path:path.join(output,"second-client-"+game+"-multiplayer.png"),fullPage:true,animations:"disabled"});
+          if(humanRooms.get(game).phase==="playing"){
+            await page.bringToFront();page.once("dialog",dialog=>dialog.accept());
+            await page.getByRole("button",{name:"Desistir da partida",exact:true}).click();
+            await page.getByRole("button",{name:"Nova mesa multiplayer",exact:true}).waitFor({state:"visible"});
+            await other.bringToFront();await other.getByRole("button",{name:"Nova mesa multiplayer",exact:true}).waitFor({state:"visible"});
+          }
+          for(const participant of [page,other]){
+            await participant.bringToFront();
+            await participant.getByRole("button",{name:"Solo",exact:true}).click();
+            await participant.getByRole("button",{name:"Voltar aos jogos",exact:true}).click();
+            await participant.locator('.h2g-practice-tile[data-game="tranca"]').waitFor({state:"visible"});
+          }
+          assert.equal(balance,savedBalance,"Human table matches cannot alter the credit wallet");
+          console.log("PASS two independent synthetic client sessions "+game);
+        }
+        for(const game of ["roulette","jacare"]){
+          for(const participant of [page,other]){
+            await participant.bringToFront();
+            if(game==="jacare")await participant.getByRole("button",{name:/Jacaré Dourado/i}).click();
+            else await participant.locator('.h2g-practice-tile[data-game="roulette"]').click();
+            await participant.getByRole("button",{name:"Multiplayer",exact:true}).click();
+            await participant.getByRole("button",{name:"Entrar na mesa multiplayer",exact:true}).click();
+            await participant.getByText("Aguardando jogadores reais",{exact:true}).waitFor({state:"visible"});
+          }
+          await page.bringToFront();
+          await page.getByText("2/2 jogadores",{exact:true}).waitFor({state:"visible"});
+          assert.equal(await page.locator(".h2p-room-seat[data-occupied=true]").count(),2);
+          assert.equal(await page.locator(".h2p-room-seat[data-self=true]").count(),1);
+          assert.equal(await page.locator(".h2p-room-lobby").getAttribute("data-ready"),"true");
+          await page.getByRole("button",{name:"Iniciar partida",exact:true}).click();
+          const selector=".h2p-human-"+game,table=page.locator(selector),otherTable=other.locator(selector),rules=humanRules.get(game);
+          await table.waitFor({state:"visible"});
+          assert.equal(await table.getAttribute("data-turn"),"self");
+          const clock=page.locator(".h2p-decision-clock");
+          if(await clock.count()){
+            const first=Number(await clock.getAttribute("data-remaining"));
+            assert(first>0&&first<=90);
+            // The visual clock advances locally; no new command is sent.
+            await page.waitForFunction(first=>Number(document.querySelector(".h2p-decision-clock")?.getAttribute("data-remaining"))<first,first,{timeout:2000});
+          }
+          await other.bringToFront();await otherTable.waitFor({state:"visible"});
+          assert.equal(await otherTable.getAttribute("data-turn"),"other");
+          const privateView=id=>multiplayerView(humanRooms.get(game),id,rules).state;
+          const sync=async(participant,n)=>{await participant.bringToFront();await participant.waitForFunction(({selector,n})=>Number(document.querySelector(selector)?.dataset.revision)===n,{selector,n});};
+          const first=game==="roulette"?"Vermelho":"Jacaré",second=game==="roulette"?"Preto":"Peixe";
+          assert.equal(privateView(202).result,null);
+          assert(await other.getByRole("button",{name:second,exact:true}).isDisabled());
+          await page.bringToFront();
+          await page.getByRole("button",{name:first,exact:true}).click();
+          await page.getByRole("button",{name:"Confirmar previsão",exact:true}).click();
+          await sync(page,3);await sync(other,3);
+          assert.equal(privateView(202).opponentReady,true);
+          assert.equal(privateView(202).opponentChoice,null);
+          assert.equal(privateView(202).result,null);
+          assert.equal(await other.getByTestId("h2-shared-result").innerText(),"Aguardando resultado");
+          assert(await otherTable.getByText("Sua previsão: — · Adversário: Confirmada",{exact:true}).isVisible());
+          await page.bringToFront();await page.reload();await sync(page,3);
+          assert(await table.getByText("Sua previsão: "+first+" · Adversário: —",{exact:true}).isVisible(),"The locked prediction survives reload");
+          await other.bringToFront();
+          await other.getByRole("button",{name:second,exact:true}).click();
+          await other.getByRole("button",{name:"Confirmar previsão",exact:true}).click();
+          await other.getByRole("button",{name:"Nova mesa multiplayer",exact:true}).waitFor({state:"visible"});
+          await sync(page,4);
+          assert.equal(humanRooms.get(game).phase,"finished");
+          assert.deepEqual(privateView(101).result,privateView(202).result);
+          assert.equal(await page.getByTestId("h2-shared-result").innerText(),await other.getByTestId("h2-shared-result").innerText());
+          if(game==="roulette"){
+            const n=String(privateView(101).result.number);
+            assert.equal(await table.locator(".h2p-wheel-pocket[data-current=true]").innerText(),n);
+            assert.equal(await otherTable.locator(".h2p-wheel-pocket[data-current=true]").innerText(),n);
+          }else{
+            const board=async t=>t.locator(".jd-cell .jd-animal").evaluateAll(els=>els.map(el=>el.getAttribute("aria-label")));
+            assert.equal((await board(table)).length,12);
+            assert.deepEqual(await board(table),await board(otherTable));
+            assert.equal(await table.locator(".jd-reel:nth-child(2) .jd-cell:nth-child(2) .jd-animal").getAttribute("aria-label"),await page.getByTestId("h2-shared-result").innerText());
+          }
+          const final=await page.getByTestId("h2-shared-result").innerText();
+          await page.reload();await sync(page,4);
+          assert.equal(await page.getByTestId("h2-shared-result").innerText(),final,"Reload cannot redraw the result");
+          await layout(game+"-multiplayer");
+          await other.bringToFront();
+          const size=await other.evaluate(()=>({width:document.documentElement.clientWidth,scroll:document.documentElement.scrollWidth}));
+          assert(size.scroll<=size.width+1,game+" shared mobile overflow "+JSON.stringify(size));
+          await other.screenshot({path:path.join(output,"second-client-"+game+"-multiplayer.png"),fullPage:true,animations:"disabled"});
+          for(const participant of [page,other]){
+            await participant.bringToFront();
+            await participant.getByRole("button",{name:"Solo",exact:true}).click();
+            if(game==="jacare"){
+              await participant.locator(".h2g-odds-summary").waitFor({state:"visible"});
+              assert.equal(await participant.locator(".jd-wallet strong").innerText(),brl(balance));
+              await participant.getByRole("button",{name:"Fechar jogo",exact:true}).click();
+            }else await participant.getByRole("button",{name:"Voltar aos jogos",exact:true}).click();
+            await participant.locator('.h2g-practice-tile[data-game="tranca"]').waitFor({state:"visible"});
+          }
+          assert.equal(balance,savedBalance,"Shared draw cannot alter the wallet");
+          console.log("PASS two independent synthetic client sessions "+game);
+        }
+        assert.deepEqual(otherErrors,[],"Second client must have no page errors");
+      }finally{await otherContext.close();}
     }
     await page.emulateMedia({reducedMotion:"reduce"});
     await page.goto(origin+"/h2-games-visual-fixture.html?admin=1");

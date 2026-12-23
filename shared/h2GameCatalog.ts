@@ -3,14 +3,14 @@ export const H2_GAME_IDS=["jacare","blackjack","truco-paulista","truco-mineiro",
 export type H2GameId=typeof H2_GAME_IDS[number];
 export type PracticeGameId=Exclude<H2GameId,"jacare"|"blackjack">;
 export const H2_GAMES:ReadonlyArray<{id:H2GameId;label:string;description:string}>= [
- {id:"jacare",label:"Jacaré Dourado",description:"Combinações · créditos fictícios"},
+ {id:"jacare",label:"Jacaré Dourado",description:"Combinações · solo e multiplayer"},
  {id:"blackjack",label:"Blackjack 21",description:"Cartas · solo e multiplayer"},
- {id:"truco-paulista",label:"Truco Paulista",description:"Manilha variável · treino individual"},
- {id:"truco-mineiro",label:"Truco Mineiro",description:"Manilhas fixas · treino individual"},
- {id:"poker",label:"Poker",description:"Five-card draw · sem apostas"},
- {id:"domino",label:"Dominó",description:"Duplo-seis · contra o computador"},
- {id:"roulette",label:"Roleta",description:"Europeia · sorteio demonstrativo"},
- {id:"tranca",label:"Tranca",description:"Canastras · treino individual"},
+ {id:"truco-paulista",label:"Truco Paulista",description:"Manilha variável · solo e multiplayer"},
+ {id:"truco-mineiro",label:"Truco Mineiro",description:"Manilhas fixas · solo e multiplayer"},
+ {id:"poker",label:"Poker",description:"Five-card draw · solo e multiplayer"},
+ {id:"domino",label:"Dominó",description:"Duplo-seis · solo e multiplayer"},
+ {id:"roulette",label:"Roleta",description:"Europeia · solo e multiplayer"},
+ {id:"tranca",label:"Tranca",description:"Canastras · solo e multiplayer"},
 ];
 export function normalizeGameVisibility(value:string|null|undefined):H2GameId[]{
  if(value===undefined||value==="both")return ["jacare","blackjack"];

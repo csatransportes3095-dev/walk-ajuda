@@ -496,7 +496,7 @@ export default function BlackjackTable({
       : !activeVideoSource
         ? hasVideo ? "Vídeo desta ação aguardando produção." : "Clipes WebM do dealer aguardando produção."
         : "";
-  const dealerLabel = staticScene ? (room?.phase==="waiting"?"Mesa em espera":room?.phase==="playing"?(room.turn===room.self?"Sua vez":"Rodada em andamento"):room?.phase==="finished"?(outcomesVisible?"Rodada concluída":"Revelando cartas"):"Dealer virtual") : !room || room.phase !== "finished"
+  const dealerLabel = staticScene ? (room?.phase==="waiting"?(room.seats.length>=2?"Mesa pronta":"Mesa em espera"):room?.phase==="playing"?(room.turn===room.self?"Sua vez":"Rodada em andamento"):room?.phase==="finished"?(outcomesVisible?"Rodada concluída":"Revelando cartas"):"Dealer virtual") : !room || room.phase !== "finished"
     ? clipLabels.idle
     : !outcomesVisible
       ? "Dealer revelando sua mão"
@@ -562,7 +562,7 @@ export default function BlackjackTable({
             >
               <span className="bt-seat-name">{seat.label}</span>
               <span className="bt-seat-summary">
-                {seat.cards.length ? `${handValue(seat.cards)} pts` : "Aguardando"}
+                {seat.cards.length ? `${handValue(seat.cards)} pts` : room?.phase==="waiting" ? "Na mesa" : "Aguardando"}
                 {outcome && (
                   <>
                     <span className={singleStaticSeat?"bt-sr-only":"bt-seat-outcome-separator"} aria-hidden="true"> · </span>

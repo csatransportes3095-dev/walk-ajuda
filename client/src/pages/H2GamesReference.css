@@ -196,3 +196,49 @@
 .h2g-premium.h2g-reference.h2g-lobby .h2p-preview-domino .h2p-tile{width:clamp(47px,14vw,68px);aspect-ratio:2/1;min-height:23px}
 .h2g-premium.h2g-reference.h2g-lobby .h2p-preview-wheel>div{width:clamp(75px,26vw,120px);aspect-ratio:1;border-radius:50%;border:6px solid #bba47c;display:grid;place-items:center;box-shadow:0 6px 13px #0009,inset 0 0 0 1px #0006}
 .h2g-premium.h2g-reference.h2g-lobby .h2p-preview-wheel span{width:55%;aspect-ratio:1;border-radius:50%;background:#26362d;border:3px solid #bba47c;display:grid;place-items:center;color:#f0e2c5;font-weight:850;font-size:18px}
+
+/* One value picker, no permanently expanded row of credit buttons. */
+.h2g-premium.h2g-bj-workspace .bj-stake-menu{min-width:0;gap:6px}
+.h2g-premium.h2g-bj-workspace .bj-stake-menu select{min-height:44px;min-width:64px;max-width:90px;padding:5px 9px;background:#0d2218;color:#ffefd0;border:1px solid #b49659;border-radius:8px;font:700 16px/1 system-ui,sans-serif;font-variant-numeric:tabular-nums}
+.h2g-premium.h2g-bj-workspace .bj-stake-menu select:focus-visible{outline:2px solid #fff1ba;outline-offset:2px}
+
+.h2g-premium .bj-volume-control{display:flex;align-items:center;gap:10px;min-height:44px;font-size:13px}
+.h2g-premium .bj-volume-control input[type=range]{flex:1;min-width:90px;accent-color:#c7d7b4}
+
+/* Preserve full participant labels and keep the occupancy count on one line. */
+.h2g-premium.h2g-reference.h2g-bj-workspace .bj-round-status .bj-seat-count{white-space:nowrap;overflow-wrap:normal;flex:0 0 auto;font-variant-numeric:tabular-nums}
+.h2g-premium.h2g-reference.h2g-bj-workspace .bt-seats-multiplayer :is(.bt-seat-name,.bt-seat-summary,.bt-seat-outcome){overflow-wrap:normal;word-break:normal;white-space:normal;line-height:1.25}
+.h2g-premium.h2g-reference.h2g-bj-workspace .bt-seats-multiplayer .bt-seat-name{overflow:visible;text-overflow:clip}
+@media(max-width:380px){
+ .h2g-premium.h2g-reference.h2g-bj-workspace .bt-seats-multiplayer :is(.bt-seat-name,.bt-seat-summary,.bt-seat-outcome){font-size:10px}
+}
+/* Keep numeric values readable without increasing the height of the control panel. */
+.h2g-premium.h2g-reference.h2g-jacare :is(.jd-stake-select strong,.h2g-receipt-metrics b){font-variant-numeric:tabular-nums}
+.h2g-premium.h2g-reference.h2g-jacare .jd-quick button:focus-visible{outline:2px solid #fff1ba;outline-offset:1px}
+
+/* BRL is presentation only. Keep currency amounts and touch targets readable. */
+.h2g-premium.h2g-reference .bj-wallet strong,.h2g-premium.h2g-reference .jd-wallet strong{font-variant-numeric:tabular-nums}
+.h2g-premium.h2g-reference.h2g-jacare .jd-stake-select strong{font-size:clamp(13px,3.6vw,21px);white-space:nowrap}
+.h2g-premium.h2g-reference.h2g-jacare .jd-stake-select{min-width:0;flex:none}
+.h2g-premium.h2g-reference.h2g-jacare .jd-quick button{font-size:clamp(10px,3.1vw,13px);white-space:nowrap}
+.h2g-premium.h2g-reference.h2g-jacare .jd-receipt-total{flex-wrap:wrap;gap:3px 6px}
+.h2g-premium.h2g-reference.h2g-bj-workspace .bj-stake-menu select{min-width:96px;max-width:115px;font-size:12px;padding:4px}
+.h2g-premium.h2g-reference.h2g-bj-workspace .bj-net-value{font-size:clamp(17px,4.6vw,28px)}
+@media(max-width:640px){
+ .h2g-premium.h2g-reference.h2g-jacare .jd-wallet-row{grid-template-columns:minmax(0,1.35fr) minmax(0,1fr)}
+ .h2g-premium.h2g-reference.h2g-jacare .jd-wallet strong{font-size:clamp(13px,3.6vw,18px);line-height:1.15}
+ .h2g-premium.h2g-reference.h2g-bj-workspace .bj-wallet strong{font-size:clamp(14px,4.2vw,21px)}
+ .h2g-premium.h2g-reference.h2g-bj-workspace .bj-cost{flex-shrink:0}
+ .h2g-premium.h2g-reference.h2g-bj-workspace .bj-cost small{font-size:9px;letter-spacing:0}
+ .h2g-premium.h2g-reference.h2g-bj-workspace .bj-cost b{font-size:12px}
+}
+@media(max-width:380px){
+ .h2g-premium.h2g-reference.h2g-jacare .jd-daily{gap:3px;padding-inline:5px}
+ .h2g-premium.h2g-reference.h2g-jacare .jd-daily span{font-size:9px}
+ .h2g-premium.h2g-reference.h2g-bj-workspace .bj-stake-menu>span{font-size:10px}
+ .h2g-premium.h2g-reference.h2g-bj-workspace .bj-stake-menu select{min-width:89px;max-width:100px;padding:3px}
+}
+
+.h2g-premium.h2g-reference.h2g-bj-workspace .h2p-decision-clock{width:100%;max-width:none}
+.h2g-premium.h2g-reference.h2g-bj-workspace .bj-error button{min-height:44px}
+.h2g-premium.h2g-reference.h2g-jacare .jd-rules-link{min-height:44px}

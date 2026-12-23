@@ -37,14 +37,25 @@ describe("Blackjack demo fixed rules",()=>{
     expect(publicRoom(room,101).dealer).toHaveLength(2);
     expect(expireTurn(room,999999)).toBe(false);
   });
-  it("automatically stands an expired hand and stands dealer on soft 17",()=>{
+  it("keeps a solo hand resumable indefinitely and stands dealer on soft 17",()=>{
     const room=makeRoom();
     room.mode="solo";room.seats=[newSeat(101,5)];
     begin(room,fixtureDeck([card("10"),card("A"),card("7"),card("6")]),100);
     expect(expireTurn(room,1000)).toBe(false);
-    expect(expireTurn(room,100000)).toBe(true);
+    expect(room.deadline).toBeNull();
+    expect(expireTurn(room,100000)).toBe(false);
+    expect(room.phase).toBe("playing");
+    play(room,101,"stand",100001);
     expect(room.phase).toBe("finished");
     expect(room.dealer).toHaveLength(2);
     expect(room.seats[0].outcome).toBe("push");
+  });
+  it("retains a multiplayer timeout so one absent player cannot block the others",()=>{
+    const room=makeRoom();
+    begin(room,fixtureDeck([card("10"),card("8"),card("9"),card("7"),card("9","clubs"),card("7","clubs")]),100);
+    expect(room.turn).toBe(0);
+    expect(expireTurn(room,1000)).toBe(false);
+    expect(expireTurn(room,100000)).toBe(true);
+    expect(room.turn).toBe(1);
   });
 });

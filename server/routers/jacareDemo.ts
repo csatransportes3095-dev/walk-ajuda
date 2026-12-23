@@ -1,4 +1,5 @@
 import {H2_GAME_IDS,normalizeGameVisibility} from "../../shared/h2GameCatalog";
+import {humanTruco,humanTable,sharedDraw} from "../h2MultiplayerStorage";
 import { randomInt,randomUUID } from "node:crypto";
 import { parse as parseCookieHeader } from "cookie";
 import jwt from "jsonwebtoken";
@@ -327,6 +328,28 @@ async function blackjackView(tx:Tx,id:number,room:Room|null){
 type BlackjackCommand={kind:"join";requestId:string;mode:Mode;cost:number}|{kind:"action";roomId:string;revision:number;action:"start"|"hit"|"stand"|"leave"}|{kind:"status"};
 async function blackjack(id:number,command:BlackjackCommand){
   const db=await storage();
+  // Read the room and its settled wallet in a single consistent snapshot.
+  // No credit writes on the common poll path. Due grants, missing wallets
+  // and expired turns always fall back to the existing transactional path.
+  if(command.kind==="status"){
+    type Snapshot={balance:number|string;next_grant_at:number|string;half_credit:number|string;state_json:string|null};
+    const [rows]=await db.execute(sql`SELECT w.balance,w.next_grant_at,COALESCE(h.half_credit,0) AS half_credit,r.state_json
+      FROM jacare_demo_daily_v3 w
+      LEFT JOIN jacare_demo_half_v1 h ON h.customer_id=w.customer_id
+      LEFT JOIN jacare_blackjack_members_v1 m ON m.customer_id=w.customer_id
+      LEFT JOIN jacare_blackjack_rooms_v1 r ON r.id=m.room_id
+      WHERE w.customer_id=${id} LIMIT 1`);
+    const row=(rows as unknown as Snapshot[])[0];
+    if(row){
+      const now=Date.now(),half=Number(row.half_credit),refill=dailyGrant(Number(row.balance),Number(row.next_grant_at),now);
+      if(half!==0&&half!==1)throw Error("invalid_half_credit");
+      const room=row.state_json?JSON.parse(row.state_json) as Room:null;
+      const due=room?.mode==="multiplayer"&&room.phase==="playing"&&room.deadline!==null&&now>=room.deadline;
+      if(!refill.granted&&!due){
+        return {balance:refill.balance+half/2,nextGrantAt:refill.nextGrantAt,serverNow:now,room:room?publicRoom(room,id):null};
+      }
+    }
+  }
   return db.transaction(async tx=>{
     // One lock order for every Blackjack operation, including concurrent room joins and settlement.
     await tx.execute(sql`SELECT id FROM jacare_blackjack_match_v1 WHERE id=1 FOR UPDATE`);
@@ -336,8 +359,11 @@ async function blackjack(id:number,command:BlackjackCommand){
     if(command.kind==="join"){
       const [seen]=await tx.execute(sql`SELECT request_id FROM jacare_blackjack_requests_v1 WHERE customer_id=${id} AND request_id=${command.requestId}`);
       const seenRows=seen as unknown as {request_id:string}[];
-      if(seenRows.length||member.request_id===command.requestId||room&&(room.phase==="waiting"||room.phase==="playing"))return blackjackView(tx,id,room);
+      if(seenRows.length||member.request_id===command.requestId)return blackjackView(tx,id,room);
       await tx.execute(sql`INSERT INTO jacare_blackjack_requests_v1(customer_id,request_id) VALUES(${id},${command.requestId})`);
+      // Remember no-op joins as well: a delayed retry must never debit credits
+      // or create a new round after the original room has ended.
+      if(room&&(room.phase==="waiting"||room.phase==="playing"))return blackjackView(tx,id,room);
       const mode=command.mode;
       if(mode==="multiplayer"){
         const [open]=await tx.execute(sql`SELECT state_json FROM jacare_blackjack_rooms_v1 WHERE mode='multiplayer' AND phase='waiting' AND JSON_LENGTH(state_json, '$.seats')<5 ORDER BY created_at,id LIMIT 1 FOR UPDATE`);
@@ -470,7 +496,61 @@ async function readGameVisibility(){
   const rows=await db.select({value:siteSettings.settingValue}).from(siteSettings).where(eq(siteSettings.settingKey,gameVisibilityKey)).limit(1);
   return {games:normalizeGameVisibility(rows.length?rows[0].value:undefined)};
 }
+const humanTrucoGame=z.enum(["truco-paulista","truco-mineiro"]);
+const humanTrucoAction=z.discriminatedUnion("type",[
+  z.object({type:z.literal("card"),cardId:z.string().min(1).max(80)}),
+  z.object({type:z.literal("raise")}),z.object({type:z.literal("accept")}),z.object({type:z.literal("run")}),
+  z.object({type:z.literal("next")}),z.object({type:z.literal("forfeit")}),
+]);
+const roomRevision={roomId:z.string().uuid(),revision:z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER)};
+const humanTrucoCommand=z.discriminatedUnion("kind",[
+  z.object({kind:z.literal("status")}),z.object({kind:z.literal("join"),requestId:z.string().uuid()}),
+  z.object({kind:z.literal("start"),...roomRevision}),z.object({kind:z.literal("leave"),...roomRevision}),
+  z.object({kind:z.literal("act"),...roomRevision,action:humanTrucoAction}),
+]);
+const humanTableGame=z.enum(["poker","domino","tranca"]);
+const pieceId=z.string().min(1).max(80),pieceIds=z.array(pieceId).max(104);
+const humanTableAction=z.discriminatedUnion("type",[
+ z.object({type:z.literal("poker-draw"),ids:z.array(pieceId).max(5)}),
+ z.object({type:z.literal("domino-place"),id:pieceId,side:z.enum(["left","right"])}),
+ z.object({type:z.literal("domino-draw")}),z.object({type:z.literal("domino-pass")}),
+ z.object({type:z.literal("tranca-draw")}),
+ z.object({type:z.literal("tranca-pile"),ids:pieceIds,target:z.number().int().positive().optional()}),
+ z.object({type:z.literal("tranca-meld"),ids:pieceIds,target:z.number().int().positive().optional()}),
+ z.object({type:z.literal("tranca-discard"),id:pieceId}),
+ z.object({type:z.literal("forfeit")}),
+]);
+const humanTableCommand=z.discriminatedUnion("kind",[
+ z.object({kind:z.literal("status")}),z.object({kind:z.literal("join"),requestId:z.string().uuid()}),
+ z.object({kind:z.literal("start"),...roomRevision}),z.object({kind:z.literal("leave"),...roomRevision}),
+ z.object({kind:z.literal("act"),...roomRevision,action:humanTableAction}),
+]);
+const sharedDrawGame=z.enum(["roulette","jacare"]);
+const sharedDrawAction=z.discriminatedUnion("type",[
+ z.object({type:z.literal("predict"),choice:z.enum(["red","black","green","fish","duck","turtle","croc","bonus"])}),
+ z.object({type:z.literal("forfeit")}),
+]);
+const sharedDrawCommand=z.discriminatedUnion("kind",[
+ z.object({kind:z.literal("status")}),z.object({kind:z.literal("join"),requestId:z.string().uuid()}),
+ z.object({kind:z.literal("start"),...roomRevision}),z.object({kind:z.literal("leave"),...roomRevision}),
+ z.object({kind:z.literal("act"),...roomRevision,action:sharedDrawAction}),
+]);
 export const jacareDemoRouter=router({
+  sharedDraw:publicProcedure.input(sessionInput.extend({game:sharedDrawGame,command:sharedDrawCommand})).mutation(async({input})=>{
+    const id=await customerId(input.cpToken);
+    const visible=input.command.kind==="join"||input.command.kind==="start"?(await readGameVisibility()).games.includes(input.game):true;
+    return sharedDraw(id,input.game,input.command,visible);
+  }),
+  humanTable:publicProcedure.input(sessionInput.extend({game:humanTableGame,command:humanTableCommand})).mutation(async({input})=>{
+    const id=await customerId(input.cpToken);
+    const visible=input.command.kind==="join"||input.command.kind==="start"?(await readGameVisibility()).games.includes(input.game):true;
+    return humanTable(id,input.game,input.command,visible);
+  }),
+  humanTruco:publicProcedure.input(sessionInput.extend({game:humanTrucoGame,command:humanTrucoCommand})).mutation(async({input})=>{
+    const id=await customerId(input.cpToken);
+    const visible=input.command.kind==="join"||input.command.kind==="start"?(await readGameVisibility()).games.includes(input.game):true;
+    return humanTruco(id,input.game,input.command,visible);
+  }),
   lobbyVisibility:publicProcedure.query(readGameVisibility),
   setLobbyVisibility:adminProcedure.input(z.object({games:gameVisibilitySchema})).mutation(async({input})=>{
     const db=await getDb();

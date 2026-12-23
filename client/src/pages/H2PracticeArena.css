@@ -132,8 +132,10 @@ button.h2p-card{cursor:pointer}
 .h2p-chain-ends>button span{grid-column:1/-1;font-size:10px}
 .h2p-chain-ends>button:disabled{opacity:.55}
 .h2p-chain-ends .h2p-stock{min-height:73px}
-.h2p-wheel{--diameter:min(78vw,350px);--radius:calc(var(--diameter)*.423);width:var(--diameter);max-width:100%;aspect-ratio:1;position:relative;display:grid;place-items:center;justify-self:center;
+.h2p-wheel{--diameter:min(78vw,350px);--radius:calc(var(--diameter)*.5 - 27px);width:var(--diameter);max-width:100%;aspect-ratio:1;position:relative;display:grid;place-items:center;justify-self:center;
  border:7px solid #b6a07b;border-radius:50%;background:radial-gradient(circle,#554839 0 33%,#27372e 34% 63%,#b99c6b 64% 65%,#222b25 66%);box-shadow:inset 0 0 12px #0008,0 6px 18px #0006}
+/* Keep the rotating square's overflow inside the stationary wheel, not the page. */
+.h2p-wheel-viewport{position:absolute;inset:0;overflow:hidden;border-radius:50%}
 .h2p-wheel-ring{position:absolute;inset:0;border-radius:50%;transition:transform 620ms cubic-bezier(.22,.68,.27,1)}
 .h2p-wheel-pocket{position:absolute;top:calc(50% - 11px);left:calc(50% - 11px);width:22px;height:22px;border-radius:3px;display:grid;place-items:center;font-size:10px;line-height:1;font-weight:700;border:1px solid #d4c3a880;transform:rotate(calc(var(--i)*9.7297297deg)) translateY(calc(-1*var(--radius))) rotate(calc(var(--i)*-9.7297297deg))}
 .h2p-pocket-red{background:#883a40}.h2p-pocket-black{background:#19221e}.h2p-pocket-green{background:#32664a}
@@ -188,4 +190,135 @@ button.h2p-card{cursor:pointer}
 }
 @media(prefers-reduced-motion:reduce){
  .h2p-page *{transition:none!important;animation:none!important}
+}
+
+/* Compact decisions and accessible, color-coded trick state. */
+.h2p-trick-lights{gap:9px;min-height:22px;align-items:center}
+.h2p-trick-lights span{display:block;width:26px;height:12px;padding:0;border-radius:999px;border:1px solid #b5cab570;background:#163d30}
+.h2p-trick-lights span[data-winner=player]{background:#65c889;border-color:#b4e6c2}
+.h2p-trick-lights span[data-winner=cpu]{background:#c65b64;border-color:#f1a9af}
+.h2p-trick-lights span[data-winner=tie]{background:#9ba8a1;border-color:#d5ded9}
+.h2p-truco-controls{display:flex;justify-content:center;gap:6px;flex-wrap:wrap}
+.h2p-truco-controls button{flex:1 1 75px;min-height:44px;max-width:180px;font:750 14px/1.1 system-ui,sans-serif;border:1px solid #b9cbb282;border-radius:10px;background:#24503c;color:#f4f2e6;padding:7px 8px}
+.h2p-truco-controls .h2p-run{background:#453531;border-color:#d3a19a80}
+.h2p-truco-controls button:disabled{opacity:.44}
+.h2p-audio-panel{display:grid;gap:9px;background:#172721;border:1px solid #7e918b;border-radius:12px;padding:12px;font-size:13px}
+.h2p-audio-panel label{display:flex;align-items:center;gap:10px;min-height:36px}
+.h2p-audio-panel input[type=range]{flex:1;min-width:90px;accent-color:#bcd5bc}
+.h2p-save-alert{font-size:12px;color:#f0d3a6;background:#382c1d;border-radius:8px;padding:8px}
+@media(max-width:640px){.h2p-truco{gap:5px}.h2p-truco .h2p-player{padding:0}.h2p-truco .h2p-fan-row{padding-top:4px}.h2p-truco .h2p-played{min-height:106px}.h2p-truco-controls button{max-width:none}}
+
+/* Keep the same live table controls; use tighter spacing rather than clipping
+   the player's hand, discards or melds on compact mobile screens. */
+.h2p-page .h2p-table{box-shadow:inset 0 0 0 2px #d7c59b46,inset 0 0 0 7px #091e1666,inset 0 0 36px #061e1580,0 10px 25px #0006}
+.h2p-page .h2p-trick-lights span[data-winner=player],.h2p-page .h2p-trick-lights span[data-winner=cpu],.h2p-page .h2p-trick-lights span[data-winner=tie]{box-shadow:inset 0 1px 1px #fff4}
+.h2p-page .h2p-table-emblem,.h2p-page .h2p-domino-chain{min-width:0}
+.h2p-page .h2p-wheel-center{box-shadow:inset 0 0 12px #091b14,0 2px 8px #0005}
+@media(min-width:900px){
+ .h2p-page .h2p-poker-center{grid-template-columns:minmax(100px,1fr) minmax(0,2fr);width:min(100%,500px);justify-self:center}
+ .h2p-page .h2p-trick-center{width:min(100%,550px);justify-self:center}
+ .h2p-page .h2p-domino-board{width:min(100%,680px);justify-self:center}
+ .h2p-page .h2p-roulette{justify-items:center}
+}
+@media(max-width:640px){
+ .h2p-page .h2p-tranca{gap:4px;padding:8px 6px}
+ .h2p-page .h2p-tranca .h2p-opponent{padding:0;gap:3px}
+ .h2p-page .h2p-tranca .h2p-backs .h2p-card-back{width:30px}
+ .h2p-page .h2p-tranca .h2p-tranca-piles{gap:4px;padding:0}
+ .h2p-page .h2p-tranca-piles :is(.h2p-stock,.h2p-discard-target,.h2p-dead){min-height:86px;gap:3px}
+ .h2p-page .h2p-tranca-piles :is(.h2p-stack,.h2p-card,.h2p-empty-card){width:38px}
+ .h2p-page .h2p-tranca .h2p-meld-zone{padding:3px 4px;gap:3px}
+ .h2p-page .h2p-tranca .h2p-player{padding:0;gap:3px}
+ .h2p-page .h2p-tranca .h2p-player .h2p-fan{--card-w:clamp(50px,15vw,66px);gap:3px}
+ .h2p-page .h2p-tranca .h2p-player .h2p-fan-row{padding-top:6px}
+ .h2p-page .h2p-tranca .h2p-player .h2p-card-rank{font-size:clamp(12px,3.7vw,18px)}
+ .h2p-page .h2p-tranca .h2p-player .h2p-card-pips{font-size:clamp(8px,2.7vw,12px)}
+ .h2p-page .h2p-tranca .h2p-player .h2p-court{font-size:clamp(11px,3.6vw,16px)}
+}
+
+.h2p-mode-tabs button{flex:1 1 0;min-width:0}
+.h2p-mode-tabs button[aria-pressed=true]{box-shadow:inset 0 0 0 1px #e6d2a5}
+.h2p-human-truco .h2p-played>div>small{font-size:10px;color:#e5e8db}
+.h2p-save-alert button{border:1px solid #c6ad80;background:#392e20;border-radius:6px;padding:8px;color:#f4e8d1;min-height:44px}
+
+.h2p-human-poker .h2p-actions,.h2p-human-domino .h2p-actions{width:100%;justify-self:center;max-width:520px}
+.h2p-human-tranca .h2p-meld-title:disabled{opacity:.85}
+.h2p-human-tranca .h2p-meld-zone{min-width:0}
+
+/* Free shared prediction rooms reuse the existing wheel and approved Jacare art. */
+.h2p-shared-draw,.h2p-shared-round{display:grid;gap:8px;min-width:0}
+.h2p-shared-round .h2p-result>span{overflow-wrap:anywhere}
+.h2p-shared-jacare-board .jd-cabinet-screen{width:100%;min-width:0;max-width:580px;justify-self:center}
+.h2p-shared-jacare-board .jd-reels{grid-template-columns:repeat(4,minmax(0,1fr))}
+.h2p-shared-jacare-board .h2p-shared-placeholder{display:grid;place-items:center;color:#dfca94;background:#132b22;font-size:clamp(20px,5vw,36px);font-weight:800}
+.h2p-shared-jacare-board .jd-reel:nth-child(2) .jd-cell:nth-child(2){outline:3px solid #ffe0a0;outline-offset:-3px;z-index:2;box-shadow:inset 0 0 0 5px #805a2780}
+.h2p-shared-jacare-board .jd-reel:nth-child(2) .jd-cell:nth-child(2):after{content:"";position:absolute;inset:1px;border:2px solid #ffe0a0;border-radius:4px;pointer-events:none;z-index:5}
+
+/* Shared UX: predictable room occupancy, server-synchronised clock and
+   readable states across all eight games. No changes to the game engines. */
+.h2p-room-lobby{padding:18px 12px;gap:10px}
+.h2p-room-lobby .h2p-room-icon{display:grid;place-items:center;width:52px;height:52px;border:1px solid #cfbb8c80;border-radius:16px;color:#f0d8a3;background:#274333}
+.h2p-room-lobby .h2p-room-count{font-size:13px;font-weight:700;font-variant-numeric:tabular-nums;color:#eddfbe}
+.h2p-room-seats{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;width:min(100%,440px)}
+.h2p-room-seat{display:grid;justify-items:center;gap:5px;min-width:0;padding:12px 6px;border:1px dashed #879c8566;border-radius:12px;background:#12221b;color:#adbaad;text-align:center}
+.h2p-room-seat[data-occupied=true]{border-style:solid;border-color:#81ad91;background:#254434;color:#edf2e8}
+.h2p-room-seat[data-self=true]{border-color:#ddc18a}
+.h2p-room-seat b{font-size:13px;overflow-wrap:anywhere}
+.h2p-room-seat small{display:flex;align-items:center;gap:3px;font-size:11px}
+.h2p-room-lobby[data-ready=true]{border-color:#99bb9b}
+.h2p-room-lobby .h2p-actions{width:min(100%,440px)}
+.h2p-decision-clock{display:grid;gap:4px;width:min(100%,440px);justify-self:center;min-width:0;padding:5px 9px;color:#d8e4d6;background:#15261f;border:1px solid #819d7655;border-radius:9px;font-size:11px;line-height:1.25}
+.h2p-decision-clock>div:first-child{display:flex;gap:6px;align-items:center}
+.h2p-decision-clock b{margin-inline-start:auto;font-size:13px;font-variant-numeric:tabular-nums;color:#f1e6c8;white-space:nowrap}
+.h2p-clock-track{height:4px;background:#31483b;border-radius:9px;overflow:hidden}
+.h2p-clock-track i{display:block;height:100%;background:#a6c9a0;border-radius:inherit}
+.h2p-decision-clock[data-urgent=true]{border-color:#e2bb75;color:#f5dca5}
+.h2p-decision-clock[data-urgent=true] .h2p-clock-track i{background:#e2bb75}
+.h2p-decision-clock small{font-size:10px}
+.h2p-connection-pending,.h2p-loading{display:flex;align-items:center;justify-content:center;gap:6px;margin:0;padding:9px;color:#d9e6d5;font-size:12px;text-align:center}
+.h2p-connection-error{display:flex;align-items:center;flex-wrap:wrap;gap:8px;padding:10px}
+.h2p-connection-error>div{flex:1;min-width:130px}
+.h2p-connection-error p{margin:3px 0;overflow-wrap:anywhere}
+.h2p-connection-error button{flex:none}
+.h2p-page .h2p-mode-tabs button[aria-pressed=true],.h2p-page .h2p-predictions button[aria-pressed=true]{border-color:#e4c78c;background:#4b4531;color:#fff5d8;box-shadow:inset 0 0 0 1px #e4c78c}
+.h2p-page [data-turn=self] .h2p-turn{border-color:#dfcb92;background:#284d38;color:#fff2cf;font-weight:750}
+.h2p-page [data-turn=other] .h2p-turn i{background:#d0b782}
+.h2p-page [data-turn=finished] .h2p-turn i{background:#b9c0b8}
+.h2p-page [data-turn=self] .h2p-player{outline:1px solid #d0c18b70;outline-offset:-1px;border-radius:9px}
+.h2p-page .h2p-actions button:focus-visible{outline-offset:2px}
+.h2p-page .h2p-tranca .h2p-hand-caption{width:100%;max-width:520px}
+@media(min-width:641px){
+ .h2p-page .h2p-tranca .h2p-decision-clock{grid-column:1/-1}
+}
+@media(max-width:640px){
+ .h2p-room-lobby{padding:12px 9px;gap:8px}
+ .h2p-room-seat{padding:9px 5px}
+ .h2p-page .h2p-human-tranca .h2p-opponent>small,.h2p-page .h2p-human-tranca .h2p-meld-zone>span{font-size:10px}
+ .h2p-page .h2p-human-tranca .h2p-player>small{margin:0}
+}
+
+/* Final compact Tranca pass: retain every action and all exposed cards.
+   Horizontal pile summaries reduce the distance between hand and discard. */
+.h2p-page .h2p-tranca .h2p-hand-caption button{min-height:44px;min-width:44px}
+.h2p-page .h2p-tranca .h2p-meld-title:not(:disabled){min-height:44px;min-width:44px}
+@media(max-width:640px){
+ .h2p-page .h2p-tranca-piles :is(.h2p-stock,.h2p-discard-target,.h2p-dead){
+   grid-template-columns:auto minmax(0,1fr);grid-template-rows:auto auto;
+   align-content:center;align-items:center;justify-items:center;min-height:66px;gap:2px 3px;padding:5px 3px
+ }
+ .h2p-page .h2p-tranca-piles :is(.h2p-stack,.h2p-card,.h2p-empty-card){
+   grid-column:1;grid-row:1/3;width:31px;align-self:center
+ }
+ .h2p-page .h2p-tranca-piles :is(.h2p-stock,.h2p-discard-target,.h2p-dead)>:is(b,strong){
+   grid-column:2;grid-row:1;font-size:12px
+ }
+ .h2p-page .h2p-tranca-piles :is(.h2p-stock,.h2p-discard-target,.h2p-dead)>small{
+   grid-column:2;grid-row:2;max-width:100%;font-size:10px;line-height:1.15;overflow-wrap:normal
+ }
+ .h2p-page .h2p-tranca-piles .h2p-card-rank{font-size:10px}
+ .h2p-page .h2p-tranca-piles .h2p-card-pips{font-size:7px}
+ .h2p-page .h2p-tranca-piles .h2p-card>strong{font-size:18px}
+ .h2p-page .h2p-tranca-piles .h2p-court{font-size:8px}
+ .h2p-page .h2p-tranca-piles .h2p-stack b{font-size:8px}
+ .h2p-page .h2p-tranca .h2p-player .h2p-fan-row{padding-top:5px}
 }

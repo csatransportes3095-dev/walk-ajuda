@@ -8,7 +8,15 @@ on:
       - 'client/src/pages/Blackjack*'
       - 'client/src/pages/H2Games*.css'
       - 'client/src/pages/H2PracticeArena*'
+      - 'client/src/pages/H2SharedDraw*'
+      - 'client/src/pages/H2MultiplayerUX*'
       - 'client/src/pages/useH2TableMotion.ts'
+      - 'client/src/pages/usePracticeSave.ts'
+      - 'client/src/pages/useH2PracticeAudio.ts'
+      - 'shared/h2PracticeSave.ts'
+      - 'shared/h2TrucoMatch*'
+      - 'shared/h2DemoMoney*'
+      - 'server/h2Multiplayer*.ts'
       - 'client/src/components/JacareDemoSettings.tsx'
       - 'server/routers/jacareDemo.ts'
       - 'shared/h2GameCatalog.ts'
@@ -20,6 +28,11 @@ on:
       - 'shared/jacareDaily*'
       - 'shared/blackjack*'
       - 'scripts/h2-games-visual-smoke.mjs'
+      - 'scripts/h2-multiplayer-fixture.ts'
+      - 'scripts/h2-multiplayer-db-smoke.ts'
+      - 'scripts/h2-physical-qa.ts'
+      - 'scripts/h2-physical-qa/**'
+      - 'docs/h2-games-physical-qa.md'
       - '.github/workflows/h2-games-visual-ci.yml'
 
 permissions:
@@ -30,6 +43,21 @@ jobs:
     # Playwright 1.56.1 supports Ubuntu 24.04, not the newer latest image.
     runs-on: ubuntu-24.04
     timeout-minutes: 20
+    services:
+      mysql:
+        image: mysql:8.0
+        env:
+          MYSQL_ROOT_PASSWORD: h2-ci-root-only
+          MYSQL_DATABASE: h2_multiplayer_ci
+          MYSQL_USER: h2_ci
+          MYSQL_PASSWORD: h2-ci-fixture-only
+        ports:
+          - 3306/tcp
+        options: >-
+          --health-cmd="mysqladmin ping -h 127.0.0.1"
+          --health-interval=10s
+          --health-timeout=5s
+          --health-retries=12
     steps:
       - uses: actions/checkout@v4
         with:
@@ -47,23 +75,30 @@ jobs:
           export default {
             test: {
               environment: "node",
-              include: ["shared/jacareDaily.test.ts", "shared/blackjackDemo.test.ts", "shared/blackjackPresentation.test.ts", "shared/h2PracticeGames.test.ts"],
+              include: ["shared/jacareDaily.test.ts", "shared/blackjackDemo.test.ts", "shared/blackjackPresentation.test.ts", "shared/h2PracticeGames.test.ts", "shared/h2TrucoMatch.test.ts", "shared/h2DemoMoney.test.ts", "server/h2MultiplayerTables.test.ts", "server/h2MultiplayerDraw.test.ts"],
             },
           };
           EOF
           pnpm exec vitest run --config "$RUNNER_TEMP/h2-games-vitest.config.mjs"
       - name: Type-check local game engines
-        run: pnpm exec tsc --noEmit --strict --target ES2022 --module ESNext --moduleResolution bundler --skipLibCheck shared/h2GameCatalog.ts shared/h2PracticeGames.ts shared/h2Tranca.ts
+        run: pnpm exec tsc --noEmit --strict --target ES2022 --module ESNext --moduleResolution bundler --skipLibCheck shared/h2GameCatalog.ts shared/h2PracticeGames.ts shared/h2Tranca.ts shared/h2TrucoMatch.ts shared/h2PracticeSave.ts shared/h2DemoMoney.ts server/h2MultiplayerRoom.ts server/h2MultiplayerTruco.ts server/h2MultiplayerTables.ts server/h2MultiplayerDraw.ts
       - name: Compile actual frontend and backend
         run: |
           pnpm exec vite build
           pnpm exec esbuild server/_core/index.ts --platform=node --packages=external --bundle --format=esm --outdir="$RUNNER_TEMP/h2-games-server"
+      - name: Verify real authenticated room transactions on disposable MySQL
+        env:
+          DATABASE_URL: mysql://h2_ci:h2-ci-fixture-only@127.0.0.1:${{ job.services.mysql.ports[3306] }}/h2_multiplayer_ci
+          H2_MULTIPLAYER_DB_CI: '1'
+          NODE_ENV: test
+        run: pnpm exec tsx scripts/h2-multiplayer-db-smoke.ts
       - name: Install isolated browser test dependencies
         run: |
           npm install --prefix "$RUNNER_TEMP/h2-games-browser" --no-save --ignore-scripts playwright@1.56.1
           "$RUNNER_TEMP/h2-games-browser/node_modules/.bin/playwright" install --with-deps chromium
       - name: Render actual game components with simulated API and no real session
         run: |
+          pnpm exec esbuild scripts/h2-multiplayer-fixture.ts --bundle --platform=node --format=esm --outfile="$RUNNER_TEMP/h2-games-browser/multiplayer-fixture.mjs"
           cp scripts/h2-games-visual-smoke.mjs "$RUNNER_TEMP/h2-games-browser/smoke.mjs"
           node "$RUNNER_TEMP/h2-games-browser/smoke.mjs"
       - name: Save desktop and mobile screenshots
@@ -74,3 +109,39 @@ jobs:
           path: h2-games-visual-artifacts/
           if-no-files-found: ignore
           retention-days: 7
+
+  physical-qa-kit:
+    # Verify the local QA package on a fresh database, not on a deployed app.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    services:
+      mysql:
+        image: mysql:8.0
+        env:
+          MYSQL_ROOT_PASSWORD: h2-ci-root-only
+          MYSQL_DATABASE: h2_multiplayer_ci
+          MYSQL_USER: h2_ci
+          MYSQL_PASSWORD: h2-ci-fixture-only
+        ports:
+          - 3306/tcp
+        options: >-
+          --health-cmd="mysqladmin ping -h 127.0.0.1"
+          --health-interval=10s
+          --health-timeout=5s
+          --health-retries=12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile --ignore-scripts
+      - name: Verify local physical-device QA kit (not a physical device test)
+        env:
+          H2_PHYSICAL_QA: '1'
+          H2_QA_DB_PORT: ${{ job.services.mysql.ports[3306] }}
+          NODE_ENV: test
+        run: pnpm exec tsx scripts/h2-physical-qa.ts --verify
