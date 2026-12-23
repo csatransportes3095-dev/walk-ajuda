@@ -105,7 +105,7 @@ export default function BlackjackDemo({cpToken,onBack}:{cpToken:string;onBack:()
       <Wallet size={22}/><div><small>SALDO FICTÍCIO</small><strong>{data?fmt(data.balance):"—"} <small>créditos</small></strong></div>
       <div className="bj-cost"><small>{active?"RODADA":"MODO"}</small><b>{active&&self?fmt(self.cost):displayMode==="solo"?"Solo":"Multiplayer"}</b></div>
     </section>
-    <BlackjackTable room={room} multiplayer={multiplayer} motion={motion} outcomesVisible={outcomesVisible} onPresentationComplete={onPresentationComplete} mediaMode="static"/>
+    <BlackjackTable room={room} multiplayer={multiplayer} motion={motion} outcomesVisible={outcomesVisible} onPresentationComplete={onPresentationComplete} mediaMode="static" onDrawCard={()=>void command("hit")} canDrawCard={!!yours&&!busy&&!revealPending}/>
     <div className="bj-round-status" data-outcome={outcomesVisible?(net>0?"profit":net===0?"refund":"loss"):"pending"} role="status" aria-live="polite" aria-busy={busy}>
       {finished&&!outcomesVisible?<div><strong>Dealer revelando sua mão</strong><span>O resultado aparece após a revelação completa.</span></div>:
       finished&&self?.outcome?<><div className="h2g-bj-receipt-title"><strong>{outcomes[self.outcome]}</strong><span>RESULTADO DA RODADA</span></div><b className="bj-net-value">{net>0?"+":""}{fmt(net)} <small>líquido</small></b><div className="h2g-bj-receipt-details"><span>Usado: <b>{fmt(self.cost)}</b></span><span>Devolvido: <b>{fmt(self.payoutHalf/2)}</b></span></div></>:
@@ -116,7 +116,7 @@ export default function BlackjackDemo({cpToken,onBack}:{cpToken:string;onBack:()
     {error&&<div className="bj-error" role="alert"><span>{error}</span><button disabled={busy} onClick={()=>void reload()}>Consultar novamente</button>{pendingJoin.current&&!active&&<button disabled={busy} onClick={()=>{pendingJoin.current=null;void reload();}}>Voltar à seleção</button>}</div>}
     <div className="bj-controls-dock">
       {waiting&&<div className="bj-actions"><button disabled={busy||room.seats.length<2} onClick={()=>void command("start")}>Iniciar rodada</button><button disabled={busy} onClick={()=>void command("leave")}>Sair e devolver</button></div>}
-      {playing&&<div className="bj-actions"><button disabled={!yours||busy} onClick={()=>void command("hit")}>Pedir carta</button><button disabled={!yours||busy} onClick={()=>void command("stand")}>Parar</button></div>}
+      {playing&&<div className="bj-actions"><button disabled={!yours||busy||revealPending} onClick={()=>void command("hit")}>Pedir carta</button><button disabled={!yours||busy||revealPending} onClick={()=>void command("stand")}>Parar</button></div>}
       {!active&&<>
         <div className="bj-setup"><div className="bj-mode-tabs" aria-label="Escolher mesa"><button type="button" aria-pressed={mode==="solo"} disabled={busy||!!pendingJoin.current} onClick={()=>setMode("solo")}>Solo · Dealer</button><button type="button" aria-pressed={mode==="multiplayer"} disabled={busy||!!pendingJoin.current} onClick={()=>setMode("multiplayer")}>Multiplayer</button></div>
         <label className="bj-stake"><span>Valor</span><input aria-label="Valor da rodada" type="number" inputMode="numeric" min={1} max={50} step={1} value={cost} disabled={busy||!!pendingJoin.current} onChange={e=>setCost(Number(e.target.value))}/></label></div>
