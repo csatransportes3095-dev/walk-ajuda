@@ -9,6 +9,7 @@ import {useJacareReelSprite} from "./useJacareReelSprite";
 import BlackjackDemo from "./BlackjackDemo";
 import {useGameActivity} from "./useGameActivity";
 import "./H2GamesVisual.css";
+import "./H2GamesReference.css";
 type View={balance:number;nextGrantAt:number;serverNow:number;sequence:number;granted:number;last:DemoResult|null;housePercent:number;fund:number};
 const chance=(weight:number)=>(weight*100/ODDS_SCALE).toLocaleString("pt-BR",{maximumFractionDigits:4})+"%";
 const labels:Record<Animal,string>={croc:"Jacaré",fish:"Peixe",duck:"Pato",turtle:"Tartaruga",bonus:"Bônus"};
