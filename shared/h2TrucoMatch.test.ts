@@ -63,3 +63,63 @@ describe("Practice restore validation",()=>{
   expect(isDominoSave({chain:[]})).toBe(false);expect(isTrancaSave(null)).toBe(false);
  });
 });
+
+import {createWaitingRoom,joinWaitingRoom,leaveWaitingRoom,beginMultiplayer,actMultiplayer,multiplayerView} from "../server/h2MultiplayerRoom";
+import {humanTrucoRules} from "../server/h2MultiplayerTruco";
+
+describe("Server multiplayer foundation (two real seats, no wallet)",()=>{
+ for(const game of ["truco-paulista","truco-mineiro"] as const){
+  it(game+" guards membership, revisions and private cards",()=>{
+   const rules=humanTrucoRules(game,rng(42));
+   const waiting=createWaitingRoom("test-room",101,rules);
+   expect(()=>beginMultiplayer(waiting,101,0,rules)).toThrow("invalid_player_count");
+   expect(joinWaitingRoom(waiting,101,rules)).toBe(waiting);
+   const joined=joinWaitingRoom(waiting,202,rules);
+   expect(()=>joinWaitingRoom(joined,303,rules)).toThrow("room_full");
+   expect(()=>beginMultiplayer(joined,303,1,rules)).toThrow("not_room_member");
+   expect(()=>beginMultiplayer(joined,101,0,rules)).toThrow("stale_revision");
+   const room=beginMultiplayer(joined,101,1,rules);
+   const a=multiplayerView(room,101,rules),b=multiplayerView(room,202,rules);
+   expect(a.state?.hand).toHaveLength(3);expect(b.state?.hand).toHaveLength(3);
+   expect(a.state?.hand.every(c=>!b.state?.hand.some(d=>d.id===c.id))).toBe(true);
+   expect(JSON.stringify(a)).not.toContain(b.state!.hand[0].id);
+   expect(a).not.toHaveProperty("customers");expect(a.state).not.toHaveProperty("cpu");
+   expect(()=>multiplayerView(room,303,rules)).toThrow("not_room_member");
+   expect(()=>actMultiplayer(room,202,2,{type:"card",cardId:b.state!.hand[0].id},rules)).toThrow("illegal_action");
+   expect(()=>actMultiplayer(room,101,2,{type:"card",cardId:b.state!.hand[0].id},rules)).toThrow("illegal_action");
+   const played=actMultiplayer(room,101,2,{type:"card",cardId:a.state!.hand[0].id},rules);
+   expect(multiplayerView(played,202,rules).state?.turn).toBe(1);
+   expect(multiplayerView(played,202,rules).state?.played[0]).toEqual(a.state!.hand[0]);
+   expect(multiplayerView(room,101,rules).state?.hand).toHaveLength(3);
+   expect(()=>actMultiplayer(played,101,2,{type:"card",cardId:a.state!.hand[0].id},rules)).toThrow("stale_revision");
+   const recovered=JSON.parse(JSON.stringify(played)) as typeof played;
+   const resolved=actMultiplayer(recovered,202,3,{type:"card",cardId:b.state!.hand[0].id},rules);
+   expect(multiplayerView(resolved,101,rules).state?.tricks).toHaveLength(1);
+  });
+  it(game+" supports human raises and a completed hand without CPU moves",()=>{
+   const rules=humanTrucoRules(game,rng(43));
+   let room=createWaitingRoom("raise-room",101,rules);
+   room=joinWaitingRoom(room,202,rules);
+   room=beginMultiplayer(room,101,room.revision,rules);
+   room=actMultiplayer(room,101,room.revision,{type:"raise"},rules);
+   expect(multiplayerView(room,202,rules).state?.turn).toBe(1);
+   expect(()=>actMultiplayer(room,101,room.revision,{type:"accept"},rules)).toThrow("illegal_action");
+   room=actMultiplayer(room,202,room.revision,{type:"accept"},rules);
+   const value=game==="truco-paulista"?3:4;
+   expect(multiplayerView(room,101,rules).state?.value).toBe(value);
+   room=actMultiplayer(room,101,room.revision,{type:"run"},rules);
+   expect(multiplayerView(room,202,rules).state?.score).toEqual([0,value]);
+   room=actMultiplayer(room,202,room.revision,{type:"next"},rules);
+   expect(multiplayerView(room,101,rules).state?.round).toBe(2);
+   expect(multiplayerView(room,101,rules).state?.score).toEqual([0,value]);
+   expect(multiplayerView(room,202,rules).state?.turn).toBe(1);
+  });
+ }
+ it("cancels an empty waiting room and forbids joining it",()=>{
+   const rules=humanTrucoRules("truco-paulista",rng(44));
+   const room=createWaitingRoom("cancel-room",101,rules);
+   const cancelled=leaveWaitingRoom(room,101,0);
+   expect(cancelled.phase).toBe("cancelled");expect(cancelled.customers).toEqual([]);
+   expect(()=>joinWaitingRoom(cancelled,202,rules)).toThrow("room_not_waiting");
+ });
+});
