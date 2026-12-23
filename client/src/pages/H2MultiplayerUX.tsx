@@ -40,7 +40,7 @@ export function RoomLobby({players,self,disabled,deadline,serverNow,onStart,onLe
  </section>;
 }
 
-export function StakePanel({cpToken,room,selected,onSelect,disabled}:{cpToken:string;room?:{id:string;phase:string;stake:number;payout:number|null;refunded:boolean}|null;selected:number;onSelect:(n:number)=>void;disabled:boolean}){
+export function StakePanel({cpToken,room,selected,onSelect,disabled,solo=false,roulette=false}:{cpToken:string;solo?:boolean;roulette?:boolean;room?:{id:string;phase:string;stake:number;payout:number|null;refunded:boolean}|null;selected:number;onSelect:(n:number)=>void;disabled:boolean}){
  const [balance,setBalance]=useState<number|null>(null),[failed,setFailed]=useState(false);
  const status=trpc.jacareDemo.status.useMutation(),read=status.mutateAsync;
  const phase=room?.phase,id=room?.id;
@@ -52,9 +52,9 @@ export function StakePanel({cpToken,room,selected,onSelect,disabled}:{cpToken:st
  },[cpToken,read,id,phase]);
  const choosing=!room||phase==="finished"||phase==="cancelled",amount=choosing?selected:room.stake;
  return <section className="h2p-stakes" aria-label="Carteira e valor fictício">
-  <div className="h2p-stake-top"><div><small>SALDO FICTÍCIO</small><b>{balance===null?(failed?"Indisponível":"—"):formatDemoBRL(balance)}</b></div><div><small>{choosing?"PRÓXIMA MESA":"VALOR POR JOGADOR"}</small><b>{amount?formatDemoBRL(amount):"Gratuita"}</b></div></div>
+  <div className="h2p-stake-top"><div><small>SALDO FICTÍCIO</small><b>{balance===null?(failed?"Indisponível":"—"):formatDemoBRL(balance)}</b></div><div><small>{choosing?"PRÓXIMA RODADA":solo?"VALOR DA RODADA":"VALOR POR JOGADOR"}</small><b>{amount?formatDemoBRL(amount):"Gratuita"}</b></div></div>
   {room?.phase==="finished"&&room.stake>0&&room.payout!==null&&<div className="h2p-stake-result" role="status">{room.refunded?"Mesa expirada · devolução":room.payout===room.stake?"Empate · devolução":"Resultado fictício"}: <b>{formatDemoBRL(room.payout-room.stake)}</b> líquido · retorno {formatDemoBRL(room.payout)}</div>}
-  {choosing?<><label className="h2p-stake-select"><span>Valor fictício da mesa</span><select aria-label="Valor fictício da mesa" value={selected} disabled={disabled} onChange={e=>onSelect(Number(e.target.value))}>{[0,1,5,10,15,20,50].map(n=><option key={n} value={n}>{n===0?"Gratuita":formatDemoBRL(n)}</option>)}</select></label><small>{selected?"Cada jogador usa "+formatDemoBRL(selected)+" ao iniciar. Vencedor recebe "+formatDemoBRL(selected*2)+", empate devolve o valor.":"Modo gratuito, sem movimentar créditos."}</small>{balance!==null&&balance<selected&&<small role="alert">Saldo fictício insuficiente para iniciar.</small>}</>:<small>{room.stake>0?(phase==="waiting"?"O valor só é debitado ao iniciar. Sair da espera não consome créditos.":"Total da mesa "+formatDemoBRL(room.stake*2)+" · empate devolve as contribuições."):"Mesa gratuita · sem movimentação de créditos."}</small>}
+  {choosing?<><label className="h2p-stake-select"><span>Valor fictício da mesa</span><select aria-label="Valor fictício da mesa" value={selected} disabled={disabled} onChange={e=>onSelect(Number(e.target.value))}>{[0,1,5,10,15,20,50].map(n=><option key={n} value={n}>{n===0?"Gratuita":formatDemoBRL(n)}</option>)}</select></label><small>{selected?(solo?(roulette?"A cor correta retorna 2× (vermelho/preto) ou 36× (zero).":"Vitória retorna "+formatDemoBRL(selected*2)+", empate devolve o valor."):"Cada jogador usa "+formatDemoBRL(selected)+" ao iniciar. Vencedor recebe "+formatDemoBRL(selected*2)+", empate devolve o valor."):"Modo gratuito, sem movimentar créditos."}</small>{balance!==null&&balance<selected&&<small role="alert">Saldo fictício insuficiente para iniciar.</small>}</>:<small>{room.stake>0?(solo?"Valor debitado ao iniciar. A partida é salva no servidor; desistir perde o valor da rodada.":phase==="waiting"?"O valor só é debitado ao iniciar. Sair da espera não consome créditos.":"Total da mesa "+formatDemoBRL(room.stake*2)+" · empate devolve as contribuições."):"Mesa gratuita · sem movimentação de créditos."}</small>}
   <small>Créditos exclusivamente fictícios · sem saque ou conversão.</small>
  </section>;
 }

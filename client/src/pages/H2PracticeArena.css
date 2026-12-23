@@ -409,3 +409,6 @@ button.h2p-card{cursor:pointer}
 .h2p-stake-select{display:flex;justify-content:space-between;align-items:center;gap:8px}
 .h2p-stake-select select{min-height:44px;min-width:116px;border:1px solid #b89f6d;border-radius:8px;background:#263443;color:#f7e4b9;padding:6px 8px;font-size:13px;font-weight:700}
 .h2p-stake-result{padding:6px;background:#172e27;border:1px solid #8da98566;border-radius:7px;font-size:12px;color:#e1e9d9}
+
+.h2p-casino .h2p-mode-tabs{width:min(100%,540px)}
+.h2p-casino .h2p-mode-tabs button{min-width:0;font-size:clamp(10px,2.7vw,13px);white-space:normal;line-height:1.1;padding-inline:4px}

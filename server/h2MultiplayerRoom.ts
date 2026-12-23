@@ -6,7 +6,7 @@ export type MultiplayerPhase="waiting"|"playing"|"finished"|"cancelled";
 export type MultiplayerRoom<S>={
   id:string; game:H2GameId; phase:MultiplayerPhase; revision:number;
   customers:number[]; state:S|null;
-  stake?:number; payouts?:number[]; refunded?:boolean;
+  stake?:number; payouts?:number[]; refunded?:boolean; mode?:"solo";
 };
 export type MultiplayerRules<S,A,V>={
   game:H2GameId; minPlayers:number; maxPlayers:number;
@@ -14,6 +14,8 @@ export type MultiplayerRules<S,A,V>={
   apply:(state:S,seat:number,action:A)=>S;
   finished:(state:S)=>boolean;
   project:(state:S,seat:number)=>V;
+  computer?:(state:S)=>S;
+  soloWinMultiplier?:(state:S)=>number;
 };
 function requireCustomer(id:number){
   if(!Number.isSafeInteger(id)||id<=0)throw Error("invalid_customer");
@@ -74,7 +76,7 @@ export function actMultiplayer<S,A,V>(room:MultiplayerRoom<S>,customer:number,re
 export function multiplayerView<S,A,V>(room:MultiplayerRoom<S>,customer:number,rules:MultiplayerRules<S,A,V>){
   requireRules(room,rules);const self=requireMember(room,customer);
   // Whitelist metadata and use the adapter's per-seat projection, never send raw room state.
-  return {id:room.id,game:room.game,phase:room.phase,revision:room.revision,self,stake:room.stake??0,payout:room.payouts?.[self]??null,refunded:!!room.refunded,
-    players:room.customers.map((id,i)=>({seat:i,label:id===customer?"Você":"Jogador "+(i+1)})),
+  return {id:room.id,game:room.game,phase:room.phase,revision:room.revision,self,mode:room.mode??"multiplayer",stake:room.stake??0,payout:room.payouts?.[self]??null,refunded:!!room.refunded,
+    players:room.customers.map((id,i)=>({seat:i,label:id===customer?"Você":id===0&&room.mode==="solo"?"Computador":"Jogador "+(i+1)})),
     state:room.state===null?null:rules.project(structuredClone(room.state),self)};
 }

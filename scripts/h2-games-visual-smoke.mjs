@@ -626,7 +626,7 @@ try{
           await other.getByRole("button",{name:"Nova mesa multiplayer",exact:true}).waitFor({state:"visible"});
           for(const participant of [page,other]){
             await participant.bringToFront();
-            await participant.getByRole("button",{name:"Solo",exact:true}).click();
+            await participant.getByRole("button",{name:game==="jacare"?"Solo":"Treino grátis",exact:true}).click();
             await participant.getByRole("button",{name:"Voltar aos jogos",exact:true}).click();
             await participant.locator('.h2g-practice-tile[data-game="tranca"]').waitFor({state:"visible"});
           }
@@ -735,7 +735,7 @@ try{
           }
           for(const participant of [page,other]){
             await participant.bringToFront();
-            await participant.getByRole("button",{name:"Solo",exact:true}).click();
+            await participant.getByRole("button",{name:game==="jacare"?"Solo":"Treino grátis",exact:true}).click();
             await participant.getByRole("button",{name:"Voltar aos jogos",exact:true}).click();
             await participant.locator('.h2g-practice-tile[data-game="tranca"]').waitFor({state:"visible"});
           }
@@ -813,7 +813,7 @@ try{
           await other.screenshot({path:path.join(output,"second-client-"+game+"-multiplayer.png"),fullPage:true,animations:"disabled"});
           for(const participant of [page,other]){
             await participant.bringToFront();
-            await participant.getByRole("button",{name:"Solo",exact:true}).click();
+            await participant.getByRole("button",{name:game==="jacare"?"Solo":"Treino grátis",exact:true}).click();
             if(game==="jacare"){
               await participant.locator(".h2g-odds-summary").waitFor({state:"visible"});
               assert.equal(await participant.locator(".jd-wallet strong").innerText(),brl(balance));

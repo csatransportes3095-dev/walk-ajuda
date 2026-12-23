@@ -536,23 +536,23 @@ const sharedDrawCommand=z.discriminatedUnion("kind",[
  z.object({kind:z.literal("act"),...roomRevision,action:sharedDrawAction}),
 ]);
 export const jacareDemoRouter=router({
-  sharedDraw:publicProcedure.input(sessionInput.extend({game:sharedDrawGame,command:sharedDrawCommand})).mutation(async({input})=>{
+  sharedDraw:publicProcedure.input(sessionInput.extend({game:sharedDrawGame,mode:z.enum(["solo","multiplayer"]).optional(),command:sharedDrawCommand})).mutation(async({input})=>{
     const id=await customerId(input.cpToken);
     const visible=input.command.kind==="join"||input.command.kind==="start"?(await readGameVisibility()).games.includes(input.game):true;
     await storage();
-    return sharedDraw(id,input.game,input.command,visible,adjustWallet);
+    return sharedDraw(id,input.game,input.command,visible,adjustWallet,input.mode==="solo");
   }),
-  humanTable:publicProcedure.input(sessionInput.extend({game:humanTableGame,command:humanTableCommand})).mutation(async({input})=>{
+  humanTable:publicProcedure.input(sessionInput.extend({game:humanTableGame,mode:z.enum(["solo","multiplayer"]).optional(),command:humanTableCommand})).mutation(async({input})=>{
     const id=await customerId(input.cpToken);
     const visible=input.command.kind==="join"||input.command.kind==="start"?(await readGameVisibility()).games.includes(input.game):true;
     await storage();
-    return humanTable(id,input.game,input.command,visible,adjustWallet);
+    return humanTable(id,input.game,input.command,visible,adjustWallet,input.mode==="solo");
   }),
-  humanTruco:publicProcedure.input(sessionInput.extend({game:humanTrucoGame,command:humanTrucoCommand})).mutation(async({input})=>{
+  humanTruco:publicProcedure.input(sessionInput.extend({game:humanTrucoGame,mode:z.enum(["solo","multiplayer"]).optional(),command:humanTrucoCommand})).mutation(async({input})=>{
     const id=await customerId(input.cpToken);
     const visible=input.command.kind==="join"||input.command.kind==="start"?(await readGameVisibility()).games.includes(input.game):true;
     await storage();
-    return humanTruco(id,input.game,input.command,visible,adjustWallet);
+    return humanTruco(id,input.game,input.command,visible,adjustWallet,input.mode==="solo");
   }),
   lobbyVisibility:publicProcedure.query(readGameVisibility),
   setLobbyVisibility:adminProcedure.input(z.object({games:gameVisibilitySchema})).mutation(async({input})=>{

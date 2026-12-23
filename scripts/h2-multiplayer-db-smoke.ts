@@ -29,8 +29,8 @@ async function main(){
   const {jacareDemoRouter}=await import("../server/routers/jacareDemo");
   const caller=()=>jacareDemoRouter.createCaller({user:null,req:{headers:{}} as any,res:{} as any});
   const tok=(id:number)=>tokens.get(id)!;
-  const api=(game:string,id:number,command:any)=>{
-    const client=caller(),input={cpToken:tok(id),game,command};
+  const api=(game:string,id:number,command:any,mode:"solo"|"multiplayer"="multiplayer")=>{
+    const client=caller(),input={cpToken:tok(id),game,command,mode};
     return (game.startsWith("truco")?client.humanTruco(input as any):game==="roulette"||game==="jacare"?client.sharedDraw(input as any):client.humanTable(input as any)) as Promise<any>;
   };
   const status=(game:string,id:number)=>api(game,id,{kind:"status"});
@@ -154,6 +154,32 @@ async function main(){
   for(const [id,r] of [[101,u.room],[202,v.room]] as const)await api("poker",id,{kind:"leave",roomId:r.id,revision:r.revision});
   assert.deepEqual([await wallet(101),await wallet(202)],balance);
   console.log("PASS distinct stake matchmaking, tie refund and free waiting");
+  // Solo funds and computer strategy are also authoritative. Use customer
+  // 303 to leave the original Blackjack baseline for 101/202 unchanged.
+  for(const game of games.filter(g=>g!=="blackjack"&&g!=="jacare")){
+    const id=303,before=await wallet(id),requestId=randomUUID();
+    const joinCmd={kind:"join",requestId,stake:5};
+    const [a,b]=await Promise.all([api(game,id,joinCmd,"solo"),api(game,id,joinCmd,"solo")]);
+    assert.equal(a.room.id,b.room.id);assert.equal(a.room.mode,"solo");assert.equal(a.room.phase,"playing");
+    assert.equal(a.room.players[1].label,"Computador");assert.equal(a.room.self,0);
+    assert.equal(await wallet(id),before-5);
+    assert.equal((await api(game,404,{kind:"status"},"solo")).room,null);
+    let r=(await api(game,id,{kind:"status"},"solo")).room;
+    const move=game.startsWith("truco")?{type:"card",cardId:r.state.hand[0].id}:game==="poker"?{type:"poker-draw",ids:[]}:game==="domino"?{type:"domino-place",id:r.state.hand[0].id,side:"right"}:game==="tranca"?{type:"tranca-draw"}:{type:"predict",choice:"red"};
+    const cmd={kind:"act",roomId:r.id,revision:r.revision,action:move};
+    const [one,two]=await Promise.all([api(game,id,cmd,"solo"),api(game,id,cmd,"solo")]);
+    assert.equal(one.room.revision,two.room.revision);
+    r=(await api(game,id,{kind:"status"},"solo")).room;
+    if(r.phase==="playing"){
+      assert(r.state.turn===0||r.state.turn===null,"Computer never leaves a turn unresolved");
+      r=(await api(game,id,{kind:"act",roomId:r.id,revision:r.revision,action:{type:"forfeit"}},"solo")).room;
+    }
+    assert.equal(r.phase,"finished");assert.equal(await wallet(id),before-5+r.payout);
+    const [ledger]=await conn.execute("SELECT customer_id,stake,payout FROM h2_multiplayer_credit_ledger_v1 WHERE room_id=?",[r.id]);
+    assert.deepEqual((ledger as any[]).map(l=>[Number(l.customer_id),Number(l.stake),Number(l.payout)]),[[id,5,r.payout]]);
+    const replay=await api(game,id,joinCmd,"solo");assert.equal(replay.room.id,r.id);
+    console.log("PASS authoritative solo debit, computer and settlement "+game);
+  }
   // Waiting expiry is a server decision; mutate only the isolated fixture.
   const waiting=await join("poker",303);
   await conn.execute("UPDATE h2_multiplayer_rooms_v1 SET expires_at_ms=1 WHERE id=?",[waiting.room.id]);
