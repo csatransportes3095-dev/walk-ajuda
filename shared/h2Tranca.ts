@@ -23,6 +23,7 @@ export function validMeld(cards:readonly Card[]):boolean{
  }
  return false;
 }
+const isFinished=(state:TrancaState)=>state.phase==="finished";
 export const canastra=(seat:TrancaSeat)=>seat.melds.some(m=>m.cards.length>=7);
 export function trancaScore(seat:TrancaSeat,wentOut:boolean):number{
  const meldPoints=seat.melds.reduce((sum,m)=>sum+m.cards.length*10+(m.cards.length>=7?(m.cards.some(c=>c.rank===2)?100:200):0),0);
@@ -73,7 +74,7 @@ function lower(s:TrancaState,who:"player"|"cpu",cards:Card[],target:Meld|undefin
 }
 function autoMeld(s:TrancaState,who:"cpu"){
  const seat=s[who];
- for(let round=0;round<52&&seat.hand.length&&s.phase!=="finished";round++){
+ for(let round=0;round<52&&seat.hand.length&&!isFinished(s);round++){
   let moved=false;
   for(const target of seat.melds){
    const card=seat.hand.find(c=>meldAllowed(seat,[c],target));
@@ -91,12 +92,12 @@ function autoMeld(s:TrancaState,who:"cpu"){
 }
 function cpuTurn(s:TrancaState){
  const card=stockCard(s);if(!card)return finish(s,null,"Monte esgotado. Pontuação final.");
- s.cpu.hand.push(card);revealRed(s,s.cpu);autoMeld(s,"cpu");if(s.phase==="finished")return s;
+ s.cpu.hand.push(card);revealRed(s,s.cpu);autoMeld(s,"cpu");if(isFinished(s))return s;
  if(s.cpu.hand.length>1||s.cpu.dead.length||canastra(s.cpu)){
   const discard=s.cpu.hand.find(blackThree)??s.cpu.hand.find(c=>c.rank!==2)??s.cpu.hand[0];
   if(discard){s.cpu.hand=s.cpu.hand.filter(c=>c.id!==discard.id);s.discard.push(discard);afterEmpty(s,"cpu");}
  }
- if(s.phase!=="finished"){s.phase="draw";s.note="Computador encerrou a vez. Compre do monte ou do lixo.";}
+ if(!isFinished(s)){s.phase="draw";s.note="Computador encerrou a vez. Compre do monte ou do lixo.";}
  return s;
 }
 export type TrancaAction={type:"draw"}|{type:"pile"|"meld";ids:string[];target?:number}|{type:"discard";id:string};
@@ -119,13 +120,13 @@ export function trancaAction(state:TrancaState,action:TrancaAction):TrancaState{
   if(!cards||(!pile&&!cards.length)||!meldAllowed(seat,cards,target,top,pile?s.discard.length-1:0))return fail("Selecione uma trinca ou sequência válida; no máximo um curinga. Para bater, forme uma canastra.");
   if(pile){s.discard.pop();seat.hand.push(...s.discard);s.discard=[];s.phase="play";}
   lower(s,"player",cards,target,top);revealRed(s,seat);afterEmpty(s,"player");
-  if(s.phase!=="finished")s.note="Jogo baixado. Continue ou descarte uma carta.";return s;
+  if(!isFinished(s))s.note="Jogo baixado. Continue ou descarte uma carta.";return s;
  }
  if(action.type==="discard"){
   if(s.phase!=="play")return fail("Compre antes de descartar.");
   const card=seat.hand.find(c=>c.id===action.id);if(!card)return fail("Selecione uma carta.");
   if(seat.hand.length===1&&!seat.dead.length&&!canastra(seat))return fail("Você precisa de uma canastra antes de bater.");
-  seat.hand=seat.hand.filter(c=>c.id!==card.id);s.discard.push(card);afterEmpty(s,"player");return s.phase==="finished"?s:cpuTurn(s);
+  seat.hand=seat.hand.filter(c=>c.id!==card.id);s.discard.push(card);afterEmpty(s,"player");return isFinished(s)?s:cpuTurn(s);
  }
  return state;
 }
