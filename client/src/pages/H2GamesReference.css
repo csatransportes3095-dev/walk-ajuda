@@ -273,3 +273,7 @@
  .h2g-premium.h2g-reference.h2g-jacare .jd-receipt-total small{font-size:10px}
  .h2g-premium.h2g-reference.h2g-jacare .h2g-receipt-metrics{grid-column:1/-1}
 }
+
+/* A dashed blue selection is not a paid combination. Keep the previous
+   receipt unchanged while the player configures the next fictitious round. */
+.h2g-premium.h2g-reference.h2g-jacare .jd-line-svg[data-line-kind=selection]{opacity:.95;filter:drop-shadow(0 1px 1px #001927)}

@@ -4,7 +4,7 @@ import {mkdir,writeFile,rm,access} from "node:fs/promises";
 import path from "node:path";
 import {chromium} from "playwright";
 import {randomUUID,randomInt} from "node:crypto";
-import {createWaitingRoom,joinWaitingRoom,leaveWaitingRoom,beginMultiplayer,actMultiplayer,multiplayerView,humanTrucoRules,humanTableRules,dominoSides,sharedDrawRules} from "./multiplayer-fixture.mjs";
+import {createWaitingRoom,joinWaitingRoom,leaveWaitingRoom,beginMultiplayer,actMultiplayer,multiplayerView,humanTrucoRules,humanTableRules,dominoSides,sharedDrawRules,soloRouletteRules} from "./multiplayer-fixture.mjs";
 // Independent expectations for BRL-only presentation; fixture balances remain credits.
 const brl=n=>new Intl.NumberFormat("pt-BR",{style:"currency",currency:"BRL"}).format(n).replace(/\u00a0/g," ");
 
@@ -69,21 +69,37 @@ try{
     function humanFixture(input){
       const id=input.cpToken==="visual-fixture-not-a-real-session"?101:input.cpToken==="visual-fixture-second-not-a-real-session"?202:null;
       assert(id!==null,"Fixture only accepts two synthetic sessions");
-      const {game,command}=input,rules=humanRules.get(game);
+      const {game,command}=input,solo=input.mode==="solo",key=solo?"solo:"+game:game;
+      const rules=solo&&game==="roulette"?soloRouletteRules(randomInt):humanRules.get(game);
       assert(rules,"Unknown multiplayer fixture game");
-      let room=humanRooms.get(game);
+      let room=humanRooms.get(key);
+      // Only the primary synthetic account uses a paid solo room in this fixture.
+      // The actual MySQL integration independently verifies the accounting rules.
+      if(solo)assert.equal(id,101);
       const member=()=>room?.customers.includes(id);
       if(command.kind==="join"){
-        if(!room||room.phase==="finished"||room.phase==="cancelled")room=createWaitingRoom(randomUUID(),id,rules);
-        else if(!member())room=joinWaitingRoom(room,id,rules);
+        if(!room||room.phase==="finished"||room.phase==="cancelled"){
+          room=createWaitingRoom(randomUUID(),id,rules,command.stake??0);
+          if(solo){room=beginMultiplayer({...room,mode:"solo",customers:[id,0]},id,room.revision,rules);balance-=room.stake;}
+        }else if(!member())room=joinWaitingRoom(room,id,rules);
       }else if(command.kind!=="status"&&member()&&room.id===command.roomId&&room.revision===command.revision){
         if(command.kind==="start")room=beginMultiplayer(room,id,command.revision,rules);
         else if(command.kind==="leave")room=leaveWaitingRoom(room,id,command.revision);
         else room=actMultiplayer(room,id,command.revision,command.action,rules);
       }
-      if(room)humanRooms.set(game,room);
+      if(solo&&room?.phase==="playing"){
+        let state=room.state;
+        for(let i=0;i<12&&!rules.finished(state)&&rules.project(state,0).turn===1;i++)state=rules.computer(state);
+        room={...room,state,phase:rules.finished(state)?"finished":"playing"};
+      }
+      if(solo&&room?.phase==="finished"&&!room.payouts){
+        const winner=rules.project(room.state,0).winner;
+        const payout=winner==="tie"?room.stake:winner===0?room.stake*(rules.soloWinMultiplier?.(room.state)??2):0;
+        room={...room,payouts:[payout,0]};balance+=payout;
+      }
+      if(room)humanRooms.set(key,room);
       const serverNow=Date.now();
-      return {serverNow,deadline:member()&&room.phase==="playing"?serverNow+90000:null,
+      return {serverNow,deadline:!solo&&member()&&room.phase==="playing"?serverNow+90000:null,
         room:member()&&room.phase!=="cancelled"?multiplayerView(room,id,rules):null};
     }
     const routeFixture=async route=>{
@@ -226,10 +242,14 @@ try{
     assert(await page.getByRole("button",{name:"GIRAR",exact:true}).isEnabled());
     await page.getByRole("combobox",{name:"Linha da rodada"}).selectOption("3");
     assert.equal(await page.getByRole("combobox",{name:"Linha da rodada"}).inputValue(),"3");
+    await page.locator('.jd-cabinet-screen .jd-line-svg[data-line-kind="selection"][data-line="3"]').waitFor({state:"visible"});
+    assert.equal(await page.locator(".jd-cabinet-screen .jd-winning-cell").count(),0);
     await page.getByRole("button",{name:"Tabela e chances"}).click();
     await page.locator("dialog.jd-guide[open]").waitFor({state:"visible"});
     assert.equal(await page.locator("dialog.jd-guide tbody tr").count(),5);
+    await page.locator("dialog.jd-guide .jd-line-options button").nth(4).click();
     await page.getByRole("button",{name:"Fechar tabela"}).click();
+    assert.equal(await page.getByRole("combobox",{name:"Linha da rodada"}).inputValue(),"4");
     await page.evaluate(()=>window.scrollTo({top:0,behavior:"instant"}));
     await layout("jacare");
     for(const [outcome,net,labelText] of [["refund",brl(0),"Devolução integral"],["profit","+"+brl(2),"Ganho líquido"],["loss",brl(-1),"Sem prêmio"]]){
@@ -239,6 +259,13 @@ try{
       await receipt.waitFor({state:"visible"});
       assert.equal(await receipt.locator(".jd-receipt-total b").innerText(),net);
       assert.equal(await receipt.locator(".jd-receipt-copy strong").innerText(),labelText);
+      if(outcome==="loss"){
+        assert.equal(await page.locator(".jd-cabinet-screen .jd-winning-cell").count(),0);
+        await page.locator('.jd-cabinet-screen .jd-line-svg[data-line-kind="selection"][data-line="4"]').waitFor({state:"visible"});
+      }else{
+        assert.equal(await page.locator(".jd-cabinet-screen .jd-winning-cell").count(),4);
+        await page.locator('.jd-cabinet-screen .jd-line-svg[data-line-kind="result"][data-line="4"]').waitFor({state:"visible"});
+      }
       assert.equal(await page.locator(".jd-wallet strong").innerText(),brl(balance));
       assert.equal(await page.locator(".jd-cabinet-screen .jd-cell").count(),12);
       await primaryViewport();
@@ -826,6 +853,47 @@ try{
         }
         assert.deepEqual(otherErrors,[],"Second client must have no page errors");
       }finally{await otherContext.close();}
+    }
+    // Exercise the actual paid-solo screens, separate from free practice and
+    // the existing two-human tests. Check browser resume and the visible wallet.
+    if(label==="desktop"||label==="mobile"){
+      for(const game of allGames.slice(2)){
+        const before=balance,key="solo:"+game;
+        await page.locator('.h2g-practice-tile[data-game="'+game+'"]').click();
+        await page.getByRole("button",{name:"Solo com fichas",exact:true}).click();
+        const stakePanel=page.locator(".h2p-stakes"),walletText=stakePanel.locator(".h2p-stake-top>div:first-child b");
+        await walletText.getByText(brl(before),{exact:true}).waitFor({state:"visible"});
+        await page.getByRole("combobox",{name:"Valor fictício da mesa"}).selectOption("5");
+        await page.getByRole("button",{name:"Iniciar rodada solo",exact:true}).click();
+        await page.locator(".h2p-human-"+(game.startsWith("truco-")?"truco":game)).waitFor({state:"visible"});
+        await walletText.getByText(brl(before-5),{exact:true}).waitFor({state:"visible"});
+        const room=humanRooms.get(key);
+        assert.equal(room.stake,5);assert.equal(room.mode,"solo");assert.equal(balance,before-5);
+        assert.equal(await page.locator(".h2p-decision-clock").count(),0);
+        await layout(game+"-solo-fichas");
+        await page.getByRole("button",{name:"Voltar aos jogos",exact:true}).click();
+        await page.locator('.h2g-practice-tile[data-game="'+game+'"]').click();
+        await page.locator(".h2p-human-"+(game.startsWith("truco-")?"truco":game)).waitFor({state:"visible"});
+        assert.equal(humanRooms.get(key).id,room.id);assert.equal(balance,before-5);
+        if(game==="roulette"){
+          await page.getByRole("button",{name:"Vermelho",exact:true}).click();
+          await page.getByRole("button",{name:"Confirmar previsão",exact:true}).click();
+        }else if(game==="poker"){
+          await page.getByRole("button",{name:"Manter mão",exact:true}).click();
+        }else{
+          page.once("dialog",dialog=>dialog.accept());
+          await page.getByRole("button",{name:"Desistir da partida",exact:true}).click();
+        }
+        await page.getByRole("button",{name:"Nova rodada solo",exact:true}).waitFor({state:"visible"});
+        const settled=humanRooms.get(key);
+        assert.equal(settled.phase,"finished");assert.equal(balance,before-5+settled.payouts[0]);
+        await walletText.getByText(brl(balance),{exact:true}).waitFor({state:"visible"});
+        await stakePanel.locator(".h2p-stake-result").waitFor({state:"visible"});
+        await layout(game+"-solo-fichas-resultado");
+        await page.getByRole("button",{name:"Treino grátis",exact:true}).click();
+        await page.getByRole("button",{name:"Voltar aos jogos",exact:true}).click();
+        await page.locator('.h2g-practice-tile[data-game="tranca"]').waitFor({state:"visible"});
+      }
     }
     await page.emulateMedia({reducedMotion:"reduce"});
     await page.goto(origin+"/h2-games-visual-fixture.html?admin=1");

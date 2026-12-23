@@ -30,18 +30,20 @@ function Asset({kind}:{kind:Animal}){
   </div>;
 }
 const idleBoard:Animal[][]=[["fish","duck","turtle"],["duck","turtle","croc"],["turtle","croc","fish"],["croc","fish","duck"]];
-function LineOverlay({line}:{line:number}){
-  return <svg className="jd-line-svg" viewBox="0 0 400 300" preserveAspectRatio="none" aria-hidden="true">
-    <polyline points={PAYLINES[line].map((r,c)=>(50+c*100)+","+(50+r*100)).join(" ")} fill="none" stroke="#e9d49b" strokeOpacity=".82" strokeWidth="2.5" strokeLinejoin="round" strokeLinecap="round" vectorEffect="non-scaling-stroke"/>
-    {PAYLINES[line].map((r,c)=><circle key={c} cx={50+c*100} cy={50+r*100} r="5" fill="#fff0b4" stroke="#805d2d" strokeWidth="1.5"/>)}
+function LineOverlay({line,preview=false}:{line:number;preview?:boolean}){
+  return <svg className="jd-line-svg" data-line={line} data-line-kind={preview?"selection":"result"} viewBox="0 0 400 300" preserveAspectRatio="none" aria-hidden="true">
+    <polyline points={PAYLINES[line].map((r,c)=>(50+c*100)+","+(50+r*100)).join(" ")} fill="none" stroke={preview?"#9be6f2":"#e9d49b"} strokeOpacity={preview?.9:.82} strokeDasharray={preview?"6 5":undefined} strokeWidth="2.5" strokeLinejoin="round" strokeLinecap="round" vectorEffect="non-scaling-stroke"/>
+    {PAYLINES[line].map((r,c)=><circle key={c} cx={50+c*100} cy={50+r*100} r={preview?4:5} fill={preview?"#163344":"#fff0b4"} stroke={preview?"#9be6f2":"#805d2d"} strokeWidth="1.5"/>)}
   </svg>;
 }
-function Reels({result,pending,rolling,stopped,animate}:{result:Pick<DemoResult,"board"|"line">|null|undefined;pending:Pick<DemoResult,"board"|"line">|null;rolling:boolean;stopped:number;animate:boolean}){
+function Reels({result,pending,rolling,stopped,animate,selectedLine}:{result:Pick<DemoResult,"board"|"line">|null|undefined;pending:Pick<DemoResult,"board"|"line">|null;rolling:boolean;stopped:number;animate:boolean;selectedLine?:number}){
   const sprite=useJacareReelSprite();
   const final=pending??result;
   const board=final?.board??idleBoard;
-  const line=!rolling&&result?.line!=null?result.line:null;
-  return <div className="jd-reels" aria-label="Quatro colunas e três linhas">
+  const resultLine=!rolling&&result?.line!=null?result.line:null;
+  const previewLine=!rolling&&selectedLine!==undefined&&selectedLine!==resultLine?selectedLine:null;
+  const line=previewLine===null?resultLine:null;
+  return <div className="jd-reels" aria-label={"Quatro colunas e três linhas"+(previewLine!==null?" · Linha selecionada "+(previewLine+1)+", sem indicação de prêmio":line!==null?" · Linha premiada "+(line+1):"")}>
     {[0,1,2,3].map(col=>{
       const moving=animate&&rolling&&col>=stopped;
       const strip:Animal[]=["croc","fish","duck","turtle","fish","duck"];
@@ -51,18 +53,19 @@ function Reels({result,pending,rolling,stopped,animate}:{result:Pick<DemoResult,
       </div>;
     })}
     {line!==null&&<LineOverlay line={line}/>}
+    {previewLine!==null&&<LineOverlay line={previewLine} preview/>}
   </div>;
 }
-function LineGuide({result,cost,onClose}:{result:View;cost:number;onClose:()=>void}){
-  const quote=quoteRound(result.fund,result.housePercent,cost);
-  const [line,setLine]=useState(1);
+function LineGuide({result,cost,line,onSelect,onClose}:{result:View;cost:number;line:number;onSelect:(line:number)=>void;onClose:()=>void}){
+  const quote=quoteRound(result.fund,result.housePercent,cost,line);
   const dialog=useRef<HTMLDialogElement>(null);
   useEffect(()=>{const node=dialog.current;if(node&&!node.open)node.showModal();return()=>{if(node?.open)node.close();};},[]);
   return <dialog ref={dialog} className="jd-guide" onCancel={e=>{e.preventDefault();onClose();}}>
     <div className="jd-guide-head"><h2>Tabela, chances e linhas</h2><button type="button" aria-label="Fechar tabela" onClick={onClose}><X size={22}/></button></div>
     <p>Escolha uma das cinco linhas antes de girar. O valor escolhido vale para essa linha, e somente ela pode pagar na rodada. Todas as linhas têm o mesmo multiplicador e a mesma chance para a mesma figura. Não são cinco apostas simultâneas.</p>
-    <div className="jd-line-options">{lineNames.map((name,i)=><button type="button" key={name} aria-pressed={line===i} onClick={()=>setLine(i)}>{i+1} · {name}</button>)}</div>
-    <div className="jd-reels jd-guide-grid">{[0,1,2,3].map(c=><div key={c}>{[0,1,2].map(r=><div key={r} className={"jd-guide-cell"+(PAYLINES[line][c]===r?" jd-guide-on":"")}>{PAYLINES[line][c]===r?"✓":"·"}</div>)}</div>)}<LineOverlay line={line}/></div>
+    <div className="jd-line-options">{lineNames.map((name,i)=><button type="button" key={name} aria-pressed={line===i} onClick={()=>onSelect(i)}>{i+1} · {name}</button>)}</div>
+    <div className="jd-reels jd-guide-grid">{[0,1,2,3].map(c=><div key={c}>{[0,1,2].map(r=><div key={r} className={"jd-guide-cell"+(PAYLINES[line][c]===r?" jd-guide-on":"")}>{PAYLINES[line][c]===r?"✓":"·"}</div>)}</div>)}<LineOverlay line={line} preview/></div>
+    <p>A linha escolhida neste painel também será usada na próxima rodada.</p>
     <h3>Rodada de {formatDemoBRL(cost)} fictícios — multiplicadores</h3>
     <p>A distribuição atual tem mais devoluções e pequenos prêmios, com prêmios maiores mais raros. Devolução integral não é ganho líquido. Não há garantia de prêmio em uma sequência de giros.</p>
     <table><thead><tr><th>Símbolo</th><th>Multiplicador</th><th>Prêmio</th><th>Chance</th></tr></thead><tbody>{quote.table.map(t=><tr key={t.kind}><td><div className="h2g-guide-symbol"><Asset kind={t.kind}/><span>{labels[t.kind]}</span></div></td><td>{t.multiplier}×</td><td>{formatDemoBRL(t.payout)}</td><td>{chance(t.activeWeight)}</td></tr>)}</tbody></table>
@@ -148,7 +151,7 @@ function Game({cpToken,onBack,onMulti}:{cpToken:string;onBack:()=>void;onMulti:(
     <section className="jd-machine gr-cabinet jd-cinema">
       <div className="jd-machine-top"><button type="button" className="jd-rules-link" disabled={rolling||loading} title="Modo solo · abrir sala compartilhada" onClick={onMulti}>Multiplayer</button><div className="jd-active-line"><label htmlFor="jd-active-line">LINHA ATIVA</label><select id="jd-active-line" aria-label="Linha da rodada" disabled={locked} value={selectedLine} onChange={e=>setSelectedLine(Number(e.target.value))}>{lineNames.map((name,i)=><option key={i} value={i}>{i+1} · {name}</option>)}</select></div><button type="button" className="jd-rules-link" disabled={!result||rolling} onClick={()=>setGuide(true)}><List size={16}/> Tabela e chances</button></div>
       <div className="h2g-board-region">
-        <div className="jd-cabinet-screen"><div className="jd-stage"><Reels result={last} pending={pending} rolling={rolling} stopped={stopped} animate={animate}/></div></div>
+        <div className="jd-cabinet-screen"><div className="jd-stage"><Reels result={last} pending={pending} rolling={rolling} stopped={stopped} animate={animate} selectedLine={selectedLine}/></div></div>
       </div>
       <div className="jd-prize-card h2g-result" data-outcome={outcome} role="status" aria-live="polite" aria-atomic="true">
         <div className="jd-receipt-copy">
@@ -176,7 +179,7 @@ function Game({cpToken,onBack,onMulti}:{cpToken:string;onBack:()=>void;onMulti:(
         {error&&<div role="alert" className="jd-error"><p>{error}</p><button type="button" onClick={()=>void reload()}>Consultar sessão</button><a href="/login">Login principal</a></div>}
       </div>
     </section>
-    {guide&&result&&<LineGuide result={result} cost={cost} onClose={()=>setGuide(false)}/>}
+    {guide&&result&&<LineGuide result={result} cost={cost} line={selectedLine} onSelect={setSelectedLine} onClose={()=>setGuide(false)}/>}
     <details className="jd-details"><summary><Info size={18}/> Preferências e regras</summary><div className="jd-display-options"><label className="bj-volume-control">Volume <input type="range" aria-label="Volume do Jacaré" min={0} max={1} step={.05} value={volume} onChange={e=>setVolume(Number(e.target.value))}/></label><button type="button" aria-pressed={animate} disabled={rolling||systemReduce} onClick={()=>setMotion(v=>!v)}>Movimento: {animate?"ligado":"reduzido"}</button>{systemReduce&&<span>Preferência do dispositivo</span>}</div><p>O saldo é individual, acumulativo e sem valor monetário. A indicação em R$ é apenas visual: 1 crédito representa R$ 1,00 fictício, sem direito a conversão. A conta recebe 1.000 créditos gratuitos a cada 24 horas desde o primeiro acesso à nova versão; recargas vencidas são somadas quando você retorna. Cada rodada utiliza de 1 a 50 créditos. As premiações retornam ao saldo fictício. O prêmio é o multiplicador da figura vezes o custo da rodada, sujeito ao fundo coletivo. As chances e a disponibilidade estão na tabela. Não há dinheiro real, depósitos, saques, compra de créditos ou conversão em dinheiro.</p></details>
     <footer className="jd-footer"><span>DEMO · 18+</span><span>R$ fictícios · sem valor monetário</span></footer>
   </div></main>;
