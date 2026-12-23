@@ -1,7 +1,7 @@
 import {describe,it,expect} from "vitest";
 import {H2_GAME_IDS,normalizeGameVisibility} from "./h2GameCatalog";
-import {deck,shuffle,trucoStrength,trucoWinner,startTruco,playTruco,pokerScore,comparePoker,startPoker,drawPoker,dominoSet,startDomino,dominoSides,dominoAction,WHEEL,rouletteColor,spinWheel,type RNG,type Card,type Suit} from "./h2PracticeGames";
-import {startTranca,trancaAction,validMeld,trancaScore,redThree,blackThree,type TrancaState} from "./h2Tranca";
+import {deck,shuffle,trucoStrength,trucoWinner,startTruco,playTruco,pokerScore,comparePoker,startPoker,drawPoker,dominoSet,startDomino,dominoSides,dominoAction,advanceDominoCpu,WHEEL,rouletteColor,spinWheel,type RNG,type Card,type Suit} from "./h2PracticeGames";
+import {startTranca,trancaAction,advanceTrancaCpu,validMeld,trancaScore,redThree,blackThree,type TrancaState} from "./h2Tranca";
 const card=(rank:number,suit:Suit,copy=0):Card=>({rank,suit,id:copy+"-"+suit+"-"+rank});
 function rng(seed:number):RNG{return max=>{seed=(Math.imul(seed,1664525)+1013904223)>>>0;return seed%max;};}
 describe("H2 catalog",()=>{
@@ -143,5 +143,34 @@ describe("Tranca",()=>{
    }
    expect(s.phase).toBe("finished");expect(s.winner).not.toBeNull();
   }
+ });
+});
+
+describe("Staged table turns",()=>{
+ it("keeps the discarded card on the Tranca table before the computer plays",()=>{
+   const initial=startTranca(rng(11)),drawn=trancaAction(initial,{type:"draw"});
+   const discard=drawn.player.hand[0];
+   const waiting=trancaAction(drawn,{type:"discard",id:discard.id},true);
+   expect(waiting.phase).toBe("cpu");
+   expect(waiting.discard.at(-1)?.id).toBe(discard.id);
+   expect(waiting.cpu).toEqual(drawn.cpu);
+   expect(trancaAction(waiting,{type:"draw"},true)).toBe(waiting);
+   expect(advanceTrancaCpu(waiting)).toEqual(trancaAction(drawn,{type:"discard",id:discard.id}));
+ });
+ it("keeps the actual domino move separate from the computer reply",()=>{
+   const initial=startDomino(rng(21)),tile=initial.player[0];
+   const action={type:"place",id:tile.id,side:"right"} as const;
+   const waiting=dominoAction(initial,action,true);
+   expect(waiting.cpuPending).toBe(true);
+   expect(waiting.chain.map(t=>t.id)).toEqual([tile.id]);
+   expect(waiting.cpu).toEqual(initial.cpu);
+   expect(dominoAction(waiting,{type:"draw"},true)).toBe(waiting);
+   const next=advanceDominoCpu(waiting),normal=dominoAction(initial,action);
+   expect(next.chain).toEqual(normal.chain);
+   expect(next.player).toEqual(normal.player);
+   expect(next.cpu).toEqual(normal.cpu);
+   expect(next.stock).toEqual(normal.stock);
+   expect(next.winner).toEqual(normal.winner);
+   expect(next.cpuPending).toBe(false);
  });
 });

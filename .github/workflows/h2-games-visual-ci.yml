@@ -8,6 +8,7 @@ on:
       - 'client/src/pages/Blackjack*'
       - 'client/src/pages/H2Games*.css'
       - 'client/src/pages/H2PracticeArena*'
+      - 'client/src/pages/useH2TableMotion.ts'
       - 'client/src/components/JacareDemoSettings.tsx'
       - 'server/routers/jacareDemo.ts'
       - 'shared/h2GameCatalog.ts'

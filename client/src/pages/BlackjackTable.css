@@ -47,3 +47,12 @@
 @media(prefers-reduced-motion:reduce){
  .bt-dealer-video{transition:none}
 }
+
+/* The static demo uses the actual stock as a hit target; the canvas sends
+   server-confirmed cards from this same point. */
+.bt-scene-static .bt-physical-deck{position:absolute;left:86%;top:48%;transform:translate(-50%,-50%);z-index:4;display:grid;place-items:center;width:clamp(44px,10%,62px);height:clamp(50px,15%,85px);padding:4px;border:1px solid #bca98499;border-radius:7px;background:#10291b80;cursor:pointer}
+.bt-physical-deck>span{position:relative;display:grid;place-items:center;width:83%;height:90%;border:2px solid #d5c29f;border-radius:4px;color:#ebd8b3;font:700 clamp(15px,3vw,23px)/1 Georgia,serif;background:repeating-linear-gradient(45deg,transparent 0 4px,#d7bd8527 4px 5px),repeating-linear-gradient(-45deg,transparent 0 4px,#d7bd8527 4px 5px),#592d38;box-shadow:2px 2px #ab9476,4px 4px #6f5947}
+.bt-physical-deck small{position:absolute;bottom:9%;font:800 7px/1 system-ui,sans-serif;letter-spacing:.14em}
+.bt-physical-deck:disabled{cursor:default;opacity:.75}
+.bt-physical-deck:not(:disabled){outline:1px solid #ead7ab;outline-offset:2px}
+.bt-physical-deck:focus-visible{outline:2px solid #fff0ce;outline-offset:3px}

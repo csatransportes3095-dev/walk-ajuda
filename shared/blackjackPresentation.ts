@@ -1,6 +1,6 @@
 import type { PublicRoom } from "./blackjackDemo";
 
-export type CardCue = { kind: "dealer" | "player"; index: number; flip: boolean; delay: number };
+export type CardCue = { kind: "dealer" | "player"; index: number; flip: boolean; delay: number; inPlace?: boolean };
 export type TableMotion = {
   roomId: string;
   revision: number;
@@ -88,6 +88,7 @@ export function tableMotion(
         }
       } else if (oldDealer[index] === null && next.dealer[index] !== null) {
         const cue = add("dealer", index, true);
+        (cue as CardCue).inPlace = true;
         nextDealerCardDelay = cue.delay + TABLE_CARD_FLIP_DURATION_MS;
       }
     }

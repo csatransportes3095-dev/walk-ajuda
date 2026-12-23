@@ -22,7 +22,7 @@ describe("Blackjack presentation never invents/repeats cards",()=>{
     const second=publicRoom({...room,revision:2,seats:[{...room.seats[0],cards:[...room.seats[0].cards,card("2")]}]},101);
     expect(tableMotion(first,second)?.cards).toEqual([{kind:"player",index:2,flip:false,delay:0}]);
     const final=publicRoom({...room,revision:3,phase:"finished",turn:null,deadline:null,seats:[{...room.seats[0],cards:[...room.seats[0].cards,card("2")],done:true,outcome:"win",payoutHalf:20}]},101);
-    expect(tableMotion(second,final)).toMatchObject({cards:[{kind:"dealer",index:1,flip:true,delay:0}],settled:true,outcome:"win"});
+    expect(tableMotion(second,final)).toMatchObject({cards:[{kind:"dealer",index:1,flip:true,delay:0,inPlace:true}],settled:true,outcome:"win"});
     expect(tableMotion(final,final)).toBeNull();
   });
   it("waits for the hidden card flip before animating dealer draws and settling",()=>{
@@ -38,7 +38,7 @@ describe("Blackjack presentation never invents/repeats cards",()=>{
     },101);
     const motion=tableMotion(first,final)!;
     expect(motion.cards.filter(cue=>cue.kind==="dealer")).toEqual([
-      {kind:"dealer",index:1,flip:true,delay:0},
+      {kind:"dealer",index:1,flip:true,delay:0,inPlace:true},
       {kind:"dealer",index:2,flip:false,delay:TABLE_CARD_FLIP_DURATION_MS},
       {kind:"dealer",index:3,flip:false,delay:TABLE_CARD_FLIP_DURATION_MS+TABLE_CARD_DEAL_DURATION_MS},
     ]);
