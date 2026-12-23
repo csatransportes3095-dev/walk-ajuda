@@ -9,12 +9,14 @@ import {createWaitingRoom,joinWaitingRoom,leaveWaitingRoom,beginMultiplayer,actM
 import {humanTrucoRules,type HumanTrucoAction} from "./h2MultiplayerTruco";
 import {humanTableRules,type HumanTableGame,type HumanTableAction} from "./h2MultiplayerTables";
 import type {TrucoVariant} from "../shared/h2PracticeGames";
+import {sharedDrawRules,type SharedDrawGame,type SharedDrawAction} from "./h2MultiplayerDraw";
 
 export type RoomCommand<A>={kind:"status"}|{kind:"join";requestId:string}|
  {kind:"start"|"leave";roomId:string;revision:number}|
  {kind:"act";roomId:string;revision:number;action:A};
 export type HumanTrucoCommand=RoomCommand<HumanTrucoAction>;
 export type HumanTableCommand=RoomCommand<HumanTableAction>;
+export type SharedDrawCommand=RoomCommand<SharedDrawAction>;
 type RoomRow={state_json:string;expires_at_ms:number|string|null};
 type Tx=Parameters<Parameters<NonNullable<Awaited<ReturnType<typeof getDb>>>["transaction"]>[0]>[0];
 const WAIT_MS=600000,TURN_MS=90000;
@@ -38,7 +40,7 @@ async function storage(){
      PRIMARY KEY(game,customer_id,request_id)
    ) ENGINE=InnoDB`);
    await db.execute(sql`CREATE TABLE IF NOT EXISTS h2_multiplayer_match_v1(game VARCHAR(32) PRIMARY KEY) ENGINE=InnoDB`);
-   await db.execute(sql`INSERT IGNORE INTO h2_multiplayer_match_v1(game) VALUES('truco-paulista'),('truco-mineiro'),('poker'),('domino'),('tranca')`);
+   await db.execute(sql`INSERT IGNORE INTO h2_multiplayer_match_v1(game) VALUES('truco-paulista'),('truco-mineiro'),('poker'),('domino'),('tranca'),('roulette'),('jacare')`);
  })().catch(e=>{ready=undefined;throw e;});
  await ready;return db;
 }
@@ -135,4 +137,8 @@ export function humanTruco(customer:number,game:TrucoVariant,command:HumanTrucoC
 }
 export function humanTable(customer:number,game:HumanTableGame,command:HumanTableCommand,visible:boolean){
  return runRoom(customer,humanTableRules(game,randomInt),command,visible,{type:"forfeit"});
+}
+
+export function sharedDraw(customer:number,game:SharedDrawGame,command:SharedDrawCommand,visible:boolean){
+ return runRoom(customer,sharedDrawRules(game,randomInt),command,visible,{type:"forfeit"});
 }

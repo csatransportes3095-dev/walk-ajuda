@@ -1,5 +1,5 @@
 import {H2_GAME_IDS,normalizeGameVisibility} from "../../shared/h2GameCatalog";
-import {humanTruco,humanTable} from "../h2MultiplayerStorage";
+import {humanTruco,humanTable,sharedDraw} from "../h2MultiplayerStorage";
 import { randomInt,randomUUID } from "node:crypto";
 import { parse as parseCookieHeader } from "cookie";
 import jwt from "jsonwebtoken";
@@ -500,7 +500,22 @@ const humanTableCommand=z.discriminatedUnion("kind",[
  z.object({kind:z.literal("start"),...roomRevision}),z.object({kind:z.literal("leave"),...roomRevision}),
  z.object({kind:z.literal("act"),...roomRevision,action:humanTableAction}),
 ]);
+const sharedDrawGame=z.enum(["roulette","jacare"]);
+const sharedDrawAction=z.discriminatedUnion("type",[
+ z.object({type:z.literal("predict"),choice:z.enum(["red","black","green","fish","duck","turtle","croc","bonus"])}),
+ z.object({type:z.literal("forfeit")}),
+]);
+const sharedDrawCommand=z.discriminatedUnion("kind",[
+ z.object({kind:z.literal("status")}),z.object({kind:z.literal("join"),requestId:z.string().uuid()}),
+ z.object({kind:z.literal("start"),...roomRevision}),z.object({kind:z.literal("leave"),...roomRevision}),
+ z.object({kind:z.literal("act"),...roomRevision,action:sharedDrawAction}),
+]);
 export const jacareDemoRouter=router({
+  sharedDraw:publicProcedure.input(sessionInput.extend({game:sharedDrawGame,command:sharedDrawCommand})).mutation(async({input})=>{
+    const id=await customerId(input.cpToken);
+    const visible=input.command.kind==="join"||input.command.kind==="start"?(await readGameVisibility()).games.includes(input.game):true;
+    return sharedDraw(id,input.game,input.command,visible);
+  }),
   humanTable:publicProcedure.input(sessionInput.extend({game:humanTableGame,command:humanTableCommand})).mutation(async({input})=>{
     const id=await customerId(input.cpToken);
     const visible=input.command.kind==="join"||input.command.kind==="start"?(await readGameVisibility()).games.includes(input.game):true;
