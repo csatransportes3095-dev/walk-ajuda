@@ -1,4 +1,4 @@
-import {useState} from "react";
+import {useState,type ReactNode,type CSSProperties} from "react";
 import {ArrowLeft,RotateCcw,Info,Spade} from "lucide-react";
 import {H2_GAMES,type PracticeGameId} from "@shared/h2GameCatalog";
 import {cardLabel,rankLabel,suitLabel,startTruco,playTruco,trucoStrength,TRUCO_RANKS,startPoker,drawPoker,pokerScore,POKER_HANDS,startDomino,dominoAction,dominoSides,WHEEL,rouletteColor,spinWheel,type Card,type Tile,type TrucoVariant,type TrickResult} from "@shared/h2PracticeGames";
@@ -13,7 +13,7 @@ function CardFace({card,selected=false,onClick}:{card:Card;selected?:boolean;onC
  return onClick?<button type="button" className={className} aria-label={cardLabel(card)} aria-pressed={selected} onClick={onClick}>{body}</button>:<div className={className} role="img" aria-label={cardLabel(card)}>{body}</div>;
 }
 function Backs({count}:{count:number}){return <div className="h2p-backs" aria-label={count+" cartas do computador"}>{Array.from({length:Math.min(count,5)},(_,i)=><span key={i} className="h2p-card-back" aria-hidden="true"><Spade/></span>)}<small>{count} cartas</small></div>;}
-function Result({result,children}:{result:TrickResult|null;children?:React.ReactNode}){return <section className="h2p-result" role="status" aria-live="polite" data-outcome={result??"idle"}><strong>{outcomeLabel(result)}</strong>{children}</section>}
+function Result({result,children}:{result:TrickResult|null;children?:ReactNode}){return <section className="h2p-result" role="status" aria-live="polite" data-outcome={result??"idle"}><strong>{outcomeLabel(result)}</strong>{children}</section>}
 function Truco({variant}:{variant:TrucoVariant}){
  const [hand,setHand]=useState(()=>startTruco(variant));
  const [score,setScore]=useState<[number,number]>([0,0]);
@@ -80,7 +80,7 @@ function Roulette(){
  return <>
  <section className="h2p-table h2p-roulette">
  <div className="h2p-wheel" role="img" aria-label="Roleta europeia de 37 casas">
- {WHEEL.map((n,i)=><span key={n} className={"h2p-wheel-pocket h2p-pocket-"+rouletteColor(n)} style={{"--i":i} as React.CSSProperties} data-current={number===n}>{n}</span>)}
+ {WHEEL.map((n,i)=><span key={n} className={"h2p-wheel-pocket h2p-pocket-"+rouletteColor(n)} style={{"--i":i} as CSSProperties} data-current={number===n}>{n}</span>)}
  <div className="h2p-wheel-center"><small>RESULTADO</small><b>{number??"—"}</b><span>{number===null?"0–36":colors[rouletteColor(number)]}</span></div></div>
  <p>37 casas · cada número tem a mesma chance (1/37).</p>
  </section>
