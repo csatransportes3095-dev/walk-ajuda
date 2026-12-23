@@ -251,3 +251,15 @@
  .h2g-premium.h2g-reference.h2g-jacare .jd-active-line{padding:0 5px;gap:4px}
  .h2g-premium.h2g-reference.h2g-jacare .jd-active-line select{min-height:44px;max-width:69%;font-size:11px}
 }
+
+.h2g-premium.h2g-reference.h2g-jacare .jd-machine-top{display:grid;grid-template-columns:auto minmax(0,1fr) auto;gap:4px}
+.h2g-premium.h2g-reference.h2g-jacare .jd-active-line{min-height:44px;max-width:100%;justify-self:center;width:min(100%,235px)}
+.h2g-premium.h2g-reference.h2g-jacare .jd-active-line select{min-height:40px;max-width:100%;flex:1}
+@media(max-width:640px){
+ .h2g-premium.h2g-reference.h2g-jacare .jd-machine-top{grid-template-columns:auto minmax(0,1fr) auto}
+ .h2g-premium.h2g-reference.h2g-jacare .jd-active-line label{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}
+ .h2g-premium.h2g-reference.h2g-jacare .jd-active-line{padding:0;min-height:44px}
+ .h2g-premium.h2g-reference.h2g-jacare .jd-active-line select{padding:2px;font-size:11px;min-height:44px;width:100%}
+ .h2g-premium.h2g-reference.h2g-jacare .jd-machine-top .jd-rules-link{font-size:11px;padding:3px 5px;gap:3px}
+ .h2g-premium.h2g-reference.h2g-jacare .jd-machine-top .jd-rules-link svg{width:12px}
+}

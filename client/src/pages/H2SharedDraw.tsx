@@ -3,7 +3,7 @@ import {trpc} from "@/lib/trpc";
 import {WHEEL,rouletteColor} from "@shared/h2PracticeGames";
 import {ANIMALS,type Animal} from "@shared/jacareDaily";
 import "./H2PracticeArena.css";
-import {ConnectionNotice,DecisionClock,RoomLobby} from "./H2MultiplayerUX";
+import {ConnectionNotice,DecisionClock,RoomLobby,StakePanel} from "./H2MultiplayerUX";
 
 const choicesLabel={red:"Vermelho",black:"Preto",green:"Zero",fish:"Peixe",duck:"Pato",turtle:"Tartaruga",croc:"Jacaré",bonus:"Bônus"} as const;
 type Choice=keyof typeof choicesLabel;
@@ -24,7 +24,8 @@ export default function H2SharedDraw({game,cpToken,renderJacare}:{game:"roulette
  type Response=Awaited<ReturnType<typeof mutate>>;
  type Command=Parameters<typeof mutate>[0]["command"];
  const [view,setView]=useState<Response|null>(null),[error,setError]=useState(""),[busy,setBusy]=useState(false),[selected,setSelected]=useState<Choice|null>(null);
- const alive=useRef(false),polling=useRef(false),commandBusy=useRef(false),generation=useRef(0),pendingJoin=useRef<string|null>(null);
+ const alive=useRef(false),polling=useRef(false),commandBusy=useRef(false),generation=useRef(0),pendingJoin=useRef<{id:string;stake:number}|null>(null);
+ const [stake,setStake]=useState(0);
  const poll=useCallback(async()=>{
    if(polling.current||commandBusy.current)return;
    const epoch=generation.current;polling.current=true;
@@ -56,12 +57,13 @@ export default function H2SharedDraw({game,cpToken,renderJacare}:{game:"roulette
  const canPlay=!disabled&&room?.phase==="playing"&&!!state&&state.turn===room.self&&state.ownChoice===null;
  const finished=room?.phase==="finished",result=state?.result;
  const options:readonly Choice[]=game==="roulette"?["red","black","green"]:ANIMALS;
- const join=()=>{if(disabled)return;pendingJoin.current??=crypto.randomUUID();void send({kind:"join",requestId:pendingJoin.current});};
+ const join=()=>{if(disabled)return;pendingJoin.current??={id:crypto.randomUUID(),stake};void send({kind:"join",requestId:pendingJoin.current.id,stake:pendingJoin.current.stake});};
  function action(kind:"start"|"leave"){if(room&&!disabled)void send({kind,roomId:room.id,revision:room.revision});}
  function act(value:Extract<Command,{kind:"act"}>["action"]){if(room&&!disabled)void send({kind:"act",roomId:room.id,revision:room.revision,action:value});}
  const outcome=state?.winner===null||state?.winner===undefined?"Aguardando resultado":state.winner==="tie"?"Empate":state.winner===room?.self?"Você venceu":"Adversário venceu";
  return <div className="h2p-shared-draw">
-  <p className="h2p-demo-note">Multiplayer · clientes reais · previsão gratuita, sem apostas ou prêmios</p>
+  <StakePanel cpToken={cpToken} room={room} selected={stake} onSelect={setStake} disabled={disabled||pendingJoin.current!==null}/>
+ <p className="h2p-demo-note">Multiplayer · clientes reais · créditos fictícios</p>
   <ConnectionNotice busy={busy} error={error} onRetry={()=>void poll()}/>
   {!view?<p className="h2p-loading" role="status">Consultando sua mesa…</p>:!room||room.phase==="cancelled"?<section className="h2p-result"><strong>Mesa para dois jogadores</strong><span>Os dois clientes recebem o mesmo resultado.</span><div className="h2p-actions"><button type="button" disabled={disabled} onClick={join}>Entrar na mesa multiplayer</button></div></section>:
   room.phase==="waiting"?<RoomLobby players={room.players} self={room.self} disabled={disabled} deadline={view.deadline} serverNow={view.serverNow} onStart={()=>action("start")} onLeave={()=>action("leave")}/>:
@@ -79,6 +81,6 @@ export default function H2SharedDraw({game,cpToken,renderJacare}:{game:"roulette
    {view.deadline!==null&&<DecisionClock deadline={view.deadline} serverNow={view.serverNow}/>}</>}
    <div className="h2p-actions">{finished?<button type="button" disabled={disabled} onClick={join}>Nova mesa multiplayer</button>:<button type="button" className="h2p-secondary" disabled={disabled} onClick={()=>{if(window.confirm("Desistir desta partida multiplayer?"))act({type:"forfeit"});}}>Desistir da partida</button>}</div>
   </section>}
-  <details className="h2p-help"><summary>Regras da sala compartilhada</summary><p>{game==="roulette"?"Preveja vermelho, preto ou zero. Cada um dos 37 números tem a mesma chance (1/37).":"Preveja a figura da célula marcada na segunda coluna, segunda linha. Cada uma das cinco figuras tem chance de 1/5 nessa célula. Esta é uma variante gratuita de previsão, independente das probabilidades e da tabela de prêmios do modo solo."} O servidor revela um único resultado depois das duas previsões. Se ambos acertarem ou ambos errarem, há empate. Se apenas um acertar, vence a rodada. Prazo de 90 segundos por decisão. Não utiliza créditos, não concede prêmios e não movimenta a carteira.</p></details>
+  <details className="h2p-help"><summary>Regras da sala compartilhada</summary><p>{game==="roulette"?"Preveja vermelho, preto ou zero. Cada um dos 37 números tem a mesma chance (1/37).":"Preveja a figura da célula marcada na segunda coluna, segunda linha. Cada uma das cinco figuras tem chance de 1/5 nessa célula. Esta é uma variante de previsão independente da tabela de prêmios do modo solo."} O servidor revela um único resultado depois das duas previsões. Se ambos acertarem ou ambos errarem, há empate. Se apenas um acertar, vence a rodada. Prazo de 90 segundos por decisão. A sala pode ser gratuita ou usar uma contribuição em créditos fictícios por jogador. Vencedor recebe o total, empate devolve o valor.</p></details>
  </div>;
 }

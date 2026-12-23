@@ -1,4 +1,4 @@
-// Shared persistent multiplayer service: authenticated humans, no wallet access.
+// Shared persistent multiplayer service: authenticated humans, optional fictitious stakes.
 // All writes are transactional; a per-game row lock serializes matchmaking,
 // commands, and expiry. Ordinary status reads use one committed snapshot.
 // No table is created until the new API is called.
@@ -12,7 +12,7 @@ import {humanTableRules,type HumanTableGame,type HumanTableAction} from "./h2Mul
 import type {TrucoVariant} from "../shared/h2PracticeGames";
 import {sharedDrawRules,type SharedDrawGame,type SharedDrawAction} from "./h2MultiplayerDraw";
 
-export type RoomCommand<A>={kind:"status"}|{kind:"join";requestId:string}|
+export type RoomCommand<A>={kind:"status"}|{kind:"join";requestId:string;stake?:number}|
  {kind:"start"|"leave";roomId:string;revision:number}|
  {kind:"act";roomId:string;revision:number;action:A};
 export type HumanTrucoCommand=RoomCommand<HumanTrucoAction>;
@@ -20,6 +20,8 @@ export type HumanTableCommand=RoomCommand<HumanTableAction>;
 export type SharedDrawCommand=RoomCommand<SharedDrawAction>;
 type RoomRow={state_json:string;expires_at_ms:number|string|null};
 type Tx=Parameters<Parameters<NonNullable<Awaited<ReturnType<typeof getDb>>>["transaction"]>[0]>[0];
+type WalletAdjust=(tx:Tx,id:number,deltaHalf:number)=>Promise<void>;
+type OutcomeView={turn:number|null;winner:number|"tie"|null};
 const WAIT_MS=600000,TURN_MS=90000;
 let ready:Promise<void>|undefined;
 async function storage(){
@@ -41,6 +43,10 @@ async function storage(){
      PRIMARY KEY(game,customer_id,request_id)
    ) ENGINE=InnoDB`);
    await db.execute(sql`CREATE TABLE IF NOT EXISTS h2_multiplayer_match_v1(game VARCHAR(32) PRIMARY KEY) ENGINE=InnoDB`);
+   await db.execute(sql`CREATE TABLE IF NOT EXISTS h2_multiplayer_credit_ledger_v1(
+     room_id CHAR(36) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,customer_id INT NOT NULL,
+     stake INT UNSIGNED NOT NULL,payout INT UNSIGNED NULL,PRIMARY KEY(room_id,customer_id)
+   ) ENGINE=InnoDB`);
    await db.execute(sql`INSERT IGNORE INTO h2_multiplayer_match_v1(game) VALUES('truco-paulista'),('truco-mineiro'),('poker'),('domino'),('tranca'),('roulette'),('jacare')`);
  })().catch(e=>{ready=undefined;throw e;});
  await ready;return db;
@@ -49,14 +55,40 @@ async function save<S>(tx:Tx,room:MultiplayerRoom<S>,expires:number|null){
  await tx.execute(sql`UPDATE h2_multiplayer_rooms_v1 SET phase=${room.phase},player_count=${room.customers.length},
    state_json=${JSON.stringify(room)},expires_at_ms=${expires} WHERE id=${room.id} AND game=${room.game}`);
 }
+// A waiting room is free to leave. Debit both customers in one transaction
+// only on start. The same lock protects settlement, with a unique ledger per seat.
+async function debitRoom<S>(tx:Tx,room:MultiplayerRoom<S>,adjust:WalletAdjust){
+ const stake=room.stake??0;if(!stake)return;
+ for(const id of [...room.customers].sort((a,b)=>a-b)){
+   await adjust(tx,id,-2*stake);
+   await tx.execute(sql`INSERT INTO h2_multiplayer_credit_ledger_v1(room_id,customer_id,stake,payout) VALUES(${room.id},${id},${stake},NULL)`);
+ }
+}
+async function settleRoom<S,A,V extends OutcomeView>(tx:Tx,room:MultiplayerRoom<S>,rules:MultiplayerRules<S,A,V>,adjust:WalletAdjust,refund=false){
+ const stake=room.stake??0;
+ if(room.phase!=="finished"||!stake||room.payouts)return room;
+ if(room.state===null||room.customers.length!==2)throw Error("invalid_paid_room");
+ const winner=refund?"tie":rules.project(room.state,0).winner;
+ if(winner!=="tie"&&winner!==0&&winner!==1)throw Error("invalid_paid_winner");
+ const payouts=room.customers.map((_,seat)=>winner==="tie"?stake:seat===winner?stake*2:0);
+ const [rows]=await tx.execute(sql`SELECT customer_id,stake,payout FROM h2_multiplayer_credit_ledger_v1 WHERE room_id=${room.id} ORDER BY customer_id FOR UPDATE`);
+ const ledger=rows as unknown as {customer_id:number;stake:number;payout:number|null}[];
+ if(ledger.length!==room.customers.length||ledger.some(l=>!room.customers.includes(l.customer_id)||Number(l.stake)!==stake||l.payout!==null))throw Error("invalid_room_ledger");
+ for(const id of [...room.customers].sort((a,b)=>a-b)){
+   const payout=payouts[room.customers.indexOf(id)];
+   if(payout)await adjust(tx,id,2*payout);
+   await tx.execute(sql`UPDATE h2_multiplayer_credit_ledger_v1 SET payout=${payout} WHERE room_id=${room.id} AND customer_id=${id} AND payout IS NULL`);
+ }
+ return {...room,payouts,refunded:refund};
+}
 function result<S,A,V>(room:MultiplayerRoom<S>|null,customer:number,rules:MultiplayerRules<S,A,V>,expires:number|null,now:number){
  return {serverNow:now,deadline:expires,room:room&&room.phase!=="cancelled"?multiplayerView(room,customer,rules):null};
 }
 function nextDeadline<S,A,V extends {turn:number|null}>(room:MultiplayerRoom<S>,rules:MultiplayerRules<S,A,V>,now:number){
- return room.phase==="waiting"?now+WAIT_MS:room.phase==="playing"&&room.state!==null&&rules.project(room.state,0).turn!==null?now+TURN_MS:null;
+ return room.phase==="waiting"?now+WAIT_MS:room.phase==="playing"&&room.state!==null&&(rules.project(room.state,0).turn!==null||(room.stake??0)>0)?now+TURN_MS:null;
 }
 const knownErrors=new Set(["illegal_action","room_not_waiting","room_not_playing","invalid_player_count","room_full"]);
-async function runRoom<S,A,V extends {turn:number|null}>(customer:number,rules:MultiplayerRules<S,A,V>,command:RoomCommand<A>,visible:boolean,forfeit:A){
+async function runRoom<S,A,V extends OutcomeView>(customer:number,rules:MultiplayerRules<S,A,V>,command:RoomCommand<A>,visible:boolean,forfeit:A,adjust:WalletAdjust){
  const db=await storage(),game=rules.game;
  type Room=MultiplayerRoom<S>;
  // Polling is read-mostly (one request per visible client every 2.5 seconds).
@@ -96,6 +128,13 @@ async function runRoom<S,A,V extends {turn:number|null}>(customer:number,rules:M
        const turn=multiplayerView(room,customer,rules).state?.turn;
        if(turn===0||turn===1){
          room=actMultiplayer(room,room.customers[turn],room.revision,forfeit,rules);
+         room=await settleRoom(tx,room,rules,adjust);
+         expires=null;await save(tx,room,expires);
+       }else if((room.stake??0)>0){
+         // Neither player is responsible between completed Truco hands.
+         // If nobody resumes, return both contributions when expiry is consulted.
+         room={...room,phase:"finished",revision:room.revision+1};
+         room=await settleRoom(tx,room,rules,adjust,true);
          expires=null;await save(tx,room,expires);
        }
      }
@@ -113,14 +152,18 @@ async function runRoom<S,A,V extends {turn:number|null}>(customer:number,rules:M
        return current();
      }
      if(!visible)throw new TRPCError({code:"FORBIDDEN",message:"Jogo indisponível para novas partidas."});
+     const stake=command.stake??0;
+     if(!Number.isInteger(stake)||stake<0||stake>50)throw new TRPCError({code:"BAD_REQUEST",message:"Valor fictício inválido."});
      const [open]=await tx.execute(sql`SELECT state_json,expires_at_ms FROM h2_multiplayer_rooms_v1 WHERE game=${game}
-       AND phase='waiting' AND player_count<${rules.maxPlayers} AND expires_at_ms>${now} ORDER BY created_at,id LIMIT 1 FOR UPDATE`);
+       AND phase='waiting' AND player_count<${rules.maxPlayers} AND expires_at_ms>${now}
+       AND CAST(COALESCE(JSON_UNQUOTE(JSON_EXTRACT(state_json,'$.stake')),'0') AS UNSIGNED)=${stake}
+       ORDER BY created_at,id LIMIT 1 FOR UPDATE`);
      const candidate=(open as unknown as RoomRow[])[0];
      if(candidate){
        room=joinWaitingRoom(JSON.parse(candidate.state_json) as Room,customer,rules);
        expires=Number(candidate.expires_at_ms);await save(tx,room,expires);
      }else{
-       room=createWaitingRoom(randomUUID(),customer,rules);expires=now+WAIT_MS;
+       room=createWaitingRoom(randomUUID(),customer,rules,stake);expires=now+WAIT_MS;
        await tx.execute(sql`INSERT INTO h2_multiplayer_rooms_v1(id,game,phase,player_count,state_json,expires_at_ms)
         VALUES(${room.id},${game},'waiting',1,${JSON.stringify(room)},${expires})`);
      }
@@ -142,6 +185,7 @@ async function runRoom<S,A,V extends {turn:number|null}>(customer:number,rules:M
      if(command.kind==="start"){
        if(!visible)throw new TRPCError({code:"FORBIDDEN",message:"Jogo indisponível para novas partidas."});
        room=beginMultiplayer(room,customer,command.revision,rules);
+       await debitRoom(tx,room,adjust);
      }else if(command.kind==="act"){
        room=actMultiplayer(room,customer,command.revision,command.action,rules);
      }
@@ -149,17 +193,18 @@ async function runRoom<S,A,V extends {turn:number|null}>(customer:number,rules:M
      if(e instanceof Error&&knownErrors.has(e.message))throw new TRPCError({code:"BAD_REQUEST",message:"Jogada indisponível. Confira a situação da mesa."});
      throw e;
    }
+   room=await settleRoom(tx,room,rules,adjust);
    expires=nextDeadline(room,rules,now);await save(tx,room,expires);return current();
  },{isolationLevel:"read committed"});
 }
 
-export function humanTruco(customer:number,game:TrucoVariant,command:HumanTrucoCommand,visible:boolean){
- return runRoom(customer,humanTrucoRules(game,randomInt),command,visible,{type:"forfeit"});
+export function humanTruco(customer:number,game:TrucoVariant,command:HumanTrucoCommand,visible:boolean,adjust:WalletAdjust){
+ return runRoom(customer,humanTrucoRules(game,randomInt),command,visible,{type:"forfeit"},adjust);
 }
-export function humanTable(customer:number,game:HumanTableGame,command:HumanTableCommand,visible:boolean){
- return runRoom(customer,humanTableRules(game,randomInt),command,visible,{type:"forfeit"});
+export function humanTable(customer:number,game:HumanTableGame,command:HumanTableCommand,visible:boolean,adjust:WalletAdjust){
+ return runRoom(customer,humanTableRules(game,randomInt),command,visible,{type:"forfeit"},adjust);
 }
 
-export function sharedDraw(customer:number,game:SharedDrawGame,command:SharedDrawCommand,visible:boolean){
- return runRoom(customer,sharedDrawRules(game,randomInt),command,visible,{type:"forfeit"});
+export function sharedDraw(customer:number,game:SharedDrawGame,command:SharedDrawCommand,visible:boolean,adjust:WalletAdjust){
+ return runRoom(customer,sharedDrawRules(game,randomInt),command,visible,{type:"forfeit"},adjust);
 }

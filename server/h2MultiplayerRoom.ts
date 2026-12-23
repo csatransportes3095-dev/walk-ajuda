@@ -1,12 +1,12 @@
-// Server-side foundation only: not yet connected to an API or the database.
-// The caller must authenticate the customer and persist each transition atomically.
-// There are deliberately no wallet, credit, cash or payment fields in this model.
+// Authoritative room state. The authenticated storage layer owns atomic
+// settlement in non-redeemable demo credits; the engine never accepts a payout.
 import {H2_GAME_IDS,type H2GameId} from "../shared/h2GameCatalog";
 
 export type MultiplayerPhase="waiting"|"playing"|"finished"|"cancelled";
 export type MultiplayerRoom<S>={
   id:string; game:H2GameId; phase:MultiplayerPhase; revision:number;
   customers:number[]; state:S|null;
+  stake?:number; payouts?:number[]; refunded?:boolean;
 };
 export type MultiplayerRules<S,A,V>={
   game:H2GameId; minPlayers:number; maxPlayers:number;
@@ -36,10 +36,11 @@ function requireMember<S>(room:MultiplayerRoom<S>,customer:number){
 function requireRevision<S>(room:MultiplayerRoom<S>,revision:number){
   if(!Number.isSafeInteger(revision)||room.revision!==revision)throw Error("stale_revision");
 }
-export function createWaitingRoom<S,A,V>(id:string,customer:number,rules:MultiplayerRules<S,A,V>):MultiplayerRoom<S>{
+export function createWaitingRoom<S,A,V>(id:string,customer:number,rules:MultiplayerRules<S,A,V>,stake=0):MultiplayerRoom<S>{
   requireCustomer(customer);checkRules(rules);
   if(!id||id.length>128)throw Error("invalid_room_id");
-  return {id,game:rules.game,phase:"waiting",revision:0,customers:[customer],state:null};
+  if(!Number.isInteger(stake)||stake<0||stake>50)throw Error("invalid_stake");
+  return {id,game:rules.game,phase:"waiting",revision:0,customers:[customer],state:null,stake};
 }
 export function joinWaitingRoom<S,A,V>(room:MultiplayerRoom<S>,customer:number,rules:MultiplayerRules<S,A,V>):MultiplayerRoom<S>{
   requireCustomer(customer);requireRules(room,rules);
@@ -73,7 +74,7 @@ export function actMultiplayer<S,A,V>(room:MultiplayerRoom<S>,customer:number,re
 export function multiplayerView<S,A,V>(room:MultiplayerRoom<S>,customer:number,rules:MultiplayerRules<S,A,V>){
   requireRules(room,rules);const self=requireMember(room,customer);
   // Whitelist metadata and use the adapter's per-seat projection, never send raw room state.
-  return {id:room.id,game:room.game,phase:room.phase,revision:room.revision,self,
+  return {id:room.id,game:room.game,phase:room.phase,revision:room.revision,self,stake:room.stake??0,payout:room.payouts?.[self]??null,refunded:!!room.refunded,
     players:room.customers.map((id,i)=>({seat:i,label:id===customer?"Você":"Jogador "+(i+1)})),
     state:room.state===null?null:rules.project(structuredClone(room.state),self)};
 }

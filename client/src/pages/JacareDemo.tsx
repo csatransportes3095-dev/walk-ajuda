@@ -146,7 +146,7 @@ function Game({cpToken,onBack,onMulti}:{cpToken:string;onBack:()=>void;onMulti:(
       <div className="jd-daily"><Gift size={19}/><div><b>Recarga gratuita</b><span>+{formatDemoWholeBRL(1000)} / 24h · {result?clock(remaining):"—"}</span></div></div>
     </div>
     <section className="jd-machine gr-cabinet jd-cinema">
-      <div className="jd-machine-top"><button type="button" className="jd-rules-link" disabled={rolling||loading} title="Modo solo · abrir sala compartilhada" onClick={onMulti}>Multiplayer</button><button type="button" className="jd-rules-link" disabled={!result||rolling} onClick={()=>setGuide(true)}><List size={16}/> Tabela e chances</button></div>
+      <div className="jd-machine-top"><button type="button" className="jd-rules-link" disabled={rolling||loading} title="Modo solo · abrir sala compartilhada" onClick={onMulti}>Multiplayer</button><div className="jd-active-line"><label htmlFor="jd-active-line">LINHA ATIVA</label><select id="jd-active-line" aria-label="Linha da rodada" disabled={locked} value={selectedLine} onChange={e=>setSelectedLine(Number(e.target.value))}>{lineNames.map((name,i)=><option key={i} value={i}>{i+1} · {name}</option>)}</select></div><button type="button" className="jd-rules-link" disabled={!result||rolling} onClick={()=>setGuide(true)}><List size={16}/> Tabela e chances</button></div>
       <div className="h2g-board-region">
         <div className="jd-cabinet-screen"><div className="jd-stage"><Reels result={last} pending={pending} rolling={rolling} stopped={stopped} animate={animate}/></div></div>
       </div>
@@ -161,7 +161,6 @@ function Game({cpToken,onBack,onMulti}:{cpToken:string;onBack:()=>void;onMulti:(
       </div>
       <div className="jd-console">
         <div className="jd-controls">
-          <div className="jd-active-line"><label htmlFor="jd-active-line">LINHA ATIVA</label><select id="jd-active-line" aria-label="Linha da rodada" disabled={locked} value={selectedLine} onChange={e=>setSelectedLine(Number(e.target.value))}>{lineNames.map((name,i)=><option key={i} value={i}>{i+1} · {name}</option>)}</select></div>
           <div className="jd-stake"><span>VALOR FICTÍCIO</span><div className="jd-stake-select"><button type="button" aria-label="Diminuir valor" disabled={locked||cost<=1} onClick={()=>setCost(n=>Math.max(1,n-1))}><Minus size={20}/></button><strong aria-live="polite" aria-atomic="true">{formatDemoBRL(cost)}</strong><button type="button" aria-label="Aumentar valor" disabled={locked||cost>=50} onClick={()=>setCost(n=>Math.min(50,n+1))}><Plus size={20}/></button></div></div>
           <div className="jd-quick">{[1,5,10,20,50].map(n=><button type="button" key={n} disabled={locked} aria-pressed={n===cost} onClick={()=>setCost(n)}>{formatDemoWholeBRL(n)}</button>)}</div>
         </div>
@@ -186,7 +185,7 @@ function Game({cpToken,onBack,onMulti}:{cpToken:string;onBack:()=>void;onMulti:(
 function JacareModes({cpToken,onBack}:{cpToken:string;onBack:()=>void}){
  const [mode,setMode]=usePracticeSave<"solo"|"multiplayer">("mode-jacare",()=>"solo",(v):v is "solo"|"multiplayer"=>v==="solo"||v==="multiplayer");
  if(mode==="solo")return <Game cpToken={cpToken} onBack={onBack} onMulti={()=>setMode("multiplayer")}/>;
- return <main className="h2g-skin h2p-page h2g-jacare h2g-stage-v2 h2g-premium h2g-reference jd-readable jd-sprite-screen" data-game="jacare"><div className="h2p-shell">
+ return <main className="h2g-skin h2p-page h2p-casino h2g-jacare h2g-stage-v2 h2g-premium h2g-reference jd-readable jd-sprite-screen" data-game="jacare"><div className="h2p-shell">
   <header className="h2p-head"><button type="button" aria-label="Voltar aos jogos" onClick={onBack}><ArrowLeft/></button><div><small>H2 GAMES · MULTIPLAYER</small><h1>Jacaré Dourado</h1></div><Crown aria-hidden="true"/></header>
   <div className="h2p-actions h2p-mode-tabs" aria-label="Modo de jogo"><button type="button" aria-pressed={false} onClick={()=>setMode("solo")}>Solo</button><button type="button" aria-pressed={true} onClick={()=>setMode("multiplayer")}>Multiplayer</button></div>
   <H2SharedDraw game="jacare" cpToken={cpToken} renderJacare={board=><section className="h2p-table h2p-shared-jacare-board" data-result-ready={!!board}>
