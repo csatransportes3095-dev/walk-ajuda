@@ -87,11 +87,15 @@ async function runRoom<S,A,V extends {turn:number|null}>(customer:number,rules:M
    const current=()=>result(room,customer,rules,expires,now);
    if(command.kind==="status")return current();
    if(command.kind==="join"){
-     // Returning an existing room is safe even if admin has hidden the game.
-     if(room&&(room.phase==="waiting"||room.phase==="playing"))return current();
-     if(!visible)throw new TRPCError({code:"FORBIDDEN",message:"Jogo indisponível para novas partidas."});
      const [seen]=await tx.execute(sql`SELECT request_id FROM h2_multiplayer_requests_v1 WHERE game=${game} AND customer_id=${customer} AND request_id=${command.requestId}`);
      if((seen as unknown[]).length)return current();
+     // Record even a no-op join while already in a room. Otherwise a delayed
+     // retransmission could allocate another room after this match finishes.
+     if(room&&(room.phase==="waiting"||room.phase==="playing")){
+       await tx.execute(sql`INSERT INTO h2_multiplayer_requests_v1(game,customer_id,request_id) VALUES(${game},${customer},${command.requestId})`);
+       return current();
+     }
+     if(!visible)throw new TRPCError({code:"FORBIDDEN",message:"Jogo indisponível para novas partidas."});
      const [open]=await tx.execute(sql`SELECT state_json,expires_at_ms FROM h2_multiplayer_rooms_v1 WHERE game=${game}
        AND phase='waiting' AND player_count<${rules.maxPlayers} AND expires_at_ms>${now} ORDER BY created_at,id LIMIT 1 FOR UPDATE`);
      const candidate=(open as unknown as RoomRow[])[0];

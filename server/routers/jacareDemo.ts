@@ -337,8 +337,11 @@ async function blackjack(id:number,command:BlackjackCommand){
     if(command.kind==="join"){
       const [seen]=await tx.execute(sql`SELECT request_id FROM jacare_blackjack_requests_v1 WHERE customer_id=${id} AND request_id=${command.requestId}`);
       const seenRows=seen as unknown as {request_id:string}[];
-      if(seenRows.length||member.request_id===command.requestId||room&&(room.phase==="waiting"||room.phase==="playing"))return blackjackView(tx,id,room);
+      if(seenRows.length||member.request_id===command.requestId)return blackjackView(tx,id,room);
       await tx.execute(sql`INSERT INTO jacare_blackjack_requests_v1(customer_id,request_id) VALUES(${id},${command.requestId})`);
+      // Remember no-op joins as well: a delayed retry must never debit credits
+      // or create a new round after the original room has ended.
+      if(room&&(room.phase==="waiting"||room.phase==="playing"))return blackjackView(tx,id,room);
       const mode=command.mode;
       if(mode==="multiplayer"){
         const [open]=await tx.execute(sql`SELECT state_json FROM jacare_blackjack_rooms_v1 WHERE mode='multiplayer' AND phase='waiting' AND JSON_LENGTH(state_json, '$.seats')<5 ORDER BY created_at,id LIMIT 1 FOR UPDATE`);
