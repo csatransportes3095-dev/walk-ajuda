@@ -30,6 +30,9 @@ on:
       - 'scripts/h2-games-visual-smoke.mjs'
       - 'scripts/h2-multiplayer-fixture.ts'
       - 'scripts/h2-multiplayer-db-smoke.ts'
+      - 'scripts/h2-physical-qa.ts'
+      - 'scripts/h2-physical-qa/**'
+      - 'docs/h2-games-physical-qa.md'
       - '.github/workflows/h2-games-visual-ci.yml'
 
 permissions:
@@ -106,3 +109,39 @@ jobs:
           path: h2-games-visual-artifacts/
           if-no-files-found: ignore
           retention-days: 7
+
+  physical-qa-kit:
+    # Verify the local QA package on a fresh database, not on a deployed app.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    services:
+      mysql:
+        image: mysql:8.0
+        env:
+          MYSQL_ROOT_PASSWORD: h2-ci-root-only
+          MYSQL_DATABASE: h2_multiplayer_ci
+          MYSQL_USER: h2_ci
+          MYSQL_PASSWORD: h2-ci-fixture-only
+        ports:
+          - 3306/tcp
+        options: >-
+          --health-cmd="mysqladmin ping -h 127.0.0.1"
+          --health-interval=10s
+          --health-timeout=5s
+          --health-retries=12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile --ignore-scripts
+      - name: Verify local physical-device QA kit (not a physical device test)
+        env:
+          H2_PHYSICAL_QA: '1'
+          H2_QA_DB_PORT: ${{ job.services.mysql.ports[3306] }}
+          NODE_ENV: test
+        run: pnpm exec tsx scripts/h2-physical-qa.ts --verify
