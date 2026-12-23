@@ -5,7 +5,7 @@ import {deck,shuffle,randomInt,type Card,type RNG,type TrickResult} from "./h2Pr
 // are exposed. All scoring is local and has no relation to the H2 wallet.
 export type Meld={id:number;cards:Card[]};
 export type TrancaSeat={hand:Card[];melds:Meld[];redThrees:Card[];dead:Card[];tookDead:boolean};
-export type TrancaState={player:TrancaSeat;cpu:TrancaSeat;stock:Card[];discard:Card[];phase:"draw"|"play"|"finished";winner:TrickResult|null;wentOut:"player"|"cpu"|null;note:string;nextMeld:number};
+export type TrancaState={player:TrancaSeat;cpu:TrancaSeat;stock:Card[];discard:Card[];phase:"draw"|"play"|"cpu"|"finished";winner:TrickResult|null;wentOut:"player"|"cpu"|null;note:string;nextMeld:number};
 export const redThree=(c:Card)=>c.rank===3&&(c.suit==="hearts"||c.suit==="diamonds");
 export const blackThree=(c:Card)=>c.rank===3&&!redThree(c);
 export function validMeld(cards:readonly Card[]):boolean{
@@ -101,8 +101,11 @@ function cpuTurn(s:TrancaState){
  return s;
 }
 export type TrancaAction={type:"draw"}|{type:"pile"|"meld";ids:string[];target?:number}|{type:"discard";id:string};
-export function trancaAction(state:TrancaState,action:TrancaAction):TrancaState{
- if(state.phase==="finished")return state;
+export function advanceTrancaCpu(state:TrancaState):TrancaState{
+ return state.phase==="cpu"?cpuTurn(structuredClone(state)):state;
+}
+export function trancaAction(state:TrancaState,action:TrancaAction,deferCpu=false):TrancaState{
+ if(state.phase==="finished"||state.phase==="cpu")return state;
  const s=structuredClone(state),seat=s.player;
  const fail=(note:string)=>({...state,note});
  if(action.type==="draw"){
@@ -126,7 +129,10 @@ export function trancaAction(state:TrancaState,action:TrancaAction):TrancaState{
   if(s.phase!=="play")return fail("Compre antes de descartar.");
   const card=seat.hand.find(c=>c.id===action.id);if(!card)return fail("Selecione uma carta.");
   if(seat.hand.length===1&&!seat.dead.length&&!canastra(seat))return fail("Você precisa de uma canastra antes de bater.");
-  seat.hand=seat.hand.filter(c=>c.id!==card.id);s.discard.push(card);afterEmpty(s,"player");return isFinished(s)?s:cpuTurn(s);
+  seat.hand=seat.hand.filter(c=>c.id!==card.id);s.discard.push(card);afterEmpty(s,"player");
+  if(isFinished(s))return s;
+  if(deferCpu){s.phase="cpu";s.note="Computador está jogando.";return s;}
+  return cpuTurn(s);
  }
  return state;
 }
