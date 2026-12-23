@@ -148,7 +148,7 @@ function Game({cpToken,onBack}:{cpToken:string;onBack:()=>void}){
 
         </div>
         <div className="jd-receipt-total"><b>{rolling||!last?"—":(net>0?"+":"")+count(net)}</b><small>créditos líquidos</small></div>
-        {!rolling&&last&&<div className="h2g-receipt-metrics"><div><span>Usado</span><b>{count(last.cost)}</b></div><div><span>Combinação</span><b>{last.symbol?labels[last.symbol]:"—"}</b></div><div><span>Retorno</span><b>{count(reward)}</b></div><div><span>Multiplicador</span><b>{last.cost>0?count(reward/last.cost)+"×":"—"}</b></div></div>}
+        {!rolling&&last&&<div className="h2g-receipt-metrics"><div><span>Usado</span><b>{count(last.cost)}</b></div><div><span>Combinação</span><b>{last.symbol?labels[last.symbol]:"—"}</b></div><div><span>Retorno</span><b>{count(reward)}</b></div><div><span>Multiplicador</span><b>{last.cost>0?(reward/last.cost).toLocaleString("pt-BR",{maximumFractionDigits:2})+"×":"—"}</b></div></div>}
       </div>
       <div className="jd-console">
         <div className="jd-controls">
@@ -175,6 +175,10 @@ function Game({cpToken,onBack}:{cpToken:string;onBack:()=>void}){
 
 function Hub({cpToken}:{cpToken:string}){
   const [game,setGame]=useState<"hub"|"jacare"|"blackjack">("hub"),[balance,setBalance]=useState<number|null>(null),[error,setError]=useState("");
+  const visibility=trpc.jacareDemo.lobbyVisibility.useQuery(undefined,{enabled:game==="hub",staleTime:0,refetchInterval:game==="hub"?15000:false,refetchOnWindowFocus:true,retry:1});
+  const showJacare=!visibility.isError&&(visibility.data?.visibility==="both"||visibility.data?.visibility==="jacare");
+  const showBlackjack=!visibility.isError&&(visibility.data?.visibility==="both"||visibility.data?.visibility==="blackjack");
+  const visibleCount=Number(showJacare)+Number(showBlackjack);
   useGameActivity(cpToken,game);
   useLayoutEffect(()=>{window.scrollTo({top:0,left:0,behavior:"instant"});},[game]);
   const status=trpc.jacareDemo.status.useMutation();
@@ -196,19 +200,21 @@ function Hub({cpToken}:{cpToken:string}){
       <p>SUA PLATAFORMA DE DEMONSTRAÇÕES</p>
       <span className="h2g-hero-edition">DEMONSTRAÇÕES GRATUITAS · 18+</span>
     </section>
-    <div className="bj-wallet h2g-lobby-wallet"><Wallet size={26}/><div><small>CARTEIRA COMPARTILHADA</small><strong>{balance===null?"—":count(balance)}</strong><span>Créditos fictícios · sem valor monetário</span></div><span className="h2g-wallet-note">Saldo compartilhado pelos dois jogos</span></div>
+    <div className="bj-wallet h2g-lobby-wallet"><Wallet size={26}/><div><small>CARTEIRA COMPARTILHADA</small><strong>{balance===null?"—":count(balance)}</strong><span>Créditos fictícios · sem valor monetário</span></div><span className="h2g-wallet-note">Saldo compartilhado entre as demonstrações</span></div>
     {error&&<p role="alert">{error} <a href="/login">Entrar</a></p>}
-    <section className="h2g-library" aria-labelledby="h2g-library-title"><div className="h2g-section-head"><div><h2 id="h2g-library-title">Escolha seu jogo</h2></div><span>2 demonstrações</span></div><div className="bj-game-grid">
-      <button type="button" className="bj-game-card h2g-game-card" onClick={()=>setGame("jacare")}>
+    <section className="h2g-library" aria-labelledby="h2g-library-title"><div className="h2g-section-head"><div><h2 id="h2g-library-title">Escolha seu jogo</h2></div><span>{visibleCount} {visibleCount===1?"demonstração":"demonstrações"}</span></div>
+    {visibility.isPending?<p role="status" className="h2g-library-notice">Consultando jogos disponíveis…</p>:visibility.isError?<p role="alert" className="h2g-library-notice">Não foi possível consultar os jogos. <button type="button" onClick={()=>void visibility.refetch()}>Tentar novamente</button></p>:visibleCount===0?<p role="status" className="h2g-library-notice">Nenhum jogo está disponível no momento.</p>:null}
+    <div className="bj-game-grid" data-visible-games={visibleCount}>
+      {showJacare&&<button type="button" className="bj-game-card h2g-game-card" onClick={()=>setGame("jacare")}>
         <div className="bj-game-art h2g-cover h2g-cover--croc" aria-hidden="true"><img src="/jacare-media/h2-approved-croc-cover.svg" alt="" draggable={false}/></div>
         <div className="h2g-card-copy"><h3>JACARÉ DOURADO</h3><span className="h2g-card-kicker">COMBINAÇÕES · DEMO</span></div>
         <span className="h2g-game-action">Abrir jogo <ChevronRight size={18} aria-hidden="true"/></span>
-      </button>
-      <button type="button" className="bj-game-card h2g-game-card" onClick={()=>setGame("blackjack")}>
+      </button>}
+      {showBlackjack&&<button type="button" className="bj-game-card h2g-game-card" onClick={()=>setGame("blackjack")}>
         <div className="bj-game-art h2g-cover h2g-cover--cards" aria-hidden="true"><img src="/jacare-media/h2-approved-blackjack-cover.svg" alt="" draggable={false}/></div>
         <div className="h2g-card-copy"><h3>BLACKJACK 21</h3><span className="h2g-card-kicker">CARTAS · SOLO / MULTI</span></div>
         <span className="h2g-game-action">Abrir jogo <ChevronRight size={18} aria-hidden="true"/></span>
-      </button>
+      </button>}
     </div></section><p className="bj-hub-note">1.000 créditos gratuitos a cada 24h · sem valor monetário<br/>Presença e duração aproximada de uso registradas para administração dos jogos.</p>
   </div></main>;
 }
