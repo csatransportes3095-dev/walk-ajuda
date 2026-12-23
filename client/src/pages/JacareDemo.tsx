@@ -10,6 +10,9 @@ import BlackjackDemo from "./BlackjackDemo";
 import {useGameActivity} from "./useGameActivity";
 import "./H2GamesVisual.css";
 import "./H2GamesReference.css";
+import {H2_GAMES,type H2GameId} from "@shared/h2GameCatalog";
+import H2PracticeArena from "./H2PracticeArena";
+import {Spade,Club,Dices,Disc3,Layers} from "lucide-react";
 type View={balance:number;nextGrantAt:number;serverNow:number;sequence:number;granted:number;last:DemoResult|null;housePercent:number;fund:number};
 const chance=(weight:number)=>(weight*100/ODDS_SCALE).toLocaleString("pt-BR",{maximumFractionDigits:4})+"%";
 const labels:Record<Animal,string>={croc:"Jacaré",fish:"Peixe",duck:"Pato",turtle:"Tartaruga",bonus:"Bônus"};
@@ -175,12 +178,12 @@ function Game({cpToken,onBack}:{cpToken:string;onBack:()=>void}){
 }
 
 function Hub({cpToken}:{cpToken:string}){
-  const [game,setGame]=useState<"hub"|"jacare"|"blackjack">("hub"),[balance,setBalance]=useState<number|null>(null),[error,setError]=useState("");
+  const [game,setGame]=useState<"hub"|H2GameId>("hub"),[balance,setBalance]=useState<number|null>(null),[error,setError]=useState("");
   const visibility=trpc.jacareDemo.lobbyVisibility.useQuery(undefined,{enabled:game==="hub",staleTime:0,refetchInterval:game==="hub"?15000:false,refetchOnWindowFocus:true,retry:1});
-  const showJacare=!visibility.isError&&(visibility.data?.visibility==="both"||visibility.data?.visibility==="jacare");
-  const showBlackjack=!visibility.isError&&(visibility.data?.visibility==="both"||visibility.data?.visibility==="blackjack");
-  const visibleCount=Number(showJacare)+Number(showBlackjack);
-  useGameActivity(cpToken,game);
+  const visibleGames=visibility.isError?[]:visibility.data?.games??[];
+  const showJacare=visibleGames.includes("jacare"),showBlackjack=visibleGames.includes("blackjack");
+  const visibleCount=visibleGames.length;
+  useGameActivity(cpToken,game==="jacare"||game==="blackjack"?game:"hub");
   useLayoutEffect(()=>{window.scrollTo({top:0,left:0,behavior:"instant"});},[game]);
   const status=trpc.jacareDemo.status.useMutation();
   const statusAsync=status.mutateAsync;
@@ -193,6 +196,7 @@ function Hub({cpToken}:{cpToken:string}){
   },[game,cpToken,statusAsync]);
   if(game==="blackjack")return <BlackjackDemo cpToken={cpToken} onBack={()=>setGame("hub")}/>;
   if(game==="jacare")return <Game cpToken={cpToken} onBack={()=>setGame("hub")}/>;
+  if(game!=="hub")return <H2PracticeArena key={game} game={game} onBack={()=>setGame("hub")}/>;
   return <main className="bj-hub gr-page gr-lobby h2g-skin h2g-lobby h2g-premium h2g-reference"><div className="bj-hub-shell">
     <header className="bj-hub-head"><a href="/" aria-label="Voltar ao site"><ArrowLeft size={20}/><span>Voltar ao site</span></a><h1><Crown size={23} aria-hidden="true"/><span>H2</span> GAMES</h1><small>DEMO · 18+</small></header>
     <section className="h2g-premium-hero" aria-label="H2 Games">
@@ -201,7 +205,7 @@ function Hub({cpToken}:{cpToken:string}){
       <p>SUA PLATAFORMA DE DEMONSTRAÇÕES</p>
       <span className="h2g-hero-edition">DEMONSTRAÇÕES GRATUITAS · 18+</span>
     </section>
-    <div className="bj-wallet h2g-lobby-wallet"><Wallet size={26}/><div><small>CARTEIRA COMPARTILHADA</small><strong>{balance===null?"—":count(balance)}</strong><span>Créditos fictícios · sem valor monetário</span></div><span className="h2g-wallet-note">Saldo compartilhado entre as demonstrações</span></div>
+    <div className="bj-wallet h2g-lobby-wallet"><Wallet size={26}/><div><small>CARTEIRA COMPARTILHADA</small><strong>{balance===null?"—":count(balance)}</strong><span>Créditos fictícios · sem valor monetário</span></div><span className="h2g-wallet-note">Saldo de Jacaré e Blackjack</span></div>
     {error&&<p role="alert">{error} <a href="/login">Entrar</a></p>}
     <section className="h2g-library" aria-labelledby="h2g-library-title"><div className="h2g-section-head"><div><h2 id="h2g-library-title">Escolha seu jogo</h2></div><span>{visibleCount} {visibleCount===1?"demonstração":"demonstrações"}</span></div>
     {visibility.isPending?<p role="status" className="h2g-library-notice">Consultando jogos disponíveis…</p>:visibility.isError?<p role="alert" className="h2g-library-notice">Não foi possível consultar os jogos. <button type="button" onClick={()=>void visibility.refetch()}>Tentar novamente</button></p>:visibleCount===0?<p role="status" className="h2g-library-notice">Nenhum jogo está disponível no momento.</p>:null}
@@ -216,7 +220,15 @@ function Hub({cpToken}:{cpToken:string}){
         <div className="h2g-card-copy"><h3>BLACKJACK 21</h3><span className="h2g-card-kicker">CARTAS · SOLO / MULTI</span></div>
         <span className="h2g-game-action">Abrir jogo <ChevronRight size={18} aria-hidden="true"/></span>
       </button>}
-    </div></section><p className="bj-hub-note">1.000 créditos gratuitos a cada 24h · sem valor monetário<br/>Presença e duração aproximada de uso registradas para administração dos jogos.</p>
+      {H2_GAMES.filter(item=>item.id!=="jacare"&&item.id!=="blackjack"&&visibleGames.includes(item.id)).map(item=>{
+        const Art=item.id==="roulette"?Disc3:item.id==="domino"?Dices:item.id==="tranca"?Layers:item.id==="truco-mineiro"?Club:Spade;
+        return <button key={item.id} type="button" className="bj-game-card h2g-game-card h2g-practice-tile" data-game={item.id} onClick={()=>setGame(item.id)}>
+          <div className="bj-game-art h2g-cover h2g-cover--practice" aria-hidden="true"><Art strokeWidth={1.4}/><span>H2</span></div>
+          <div className="h2g-card-copy"><h3>{item.label}</h3><span className="h2g-card-kicker">{item.description}</span></div>
+          <span className="h2g-game-action">Abrir treino <ChevronRight size={18} aria-hidden="true"/></span>
+        </button>;
+      })}
+    </div></section><p className="bj-hub-note">Jacaré e Blackjack: 1.000 créditos gratuitos a cada 24h, sem valor monetário.<br/>Os outros jogos são treinos locais sem carteira. Presença aproximada registrada no Jacaré e Blackjack.</p>
   </div></main>;
 }
 export default function JacareDemo(){
