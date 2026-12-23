@@ -132,8 +132,10 @@ button.h2p-card{cursor:pointer}
 .h2p-chain-ends>button span{grid-column:1/-1;font-size:10px}
 .h2p-chain-ends>button:disabled{opacity:.55}
 .h2p-chain-ends .h2p-stock{min-height:73px}
-.h2p-wheel{--diameter:min(78vw,350px);--radius:calc(var(--diameter)*.423);width:var(--diameter);max-width:100%;aspect-ratio:1;position:relative;display:grid;place-items:center;justify-self:center;
+.h2p-wheel{--diameter:min(78vw,350px);--radius:calc(var(--diameter)*.5 - 27px);width:var(--diameter);max-width:100%;aspect-ratio:1;position:relative;display:grid;place-items:center;justify-self:center;
  border:7px solid #b6a07b;border-radius:50%;background:radial-gradient(circle,#554839 0 33%,#27372e 34% 63%,#b99c6b 64% 65%,#222b25 66%);box-shadow:inset 0 0 12px #0008,0 6px 18px #0006}
+/* Keep the rotating square's overflow inside the stationary wheel, not the page. */
+.h2p-wheel-viewport{position:absolute;inset:0;overflow:hidden;border-radius:50%}
 .h2p-wheel-ring{position:absolute;inset:0;border-radius:50%;transition:transform 620ms cubic-bezier(.22,.68,.27,1)}
 .h2p-wheel-pocket{position:absolute;top:calc(50% - 11px);left:calc(50% - 11px);width:22px;height:22px;border-radius:3px;display:grid;place-items:center;font-size:10px;line-height:1;font-weight:700;border:1px solid #d4c3a880;transform:rotate(calc(var(--i)*9.7297297deg)) translateY(calc(-1*var(--radius))) rotate(calc(var(--i)*-9.7297297deg))}
 .h2p-pocket-red{background:#883a40}.h2p-pocket-black{background:#19221e}.h2p-pocket-green{background:#32664a}
