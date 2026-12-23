@@ -1,3 +1,4 @@
+import {H2_GAME_IDS,normalizeGameVisibility} from "../../shared/h2GameCatalog";
 import { randomInt,randomUUID } from "node:crypto";
 import { parse as parseCookieHeader } from "cookie";
 import jwt from "jsonwebtoken";
@@ -460,25 +461,24 @@ async function grantCredits(input:GrantInput,operator:string){
     return {...grantView({request_id:input.requestId,customer_id:id,credits:input.credits,reason:input.reason,operator_id:operator,balance_before_whole:before,balance_after_whole:after,half_credit:w.half,created_at_ms:w.now}),duplicate:false};
   },{isolationLevel:"read committed"});
 }
-// The lobby visibility is independent of wallet, prizes and active game sessions.
-const gameVisibilitySchema=z.enum(["both","jacare","blackjack","none"]);
+// The lobby visibility is independent of the wallet and active sessions.
+const gameVisibilitySchema=z.array(z.enum(H2_GAME_IDS)).max(H2_GAME_IDS.length).refine(ids=>new Set(ids).size===ids.length);
 const gameVisibilityKey="h2_games_lobby_visibility";
 async function readGameVisibility(){
   const db=await getDb();
   if(!db)throw new TRPCError({code:"SERVICE_UNAVAILABLE",message:"Não foi possível consultar os jogos disponíveis."});
   const rows=await db.select({value:siteSettings.settingValue}).from(siteSettings).where(eq(siteSettings.settingKey,gameVisibilityKey)).limit(1);
-  if(!rows.length)return {visibility:"both" as const};
-  const parsed=gameVisibilitySchema.safeParse(rows[0].value);
-  return {visibility:parsed.success?parsed.data:"none" as const};
+  return {games:normalizeGameVisibility(rows.length?rows[0].value:undefined)};
 }
 export const jacareDemoRouter=router({
   lobbyVisibility:publicProcedure.query(readGameVisibility),
-  setLobbyVisibility:adminProcedure.input(z.object({visibility:gameVisibilitySchema})).mutation(async({input})=>{
+  setLobbyVisibility:adminProcedure.input(z.object({games:gameVisibilitySchema})).mutation(async({input})=>{
     const db=await getDb();
     if(!db)throw new TRPCError({code:"SERVICE_UNAVAILABLE",message:"Configuração indisponível."});
-    await db.insert(siteSettings).values({settingKey:gameVisibilityKey,settingValue:input.visibility}).onDuplicateKeyUpdate({set:{settingValue:input.visibility}});
+    const games=H2_GAME_IDS.filter(id=>input.games.includes(id));
+    await db.insert(siteSettings).values({settingKey:gameVisibilityKey,settingValue:JSON.stringify(games)}).onDuplicateKeyUpdate({set:{settingValue:JSON.stringify(games)}});
     const saved=await readGameVisibility();
-    if(saved.visibility!==input.visibility)throw new TRPCError({code:"CONFLICT",message:"Outra alteração ocorreu. Atualize o painel e confirme novamente."});
+    if(JSON.stringify(saved.games)!==JSON.stringify(games))throw new TRPCError({code:"CONFLICT",message:"Outra alteração ocorreu. Atualize o painel e confirme novamente."});
     return saved;
   }),
   gamePresence:publicProcedure.input(sessionInput.extend({game:gameActivityGame,engaged:z.boolean()})).mutation(async({input})=>recordGameActivity(await customerId(input.cpToken),input.game,input.engaged)),
