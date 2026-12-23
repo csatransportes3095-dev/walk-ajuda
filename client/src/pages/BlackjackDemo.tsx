@@ -94,7 +94,7 @@ export default function BlackjackDemo({cpToken,onBack}:{cpToken:string;onBack:()
   const multiplayer=room?.mode==="multiplayer"&&(active||finished)||!active&&mode==="multiplayer";
   const net=self?self.payoutHalf/2-self.cost:0;
   const validCost=Number.isInteger(cost)&&cost>=1&&cost<=50&&cost<=(data?.balance??0);
-  return <main className="bj-page bj-compact bj-readable bj-table-screen gr-page h2g-skin h2g-blackjack"><div className="bj-shell">
+  return <main className="bj-page bj-compact bj-readable bj-table-screen gr-page h2g-skin h2g-blackjack h2g-stage-v2"><div className="bj-shell">
     <header className="bj-head">
       <button type="button" onClick={onBack} disabled={busy} aria-label="Voltar aos jogos"><ArrowLeft size={18}/> Jogos</button>
       <h1>BLACKJACK <em>21</em></h1>
@@ -104,17 +104,16 @@ export default function BlackjackDemo({cpToken,onBack}:{cpToken:string;onBack:()
       <Wallet size={22}/><div><small>SALDO FICTÍCIO</small><strong>{data?fmt(data.balance):"—"} <small>créditos</small></strong></div>
       <div className="bj-cost"><small>{active?"RODADA":"MODO"}</small><b>{active&&self?fmt(self.cost):displayMode==="solo"?"Solo":"Multiplayer"}</b></div>
     </section>
-    <BlackjackTable room={room} multiplayer={multiplayer} motion={motion} outcomesVisible={outcomesVisible} onPresentationComplete={onPresentationComplete}/>
-    <div className="bj-round-status" role="status" aria-live="polite" aria-busy={busy}>
+    <BlackjackTable room={room} multiplayer={multiplayer} motion={motion} outcomesVisible={outcomesVisible} onPresentationComplete={onPresentationComplete} mediaMode="static"/>
+    <div className="bj-round-status" data-outcome={outcomesVisible?(net>0?"profit":net===0?"refund":"loss"):"pending"} role="status" aria-live="polite" aria-busy={busy}>
       {finished&&!outcomesVisible?<div><strong>Dealer revelando sua mão</strong><span>O resultado aparece após a revelação completa.</span></div>:
-      finished&&self?.outcome?<><div><strong>{outcomes[self.outcome]}</strong><span>Usado: {fmt(self.cost)} · Devolvido: {fmt(self.payoutHalf/2)}</span></div><b className="bj-net-value">{net>0?"+":""}{fmt(net)} <small>créd.</small></b></>:
+      finished&&self?.outcome?<><div><strong>{outcomes[self.outcome]}</strong><span>Usado: {fmt(self.cost)} · Devolvido: {fmt(self.payoutHalf/2)}</span></div><b className="bj-net-value">{net>0?"+":""}{fmt(net)} <small>líquido</small></b></>:
       waiting?<><div><strong>Aguardando jogadores reais</strong><span>Mínimo de 2 para iniciar</span></div><b>{room.seats.length}/5</b></>:
       playing?<><div><strong>{yours?"Sua vez":(room.turn!==null?room.seats[room.turn].label:"Dealer")+" está jogando"}</strong><span>Após 90 s sem ação, a mão para.</span></div></>:
       <div><strong>{busy?"Confirmando com o servidor":"Escolha o valor da rodada"}</strong><span>Créditos fictícios, sem valor monetário.</span></div>}
     </div>
     {error&&<div className="bj-error" role="alert"><span>{error}</span><button disabled={busy} onClick={()=>void reload()}>Consultar novamente</button>{pendingJoin.current&&!active&&<button disabled={busy} onClick={()=>{pendingJoin.current=null;void reload();}}>Voltar à seleção</button>}</div>}
     <div className="bj-controls-dock">
-      <h2 className="h2g-panel-heading">Controles da mesa</h2>
       {waiting&&<div className="bj-actions"><button disabled={busy||room.seats.length<2} onClick={()=>void command("start")}>Iniciar rodada</button><button disabled={busy} onClick={()=>void command("leave")}>Sair e devolver</button></div>}
       {playing&&<div className="bj-actions"><button disabled={!yours||busy} onClick={()=>void command("hit")}>Pedir carta</button><button disabled={!yours||busy} onClick={()=>void command("stand")}>Parar</button></div>}
       {!active&&<>
