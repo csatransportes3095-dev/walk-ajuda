@@ -1,4 +1,5 @@
 import {H2_GAME_IDS,normalizeGameVisibility} from "../../shared/h2GameCatalog";
+import {humanTruco} from "../h2MultiplayerStorage";
 import { randomInt,randomUUID } from "node:crypto";
 import { parse as parseCookieHeader } from "cookie";
 import jwt from "jsonwebtoken";
@@ -470,7 +471,24 @@ async function readGameVisibility(){
   const rows=await db.select({value:siteSettings.settingValue}).from(siteSettings).where(eq(siteSettings.settingKey,gameVisibilityKey)).limit(1);
   return {games:normalizeGameVisibility(rows.length?rows[0].value:undefined)};
 }
+const humanTrucoGame=z.enum(["truco-paulista","truco-mineiro"]);
+const humanTrucoAction=z.discriminatedUnion("type",[
+  z.object({type:z.literal("card"),cardId:z.string().min(1).max(80)}),
+  z.object({type:z.literal("raise")}),z.object({type:z.literal("accept")}),z.object({type:z.literal("run")}),
+  z.object({type:z.literal("next")}),z.object({type:z.literal("forfeit")}),
+]);
+const roomRevision={roomId:z.string().uuid(),revision:z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER)};
+const humanTrucoCommand=z.discriminatedUnion("kind",[
+  z.object({kind:z.literal("status")}),z.object({kind:z.literal("join"),requestId:z.string().uuid()}),
+  z.object({kind:z.literal("start"),...roomRevision}),z.object({kind:z.literal("leave"),...roomRevision}),
+  z.object({kind:z.literal("act"),...roomRevision,action:humanTrucoAction}),
+]);
 export const jacareDemoRouter=router({
+  humanTruco:publicProcedure.input(sessionInput.extend({game:humanTrucoGame,command:humanTrucoCommand})).mutation(async({input})=>{
+    const id=await customerId(input.cpToken);
+    const visible=input.command.kind==="join"||input.command.kind==="start"?(await readGameVisibility()).games.includes(input.game):true;
+    return humanTruco(id,input.game,input.command,visible);
+  }),
   lobbyVisibility:publicProcedure.query(readGameVisibility),
   setLobbyVisibility:adminProcedure.input(z.object({games:gameVisibilitySchema})).mutation(async({input})=>{
     const db=await getDb();

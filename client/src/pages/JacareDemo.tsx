@@ -205,7 +205,7 @@ function Hub({cpToken}:{cpToken:string}){
   if(game!=="hub"&&!restored)return <main className="jd-page">{visibility.isError?<><p role="alert">Não foi possível recuperar o jogo.</p><button onClick={()=>void visibility.refetch()}>Tentar novamente</button><button onClick={()=>setGame("hub")}>Voltar aos jogos</button></>:<p role="status">Recuperando partida…</p>}</main>;
   if(game==="blackjack")return <BlackjackDemo cpToken={cpToken} onBack={()=>setGame("hub")}/>;
   if(game==="jacare")return <Game cpToken={cpToken} onBack={()=>setGame("hub")}/>;
-  if(game!=="hub")return <H2PracticeArena key={game} game={game} onBack={()=>setGame("hub")}/>;
+  if(game!=="hub")return <H2PracticeArena key={game} game={game} cpToken={cpToken} onBack={()=>setGame("hub")}/>;
   return <main className="bj-hub gr-page gr-lobby h2g-skin h2g-lobby h2g-premium h2g-reference"><div className="bj-hub-shell">
     <header className="bj-hub-head"><a href="/" aria-label="Voltar ao site"><ArrowLeft size={20}/><span>Voltar ao site</span></a><h1><Crown size={23} aria-hidden="true"/><span>H2</span> GAMES</h1><small>DEMO · 18+</small></header>
     <section className="h2g-premium-hero" aria-label="H2 Games">

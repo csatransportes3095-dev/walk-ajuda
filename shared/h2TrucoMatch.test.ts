@@ -123,3 +123,15 @@ describe("Server multiplayer foundation (two real seats, no wallet)",()=>{
    expect(()=>joinWaitingRoom(cancelled,202,rules)).toThrow("room_not_waiting");
  });
 });
+
+describe("Multiplayer explicit surrender",()=>{
+ it("lets either authenticated participant concede even outside their turn, without exposing hands",()=>{
+  const rules=humanTrucoRules("truco-paulista",rng(45));
+  let room=createWaitingRoom("forfeit-room",101,rules);
+  room=joinWaitingRoom(room,202,rules);room=beginMultiplayer(room,101,room.revision,rules);
+  room=actMultiplayer(room,202,room.revision,{type:"forfeit"},rules);
+  expect(room.phase).toBe("finished");expect(multiplayerView(room,101,rules).state?.winner).toBe(0);
+  expect(multiplayerView(room,202,rules).state?.score).toEqual([12,0]);
+  expect(()=>actMultiplayer(room,101,room.revision,{type:"next"},rules)).toThrow("room_not_playing");
+ });
+});

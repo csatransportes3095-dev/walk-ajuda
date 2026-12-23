@@ -4,7 +4,7 @@ import {createTrucoMatch,playMatchCard,offerRaise,acceptRaise,runTruco,nextTruco
 import {randomInt,type RNG,type TrucoVariant} from "../shared/h2PracticeGames";
 import type {MultiplayerRules} from "./h2MultiplayerRoom";
 
-export type HumanTrucoAction={type:"card";cardId:string}|{type:"raise"|"accept"|"run"|"next"};
+export type HumanTrucoAction={type:"card";cardId:string}|{type:"raise"|"accept"|"run"|"next"|"forfeit"};
 const sideFor=(seat:number):Side=>seat===0?"player":"cpu";
 const seatFor=(side:Side|null)=>side===null?null:side==="player"?0:1;
 function view(s:TrucoMatch,seat:number){
@@ -32,6 +32,12 @@ export function humanTrucoRules(game:TrucoVariant,rng:RNG=randomInt):Multiplayer
         case "accept":return acceptRaise(s,side);
         case "run":return runTruco(s,side);
         case "next":return nextTrucoHand(s,rng);
+        case "forfeit":{
+          if(matchWinner(s))return s;
+          const other=side==="player"?"cpu":"player";
+          const score:[number,number]=[...s.score];score[side==="player"?1:0]=12;
+          return {...s,score,offer:null,hand:{...s.hand,winner:other},reason:"Partida encerrada por desistência ou prazo."};
+        }
         default:return s;
       }
     }};

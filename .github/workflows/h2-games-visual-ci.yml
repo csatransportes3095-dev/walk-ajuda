@@ -59,7 +59,7 @@ jobs:
           EOF
           pnpm exec vitest run --config "$RUNNER_TEMP/h2-games-vitest.config.mjs"
       - name: Type-check local game engines
-        run: pnpm exec tsc --noEmit --strict --target ES2022 --module ESNext --moduleResolution bundler --skipLibCheck shared/h2GameCatalog.ts shared/h2PracticeGames.ts shared/h2Tranca.ts shared/h2TrucoMatch.ts shared/h2PracticeSave.ts shared/h2DemoMoney.ts
+        run: pnpm exec tsc --noEmit --strict --target ES2022 --module ESNext --moduleResolution bundler --skipLibCheck shared/h2GameCatalog.ts shared/h2PracticeGames.ts shared/h2Tranca.ts shared/h2TrucoMatch.ts shared/h2PracticeSave.ts shared/h2DemoMoney.ts server/h2MultiplayerRoom.ts server/h2MultiplayerTruco.ts
       - name: Compile actual frontend and backend
         run: |
           pnpm exec vite build
