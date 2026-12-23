@@ -175,7 +175,7 @@
 .h2g-premium.h2g-reference.h2g-lobby .h2g-practice-tile[data-game="poker"] .h2g-cover--practice,.h2g-premium.h2g-reference.h2g-lobby .h2g-practice-tile[data-game="tranca"] .h2g-cover--practice{background:radial-gradient(ellipse at 50% 25%,#65445d,#211824 76%)}
 .h2g-premium.h2g-reference.h2g-lobby .h2g-practice-tile[data-game="roulette"] .h2g-cover--practice{background:radial-gradient(ellipse at 50% 30%,#6e3b2c,#1c1714 76%)}
 @media(max-width:640px){
- .h2g-premium.h2g-reference.h2g-jacare .jd-cabinet-screen .jd-reels{--cell-h:clamp(46px,min(20vw,calc((100dvh - 370px)/3)),105px)}
+ .h2g-premium.h2g-reference.h2g-jacare .jd-cabinet-screen .jd-reels{--cell-h:clamp(46px,min(20vw,calc((100dvh - 440px)/3)),105px)}
  .h2g-premium.h2g-reference.h2g-jacare .jd-controls{grid-template-columns:minmax(0,1fr)}
  .h2g-premium.h2g-reference.h2g-jacare .jd-receipt-copy .h2g-result-label{font-size:9px;line-height:1.1}
  .h2g-premium.h2g-reference.h2g-jacare .jd-prize-card{padding:6px;gap:2px}
