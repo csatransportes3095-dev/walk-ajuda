@@ -34,7 +34,16 @@ jobs:
       - name: Install project dependencies
         run: pnpm install --frozen-lockfile --ignore-scripts
       - name: Verify existing demo game and presentation rules
-        run: pnpm exec vitest run shared/jacareDaily.test.ts shared/blackjackDemo.test.ts shared/blackjackPresentation.test.ts
+        run: |
+          cat > "$RUNNER_TEMP/h2-games-vitest.config.mjs" <<'EOF'
+          export default {
+            test: {
+              environment: "node",
+              include: ["shared/jacareDaily.test.ts", "shared/blackjackDemo.test.ts", "shared/blackjackPresentation.test.ts"],
+            },
+          };
+          EOF
+          pnpm exec vitest run --config "$RUNNER_TEMP/h2-games-vitest.config.mjs"
       - name: Compile actual frontend
         run: pnpm exec vite build
       - name: Install isolated browser test dependencies
