@@ -3,6 +3,7 @@ import {trpc} from "@/lib/trpc";
 import {WHEEL,rouletteColor} from "@shared/h2PracticeGames";
 import {ANIMALS,type Animal} from "@shared/jacareDaily";
 import "./H2PracticeArena.css";
+import {ConnectionNotice,DecisionClock,RoomLobby} from "./H2MultiplayerUX";
 
 const choicesLabel={red:"Vermelho",black:"Preto",green:"Zero",fish:"Peixe",duck:"Pato",turtle:"Tartaruga",croc:"Jacaré",bonus:"Bônus"} as const;
 type Choice=keyof typeof choicesLabel;
@@ -54,16 +55,16 @@ export default function H2SharedDraw({game,cpToken,renderJacare}:{game:"roulette
  const canPlay=!disabled&&room?.phase==="playing"&&!!state&&state.turn===room.self&&state.ownChoice===null;
  const finished=room?.phase==="finished",result=state?.result;
  const options:readonly Choice[]=game==="roulette"?["red","black","green"]:ANIMALS;
- const join=()=>{pendingJoin.current??=crypto.randomUUID();void send({kind:"join",requestId:pendingJoin.current});};
- function action(kind:"start"|"leave"){if(room)void send({kind,roomId:room.id,revision:room.revision});}
+ const join=()=>{if(disabled)return;pendingJoin.current??=crypto.randomUUID();void send({kind:"join",requestId:pendingJoin.current});};
+ function action(kind:"start"|"leave"){if(room&&!disabled)void send({kind,roomId:room.id,revision:room.revision});}
  function act(value:Extract<Command,{kind:"act"}>["action"]){if(room&&!disabled)void send({kind:"act",roomId:room.id,revision:room.revision,action:value});}
  const outcome=state?.winner===null||state?.winner===undefined?"Aguardando resultado":state.winner==="tie"?"Empate":state.winner===room?.self?"Você venceu":"Adversário venceu";
  return <div className="h2p-shared-draw">
   <p className="h2p-demo-note">Multiplayer · clientes reais · previsão gratuita, sem apostas ou prêmios</p>
-  {error&&<div className="h2p-save-alert" role="alert">{error} <button type="button" onClick={()=>void poll()}>Consultar mesa</button></div>}
-  {!view?<p role="status">Consultando sua mesa…</p>:!room||room.phase==="cancelled"?<section className="h2p-result"><strong>Mesa para dois jogadores</strong><span>Os dois clientes recebem o mesmo resultado.</span><div className="h2p-actions"><button type="button" disabled={disabled} onClick={join}>Entrar na mesa multiplayer</button></div></section>:
-  room.phase==="waiting"?<section className="h2p-result"><strong>Aguardando jogadores reais</strong><span data-testid="h2-multi-player-count">{room.players.length}/2 jogadores</span><span>{room.players.map(p=>p.label).join(" · ")}</span><div className="h2p-actions"><button type="button" disabled={disabled||room.players.length<2} onClick={()=>action("start")}>Iniciar partida</button><button type="button" className="h2p-secondary" disabled={disabled} onClick={()=>action("leave")}>Sair da mesa</button></div><span>A sala de espera expira em até 10 minutos.</span></section>:
-  state&&<section className={"h2p-human-"+game+" h2p-shared-round"} data-revision={room.revision}>
+  <ConnectionNotice busy={busy} error={error} onRetry={()=>void poll()}/>
+  {!view?<p className="h2p-loading" role="status">Consultando sua mesa…</p>:!room||room.phase==="cancelled"?<section className="h2p-result"><strong>Mesa para dois jogadores</strong><span>Os dois clientes recebem o mesmo resultado.</span><div className="h2p-actions"><button type="button" disabled={disabled} onClick={join}>Entrar na mesa multiplayer</button></div></section>:
+  room.phase==="waiting"?<RoomLobby players={room.players} self={room.self} disabled={disabled} deadline={view.deadline} serverNow={view.serverNow} onStart={()=>action("start")} onLeave={()=>action("leave")}/>:
+  state&&<section className={"h2p-human-"+game+" h2p-shared-round"} data-turn={finished?"finished":state.turn===room.self?"self":"other"} data-revision={room.revision}>
    <div className="h2p-score"><div><small>VOCÊ</small><b>{state.ownChoice?"✓":"—"}</b></div><span>PREVISÕES</span><div><small>ADVERSÁRIO</small><b>{state.opponentReady?"✓":"—"}</b></div></div>
    {game==="roulette"?<SharedWheel number={result?.game==="roulette"?result.number:null}/>:renderJacare?.(result?.game==="jacare"?result.board:null)}
    <section className="h2p-result" role="status" aria-live="polite">
@@ -74,7 +75,7 @@ export default function H2SharedDraw({game,cpToken,renderJacare}:{game:"roulette
    </section>
    {!finished&&<><div className="h2p-actions h2p-predictions" aria-label="Escolha sua previsão">{options.map(choice=><button type="button" key={choice} disabled={!canPlay} className="h2p-secondary" aria-pressed={(state.ownChoice??selected)===choice} onClick={()=>setSelected(choice)}>{choicesLabel[choice]}</button>)}</div>
    <div className="h2p-actions"><button type="button" disabled={!canPlay||selected===null} onClick={()=>{if(selected!==null)act({type:"predict",choice:selected});}}>Confirmar previsão</button></div>
-   {view.deadline!==null&&<small className="h2p-demo-note">Prazo da decisão: {Math.max(0,Math.ceil((view.deadline-view.serverNow)/1000))} s</small>}</>}
+   {view.deadline!==null&&<DecisionClock deadline={view.deadline} serverNow={view.serverNow}/>}</>}
    <div className="h2p-actions">{finished?<button type="button" disabled={disabled} onClick={join}>Nova mesa multiplayer</button>:<button type="button" className="h2p-secondary" disabled={disabled} onClick={()=>{if(window.confirm("Desistir desta partida multiplayer?"))act({type:"forfeit"});}}>Desistir da partida</button>}</div>
   </section>}
   <details className="h2p-help"><summary>Regras da sala compartilhada</summary><p>{game==="roulette"?"Preveja vermelho, preto ou zero. Cada um dos 37 números tem a mesma chance (1/37).":"Preveja a figura da célula marcada na segunda coluna, segunda linha. Cada uma das cinco figuras tem chance de 1/5 nessa célula. Esta é uma variante gratuita de previsão, independente das probabilidades e da tabela de prêmios do modo solo."} O servidor revela um único resultado depois das duas previsões. Se ambos acertarem ou ambos errarem, há empate. Se apenas um acertar, vence a rodada. Prazo de 90 segundos por decisão. Não utiliza créditos, não concede prêmios e não movimenta a carteira.</p></details>

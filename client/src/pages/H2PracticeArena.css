@@ -253,3 +253,46 @@ button.h2p-card{cursor:pointer}
 .h2p-shared-jacare-board .h2p-shared-placeholder{display:grid;place-items:center;color:#dfca94;background:#132b22;font-size:clamp(20px,5vw,36px);font-weight:800}
 .h2p-shared-jacare-board .jd-reel:nth-child(2) .jd-cell:nth-child(2){outline:3px solid #ffe0a0;outline-offset:-3px;z-index:2;box-shadow:inset 0 0 0 5px #805a2780}
 .h2p-shared-jacare-board .jd-reel:nth-child(2) .jd-cell:nth-child(2):after{content:"";position:absolute;inset:1px;border:2px solid #ffe0a0;border-radius:4px;pointer-events:none;z-index:5}
+
+/* Shared UX: predictable room occupancy, server-synchronised clock and
+   readable states across all eight games. No changes to the game engines. */
+.h2p-room-lobby{padding:18px 12px;gap:10px}
+.h2p-room-lobby .h2p-room-icon{display:grid;place-items:center;width:52px;height:52px;border:1px solid #cfbb8c80;border-radius:16px;color:#f0d8a3;background:#274333}
+.h2p-room-lobby .h2p-room-count{font-size:13px;font-weight:700;font-variant-numeric:tabular-nums;color:#eddfbe}
+.h2p-room-seats{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;width:min(100%,440px)}
+.h2p-room-seat{display:grid;justify-items:center;gap:5px;min-width:0;padding:12px 6px;border:1px dashed #879c8566;border-radius:12px;background:#12221b;color:#adbaad;text-align:center}
+.h2p-room-seat[data-occupied=true]{border-style:solid;border-color:#81ad91;background:#254434;color:#edf2e8}
+.h2p-room-seat[data-self=true]{border-color:#ddc18a}
+.h2p-room-seat b{font-size:13px;overflow-wrap:anywhere}
+.h2p-room-seat small{display:flex;align-items:center;gap:3px;font-size:11px}
+.h2p-room-lobby[data-ready=true]{border-color:#99bb9b}
+.h2p-room-lobby .h2p-actions{width:min(100%,440px)}
+.h2p-decision-clock{display:grid;gap:4px;width:min(100%,440px);justify-self:center;min-width:0;padding:5px 9px;color:#d8e4d6;background:#15261f;border:1px solid #819d7655;border-radius:9px;font-size:11px;line-height:1.25}
+.h2p-decision-clock>div:first-child{display:flex;gap:6px;align-items:center}
+.h2p-decision-clock b{margin-inline-start:auto;font-size:13px;font-variant-numeric:tabular-nums;color:#f1e6c8;white-space:nowrap}
+.h2p-clock-track{height:4px;background:#31483b;border-radius:9px;overflow:hidden}
+.h2p-clock-track i{display:block;height:100%;background:#a6c9a0;border-radius:inherit}
+.h2p-decision-clock[data-urgent=true]{border-color:#e2bb75;color:#f5dca5}
+.h2p-decision-clock[data-urgent=true] .h2p-clock-track i{background:#e2bb75}
+.h2p-decision-clock small{font-size:10px}
+.h2p-connection-pending,.h2p-loading{display:flex;align-items:center;justify-content:center;gap:6px;margin:0;padding:9px;color:#d9e6d5;font-size:12px;text-align:center}
+.h2p-connection-error{display:flex;align-items:center;flex-wrap:wrap;gap:8px;padding:10px}
+.h2p-connection-error>div{flex:1;min-width:130px}
+.h2p-connection-error p{margin:3px 0;overflow-wrap:anywhere}
+.h2p-connection-error button{flex:none}
+.h2p-page .h2p-mode-tabs button[aria-pressed=true],.h2p-page .h2p-predictions button[aria-pressed=true]{border-color:#e4c78c;background:#4b4531;color:#fff5d8;box-shadow:inset 0 0 0 1px #e4c78c}
+.h2p-page [data-turn=self] .h2p-turn{border-color:#dfcb92;background:#284d38;color:#fff2cf;font-weight:750}
+.h2p-page [data-turn=other] .h2p-turn i{background:#d0b782}
+.h2p-page [data-turn=finished] .h2p-turn i{background:#b9c0b8}
+.h2p-page [data-turn=self] .h2p-player{outline:1px solid #d0c18b70;outline-offset:-1px;border-radius:9px}
+.h2p-page .h2p-actions button:focus-visible{outline-offset:2px}
+.h2p-page .h2p-tranca .h2p-hand-caption{width:100%;max-width:520px}
+@media(min-width:641px){
+ .h2p-page .h2p-tranca .h2p-decision-clock{grid-column:1/-1}
+}
+@media(max-width:640px){
+ .h2p-room-lobby{padding:12px 9px;gap:8px}
+ .h2p-room-seat{padding:9px 5px}
+ .h2p-page .h2p-human-tranca .h2p-opponent>small,.h2p-page .h2p-human-tranca .h2p-meld-zone>span{font-size:10px}
+ .h2p-page .h2p-human-tranca .h2p-player>small{margin:0}
+}

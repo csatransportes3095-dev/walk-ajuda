@@ -573,10 +573,22 @@ try{
           }
           await page.bringToFront();
           await page.getByText("2/2 jogadores",{exact:true}).waitFor({state:"visible"});
+          assert.equal(await page.locator(".h2p-room-seat[data-occupied=true]").count(),2);
+          assert.equal(await page.locator(".h2p-room-seat[data-self=true]").count(),1);
+          assert.equal(await page.locator(".h2p-room-lobby").getAttribute("data-ready"),"true");
           await page.getByRole("button",{name:"Iniciar partida",exact:true}).click();
           const table=page.locator(".h2p-human-truco"),otherTable=other.locator(".h2p-human-truco");
           await table.waitFor({state:"visible"});
+          assert.equal(await table.getAttribute("data-turn"),"self");
+          const clock=page.locator(".h2p-decision-clock");
+          if(await clock.count()){
+            const first=Number(await clock.getAttribute("data-remaining"));
+            assert(first>0&&first<=90);
+            // The visual clock advances locally; no new command is sent.
+            await page.waitForFunction(first=>Number(document.querySelector(".h2p-decision-clock")?.getAttribute("data-remaining"))<first,first,{timeout:2000});
+          }
           await other.bringToFront();await otherTable.waitFor({state:"visible"});
+          assert.equal(await otherTable.getAttribute("data-turn"),"other");
           const a=humanRooms.get(game),firstHand=a.state.hand.player.map(c=>c.id),secondHand=a.state.hand.cpu.map(c=>c.id);
           assert(firstHand.every(id=>!secondHand.includes(id)));
           assert.deepEqual(await table.locator(".h2p-player [data-piece-id]").evaluateAll(els=>els.map(el=>el.dataset.pieceId)),firstHand);
@@ -622,10 +634,22 @@ try{
           }
           await page.bringToFront();
           await page.getByText("2/2 jogadores",{exact:true}).waitFor({state:"visible"});
+          assert.equal(await page.locator(".h2p-room-seat[data-occupied=true]").count(),2);
+          assert.equal(await page.locator(".h2p-room-seat[data-self=true]").count(),1);
+          assert.equal(await page.locator(".h2p-room-lobby").getAttribute("data-ready"),"true");
           await page.getByRole("button",{name:"Iniciar partida",exact:true}).click();
           const selector=".h2p-human-"+game,table=page.locator(selector),otherTable=other.locator(selector),rules=humanRules.get(game);
           await table.waitFor({state:"visible"});
+          assert.equal(await table.getAttribute("data-turn"),"self");
+          const clock=page.locator(".h2p-decision-clock");
+          if(await clock.count()){
+            const first=Number(await clock.getAttribute("data-remaining"));
+            assert(first>0&&first<=90);
+            // The visual clock advances locally; no new command is sent.
+            await page.waitForFunction(first=>Number(document.querySelector(".h2p-decision-clock")?.getAttribute("data-remaining"))<first,first,{timeout:2000});
+          }
           await other.bringToFront();await otherTable.waitFor({state:"visible"});
+          assert.equal(await otherTable.getAttribute("data-turn"),"other");
           const privateView=id=>multiplayerView(humanRooms.get(game),id,rules).state;
           const first=privateView(101),second=privateView(202);
           const ids=v=>v.hand.map(c=>c.id).sort();
@@ -719,10 +743,22 @@ try{
           }
           await page.bringToFront();
           await page.getByText("2/2 jogadores",{exact:true}).waitFor({state:"visible"});
+          assert.equal(await page.locator(".h2p-room-seat[data-occupied=true]").count(),2);
+          assert.equal(await page.locator(".h2p-room-seat[data-self=true]").count(),1);
+          assert.equal(await page.locator(".h2p-room-lobby").getAttribute("data-ready"),"true");
           await page.getByRole("button",{name:"Iniciar partida",exact:true}).click();
           const selector=".h2p-human-"+game,table=page.locator(selector),otherTable=other.locator(selector),rules=humanRules.get(game);
           await table.waitFor({state:"visible"});
+          assert.equal(await table.getAttribute("data-turn"),"self");
+          const clock=page.locator(".h2p-decision-clock");
+          if(await clock.count()){
+            const first=Number(await clock.getAttribute("data-remaining"));
+            assert(first>0&&first<=90);
+            // The visual clock advances locally; no new command is sent.
+            await page.waitForFunction(first=>Number(document.querySelector(".h2p-decision-clock")?.getAttribute("data-remaining"))<first,first,{timeout:2000});
+          }
           await other.bringToFront();await otherTable.waitFor({state:"visible"});
+          assert.equal(await otherTable.getAttribute("data-turn"),"other");
           const privateView=id=>multiplayerView(humanRooms.get(game),id,rules).state;
           const sync=async(participant,n)=>{await participant.bringToFront();await participant.waitForFunction(({selector,n})=>Number(document.querySelector(selector)?.dataset.revision)===n,{selector,n});};
           const first=game==="roulette"?"Vermelho":"Jacaré",second=game==="roulette"?"Preto":"Peixe";

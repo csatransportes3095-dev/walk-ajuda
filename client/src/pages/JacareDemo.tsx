@@ -145,7 +145,7 @@ function Game({cpToken,onBack,onMulti}:{cpToken:string;onBack:()=>void;onMulti:(
       <div className="jd-daily"><Gift size={19}/><div><b>Recarga gratuita</b><span>+{formatDemoWholeBRL(1000)} / 24h · {result?clock(remaining):"—"}</span></div></div>
     </div>
     <section className="jd-machine gr-cabinet jd-cinema">
-      <div className="jd-machine-top"><button type="button" className="jd-rules-link" disabled={rolling} title="Modo solo · abrir sala compartilhada" onClick={onMulti}>Multiplayer</button><button type="button" className="jd-rules-link" disabled={!result||rolling} onClick={()=>setGuide(true)}><List size={16}/> Tabela e chances</button></div>
+      <div className="jd-machine-top"><button type="button" className="jd-rules-link" disabled={rolling||loading} title="Modo solo · abrir sala compartilhada" onClick={onMulti}>Multiplayer</button><button type="button" className="jd-rules-link" disabled={!result||rolling} onClick={()=>setGuide(true)}><List size={16}/> Tabela e chances</button></div>
       <div className="h2g-board-region">
         <div className="jd-cabinet-screen"><div className="jd-stage"><Reels result={last} pending={pending} rolling={rolling} stopped={stopped} animate={animate}/></div></div>
       </div>
@@ -235,12 +235,12 @@ function Hub({cpToken}:{cpToken:string}){
     <div className="bj-game-grid" data-visible-games={visibleCount}>
       {showJacare&&<button type="button" className="bj-game-card h2g-game-card" onClick={()=>setGame("jacare")}>
         <div className="bj-game-art h2g-cover h2g-cover--croc" aria-hidden="true"><img src="/jacare-media/h2-approved-croc-cover.svg" alt="" draggable={false}/></div>
-        <div className="h2g-card-copy"><h3>JACARÉ DOURADO</h3><span className="h2g-card-kicker">COMBINAÇÕES · SOLO / MULTI</span></div>
+        <div className="h2g-card-copy"><h3>JACARÉ DOURADO</h3><span className="h2g-card-kicker">SOLO E MULTIPLAYER</span></div>
         <span className="h2g-game-action">Abrir jogo <ChevronRight size={18} aria-hidden="true"/></span>
       </button>}
       {showBlackjack&&<button type="button" className="bj-game-card h2g-game-card" onClick={()=>setGame("blackjack")}>
         <div className="bj-game-art h2g-cover h2g-cover--cards" aria-hidden="true"><img src="/jacare-media/h2-approved-blackjack-cover.svg" alt="" draggable={false}/></div>
-        <div className="h2g-card-copy"><h3>BLACKJACK 21</h3><span className="h2g-card-kicker">CARTAS · SOLO / MULTI</span></div>
+        <div className="h2g-card-copy"><h3>BLACKJACK 21</h3><span className="h2g-card-kicker">SOLO E MULTIPLAYER</span></div>
         <span className="h2g-game-action">Abrir jogo <ChevronRight size={18} aria-hidden="true"/></span>
       </button>}
       {H2_GAMES.filter(item=>item.id!=="jacare"&&item.id!=="blackjack"&&visibleGames.includes(item.id)).map(item=>{

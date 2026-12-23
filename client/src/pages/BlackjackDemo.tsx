@@ -7,6 +7,8 @@ import BlackjackTable from "./BlackjackTable";
 import {tableMotion,type TableMotion} from "@shared/blackjackPresentation";
 import {useBlackjackAudio} from "./useBlackjackAudio";
 import {usePracticeSave} from "./usePracticeSave";
+import {DecisionClock} from "./H2MultiplayerUX";
+import "./H2PracticeArena.css";
 import "./GameRoom.css";
 import "./BlackjackDemo.css";
 import "./H2GamesVisual.css";
@@ -62,29 +64,26 @@ export default function BlackjackDemo({cpToken,onBack}:{cpToken:string;onBack:()
   useEffect(()=>{
     live.current=true;void reload();
     const focus=()=>void reload();
-    window.addEventListener("focus",focus);
-    return()=>{live.current=false;window.removeEventListener("focus",focus);};
+    window.addEventListener("focus",focus);document.addEventListener("visibilitychange",focus);
+    return()=>{live.current=false;window.removeEventListener("focus",focus);document.removeEventListener("visibilitychange",focus);};
   },[reload]);
   useEffect(()=>{
     if(!active)return;
-    const ownTurn=room?.phase==="playing"&&room.turn===room.self;
-    if(ownTurn&&room.deadline&&data){
-      const timer=window.setTimeout(()=>void reload(),Math.max(100,room.deadline-data.serverNow+100));
-      return()=>clearTimeout(timer);
-    }
     if(room?.mode==="solo")return;
-    const poll=window.setInterval(()=>void reload(),2500);
+    // Poll during every multiplayer turn, including our own, but not in a
+    // hidden tab. The server is the sole authority for turn expiry.
+    const poll=window.setInterval(()=>{if(document.visibilityState==="visible")void reload();},2500);
     return()=>clearInterval(poll);
   },[active,room?.phase,room?.turn,room?.self,room?.deadline,data?.serverNow,reload]);
   async function enter(){
-    if(!data||active||busy||interactivePending.current||cost>data.balance&&!pendingJoin.current)return;
+    if(!data||active||busy||error||interactivePending.current||cost>data.balance&&!pendingJoin.current)return;
     const req=pendingJoin.current??{requestId:crypto.randomUUID(),mode,cost};
     pendingJoin.current=req;
     const next=await run(()=>joinAsync({cpToken,...req}),true);
     if(next){pendingJoin.current=null;}
   }
   async function command(value:"start"|"hit"|"stand"|"leave"){
-    if(!room)return;
+    if(!room||busy||error)return;
     await run(()=>{
       const latest=previousRoom.current;
       if(!latest||latest.id!==room.id||latest.revision!==room.revision)throw Error("Mesa atualizada. Confira a vez e confirme sua ação novamente.");
@@ -110,7 +109,7 @@ export default function BlackjackDemo({cpToken,onBack}:{cpToken:string;onBack:()
       <Wallet size={22}/><div><small>SALDO FICTÍCIO</small><strong>{data?formatDemoBRL(data.balance):"—"}</strong></div>
       <div className="bj-cost"><small>{active?"RODADA FICTÍCIA":"MODO"}</small><b>{active&&self?formatDemoBRL(self.cost):displayMode==="solo"?"Solo":"Multiplayer"}</b></div>
     </section>
-    <BlackjackTable room={room} multiplayer={multiplayer} motion={motion} outcomesVisible={outcomesVisible} onPresentationComplete={onPresentationComplete} mediaMode="static" onDrawCard={()=>void command("hit")} canDrawCard={!!yours&&!busy&&!revealPending}/>
+    <BlackjackTable room={room} multiplayer={multiplayer} motion={motion} outcomesVisible={outcomesVisible} onPresentationComplete={onPresentationComplete} mediaMode="static" onDrawCard={()=>void command("hit")} canDrawCard={!!yours&&!busy&&!error&&!revealPending}/>
     <div className="bj-round-status" data-outcome={outcomesVisible?(net>0?"profit":net===0?"refund":"loss"):"pending"} role="status" aria-live="polite" aria-busy={busy}>
       {finished&&!outcomesVisible?<div><strong>Dealer revelando sua mão</strong><span>O resultado aparece após a revelação completa.</span></div>:
       finished&&self?.outcome?<><div className="h2g-bj-receipt-title"><strong>{outcomes[self.outcome]}</strong><span>RESULTADO DA RODADA</span></div><b className="bj-net-value">{net>0?"+":""}{formatDemoBRL(net)} <small>líquido fictício</small></b><div className="h2g-bj-receipt-details"><span>Usado: <b>{formatDemoBRL(self.cost)}</b></span><span>Devolvido: <b>{formatDemoBRL(self.payoutHalf/2)}</b></span></div></>:
@@ -118,15 +117,16 @@ export default function BlackjackDemo({cpToken,onBack}:{cpToken:string;onBack:()
       playing?<><div><strong>{yours?"Sua vez":(room.turn!==null?room.seats[room.turn].label:"Dealer")+" está jogando"}</strong><span>{room.mode==="solo"?"Sua mão fica salva ao sair.":"Mesa compartilhada · 90 s por turno."}</span></div></>:
       <div><strong>{busy?"Confirmando com o servidor":"Escolha o valor da rodada"}</strong><span>R$ simulados, sem valor monetário.</span></div>}
     </div>
-    {error&&<div className="bj-error" role="alert"><span>{error}</span><button disabled={busy} onClick={()=>void reload()}>Consultar novamente</button>{pendingJoin.current&&!active&&<button disabled={busy} onClick={()=>{pendingJoin.current=null;void reload();}}>Voltar à seleção</button>}</div>}
+    {playing&&room.mode==="multiplayer"&&room.deadline!==null&&data&&<DecisionClock deadline={room.deadline} serverNow={data.serverNow}/>}
+    {error&&<div className="bj-error" role="alert"><span>Mesa sem confirmação. {error}</span><button disabled={busy} onClick={()=>void reload()}>Consultar novamente</button>{pendingJoin.current&&!active&&<button disabled={busy} onClick={()=>{pendingJoin.current=null;void reload();}}>Voltar à seleção</button>}</div>}
     <div className="bj-controls-dock">
-      {waiting&&<div className="bj-actions"><button disabled={busy||room.seats.length<2} onClick={()=>void command("start")}>Iniciar rodada</button><button disabled={busy} onClick={()=>void command("leave")}>Sair e devolver</button></div>}
-      {playing&&<div className="bj-actions"><button disabled={!yours||busy||revealPending} onClick={()=>void command("hit")}>Pedir carta</button><button disabled={!yours||busy||revealPending} onClick={()=>void command("stand")}>Parar</button></div>}
+      {waiting&&<div className="bj-actions"><button disabled={busy||!!error||room.seats.length<2} onClick={()=>void command("start")}>Iniciar rodada</button><button disabled={busy||!!error} onClick={()=>void command("leave")}>Sair e devolver</button></div>}
+      {playing&&<div className="bj-actions"><button disabled={!yours||busy||!!error||revealPending} onClick={()=>void command("hit")}>Pedir carta</button><button disabled={!yours||busy||!!error||revealPending} onClick={()=>void command("stand")}>Parar</button></div>}
       {!active&&<>
         <div className="bj-setup"><div className="bj-mode-tabs" aria-label="Escolher mesa"><button type="button" aria-pressed={mode==="solo"} disabled={busy||!!pendingJoin.current} onClick={()=>setMode("solo")}>Solo · Dealer</button><button type="button" aria-pressed={mode==="multiplayer"} disabled={busy||!!pendingJoin.current} onClick={()=>setMode("multiplayer")}>Multiplayer</button></div>
         <label className="bj-stake bj-stake-menu"><span>Valor</span><select aria-label="Valor da rodada" value={cost} disabled={busy||!!pendingJoin.current} onChange={e=>setCost(Number(e.target.value))}>{[1,5,10,15,20,50,...([1,5,10,15,20,50].includes(cost)?[]:[cost])].sort((a,b)=>a-b).map(n=><option key={n} value={n}>{formatDemoBRL(n)}</option>)}</select></label></div>
         {data&&cost>data.balance&&!pendingJoin.current&&<p className="bj-balance-note" role="status">Saldo fictício insuficiente para {formatDemoBRL(cost)}.</p>}
-        <button className="bj-primary" disabled={busy||!data||(!pendingJoin.current&&!validCost)} onClick={()=>void enter()}>{pendingJoin.current?"Confirmar solicitação anterior":mode==="solo"?"Iniciar mão":"Entrar na mesa"}{!pendingJoin.current&&validCost?" · "+formatDemoBRL(cost)+" fictícios":""}</button>
+        <button className="bj-primary" disabled={busy||!!error||!data||(!pendingJoin.current&&!validCost)} onClick={()=>void enter()}>{pendingJoin.current?"Confirmar solicitação anterior":mode==="solo"?"Iniciar mão":"Entrar na mesa"}{!pendingJoin.current&&validCost?" · "+formatDemoBRL(cost)+" fictícios":""}</button>
       </>}
       <footer className="bj-footer"><ShieldCheck size={13}/> Demo gratuita · 18+ · R$ fictícios, sem valor monetário</footer>
     </div>
