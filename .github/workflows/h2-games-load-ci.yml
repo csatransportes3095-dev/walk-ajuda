@@ -1,0 +1,63 @@
+name: H2 Games - isolated multiplayer load
+on:
+  pull_request:
+    branches: [fix/h2ads-proxy-failover-20261213]
+    paths:
+      - 'server/h2Multiplayer*.ts'
+      - 'server/routers/jacareDemo.ts'
+      - 'server/customerSession.ts'
+      - 'server/customerOtpAccess.ts'
+      - 'server/db.ts'
+      - 'shared/h2PracticeGames.ts'
+      - 'shared/h2Tranca.ts'
+      - 'shared/h2TrucoMatch.ts'
+      - 'shared/blackjackDemo.ts'
+      - 'scripts/h2-multiplayer-db-smoke.ts'
+      - 'scripts/h2-multiplayer-load.ts'
+      - '.github/workflows/h2-games-load-ci.yml'
+permissions:
+  contents: read
+jobs:
+  isolated-load:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 18
+    services:
+      mysql:
+        image: mysql:8.0
+        env:
+          MYSQL_ROOT_PASSWORD: h2-ci-root-only
+          MYSQL_DATABASE: h2_multiplayer_ci
+          MYSQL_USER: h2_ci
+          MYSQL_PASSWORD: h2-ci-fixture-only
+        ports:
+          - 3306/tcp
+        options: >-
+          --health-cmd="mysqladmin ping -h 127.0.0.1"
+          --health-interval=10s
+          --health-timeout=5s
+          --health-retries=12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile --ignore-scripts
+      - name: Run isolated authenticated HTTP load
+        env:
+          DATABASE_URL: mysql://h2_ci:h2-ci-fixture-only@127.0.0.1:${{ job.services.mysql.ports[3306] }}/h2_multiplayer_ci
+          H2_MULTIPLAYER_DB_CI: '1'
+          H2_MULTIPLAYER_LOAD_CI: '1'
+          NODE_ENV: test
+        run: pnpm exec tsx scripts/h2-multiplayer-db-smoke.ts
+      - name: Retain load metrics
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: h2-games-load-metrics
+          path: h2-games-load-artifacts/
+          if-no-files-found: warn
+          retention-days: 7

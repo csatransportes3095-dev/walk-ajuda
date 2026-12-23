@@ -172,6 +172,9 @@ async function main(){
   await assert.rejects(status("jacare",505),{code:"UNAUTHORIZED"});
   console.log("PASS real OTP verifier, changed identity and revoked session");
   console.log("PASS isolated authenticated MySQL integration");
+  if(process.env.H2_MULTIPLAYER_LOAD_CI==="1"){
+    const {runLoad}=await import("./h2-multiplayer-load");await runLoad(conn);
+  }
  }finally{await conn.end();}
 }
 main().then(()=>process.exit(0),e=>{console.error(e);process.exit(1);});
