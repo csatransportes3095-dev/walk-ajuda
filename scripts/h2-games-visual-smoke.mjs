@@ -327,6 +327,8 @@ try{
     await page.getByRole("button",{name:"Iniciar rodada"}).waitFor({state:"visible"});
     assert.equal(await page.locator(".bt-seats .bt-seat").count(),5);
     assert.equal(await page.locator(".bj-seat-count").innerText(),"5/5");
+    assert.equal(await page.locator(".bj-round-status strong").innerText(),"Mesa completa");
+    assert(await page.getByRole("button",{name:"Iniciar rodada",exact:true}).isEnabled());
     assert(await page.locator(".bj-seat-count").evaluate(el=>getComputedStyle(el).whiteSpace==="nowrap"&&el.scrollWidth<=el.clientWidth+1),"Occupancy must remain on one line");
     assert(await page.locator(".bt-seats-multiplayer .bt-seat-summary").evaluateAll(els=>els.every(el=>el.textContent==="Na mesa"&&el.scrollWidth<=el.clientWidth+1&&getComputedStyle(el).overflowWrap==="normal")),"Waiting labels must be readable");
     await blackjackViewport("waiting");
@@ -507,7 +509,9 @@ try{
         assert.equal(bought.length,1);
         if(width<=640){
           const dimensions=await arena.locator(".h2p-tranca-piles").evaluate(el=>({height:el.getBoundingClientRect().height,buttons:[...el.querySelectorAll("button")].map(b=>b.getBoundingClientRect().height)}));
-          assert(dimensions.height<=100&&dimensions.buttons.every(h=>h>=44),"Compact piles must preserve touch targets: "+JSON.stringify(dimensions));
+          assert(dimensions.height<=84&&dimensions.buttons.every(h=>h>=44),"Compact piles must preserve touch targets: "+JSON.stringify(dimensions));
+          const sortButton=await arena.getByRole("button",{name:"Ordenar cartas",exact:true}).boundingBox();
+          assert(sortButton&&sortButton.height>=44&&sortButton.width>=44,"Sort must have a 44px touch target");
         }
         if(motionEnabled)assert(await page.evaluate(id=>window.__h2Motion.some(m=>m.id===id&&m.player),bought[0]),"Bought card must move from the stock into the real hand");
         const card=arena.locator(".h2p-player button.h2p-card").first(),chosen=await card.getAttribute("data-piece-id");

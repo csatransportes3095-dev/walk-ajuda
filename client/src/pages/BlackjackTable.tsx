@@ -496,7 +496,7 @@ export default function BlackjackTable({
       : !activeVideoSource
         ? hasVideo ? "Vídeo desta ação aguardando produção." : "Clipes WebM do dealer aguardando produção."
         : "";
-  const dealerLabel = staticScene ? (room?.phase==="waiting"?"Mesa em espera":room?.phase==="playing"?(room.turn===room.self?"Sua vez":"Rodada em andamento"):room?.phase==="finished"?(outcomesVisible?"Rodada concluída":"Revelando cartas"):"Dealer virtual") : !room || room.phase !== "finished"
+  const dealerLabel = staticScene ? (room?.phase==="waiting"?(room.seats.length>=2?"Mesa pronta":"Mesa em espera"):room?.phase==="playing"?(room.turn===room.self?"Sua vez":"Rodada em andamento"):room?.phase==="finished"?(outcomesVisible?"Rodada concluída":"Revelando cartas"):"Dealer virtual") : !room || room.phase !== "finished"
     ? clipLabels.idle
     : !outcomesVisible
       ? "Dealer revelando sua mão"
