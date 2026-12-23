@@ -3,6 +3,8 @@ import {spawn} from "node:child_process";
 import {mkdir,writeFile,rm,access} from "node:fs/promises";
 import path from "node:path";
 import {chromium} from "playwright";
+// Independent expectations for BRL-only presentation; fixture balances remain credits.
+const brl=n=>new Intl.NumberFormat("pt-BR",{style:"currency",currency:"BRL"}).format(n).replace(/\u00a0/g," ");
 
 // Run from the repository root with Playwright installed outside the project.
 // Only the actual React game components and styles are mounted. All API responses
@@ -136,7 +138,9 @@ try{
     const croc=page.locator(".h2g-cover--croc img");
     await croc.waitFor({state:"visible"});
     await page.waitForFunction(()=>{const image=document.querySelector(".h2g-cover--croc img");return image?.complete&&image.naturalWidth>0;});
-    await page.getByText("12.345.678",{exact:true}).waitFor({state:"visible"});
+    await page.getByText(brl(balance),{exact:true}).waitFor({state:"visible"});
+    assert.equal(await page.locator(".h2g-lobby-wallet small").innerText(),"CARTEIRA FICTÍCIA");
+    assert.match(await page.locator(".h2g-lobby-wallet").innerText(),/sem valor monetário/);
     assert.equal(await page.locator(".h2g-game-card").count(),2);
     const cols=await page.locator(".bj-game-grid").evaluate(el=>getComputedStyle(el).gridTemplateColumns.split(" ").length);
     assert.equal(cols,width>640?2:1);
@@ -196,14 +200,14 @@ try{
     await page.getByRole("button",{name:"Fechar tabela"}).click();
     await page.evaluate(()=>window.scrollTo({top:0,behavior:"instant"}));
     await layout("jacare");
-    for(const [outcome,net,labelText] of [["refund","0","Devolução integral"],["profit","+2","Ganho líquido"],["loss","-1","Sem prêmio"]]){
+    for(const [outcome,net,labelText] of [["refund",brl(0),"Devolução integral"],["profit","+"+brl(2),"Ganho líquido"],["loss",brl(-1),"Sem prêmio"]]){
       await page.getByRole("button",{name:"GIRAR",exact:true}).click();
       if(label==="mobile")await page.locator('.jd-reel[data-reel-state="moving"]').first().waitFor({state:"visible"});
       const receipt=page.locator(".h2g-result[data-outcome="+outcome+"]");
       await receipt.waitFor({state:"visible"});
       assert.equal(await receipt.locator(".jd-receipt-total b").innerText(),net);
       assert.equal(await receipt.locator(".jd-receipt-copy strong").innerText(),labelText);
-      assert.equal(await page.locator(".jd-wallet strong").innerText(),balance.toLocaleString("pt-BR"));
+      assert.equal(await page.locator(".jd-wallet strong").innerText(),brl(balance));
       assert.equal(await page.locator(".jd-cabinet-screen .jd-cell").count(),12);
       await primaryViewport();
       await layout("jacare-"+outcome);
@@ -211,7 +215,7 @@ try{
     await page.getByRole("button",{name:"Fechar jogo"}).click();
     await page.getByRole("button",{name:/Blackjack 21/i}).click();
     await page.locator(".h2g-blackjack .bt-scene").waitFor({state:"visible"});
-    await page.locator(".h2g-blackjack .bj-wallet strong").getByText(balance.toLocaleString("pt-BR"),{exact:false}).waitFor({state:"visible"});
+    await page.locator(".h2g-blackjack .bj-wallet strong").getByText(brl(balance),{exact:false}).waitFor({state:"visible"});
     assert.equal(await page.locator(".bt-scene-static .bt-felt").count(),1);
     assert.equal(await page.locator(".bt-stage video,.bt-scene-poster").count(),0,"Demo must not mount background video or poster");
     assert.deepEqual(videoRequests,[],"Demo must not download background videos");
@@ -278,9 +282,9 @@ try{
     await page.getByRole("button",{name:"Parar",exact:true}).click();
     await page.locator(".bj-round-status[data-outcome=profit]").waitFor({state:"visible"});
     assert.equal(await page.locator(".bj-round-status strong").innerText(),"Vitória");
-    assert.equal(await page.locator(".bj-net-value").innerText(),"+10 líquido");
+    assert.equal((await page.locator(".bj-net-value").innerText()).replace(/\s+/g," "),"+"+brl(10)+" líquido fictício");
     assert.equal(balance,beforeRound+20);
-    await page.locator(".bj-wallet strong").getByText(balance.toLocaleString("pt-BR"),{exact:false}).waitFor({state:"visible"});
+    await page.locator(".bj-wallet strong").getByText(brl(balance),{exact:false}).waitFor({state:"visible"});
     await blackjackViewport("setup");
     await layout("blackjack-finished");
     // Check that the actual card canvas has a safety margin at its edges once the hand is settled.

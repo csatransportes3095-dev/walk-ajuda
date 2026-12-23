@@ -2,6 +2,7 @@ import { useCallback,useEffect,useLayoutEffect,useRef,useState } from "react";
 import { ArrowLeft, Coins, Gift, Info, Wallet, RotateCw, Minus, Plus, ShieldCheck, Clock, List, X, Volume2, VolumeX, Crown, ChevronRight } from "lucide-react";
 import { trpc } from "@/lib/trpc";
 import { PAYLINES,ODDS_SCALE,quoteRound,type Animal,type DemoResult } from "@shared/jacareDaily";
+import {formatDemoBRL,formatDemoWholeBRL} from "@shared/h2DemoMoney";
 import "./JacareDemo.css";
 import "./GameRoom.css";
 import "./JacareReelSprite.css";
@@ -17,7 +18,7 @@ type View={balance:number;nextGrantAt:number;serverNow:number;sequence:number;gr
 const chance=(weight:number)=>(weight*100/ODDS_SCALE).toLocaleString("pt-BR",{maximumFractionDigits:4})+"%";
 const labels:Record<Animal,string>={croc:"Jacaré",fish:"Peixe",duck:"Pato",turtle:"Tartaruga",bonus:"Bônus"};
 const lineNames=["Superior","Central","Inferior","Em V","Em V invertido"];
-const count=(n:number)=>n.toLocaleString("pt-BR");
+
 const sleep=(ms:number)=>new Promise<void>(resolve=>window.setTimeout(resolve,ms));
 function readToken(){try{return localStorage.getItem("cp_token")||"";}catch{return "";}}
 function reducedMotion(){return window.matchMedia("(prefers-reduced-motion: reduce)").matches;}
@@ -61,9 +62,9 @@ function LineGuide({result,cost,onClose}:{result:View;cost:number;onClose:()=>vo
     <p>Uma combinação de quatro figuras iguais em uma das cinco linhas representa o único prêmio da rodada. Todas as linhas têm o mesmo multiplicador para a mesma figura.</p>
     <div className="jd-line-options">{lineNames.map((name,i)=><button type="button" key={name} aria-pressed={line===i} onClick={()=>setLine(i)}>{i+1} · {name}</button>)}</div>
     <div className="jd-reels jd-guide-grid">{[0,1,2,3].map(c=><div key={c}>{[0,1,2].map(r=><div key={r} className={"jd-guide-cell"+(PAYLINES[line][c]===r?" jd-guide-on":"")}>{PAYLINES[line][c]===r?"✓":"·"}</div>)}</div>)}<LineOverlay line={line}/></div>
-    <h3>Rodada de {cost} créditos — multiplicadores</h3>
+    <h3>Rodada de {formatDemoBRL(cost)} fictícios — multiplicadores</h3>
     <p>A distribuição atual tem mais devoluções e pequenos prêmios, com prêmios maiores mais raros. Devolução integral não é ganho líquido. Não há garantia de prêmio em uma sequência de giros.</p>
-    <table><thead><tr><th>Símbolo</th><th>Multiplicador</th><th>Prêmio</th><th>Chance</th></tr></thead><tbody>{quote.table.map(t=><tr key={t.kind}><td><div className="h2g-guide-symbol"><Asset kind={t.kind}/><span>{labels[t.kind]}</span></div></td><td>{t.multiplier}×</td><td>{count(t.payout)}</td><td>{chance(t.activeWeight)}</td></tr>)}</tbody></table>
+    <table><thead><tr><th>Símbolo</th><th>Multiplicador</th><th>Prêmio</th><th>Chance</th></tr></thead><tbody>{quote.table.map(t=><tr key={t.kind}><td><div className="h2g-guide-symbol"><Asset kind={t.kind}/><span>{labels[t.kind]}</span></div></td><td>{t.multiplier}×</td><td>{formatDemoBRL(t.payout)}</td><td>{chance(t.activeWeight)}</td></tr>)}</tbody></table>
     <p>Chance de receber algum prêmio: {chance(quote.winWeight)}. Chance de ganho líquido: {chance(quote.table.filter(t=>t.multiplier>1).reduce((sum,t)=>sum+t.activeWeight,0))}. Chance sem prêmio: {chance(ODDS_SCALE-quote.winWeight)}. Reserva virtual: {result.housePercent}%. O fundo compartilhado recebe {100-result.housePercent}% de cada rodada. Prêmios maiores que o fundo disponível têm chance zero. O fundo e as chances podem mudar com outras rodadas ou alterações do ADM. Se as chances mudarem antes da confirmação, a rodada não será debitada. Os resultados não usam histórico individual de perdas ou ganhos.</p>
     <p>O percentual destinado ao fundo é um limite acumulado, não uma promessa de distribuir todo o valor a cada 1.000 créditos. Valores exclusivamente fictícios.</p>
     <button type="button" className="jd-guide-close" onClick={onClose}>Fechar</button>
@@ -139,8 +140,8 @@ function Game({cpToken,onBack}:{cpToken:string;onBack:()=>void}){
       <button className="jd-sound" type="button" aria-label={sound?"Desativar som":"Ativar som"} aria-pressed={sound} onClick={()=>void toggleSound()}>{sound?<Volume2 size={20}/>:<VolumeX size={20}/>}</button>
     </header>
     <div className="jd-wallet-row">
-      <div className="jd-wallet"><Wallet size={18}/><div><span>SALDO FICTÍCIO</span><strong>{result?count(result.balance):"—"}</strong></div></div>
-      <div className="jd-daily"><Gift size={19}/><div><b>Recarga gratuita</b><span>+1.000 / 24h · {result?clock(remaining):"—"}</span></div></div>
+      <div className="jd-wallet"><Wallet size={18}/><div><span>SALDO FICTÍCIO</span><strong>{result?formatDemoBRL(result.balance):"—"}</strong></div></div>
+      <div className="jd-daily"><Gift size={19}/><div><b>Recarga gratuita</b><span>+{formatDemoWholeBRL(1000)} / 24h · {result?clock(remaining):"—"}</span></div></div>
     </div>
     <section className="jd-machine gr-cabinet jd-cinema">
       <div className="jd-machine-top"><span className="h2g-stage-label">4 × 3 · 5 linhas</span><button type="button" className="jd-rules-link" disabled={!result||rolling} onClick={()=>setGuide(true)}><List size={16}/> Tabela e chances</button></div>
@@ -153,13 +154,13 @@ function Game({cpToken,onBack}:{cpToken:string;onBack:()=>void}){
           <strong>{rolling?"Aguardando resultado":!last?"Nenhuma rodada":net>0?"Ganho líquido":net===0?"Devolução integral":reward>0?"Devolução parcial":"Sem prêmio"}</strong>
 
         </div>
-        <div className="jd-receipt-total"><b>{rolling||!last?"—":(net>0?"+":"")+count(net)}</b><small>créditos líquidos</small></div>
-        {!rolling&&last&&<div className="h2g-receipt-metrics"><div><span>Usado</span><b>{count(last.cost)}</b></div><div><span>Combinação</span><b>{last.symbol?labels[last.symbol]:"—"}</b></div><div><span>Retorno</span><b>{count(reward)}</b></div><div><span>Multiplicador</span><b>{last.cost>0?(reward/last.cost).toLocaleString("pt-BR",{maximumFractionDigits:2})+"×":"—"}</b></div></div>}
+        <div className="jd-receipt-total"><b>{rolling||!last?"—":(net>0?"+":"")+formatDemoBRL(net)}</b><small>líquido fictício</small></div>
+        {!rolling&&last&&<div className="h2g-receipt-metrics"><div><span>Usado</span><b>{formatDemoBRL(last.cost)}</b></div><div><span>Combinação</span><b>{last.symbol?labels[last.symbol]:"—"}</b></div><div><span>Retorno</span><b>{formatDemoBRL(reward)}</b></div><div><span>Multiplicador</span><b>{last.cost>0?(reward/last.cost).toLocaleString("pt-BR",{maximumFractionDigits:2})+"×":"—"}</b></div></div>}
       </div>
       <div className="jd-console">
         <div className="jd-controls">
-          <div className="jd-stake"><span>VALOR · CRÉDITOS</span><div className="jd-stake-select"><button type="button" aria-label="Diminuir valor" disabled={locked||cost<=1} onClick={()=>setCost(n=>Math.max(1,n-1))}><Minus size={20}/></button><strong aria-live="polite" aria-atomic="true">{cost}</strong><button type="button" aria-label="Aumentar valor" disabled={locked||cost>=50} onClick={()=>setCost(n=>Math.min(50,n+1))}><Plus size={20}/></button></div></div>
-          <div className="jd-quick">{[1,5,10,20,50].map(n=><button type="button" key={n} disabled={locked} aria-pressed={n===cost} onClick={()=>setCost(n)}>{n}</button>)}</div>
+          <div className="jd-stake"><span>VALOR FICTÍCIO</span><div className="jd-stake-select"><button type="button" aria-label="Diminuir valor" disabled={locked||cost<=1} onClick={()=>setCost(n=>Math.max(1,n-1))}><Minus size={20}/></button><strong aria-live="polite" aria-atomic="true">{formatDemoBRL(cost)}</strong><button type="button" aria-label="Aumentar valor" disabled={locked||cost>=50} onClick={()=>setCost(n=>Math.min(50,n+1))}><Plus size={20}/></button></div></div>
+          <div className="jd-quick">{[1,5,10,20,50].map(n=><button type="button" key={n} disabled={locked} aria-pressed={n===cost} onClick={()=>setCost(n)}>{formatDemoWholeBRL(n)}</button>)}</div>
         </div>
         <button type="button" className="jd-spin" disabled={locked||cost>(result?.balance??0)} onClick={()=>void play()}><RotateCw size={22} className={rolling?"jd-rotate":""}/><span>{rolling?"GIRANDO":loading?"CARREGANDO":"GIRAR"}</span></button>
         {currentQuote&&<div className="h2g-odds-summary" aria-label="Chances da rodada">
@@ -169,13 +170,13 @@ function Game({cpToken,onBack}:{cpToken:string;onBack:()=>void}){
         </div>}
         {currentQuote&&<div className="jd-odds-row"><button type="button" disabled={locked} onClick={()=>setGuide(true)}>Chances e prêmios</button><button type="button" disabled={locked} onClick={()=>void reload()}>Atualizar</button></div>}
         {currentQuote?.winWeight===0&&<p className="jd-notice" role="status">Chance de prêmio: zero nas condições atuais. O giro consumirá créditos fictícios sem possibilidade de prêmio. Confira a tabela antes de continuar.</p>}
-        {result&&cost>result.balance&&<p className="jd-notice" role="status">Saldo insuficiente para {cost} créditos. Recarga gratuita a cada 24h.</p>}
+        {result&&cost>result.balance&&<p className="jd-notice" role="status">Saldo fictício insuficiente para {formatDemoBRL(cost)}. Recarga gratuita a cada 24h.</p>}
         {error&&<div role="alert" className="jd-error"><p>{error}</p><button type="button" onClick={()=>void reload()}>Consultar sessão</button><a href="/login">Login principal</a></div>}
       </div>
     </section>
     {guide&&result&&<LineGuide result={result} cost={cost} onClose={()=>setGuide(false)}/>}
-    <details className="jd-details"><summary><Info size={18}/> Preferências e regras</summary><div className="jd-display-options"><label className="bj-volume-control">Volume <input type="range" aria-label="Volume do Jacaré" min={0} max={1} step={.05} value={volume} onChange={e=>setVolume(Number(e.target.value))}/></label><button type="button" aria-pressed={animate} disabled={rolling||systemReduce} onClick={()=>setMotion(v=>!v)}>Movimento: {animate?"ligado":"reduzido"}</button>{systemReduce&&<span>Preferência do dispositivo</span>}</div><p>O saldo é individual, acumulativo e sem valor monetário. A conta recebe 1.000 créditos gratuitos a cada 24 horas desde o primeiro acesso à nova versão; recargas vencidas são somadas quando você retorna. Cada rodada utiliza de 1 a 50 créditos. As premiações retornam ao saldo fictício. O prêmio é o multiplicador da figura vezes o custo da rodada, sujeito ao fundo coletivo. As chances e a disponibilidade estão na tabela. Não há dinheiro real, depósitos, saques, compra de créditos ou conversão em dinheiro.</p></details>
-    <footer className="jd-footer"><span>DEMO · 18+</span><span>Créditos sem valor monetário</span></footer>
+    <details className="jd-details"><summary><Info size={18}/> Preferências e regras</summary><div className="jd-display-options"><label className="bj-volume-control">Volume <input type="range" aria-label="Volume do Jacaré" min={0} max={1} step={.05} value={volume} onChange={e=>setVolume(Number(e.target.value))}/></label><button type="button" aria-pressed={animate} disabled={rolling||systemReduce} onClick={()=>setMotion(v=>!v)}>Movimento: {animate?"ligado":"reduzido"}</button>{systemReduce&&<span>Preferência do dispositivo</span>}</div><p>O saldo é individual, acumulativo e sem valor monetário. A indicação em R$ é apenas visual: 1 crédito representa R$ 1,00 fictício, sem direito a conversão. A conta recebe 1.000 créditos gratuitos a cada 24 horas desde o primeiro acesso à nova versão; recargas vencidas são somadas quando você retorna. Cada rodada utiliza de 1 a 50 créditos. As premiações retornam ao saldo fictício. O prêmio é o multiplicador da figura vezes o custo da rodada, sujeito ao fundo coletivo. As chances e a disponibilidade estão na tabela. Não há dinheiro real, depósitos, saques, compra de créditos ou conversão em dinheiro.</p></details>
+    <footer className="jd-footer"><span>DEMO · 18+</span><span>R$ fictícios · sem valor monetário</span></footer>
   </div></main>;
 }
 
@@ -213,7 +214,7 @@ function Hub({cpToken}:{cpToken:string}){
       <p>SUA PLATAFORMA DE DEMONSTRAÇÕES</p>
       <span className="h2g-hero-edition">DEMONSTRAÇÕES GRATUITAS · 18+</span>
     </section>
-    <div className="bj-wallet h2g-lobby-wallet"><Wallet size={26}/><div><small>CARTEIRA COMPARTILHADA</small><strong>{balance===null?"—":count(balance)}</strong><span>Créditos fictícios · sem valor monetário</span></div><span className="h2g-wallet-note">Saldo de Jacaré e Blackjack</span></div>
+    <div className="bj-wallet h2g-lobby-wallet"><Wallet size={26}/><div><small>CARTEIRA FICTÍCIA</small><strong>{balance===null?"—":formatDemoBRL(balance)}</strong><span>R$ simulados · sem valor monetário</span></div><span className="h2g-wallet-note">Saldo de Jacaré e Blackjack</span></div>
     {error&&<p role="alert">{error} <a href="/login">Entrar</a></p>}
     <section className="h2g-library" aria-labelledby="h2g-library-title"><div className="h2g-section-head"><div><h2 id="h2g-library-title">Escolha seu jogo</h2></div><span>{visibleCount} {visibleCount===1?"demonstração":"demonstrações"}</span></div>
     {visibility.isPending?<p role="status" className="h2g-library-notice">Consultando jogos disponíveis…</p>:visibility.isError?<p role="alert" className="h2g-library-notice">Não foi possível consultar os jogos. <button type="button" onClick={()=>void visibility.refetch()}>Tentar novamente</button></p>:visibleCount===0?<p role="status" className="h2g-library-notice">Nenhum jogo está disponível no momento.</p>:null}
@@ -235,7 +236,7 @@ function Hub({cpToken}:{cpToken:string}){
           <span className="h2g-game-action">Abrir treino <ChevronRight size={18} aria-hidden="true"/></span>
         </button>;
       })}
-    </div></section><p className="bj-hub-note">Jacaré e Blackjack: 1.000 créditos gratuitos a cada 24h, sem valor monetário.<br/>Os outros jogos são treinos locais sem carteira. Presença aproximada registrada no Jacaré e Blackjack.</p>
+    </div></section><p className="bj-hub-note">Jacaré e Blackjack: {formatDemoBRL(1000)} fictícios gratuitos a cada 24h (1.000 créditos).<br/>Os outros jogos são treinos locais sem carteira. Presença aproximada registrada no Jacaré e Blackjack.</p>
   </div></main>;
 }
 function ScopedHub({cpToken}:{cpToken:string}){

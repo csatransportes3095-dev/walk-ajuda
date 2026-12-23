@@ -13,6 +13,8 @@ on:
       - 'client/src/pages/useH2PracticeAudio.ts'
       - 'shared/h2PracticeSave.ts'
       - 'shared/h2TrucoMatch*'
+      - 'shared/h2DemoMoney*'
+      - 'server/h2Multiplayer*.ts'
       - 'client/src/components/JacareDemoSettings.tsx'
       - 'server/routers/jacareDemo.ts'
       - 'shared/h2GameCatalog.ts'
@@ -51,13 +53,13 @@ jobs:
           export default {
             test: {
               environment: "node",
-              include: ["shared/jacareDaily.test.ts", "shared/blackjackDemo.test.ts", "shared/blackjackPresentation.test.ts", "shared/h2PracticeGames.test.ts", "shared/h2TrucoMatch.test.ts"],
+              include: ["shared/jacareDaily.test.ts", "shared/blackjackDemo.test.ts", "shared/blackjackPresentation.test.ts", "shared/h2PracticeGames.test.ts", "shared/h2TrucoMatch.test.ts", "shared/h2DemoMoney.test.ts"],
             },
           };
           EOF
           pnpm exec vitest run --config "$RUNNER_TEMP/h2-games-vitest.config.mjs"
       - name: Type-check local game engines
-        run: pnpm exec tsc --noEmit --strict --target ES2022 --module ESNext --moduleResolution bundler --skipLibCheck shared/h2GameCatalog.ts shared/h2PracticeGames.ts shared/h2Tranca.ts shared/h2TrucoMatch.ts shared/h2PracticeSave.ts
+        run: pnpm exec tsc --noEmit --strict --target ES2022 --module ESNext --moduleResolution bundler --skipLibCheck shared/h2GameCatalog.ts shared/h2PracticeGames.ts shared/h2Tranca.ts shared/h2TrucoMatch.ts shared/h2PracticeSave.ts shared/h2DemoMoney.ts
       - name: Compile actual frontend and backend
         run: |
           pnpm exec vite build
