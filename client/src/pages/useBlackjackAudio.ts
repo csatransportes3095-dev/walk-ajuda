@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { tableMotionAnimationDuration, type TableMotion } from "@shared/blackjackPresentation";
+import {usePracticeSave} from "./usePracticeSave";
 
 type AudioRig = {
   ctx: AudioContext;
@@ -97,6 +98,8 @@ function playCardTap(rig: AudioRig, at: number) {
 
 // All audio is opt-in and synthesized locally; audio-device failures never affect a round.
 export function useBlackjackAudio() {
+  const [volume,setVolume]=usePracticeSave("blackjack-volume",()=>.72,(v):v is number=>typeof v==="number"&&Number.isFinite(v)&&v>=0&&v<=1);
+  const volumeRef=useRef(volume);volumeRef.current=volume;
   const [enabled, setEnabled] = useState(false);
   const [ambientEnabled, setAmbientEnabled] = useState(false);
   const audio = useRef<AudioRig | null>(null);
@@ -116,6 +119,7 @@ export function useBlackjackAudio() {
     }
     try {
       const rig = audio.current ?? (audio.current = createAudioRig());
+      rampGain(rig.master,rig.ctx,volumeRef.current);
       await rig.ctx.resume();
       if (version !== effectsGeneration.current || audio.current !== rig) return;
       enabledRef.current = rig.ctx.state === "running";
@@ -137,6 +141,7 @@ export function useBlackjackAudio() {
     }
     try {
       const rig = audio.current ?? (audio.current = createAudioRig());
+      rampGain(rig.master,rig.ctx,volumeRef.current);
       await rig.ctx.resume();
       if (version !== ambienceGeneration.current || audio.current !== rig) return;
       if (rig.ctx.state !== "running") {
@@ -219,5 +224,7 @@ export function useBlackjackAudio() {
     if (rig) void rig.ctx.close().catch(() => {});
   }, []);
 
-  return { enabled, ambientEnabled, toggle, toggleAmbient, resume, cue };
+  useEffect(()=>{const rig=audio.current;if(rig)rampGain(rig.master,rig.ctx,volume);},[volume]);
+  useEffect(()=>{const pause=()=>{const rig=audio.current;if(rig&&rig.ctx.state==="running")void rig.ctx.suspend().catch(()=>{});};const visibility=()=>{if(document.hidden)pause();else resume();};window.addEventListener("blur",pause);window.addEventListener("focus",resume);document.addEventListener("visibilitychange",visibility);return()=>{window.removeEventListener("blur",pause);window.removeEventListener("focus",resume);document.removeEventListener("visibilitychange",visibility);};},[resume]);
+  return { enabled, ambientEnabled, toggle, toggleAmbient, resume, cue,volume,setVolume };
 }
