@@ -1,7 +1,7 @@
 import {useEffect,useRef,useState,type ReactNode,type CSSProperties,type PointerEvent as ReactPointerEvent} from "react";
-import {ArrowLeft,RotateCcw,Info,Spade,ArrowDown,Layers,Check,Plus,ArrowRight,Shuffle} from "lucide-react";
+import {ArrowLeft,RotateCcw,Info,Spade,ArrowDown,Layers,Plus,ArrowRight,Shuffle} from "lucide-react";
 import {H2_GAMES,type PracticeGameId} from "@shared/h2GameCatalog";
-import {cardLabel,rankLabel,suitLabel,startTruco,playTruco,trucoStrength,TRUCO_RANKS,startPoker,drawPoker,pokerScore,POKER_HANDS,startDomino,dominoAction,advanceDominoCpu,dominoSides,WHEEL,rouletteColor,spinWheel,type Card,type Tile,type TrucoVariant,type TrickResult} from "@shared/h2PracticeGames";
+import {cardLabel,rankLabel,suitLabel,startTruco,playTruco,TRUCO_RANKS,startPoker,drawPoker,pokerScore,POKER_HANDS,startDomino,dominoAction,advanceDominoCpu,dominoSides,WHEEL,rouletteColor,spinWheel,type Card,type Tile,type TrucoVariant,type TrickResult} from "@shared/h2PracticeGames";
 import {startTranca,trancaAction,advanceTrancaCpu,trancaScore,blackThree,validMeld,type TrancaAction} from "@shared/h2Tranca";
 import "./H2PracticeArena.css";
 import {useH2TableMotion,prefersReducedMotion} from "./useH2TableMotion";
@@ -60,7 +60,8 @@ function CardFace({card,selected=false,onClick,onDrop}:{card:Card;selected?:bool
  return onClick?<button type="button" className={className} {...props} aria-label={cardLabel(card)} aria-pressed={selected} onPointerDown={gesture.onPointerDown} onPointerMove={gesture.onPointerMove} onPointerUp={gesture.onPointerUp} onPointerCancel={gesture.onPointerCancel} onLostPointerCapture={gesture.onLostPointerCapture} onClick={()=>{if(gesture.shouldClick())onClick();}}>{body}</button>:<div className={className} {...props} role="img" aria-label={cardLabel(card)}>{body}</div>;
 }
 function Hand({cards,selected=[],onSelect,onDrop,compact=false}:{cards:readonly Card[];selected?:readonly string[];onSelect?:(id:string)=>void;onDrop?:(id:string,zone:string)=>void;compact?:boolean}){
- return <div className={"h2p-hand h2p-fan"+(compact?" h2p-fan-compact":"")} style={{"--cards":Math.max(1,cards.length)} as CSSProperties}>{cards.map(card=><CardFace key={card.id} card={card} selected={selected.includes(card.id)} onClick={onSelect?()=>onSelect(card.id):undefined} onDrop={onDrop?zone=>onDrop(card.id,zone):undefined}/>)}</div>;
+ const rows=Array.from({length:Math.ceil(cards.length/6)},(_,i)=>cards.slice(i*6,i*6+6));
+ return <div className={"h2p-hand h2p-fan"+(compact?" h2p-fan-compact":"")}>{rows.map((row,i)=><div className="h2p-fan-row" key={i} style={{"--cards":row.length} as CSSProperties}>{row.map(card=><CardFace key={card.id} card={card} selected={selected.includes(card.id)} onClick={onSelect?()=>onSelect(card.id):undefined} onDrop={onDrop?zone=>onDrop(card.id,zone):undefined}/>)}</div>)}</div>;
 }
 function Backs({count}:{count:number}){return <div className="h2p-backs" data-cpu-hand aria-label={count+" cartas do computador"}>{Array.from({length:Math.min(count,5)},(_,i)=><span key={i} className="h2p-card-back" aria-hidden="true"><Spade/><i>H2</i></span>)}<small>{count} cartas</small></div>;}
 function Stock({label,count,onClick,disabled=false,kind="cards"}:{label:string;count:number;onClick:()=>void;disabled?:boolean;kind?:"cards"|"tiles"}){
@@ -175,17 +176,23 @@ function Domino(){
 function Roulette(){
  const [number,setNumber]=useState<number|null>(null);
  const [prediction,setPrediction]=useState<"red"|"black"|"green"|null>(null);
+ const [rotation,setRotation]=useState(0),[pending,setPending]=useState<number|null>(null);
+ function draw(){if(pending!==null)return;const result=spinWheel();if(prefersReducedMotion()){setNumber(result);return;}
+  const angle=360-WHEEL.indexOf(result as typeof WHEEL[number])*360/37;
+  setRotation(old=>Math.ceil(old/360)*360+360+angle);setPending(result);setNumber(null);
+ }
+ useEffect(()=>{if(pending===null)return;const timer=window.setTimeout(()=>{setNumber(pending);setPending(null)},640);return()=>window.clearTimeout(timer);},[pending]);
  const colors={red:"Vermelho",black:"Preto",green:"Zero"};
  return <>
  <section className="h2p-table h2p-roulette">
  <div className="h2p-wheel" role="img" aria-label="Roleta europeia de 37 casas">
- {WHEEL.map((n,i)=><span key={n} className={"h2p-wheel-pocket h2p-pocket-"+rouletteColor(n)} style={{"--i":i} as CSSProperties} data-current={number===n}>{n}</span>)}
+ <div className="h2p-wheel-ring" style={{transform:"rotate("+rotation+"deg)"}}>{WHEEL.map((n,i)=><span key={n} className={"h2p-wheel-pocket h2p-pocket-"+rouletteColor(n)} style={{"--i":i} as CSSProperties} data-current={number===n}>{n}</span>)}</div><span className="h2p-wheel-marker" aria-hidden="true"/>
  <div className="h2p-wheel-center"><small>RESULTADO</small><b>{number??"—"}</b><span>{number===null?"0–36":colors[rouletteColor(number)]}</span></div></div>
  <p>37 casas · cada número tem a mesma chance (1/37).</p>
  </section>
- <div className="h2p-result" role="status"><strong>{number===null?"Nenhum sorteio":number+" · "+colors[rouletteColor(number)]}</strong><span>{number!==null&&prediction?(rouletteColor(number)===prediction?"Previsão correta.":"Previsão diferente do resultado."):"Sorteio demonstrativo, sem apostas ou prêmios."}</span></div>
- <div className="h2p-actions h2p-predictions">{(["red","black","green"] as const).map(c=><button key={c} type="button" className="h2p-secondary" aria-pressed={prediction===c} onClick={()=>{setPrediction(c);setNumber(null)}}>{colors[c]}</button>)}</div>
- <div className="h2p-actions"><button type="button" onClick={()=>setNumber(spinWheel())}>Sortear número</button></div>
+ <div className="h2p-result" role="status"><strong>{pending!==null?"Sorteio em andamento":number===null?"Nenhum sorteio":number+" · "+colors[rouletteColor(number)]}</strong><span>{number!==null&&prediction?(rouletteColor(number)===prediction?"Previsão correta.":"Previsão diferente do resultado."):"Sorteio demonstrativo, sem apostas ou prêmios."}</span></div>
+ <div className="h2p-actions h2p-predictions">{(["red","black","green"] as const).map(c=><button key={c} type="button" className="h2p-secondary" aria-pressed={prediction===c} disabled={pending!==null} onClick={()=>{setPrediction(c);setNumber(null)}}>{colors[c]}</button>)}</div>
+ <div className="h2p-actions"><button type="button" disabled={pending!==null} onClick={draw}>Sortear número</button></div>
  <details className="h2p-help"><summary>Probabilidades</summary><p>18 vermelhos, 18 pretos e um zero. Cada sorteio é independente. Escolher uma cor serve apenas como exercício de previsão; não muda o resultado nem movimenta créditos.</p></details>
  </>;
 }
@@ -205,8 +212,7 @@ function Tranca(){
  const stockRef=useRef<HTMLDivElement>(null),pileRef=useRef<HTMLDivElement>(null),cpuRef=useRef<HTMLDivElement>(null);
  const top=state.discard.at(-1),finished=state.phase==="finished",locked=finished||state.phase==="cpu";
  const selection=state.player.hand.filter(c=>selected.includes(c.id));
- const activeMeld=state.player.melds.find(m=>m.id===target);
- const canLower=state.phase==="play"&&!!selection.length&&validMeld([...(activeMeld?.cards??[]),...selection]);
+ const canLower=state.phase==="play"&&!!selection.length&&validMeld(selection);
  function toggle(id:string){if(locked)return;setSelected(old=>old.includes(id)?old.filter(x=>x!==id):[...old,id]);}
  function act(action:TrancaAction){
   if(locked)return;
