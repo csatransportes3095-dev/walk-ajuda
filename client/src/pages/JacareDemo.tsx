@@ -69,15 +69,15 @@ function LineGuide({result,cost,onClose}:{result:View;cost:number;onClose:()=>vo
     <button type="button" className="jd-guide-close" onClick={onClose}>Fechar</button>
   </dialog>;
 }
-function playTone(ctx:AudioContext,animal:Animal){
+function playTone(ctx:AudioContext,animal:Animal,volume:number){
   // Short synthetic sound, not a recording of an animal.
-  if(ctx.state!=="running")return;
+  if(ctx.state!=="running"||document.hidden||!volume)return;
   const t=ctx.currentTime,osc=ctx.createOscillator(),gain=ctx.createGain(),filter=ctx.createBiquadFilter();
   osc.type=animal==="croc"||animal==="bonus"?"triangle":"sine";
   osc.frequency.setValueAtTime(animal==="croc"||animal==="bonus"?98:440,t);
   osc.frequency.exponentialRampToValueAtTime(animal==="croc"||animal==="bonus"?47:550,t+.32);
   filter.type="lowpass";filter.frequency.value=animal==="croc"||animal==="bonus"?240:900;
-  gain.gain.setValueAtTime(.001,t);gain.gain.exponentialRampToValueAtTime(.065,t+.06);gain.gain.exponentialRampToValueAtTime(.001,t+.43);
+  gain.gain.setValueAtTime(.001,t);gain.gain.exponentialRampToValueAtTime(Math.max(.001,.065*volume),t+.06);gain.gain.exponentialRampToValueAtTime(.001,t+.43);
   osc.connect(filter);filter.connect(gain);gain.connect(ctx.destination);osc.start(t);osc.stop(t+.45);
 }
 function Game({cpToken,onBack}:{cpToken:string;onBack:()=>void}){
@@ -85,6 +85,7 @@ function Game({cpToken,onBack}:{cpToken:string;onBack:()=>void}){
   const [cost,setCost]=usePracticeSave("jacare-cost",()=>1,(v):v is number=>typeof v==="number"&&Number.isInteger(v)&&v>=1&&v<=50);
   const [rolling,setRolling]=useState(false),[pending,setPending]=useState<DemoResult|null>(null),[stopped,setStopped]=useState(0);
   const [loading,setLoading]=useState(true),[guide,setGuide]=useState(false),[sound,setSound]=useState(false);
+  const [volume,setVolume]=usePracticeSave("jacare-volume",()=>.7,(v):v is number=>typeof v==="number"&&Number.isFinite(v)&&v>=0&&v<=1);
   const [motion,setMotion]=useState(()=>!reducedMotion()),[systemReduce,setSystemReduce]=useState(reducedMotion);
   const animate=motion&&!systemReduce;
   useEffect(()=>{const media=window.matchMedia("(prefers-reduced-motion: reduce)");const sync=()=>setSystemReduce(media.matches);media.addEventListener("change",sync);return()=>media.removeEventListener("change",sync);},[]);
@@ -123,7 +124,7 @@ function Game({cpToken,onBack}:{cpToken:string;onBack:()=>void}){
       if(!reduce){for(let n=1;n<=4;n++){if(!live.current)return;setStopped(n);if(n<4)await sleep(90);}}
       if(!live.current)return;
       syncView(data);
-      if(sound&&audio.current&&data.last?.symbol&&data.last.reward>data.last.cost)playTone(audio.current,data.last.symbol);
+      if(sound&&audio.current&&data.last?.symbol&&data.last.reward>data.last.cost)playTone(audio.current,data.last.symbol,volume);
     }catch(e){if(live.current)setError(e instanceof Error?e.message:"Não foi possível confirmar a rodada. Consulte o saldo antes de tentar novamente.");}
     finally{busy.current=false;if(live.current){setRolling(false);setPending(null);setStopped(0);}}
   }
@@ -173,7 +174,7 @@ function Game({cpToken,onBack}:{cpToken:string;onBack:()=>void}){
       </div>
     </section>
     {guide&&result&&<LineGuide result={result} cost={cost} onClose={()=>setGuide(false)}/>}
-    <details className="jd-details"><summary><Info size={18}/> Preferências e regras</summary><div className="jd-display-options"><button type="button" aria-pressed={animate} disabled={rolling||systemReduce} onClick={()=>setMotion(v=>!v)}>Movimento: {animate?"ligado":"reduzido"}</button>{systemReduce&&<span>Preferência do dispositivo</span>}</div><p>O saldo é individual, acumulativo e sem valor monetário. A conta recebe 1.000 créditos gratuitos a cada 24 horas desde o primeiro acesso à nova versão; recargas vencidas são somadas quando você retorna. Cada rodada utiliza de 1 a 50 créditos. As premiações retornam ao saldo fictício. O prêmio é o multiplicador da figura vezes o custo da rodada, sujeito ao fundo coletivo. As chances e a disponibilidade estão na tabela. Não há dinheiro real, depósitos, saques, compra de créditos ou conversão em dinheiro.</p></details>
+    <details className="jd-details"><summary><Info size={18}/> Preferências e regras</summary><div className="jd-display-options"><label className="bj-volume-control">Volume <input type="range" aria-label="Volume do Jacaré" min={0} max={1} step={.05} value={volume} onChange={e=>setVolume(Number(e.target.value))}/></label><button type="button" aria-pressed={animate} disabled={rolling||systemReduce} onClick={()=>setMotion(v=>!v)}>Movimento: {animate?"ligado":"reduzido"}</button>{systemReduce&&<span>Preferência do dispositivo</span>}</div><p>O saldo é individual, acumulativo e sem valor monetário. A conta recebe 1.000 créditos gratuitos a cada 24 horas desde o primeiro acesso à nova versão; recargas vencidas são somadas quando você retorna. Cada rodada utiliza de 1 a 50 créditos. As premiações retornam ao saldo fictício. O prêmio é o multiplicador da figura vezes o custo da rodada, sujeito ao fundo coletivo. As chances e a disponibilidade estão na tabela. Não há dinheiro real, depósitos, saques, compra de créditos ou conversão em dinheiro.</p></details>
     <footer className="jd-footer"><span>DEMO · 18+</span><span>Créditos sem valor monetário</span></footer>
   </div></main>;
 }
