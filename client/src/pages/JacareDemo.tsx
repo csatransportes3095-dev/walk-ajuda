@@ -1,5 +1,5 @@
 import { useCallback,useEffect,useLayoutEffect,useRef,useState } from "react";
-import { ArrowLeft, Coins, Gift, Info, Wallet, RotateCw, Minus, Plus, ShieldCheck, Clock, List, X, Volume2, VolumeX } from "lucide-react";
+import { ArrowLeft, Coins, Gift, Info, Wallet, RotateCw, Minus, Plus, ShieldCheck, Clock, List, X, Volume2, VolumeX, Crown, ChevronRight } from "lucide-react";
 import { trpc } from "@/lib/trpc";
 import { PAYLINES,ODDS_SCALE,quoteRound,type Animal,type DemoResult } from "@shared/jacareDaily";
 import "./JacareDemo.css";
@@ -126,10 +126,10 @@ function Game({cpToken,onBack}:{cpToken:string;onBack:()=>void}){
   const reward=last?.reward??0,net=reward-(last?.cost??0);
   const currentQuote=result?quoteRound(result.fund,result.housePercent,cost):null;
   const outcome=rolling?"pending":!last?"idle":net>0?"profit":net===0?"refund":reward>0?"partial":"loss";
-  return <main className="jd-page jd-readable gr-page gr-slot jd-sprite-screen h2g-skin h2g-jacare h2g-stage-v2" aria-label="Jacaré Dourado — demonstração"><div className="jd-shell">
+  return <main className="jd-page jd-readable gr-page gr-slot jd-sprite-screen h2g-skin h2g-jacare h2g-stage-v2 h2g-premium" aria-label="Jacaré Dourado — demonstração"><div className="jd-shell">
     <header className="jd-top">
       <button type="button" className="jd-back" disabled={rolling} onClick={onBack}><ArrowLeft size={18}/> <span>Fechar jogo</span></button>
-      <h1><span>H2 GAMES</span>Jacaré Dourado</h1>
+      <h1><span><Crown size={12} aria-hidden="true"/> H2 GAMES</span>Jacaré Dourado</h1>
       <button className="jd-sound" type="button" aria-label={sound?"Desativar som":"Ativar som"} aria-pressed={sound} onClick={()=>void toggleSound()}>{sound?<Volume2 size={20}/>:<VolumeX size={20}/>}</button>
     </header>
     <div className="jd-wallet-row">
@@ -187,20 +187,26 @@ function Hub({cpToken}:{cpToken:string}){
   },[game,cpToken,statusAsync]);
   if(game==="blackjack")return <BlackjackDemo cpToken={cpToken} onBack={()=>setGame("hub")}/>;
   if(game==="jacare")return <Game cpToken={cpToken} onBack={()=>setGame("hub")}/>;
-  return <main className="bj-hub gr-page gr-lobby h2g-skin h2g-lobby"><div className="bj-hub-shell">
-    <header className="bj-hub-head"><a href="/"><ArrowLeft size={18}/> Voltar ao site</a><h1><span>H2</span> GAMES</h1><small>DEMO · 18+</small></header>
+  return <main className="bj-hub gr-page gr-lobby h2g-skin h2g-lobby h2g-premium"><div className="bj-hub-shell">
+    <header className="bj-hub-head"><a href="/"><ArrowLeft size={18}/> Voltar ao site</a><h1><Crown size={23} aria-hidden="true"/><span>H2</span> GAMES</h1><small>DEMO · 18+</small></header>
+    <section className="h2g-premium-hero" aria-label="H2 Games">
+      <div className="h2g-hero-emblem" aria-hidden="true"><Crown/></div>
+      <div className="h2g-hero-title" aria-hidden="true">H2 <span>GAMES</span></div>
+      <p>Entretenimento em créditos fictícios</p>
+      <span className="h2g-hero-edition">DEMONSTRAÇÕES GRATUITAS · 18+</span>
+    </section>
     <div className="bj-wallet h2g-lobby-wallet"><Wallet size={26}/><div><small>CARTEIRA COMPARTILHADA</small><strong>{balance===null?"—":count(balance)}</strong><span>Créditos fictícios · sem valor monetário</span></div><span className="h2g-wallet-note">Saldo compartilhado pelos dois jogos</span></div>
     {error&&<p role="alert">{error} <a href="/login">Entrar</a></p>}
     <section className="h2g-library" aria-labelledby="h2g-library-title"><div className="h2g-section-head"><div><p>H2 GAMES / BIBLIOTECA</p><h2 id="h2g-library-title">Escolha seu jogo</h2></div><span>2 demonstrações</span></div><div className="bj-game-grid">
       <button type="button" className="bj-game-card h2g-game-card" onClick={()=>setGame("jacare")}>
-        <div className="bj-game-art h2g-cover h2g-cover--croc" aria-hidden="true"><span className="h2g-cover-mark">JD</span><img src="/jacare-media/h2-croc-cover.svg" alt="" draggable={false}/></div>
+        <div className="bj-game-art h2g-cover h2g-cover--croc" aria-hidden="true"><img src="/jacare-media/h2-approved-croc-cover.svg" alt="" draggable={false}/></div>
         <div className="h2g-card-copy"><span className="h2g-card-kicker">01 / COMBINAÇÕES</span><h3>Jacaré Dourado</h3><p>Quatro colunas, três linhas visuais e cinco combinações de premiação.</p></div>
-        <span className="h2g-game-action">Abrir jogo <span aria-hidden="true">→</span></span>
+        <span className="h2g-game-action">Abrir jogo <ChevronRight size={18} aria-hidden="true"/></span>
       </button>
       <button type="button" className="bj-game-card h2g-game-card" onClick={()=>setGame("blackjack")}>
-        <div className="bj-game-art h2g-cover h2g-cover--cards" aria-hidden="true"><span className="h2g-cover-mark">21</span><div className="h2g-card-art"><span className="bj-card"><b>A</b><strong>♠</strong><small>A</small></span><span className="bj-card bj-red"><b>K</b><strong>♥</strong><small>K</small></span></div></div>
+        <div className="bj-game-art h2g-cover h2g-cover--cards" aria-hidden="true"><img src="/jacare-media/h2-approved-blackjack-cover.svg" alt="" draggable={false}/></div>
         <div className="h2g-card-copy"><span className="h2g-card-kicker">02 / CARTAS</span><h3>Blackjack 21</h3><p>Dealer virtual. Jogue no modo solo ou em uma mesa com outros participantes.</p></div>
-        <span className="h2g-game-action">Abrir jogo <span aria-hidden="true">→</span></span>
+        <span className="h2g-game-action">Abrir jogo <ChevronRight size={18} aria-hidden="true"/></span>
       </button>
     </div></section><p className="bj-hub-note">1.000 créditos gratuitos a cada 24h · sem valor monetário<br/>Presença e duração aproximada de uso registradas para administração dos jogos.</p>
   </div></main>;
