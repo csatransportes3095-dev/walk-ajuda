@@ -198,7 +198,7 @@ function Roulette(){
  <SaveNotice failed={saveFailed}/>
  <section className="h2p-table h2p-roulette">
  <div className="h2p-wheel" role="img" aria-label="Roleta europeia de 37 casas">
- <div className="h2p-wheel-ring" style={{transform:"rotate("+rotation+"deg)"}}>{WHEEL.map((n,i)=><span key={n} className={"h2p-wheel-pocket h2p-pocket-"+rouletteColor(n)} style={{"--i":i} as CSSProperties} data-current={number===n}>{n}</span>)}</div><span className="h2p-wheel-marker" aria-hidden="true"/>
+ <div className="h2p-wheel-viewport"><div className="h2p-wheel-ring" style={{transform:"rotate("+rotation+"deg)"}}>{WHEEL.map((n,i)=><span key={n} className={"h2p-wheel-pocket h2p-pocket-"+rouletteColor(n)} style={{"--i":i} as CSSProperties} data-current={number===n}>{n}</span>)}</div></div><span className="h2p-wheel-marker" aria-hidden="true"/>
  <div className="h2p-wheel-center"><small>RESULTADO</small><b>{number??"—"}</b><span>{number===null?"0–36":colors[rouletteColor(number)]}</span></div></div>
  <p>37 casas · cada número tem a mesma chance (1/37).</p>
  </section>
