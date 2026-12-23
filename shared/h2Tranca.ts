@@ -104,10 +104,10 @@ export type TrancaAction={type:"draw"}|{type:"pile"|"meld";ids:string[];target?:
 export function advanceTrancaCpu(state:TrancaState):TrancaState{
  return state.phase==="cpu"?cpuTurn(structuredClone(state)):state;
 }
-export function trancaAction(state:TrancaState,action:TrancaAction,deferCpu=false):TrancaState{
+export function trancaAction(state:TrancaState,action:TrancaAction,deferCpu=false,who:"player"|"cpu"="player",strict=false):TrancaState{
  if(state.phase==="finished"||state.phase==="cpu")return state;
- const s=structuredClone(state),seat=s.player;
- const fail=(note:string)=>({...state,note});
+ const s=structuredClone(state),seat=s[who];
+ const fail=(note:string)=>strict?state:{...state,note};
  if(action.type==="draw"){
   if(s.phase!=="draw")return fail("Você já comprou nesta vez.");
   const card=stockCard(s);if(!card)return finish(s,null,"Monte esgotado. Pontuação final.");
@@ -122,16 +122,16 @@ export function trancaAction(state:TrancaState,action:TrancaAction,deferCpu=fals
   if(pile&&(!top||top.rank===3))return fail("Lixo indisponível ou trancado por um três.");
   if(!cards||(!pile&&!cards.length)||!meldAllowed(seat,cards,target,top,pile?s.discard.length-1:0))return fail("Selecione uma trinca ou sequência válida; no máximo um curinga. Para bater, forme uma canastra.");
   if(pile){s.discard.pop();seat.hand.push(...s.discard);s.discard=[];s.phase="play";}
-  lower(s,"player",cards,target,top);revealRed(s,seat);afterEmpty(s,"player");
+  lower(s,who,cards,target,top);revealRed(s,seat);afterEmpty(s,who);
   if(!isFinished(s))s.note="Jogo baixado. Continue ou descarte uma carta.";return s;
  }
  if(action.type==="discard"){
   if(s.phase!=="play")return fail("Compre antes de descartar.");
   const card=seat.hand.find(c=>c.id===action.id);if(!card)return fail("Selecione uma carta.");
   if(seat.hand.length===1&&!seat.dead.length&&!canastra(seat))return fail("Você precisa de uma canastra antes de bater.");
-  seat.hand=seat.hand.filter(c=>c.id!==card.id);s.discard.push(card);afterEmpty(s,"player");
+  seat.hand=seat.hand.filter(c=>c.id!==card.id);s.discard.push(card);afterEmpty(s,who);
   if(isFinished(s))return s;
-  if(deferCpu){s.phase="cpu";s.note="Computador está jogando.";return s;}
+  if(deferCpu||strict){s.phase="cpu";s.note=strict?"Próximo jogador.":"Computador está jogando.";return s;}
   return cpuTurn(s);
  }
  return state;

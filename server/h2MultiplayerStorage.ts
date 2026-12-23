@@ -1,19 +1,20 @@
-// First persistent multiplayer adapter: two authenticated humans, no wallet access.
+// Shared persistent multiplayer service: authenticated humans, no wallet access.
 // All writes are transactional; a per-game row lock serializes matchmaking,
 // commands, and expiry. No table is created until the new API is called.
 import {randomUUID,randomInt} from "node:crypto";
 import {sql} from "drizzle-orm";
 import {TRPCError} from "@trpc/server";
 import {getDb} from "./db";
-import {createWaitingRoom,joinWaitingRoom,leaveWaitingRoom,beginMultiplayer,actMultiplayer,multiplayerView,type MultiplayerRoom} from "./h2MultiplayerRoom";
+import {createWaitingRoom,joinWaitingRoom,leaveWaitingRoom,beginMultiplayer,actMultiplayer,multiplayerView,type MultiplayerRoom,type MultiplayerRules} from "./h2MultiplayerRoom";
 import {humanTrucoRules,type HumanTrucoAction} from "./h2MultiplayerTruco";
-import type {TrucoMatch} from "../shared/h2TrucoMatch";
+import {humanTableRules,type HumanTableGame,type HumanTableAction} from "./h2MultiplayerTables";
 import type {TrucoVariant} from "../shared/h2PracticeGames";
 
-export type HumanTrucoCommand={kind:"status"}|{kind:"join";requestId:string}|
+export type RoomCommand<A>={kind:"status"}|{kind:"join";requestId:string}|
  {kind:"start"|"leave";roomId:string;revision:number}|
- {kind:"act";roomId:string;revision:number;action:HumanTrucoAction};
-type Room=MultiplayerRoom<TrucoMatch>;
+ {kind:"act";roomId:string;revision:number;action:A};
+export type HumanTrucoCommand=RoomCommand<HumanTrucoAction>;
+export type HumanTableCommand=RoomCommand<HumanTableAction>;
 type RoomRow={state_json:string;expires_at_ms:number|string|null};
 type Tx=Parameters<Parameters<NonNullable<Awaited<ReturnType<typeof getDb>>>["transaction"]>[0]>[0];
 const WAIT_MS=600000,TURN_MS=90000;
@@ -37,23 +38,24 @@ async function storage(){
      PRIMARY KEY(game,customer_id,request_id)
    ) ENGINE=InnoDB`);
    await db.execute(sql`CREATE TABLE IF NOT EXISTS h2_multiplayer_match_v1(game VARCHAR(32) PRIMARY KEY) ENGINE=InnoDB`);
-   await db.execute(sql`INSERT IGNORE INTO h2_multiplayer_match_v1(game) VALUES('truco-paulista'),('truco-mineiro')`);
+   await db.execute(sql`INSERT IGNORE INTO h2_multiplayer_match_v1(game) VALUES('truco-paulista'),('truco-mineiro'),('poker'),('domino'),('tranca')`);
  })().catch(e=>{ready=undefined;throw e;});
  await ready;return db;
 }
-async function save(tx:Tx,room:Room,expires:number|null){
+async function save<S>(tx:Tx,room:MultiplayerRoom<S>,expires:number|null){
  await tx.execute(sql`UPDATE h2_multiplayer_rooms_v1 SET phase=${room.phase},player_count=${room.customers.length},
    state_json=${JSON.stringify(room)},expires_at_ms=${expires} WHERE id=${room.id} AND game=${room.game}`);
 }
-function result(room:Room|null,customer:number,game:TrucoVariant,expires:number|null,now:number){
- return {serverNow:now,deadline:expires,room:room&&room.phase!=="cancelled"?multiplayerView(room,customer,humanTrucoRules(game,randomInt)):null};
+function result<S,A,V>(room:MultiplayerRoom<S>|null,customer:number,rules:MultiplayerRules<S,A,V>,expires:number|null,now:number){
+ return {serverNow:now,deadline:expires,room:room&&room.phase!=="cancelled"?multiplayerView(room,customer,rules):null};
 }
-function nextDeadline(room:Room,now:number){
- return room.phase==="waiting"?now+WAIT_MS:room.phase==="playing"&&!room.state?.hand.winner?now+TURN_MS:null;
+function nextDeadline<S,A,V extends {turn:number|null}>(room:MultiplayerRoom<S>,rules:MultiplayerRules<S,A,V>,now:number){
+ return room.phase==="waiting"?now+WAIT_MS:room.phase==="playing"&&room.state!==null&&rules.project(room.state,0).turn!==null?now+TURN_MS:null;
 }
 const knownErrors=new Set(["illegal_action","room_not_waiting","room_not_playing","invalid_player_count","room_full"]);
-export async function humanTruco(customer:number,game:TrucoVariant,command:HumanTrucoCommand,visible:boolean){
- const db=await storage(),rules=humanTrucoRules(game,randomInt);
+async function runRoom<S,A,V extends {turn:number|null}>(customer:number,rules:MultiplayerRules<S,A,V>,command:RoomCommand<A>,visible:boolean,forfeit:A){
+ const db=await storage(),game=rules.game;
+ type Room=MultiplayerRoom<S>;
  return db.transaction(async tx=>{
    await tx.execute(sql`SELECT game FROM h2_multiplayer_match_v1 WHERE game=${game} FOR UPDATE`);
    const now=Date.now();
@@ -71,16 +73,16 @@ export async function humanTruco(customer:number,game:TrucoVariant,command:Human
    if(room&&expires!==null&&now>=expires){
      if(room.phase==="waiting"){
        room={...room,phase:"cancelled",revision:room.revision+1};expires=null;await save(tx,room,expires);
-     }else if(room.phase==="playing"&&room.state&&!room.state.hand.winner){
+     }else if(room.phase==="playing"&&room.state!==null){
        const turn=multiplayerView(room,customer,rules).state?.turn;
        if(turn===0||turn===1){
-         room=actMultiplayer(room,room.customers[turn],room.revision,{type:"forfeit"},rules);
+         room=actMultiplayer(room,room.customers[turn],room.revision,forfeit,rules);
          expires=null;await save(tx,room,expires);
        }
      }
    }
    if(room?.phase==="cancelled"){room=null;expires=null;}
-   const current=()=>result(room,customer,game,expires,now);
+   const current=()=>result(room,customer,rules,expires,now);
    if(command.kind==="status")return current();
    if(command.kind==="join"){
      // Returning an existing room is safe even if admin has hidden the game.
@@ -89,7 +91,7 @@ export async function humanTruco(customer:number,game:TrucoVariant,command:Human
      const [seen]=await tx.execute(sql`SELECT request_id FROM h2_multiplayer_requests_v1 WHERE game=${game} AND customer_id=${customer} AND request_id=${command.requestId}`);
      if((seen as unknown[]).length)return current();
      const [open]=await tx.execute(sql`SELECT state_json,expires_at_ms FROM h2_multiplayer_rooms_v1 WHERE game=${game}
-       AND phase='waiting' AND player_count<2 AND expires_at_ms>${now} ORDER BY created_at,id LIMIT 1 FOR UPDATE`);
+       AND phase='waiting' AND player_count<${rules.maxPlayers} AND expires_at_ms>${now} ORDER BY created_at,id LIMIT 1 FOR UPDATE`);
      const candidate=(open as unknown as RoomRow[])[0];
      if(candidate){
        room=joinWaitingRoom(JSON.parse(candidate.state_json) as Room,customer,rules);
@@ -124,6 +126,13 @@ export async function humanTruco(customer:number,game:TrucoVariant,command:Human
      if(e instanceof Error&&knownErrors.has(e.message))throw new TRPCError({code:"BAD_REQUEST",message:"Jogada indisponível. Confira a situação da mesa."});
      throw e;
    }
-   expires=nextDeadline(room,now);await save(tx,room,expires);return current();
+   expires=nextDeadline(room,rules,now);await save(tx,room,expires);return current();
  },{isolationLevel:"read committed"});
+}
+
+export function humanTruco(customer:number,game:TrucoVariant,command:HumanTrucoCommand,visible:boolean){
+ return runRoom(customer,humanTrucoRules(game,randomInt),command,visible,{type:"forfeit"});
+}
+export function humanTable(customer:number,game:HumanTableGame,command:HumanTableCommand,visible:boolean){
+ return runRoom(customer,humanTableRules(game,randomInt),command,visible,{type:"forfeit"});
 }

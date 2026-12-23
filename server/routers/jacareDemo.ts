@@ -1,5 +1,5 @@
 import {H2_GAME_IDS,normalizeGameVisibility} from "../../shared/h2GameCatalog";
-import {humanTruco} from "../h2MultiplayerStorage";
+import {humanTruco,humanTable} from "../h2MultiplayerStorage";
 import { randomInt,randomUUID } from "node:crypto";
 import { parse as parseCookieHeader } from "cookie";
 import jwt from "jsonwebtoken";
@@ -483,7 +483,29 @@ const humanTrucoCommand=z.discriminatedUnion("kind",[
   z.object({kind:z.literal("start"),...roomRevision}),z.object({kind:z.literal("leave"),...roomRevision}),
   z.object({kind:z.literal("act"),...roomRevision,action:humanTrucoAction}),
 ]);
+const humanTableGame=z.enum(["poker","domino","tranca"]);
+const pieceId=z.string().min(1).max(80),pieceIds=z.array(pieceId).max(104);
+const humanTableAction=z.discriminatedUnion("type",[
+ z.object({type:z.literal("poker-draw"),ids:z.array(pieceId).max(5)}),
+ z.object({type:z.literal("domino-place"),id:pieceId,side:z.enum(["left","right"])}),
+ z.object({type:z.literal("domino-draw")}),z.object({type:z.literal("domino-pass")}),
+ z.object({type:z.literal("tranca-draw")}),
+ z.object({type:z.literal("tranca-pile"),ids:pieceIds,target:z.number().int().positive().optional()}),
+ z.object({type:z.literal("tranca-meld"),ids:pieceIds,target:z.number().int().positive().optional()}),
+ z.object({type:z.literal("tranca-discard"),id:pieceId}),
+ z.object({type:z.literal("forfeit")}),
+]);
+const humanTableCommand=z.discriminatedUnion("kind",[
+ z.object({kind:z.literal("status")}),z.object({kind:z.literal("join"),requestId:z.string().uuid()}),
+ z.object({kind:z.literal("start"),...roomRevision}),z.object({kind:z.literal("leave"),...roomRevision}),
+ z.object({kind:z.literal("act"),...roomRevision,action:humanTableAction}),
+]);
 export const jacareDemoRouter=router({
+  humanTable:publicProcedure.input(sessionInput.extend({game:humanTableGame,command:humanTableCommand})).mutation(async({input})=>{
+    const id=await customerId(input.cpToken);
+    const visible=input.command.kind==="join"||input.command.kind==="start"?(await readGameVisibility()).games.includes(input.game):true;
+    return humanTable(id,input.game,input.command,visible);
+  }),
   humanTruco:publicProcedure.input(sessionInput.extend({game:humanTrucoGame,command:humanTrucoCommand})).mutation(async({input})=>{
     const id=await customerId(input.cpToken);
     const visible=input.command.kind==="join"||input.command.kind==="start"?(await readGameVisibility()).games.includes(input.game):true;
