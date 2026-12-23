@@ -34,7 +34,7 @@ function finish(s:TrancaState,who:"player"|"cpu"|null,note:string){
  s.winner=a===b?"tie":a>b?"player":"cpu";s.note=note;return s;
 }
 function stockCard(s:TrancaState){
- if(!s.stock.length){for(const seat of [s.player,s.cpu]){if(seat.dead.length){s.stock=seat.dead;seat.dead=[];seat.tookDead=true;break;}}}
+ if(!s.stock.length){for(const seat of [s.player,s.cpu]){if(seat.dead.length){s.stock=seat.dead;seat.dead=[];break;}}}
  return s.stock.shift();
 }
 function revealRed(s:TrancaState,seat:TrancaSeat){
@@ -61,9 +61,9 @@ function chosen(seat:TrancaSeat,ids:readonly string[]){
  const unique=new Set(ids),cards=seat.hand.filter(c=>unique.has(c.id));
  return unique.size===ids.length&&cards.length===ids.length?cards:null;
 }
-function meldAllowed(seat:TrancaSeat,cards:Card[],target:Meld|undefined,top?:Card){
+function meldAllowed(seat:TrancaSeat,cards:Card[],target:Meld|undefined,top?:Card,extraCards=0){
  const next=[...(target?.cards??[]),...cards,...(top?[top]:[])];
- return validMeld(next)&&(cards.length<seat.hand.length||seat.dead.length>0||canastra(seat)||next.length>=7||!!top);
+ return validMeld(next)&&(seat.hand.length-cards.length+extraCards>=2||seat.dead.length>0||canastra(seat)||next.length>=7);
 }
 function lower(s:TrancaState,who:"player"|"cpu",cards:Card[],target:Meld|undefined,top?:Card){
  const seat=s[who],next=[...(target?.cards??[]),...cards,...(top?[top]:[])];
@@ -116,9 +116,9 @@ export function trancaAction(state:TrancaState,action:TrancaAction):TrancaState{
   if(action.target!==undefined&&!target)return fail("Jogo selecionado não existe.");
   const top=pile?s.discard.at(-1):undefined;
   if(pile&&(!top||top.rank===3))return fail("Lixo indisponível ou trancado por um três.");
-  if(!cards||(!pile&&!cards.length)||!meldAllowed(seat,cards,target,top))return fail("Selecione uma trinca ou sequência válida; no máximo um curinga. Para bater, forme uma canastra.");
+  if(!cards||(!pile&&!cards.length)||!meldAllowed(seat,cards,target,top,pile?s.discard.length-1:0))return fail("Selecione uma trinca ou sequência válida; no máximo um curinga. Para bater, forme uma canastra.");
   if(pile){s.discard.pop();seat.hand.push(...s.discard);s.discard=[];s.phase="play";}
-  lower(s,"player",cards,target,top);afterEmpty(s,"player");
+  lower(s,"player",cards,target,top);revealRed(s,seat);afterEmpty(s,"player");
   if(s.phase!=="finished")s.note="Jogo baixado. Continue ou descarte uma carta.";return s;
  }
  if(action.type==="discard"){
