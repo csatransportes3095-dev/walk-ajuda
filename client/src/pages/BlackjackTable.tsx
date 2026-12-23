@@ -186,6 +186,7 @@ function drawScene(
   startedAt: number,
   now: number,
   reducedMotion: boolean,
+  staticScene: boolean,
 ) {
   const rect = canvas.getBoundingClientRect();
   if (!rect.width || !rect.height) return;
@@ -204,7 +205,7 @@ function drawScene(
 
   const elapsed = now - startedAt;
   const narrow = rect.width <= 600;
-  const dealerBaseWidth = Math.min(82, rect.width * 0.115, rect.height * 0.17);
+  const dealerBaseWidth = staticScene ? Math.min(96, rect.width * 0.18, rect.height * 0.21) : Math.min(82, rect.width * 0.115, rect.height * 0.17);
   const dealerSpacingFactor = room.dealer.length > 4 ? 0.57 : 0.7;
   const dealerHandFactor = 1 + Math.max(0, room.dealer.length - 1) * dealerSpacingFactor;
   const dealerCardWidth = Math.min(dealerBaseWidth, rect.width * 0.58 / dealerHandFactor);
@@ -216,7 +217,7 @@ function drawScene(
     room.id,
     motion,
     rect.width / 2,
-    rect.height * (narrow ? 0.39 : 0.38),
+    rect.height * (staticScene ? 0.20 : narrow ? 0.39 : 0.38),
     dealerCardWidth,
     dealerCardHeight,
     rect.width,
@@ -232,7 +233,7 @@ function drawScene(
   const playerHandFactor = 1 + Math.max(0, longestHand - 1) * playerSpacingFactor;
   const playerCardWidth = Math.min(dealerBaseWidth, seatWidth / playerHandFactor * 0.88);
   const playerCardHeight = playerCardWidth * 1.42;
-  const playerTopY = rect.height * (narrow ? 0.67 : 0.68);
+  const playerTopY = rect.height * (staticScene ? 0.64 : narrow ? 0.67 : 0.68);
   room.seats.forEach((seat, index) => {
     const centerX = rect.width * 0.03 + seatWidth * (index + 0.5);
     drawHand(
@@ -277,6 +278,7 @@ export default function BlackjackTable({
   onPresentationComplete,
   clipSources,
   dealerStateOverride,
+  mediaMode = "video",
 }: {
   room: PublicRoom | null | undefined;
   multiplayer: boolean;
@@ -285,6 +287,7 @@ export default function BlackjackTable({
   onPresentationComplete: (roomId: string, revision: number) => void;
   clipSources?: Partial<Record<DealerClipState, string | null>>;
   dealerStateOverride?: DealerClipState | null;
+  mediaMode?: "video" | "static";
 }) {
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const [presentation, setPresentation] = useState<DealerClipState>("idle");
@@ -296,7 +299,8 @@ export default function BlackjackTable({
   const presentationKey = useRef("");
   const previousRoomId = useRef<string | null>(null);
   const reducedMotion = useReducedMotion();
-  const resolvedClipSources = clipSources
+  const staticScene = mediaMode === "static";
+  const resolvedClipSources = staticScene ? {} as Partial<Record<DealerClipState,string|null>> : clipSources
     ? { ...BLACKJACK_DEALER_CLIP_SOURCES, ...clipSources }
     : BLACKJACK_DEALER_CLIP_SOURCES;
   const activePresentation = dealerStateOverride ?? presentation;
@@ -391,7 +395,7 @@ export default function BlackjackTable({
     let frame = 0;
 
     const draw = (now: number) => {
-      drawScene(canvas, room, currentMotion, startedAt, now, reducedMotion);
+      drawScene(canvas, room, currentMotion, startedAt, now, reducedMotion, staticScene);
       if (animate && now < animationEnd) frame = window.requestAnimationFrame(draw);
     };
     const resize = new ResizeObserver(() => {
@@ -405,7 +409,7 @@ export default function BlackjackTable({
       resize.disconnect();
       window.cancelAnimationFrame(frame);
     };
-  }, [room?.id, room?.revision, room?.phase, room?.mode, room?.self, room?.seats.length, multiplayer, currentMotion, reducedMotion]);
+  }, [room?.id, room?.revision, room?.phase, room?.mode, room?.self, room?.seats.length, multiplayer, currentMotion, reducedMotion, staticScene]);
 
   useEffect(() => {
     for (const state of clipStates) {
@@ -437,14 +441,14 @@ export default function BlackjackTable({
   const hasVideo = Object.values(resolvedClipSources).some(Boolean);
   const activeVideoSource = resolvedClipSources[activePresentation];
   const videoFailed = !!failedClips[activePresentation];
-  const videoNote = videoFailed
+  const videoNote = staticScene ? "" : videoFailed
     ? "Vídeo indisponível; imagem fixa em exibição."
     : reducedMotion
       ? "Movimento reduzido ativo."
       : !activeVideoSource
         ? hasVideo ? "Vídeo desta ação aguardando produção." : "Clipes WebM do dealer aguardando produção."
         : "";
-  const dealerLabel = !room || room.phase !== "finished"
+  const dealerLabel = staticScene ? (room?.phase==="waiting"?"Mesa em espera":room?.phase==="playing"?(room.turn===room.self?"Sua vez":"Rodada em andamento"):room?.phase==="finished"?(outcomesVisible?"Rodada concluída":"Revelando cartas"):"Dealer virtual") : !room || room.phase !== "finished"
     ? clipLabels.idle
     : !outcomesVisible
       ? "Dealer revelando sua mão"
@@ -454,9 +458,9 @@ export default function BlackjackTable({
 
   return (
     <section className="bt-stage" aria-label="Mesa de Blackjack com dealer virtual">
-      <div className="bt-scene" data-dealer-state={activePresentation}>
-        <img className="bt-scene-poster" src={BLACKJACK_DEALER_POSTER} alt="" draggable={false} />
-        {clipStates.map((state) => {
+      <div className={"bt-scene"+(staticScene?" bt-scene-static":"")} data-dealer-state={activePresentation}>
+        {staticScene?<div className="bt-felt" aria-hidden="true"><div className="bt-felt-rim"/><span className="bt-felt-brand">H2 <b>21</b></span><span className="bt-felt-dealer">DEALER</span><span className="bt-felt-player">JOGADORES</span></div>:<img className="bt-scene-poster" src={BLACKJACK_DEALER_POSTER} alt="" draggable={false} />}
+        {!staticScene&&clipStates.map((state) => {
           const src = resolvedClipSources[state];
           if (!src) return null;
           return (
