@@ -107,6 +107,11 @@ try{
     assert.equal(await page.locator(".h2g-game-card").count(),2);
     const cols=await page.locator(".bj-game-grid").evaluate(el=>getComputedStyle(el).gridTemplateColumns.split(" ").length);
     assert.equal(cols,width>640?2:1);
+    assert.equal(await page.locator(".h2g-premium-hero").count(),1);
+    assert.equal(await page.locator(".h2g-game-card").count(),2,"Only existing playable demonstrations are listed");
+    await page.waitForFunction(()=>[...document.querySelectorAll(".h2g-game-card img")].every(i=>i.complete&&i.naturalWidth>0));
+    assert.equal(await page.locator(".h2g-cover--croc img").getAttribute("src"),"/jacare-media/h2-approved-croc-cover.svg");
+    assert.equal(await page.locator(".h2g-cover--cards img").getAttribute("src"),"/jacare-media/h2-approved-blackjack-cover.svg");
     await layout("lobby");
     await page.getByRole("button",{name:/Jacaré Dourado/}).click();
     await page.locator(".h2g-odds-summary").waitFor({state:"visible"});
@@ -114,9 +119,23 @@ try{
     assert.equal(await page.locator("main").count(),1);
     const atlasLoaded=await page.evaluate(()=>new Promise(resolve=>{
       const image=new Image();image.onload=()=>resolve(image.naturalWidth===960&&image.naturalHeight===192);
-      image.onerror=()=>resolve(false);image.src="/jacare-media/h2-symbols-v2.svg";
+      image.onerror=()=>resolve(false);image.src="/jacare-media/h2-approved-atlas.svg";
     }));
-    assert(atlasLoaded,"New five-symbol atlas must load");
+    assert(atlasLoaded,"Approved five-symbol atlas must load");
+    assert.equal(await page.locator(".h2g-premium.h2g-jacare").count(),1);
+    const renderedAtlas=await page.locator(".jd-cabinet-screen .jd-animal").first().evaluate(el=>getComputedStyle(el).backgroundImage);
+    assert(renderedAtlas.includes("h2-approved-atlas.svg"),"The actual board must use the approved artwork");
+    const samples=await page.evaluate(async()=>{
+      const img=new Image();img.src="/jacare-media/h2-approved-atlas.svg";await img.decode();
+      const canvas=document.createElement("canvas");canvas.width=960;canvas.height=192;
+      const ctx=canvas.getContext("2d");ctx.drawImage(img,0,0);
+      return [0,1,2,3,4].map(i=>{
+        const pixels=ctx.getImageData(i*192,0,192,192).data;
+        let opaque=0,bright=0;for(let n=0;n<pixels.length;n+=4){if(pixels[n+3]===255)opaque++;if(pixels[n]+pixels[n+1]+pixels[n+2]>260)bright++;}
+        return {opaque,bright};
+      });
+    });
+    assert(samples.every(v=>v.opaque>36000&&v.bright>300),"All five embedded artworks must render, not just load an empty SVG");
     async function primaryViewport(){
       if(width>640)return;
       const visible=await page.evaluate(()=>{

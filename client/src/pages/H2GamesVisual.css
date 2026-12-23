@@ -379,3 +379,234 @@
  .h2g-stage-v2 .h2g-result {padding:8px}
  .h2g-stage-v2 .jd-receipt-copy span {font-size:10px}
 }
+
+
+/* Approved H2 art direction. This layer is scoped to the two fictional-credit
+   demos and their lobby. No changes to game state, timing, prizes or APIs. */
+.h2g-skin.h2g-premium {
+  --h2g-text:#fff5dc;
+  --h2g-muted:#c4d4cb;
+  --h2g-gold:#f5ce73;
+  --h2g-line:#77613d;
+  --h2g-panel:#0c2018;
+  --h2g-panel-raised:#173b28;
+  --h2g-ink:#080f0d;
+  --h2g-metal:linear-gradient(132deg,#6f4217 0%,#d99b36 18%,#fff2ac 27%,#b87522 43%,#f8d275 65%,#785020 86%,#e3b961 100%);
+  background:radial-gradient(ellipse at 50% 8%,#15452d 0,transparent 46%),
+    radial-gradient(ellipse at 0 46%,#17301e 0,transparent 43%),#050d0b;
+  color:var(--h2g-text);
+}
+.h2g-skin.h2g-premium:before {
+  background:linear-gradient(155deg,#06130db3,transparent 27%,#090d0b80 80%),
+    repeating-linear-gradient(135deg,transparent 0 46px,#e6c77905 46px 47px);
+  opacity:.8;
+}
+.h2g-premium .jd-top,.h2g-premium .bj-head,.h2g-premium .bj-hub-head {border-color:#9b783f77}
+.h2g-premium .jd-top h1,.h2g-premium .bj-head h1,.h2g-premium .bj-hub-head h1 {
+  color:#ffdc82;text-shadow:0 2px 0 #51300d,0 0 14px #d9a7502c;font-weight:850;
+}
+.h2g-premium .jd-top h1>span,.h2g-premium .bj-hub-head h1 {
+  display:flex;align-items:center;justify-content:center;gap:4px;
+}
+.h2g-premium .jd-top h1>span {color:#efd08d}
+.h2g-premium .bj-hub-head h1 svg,.h2g-premium .jd-top h1 svg {color:#edba50;flex-shrink:0}
+.h2g-premium .jd-top h1 svg {fill:#ad792f55}
+.h2g-premium .bj-wallet,.h2g-premium .jd-wallet,.h2g-premium .jd-daily {
+  background:linear-gradient(135deg,#173628,#080f0e 75%);
+  border:1px solid #b18c4f99;
+  box-shadow:inset 0 1px #fff2bd20,0 4px 14px #0005;
+}
+.h2g-premium .jd-wallet strong,.h2g-premium .bj-wallet strong {
+  color:#ffdc82;text-shadow:0 1px 3px #0008;
+}
+.h2g-premium .jd-daily>svg,.h2g-premium .jd-wallet>svg,.h2g-premium .bj-wallet>svg {color:#e9bd64}
+.h2g-premium button:focus-visible,.h2g-premium a:focus-visible {outline:2px solid #fff4c5;outline-offset:3px}
+
+/* Lobby: original artwork from the approved reference, real selectable games.
+   Decorative hero and covers are deliberately free of baked UI text. */
+.h2g-premium-hero {
+  position:relative;isolation:isolate;overflow:hidden;
+  min-height:clamp(150px,23vw,215px);
+  display:flex;flex-direction:column;align-items:center;justify-content:center;gap:3px;
+  padding:18px 12px;border-radius:20px;border:1px solid #b88a4f9c;
+  background:radial-gradient(ellipse at 50% 60%,#40201c66,transparent 50%),
+    radial-gradient(ellipse at 0% 0%,#26754b66,transparent 45%),
+    radial-gradient(ellipse at 100% 40%,#48186a55,transparent 45%),#081811;
+}
+.h2g-premium-hero:before {
+  content:"";position:absolute;inset:12px 14%;border-radius:50% 50% 42% 42%;
+  border:1px solid #c7a04d80;box-shadow:0 0 0 5px #ffffff05,0 0 18px #dc984333,
+    inset 0 0 20px #a75aff24;z-index:-1;
+}
+.h2g-premium-hero:after {
+  content:"";position:absolute;inset:0;z-index:-1;
+  background:radial-gradient(ellipse at 20% 95%,#ffb21f22,transparent 38%),
+    radial-gradient(ellipse at 80% 5%,#692de844,transparent 36%),
+    linear-gradient(180deg,transparent 35%,#030a08a8);
+}
+.h2g-hero-emblem {width:47px;height:42px;display:grid;place-items:center}
+.h2g-hero-emblem svg {width:100%;height:100%;fill:#9b5f19;stroke:#ffdd80;stroke-width:1.6;filter:drop-shadow(0 2px 1px #56360e) drop-shadow(0 0 7px #f6bf4c55)}
+.h2g-hero-title {
+  font:950 clamp(38px,7.8vw,70px)/.96 system-ui,-apple-system,sans-serif;
+  letter-spacing:-.065em;text-align:center;color:#ffd56e;
+  background:linear-gradient(180deg,#fff3b3 8%,#f9c451 45%,#c97c20 48%,#ffe194 82%,#dc9b37 100%);
+  -webkit-background-clip:text;background-clip:text;-webkit-text-fill-color:transparent;
+  filter:drop-shadow(0 3px 0 #613b12);
+}
+.h2g-hero-title span {letter-spacing:-.055em}
+.h2g-premium-hero p {margin:5px 0 0;font-size:13px;line-height:1.25;text-align:center;font-weight:650;color:#f7e9c9}
+.h2g-hero-edition {font-size:9px;color:#c6d3c6;letter-spacing:.12em;font-weight:700;text-align:center}
+.h2g-premium.h2g-lobby .bj-hub-head h1 {gap:5px;font:850 clamp(21px,3.5vw,33px)/1.1 system-ui,sans-serif;letter-spacing:-.04em}
+.h2g-premium.h2g-lobby .h2g-game-card {
+  display:grid;grid-template-columns:minmax(112px,43%) minmax(0,1fr);
+  grid-template-rows:1fr auto;gap:0;align-items:stretch;text-align:left;min-height:184px;
+  border:1px solid transparent;border-radius:17px;
+  background:linear-gradient(115deg,#16351d,#07130d 76%) padding-box,var(--h2g-metal) border-box;
+  box-shadow:inset 0 1px #fff1b733,0 6px 18px #0006;overflow:hidden;
+}
+.h2g-premium.h2g-lobby .h2g-game-card:has(.h2g-cover--cards) {
+  background:linear-gradient(115deg,#33223a,#110f18 76%) padding-box,var(--h2g-metal) border-box;
+}
+.h2g-premium.h2g-lobby .h2g-game-card:hover {border-color:#ffe4a0}
+.h2g-premium.h2g-lobby .h2g-cover {
+  grid-column:1;grid-row:1/3;height:100%;min-height:0;aspect-ratio:auto;border-radius:0;border:0;
+  background:#091710;
+}
+.h2g-premium.h2g-lobby .h2g-cover img {
+  display:block;position:absolute;inset:0;width:100%;height:100%;
+  object-fit:cover;object-position:center;
+}
+.h2g-premium.h2g-lobby .h2g-cover:after {
+  content:"";position:absolute;inset:0;pointer-events:none;
+  background:linear-gradient(90deg,transparent 72%,#0a171630 91%,#0a17166e 100%);
+  border:0;border-radius:0;
+}
+.h2g-premium.h2g-lobby .h2g-cover:before {display:none}
+.h2g-premium .h2g-card-copy {grid-column:2;grid-row:1;align-content:center;padding:13px 13px 8px;gap:6px}
+.h2g-premium .h2g-card-copy h3 {color:#ffdf85;font:850 clamp(21px,3.3vw,31px)/1.08 system-ui,sans-serif;letter-spacing:-.035em;text-shadow:0 2px 2px #0005}
+.h2g-premium .h2g-card-kicker {font-size:9px;color:#dfbd76;letter-spacing:.1em}
+.h2g-premium.h2g-lobby .h2g-card-copy p {font-size:12px;line-height:1.35;color:#e0e4d6}
+.h2g-premium .h2g-game-action {
+  grid-column:2;grid-row:2;align-self:end;min-height:36px;margin:0 12px 12px;
+  padding:6px 10px;border:1px solid #c4a35c;border-radius:9px;color:#ffebbc;
+  background:linear-gradient(#234b32,#102519);font-size:12px;box-shadow:inset 0 1px #ffffff16;
+}
+.h2g-premium .h2g-game-action svg {flex:0 0 auto}
+
+/* Jacaré: fixed board dimensions, actual server-provided symbols, no extra
+   pay lines or decorative fake results. Keep the prior first-viewport budget. */
+.h2g-premium.h2g-jacare .jd-machine.jd-cinema {
+  border:1px solid transparent;border-radius:17px;
+  background:radial-gradient(ellipse at 50% 0,#1d5037,#08160f 68%) padding-box,var(--h2g-metal) border-box;
+  box-shadow:inset 0 1px #efd8991a,0 8px 22px #0006;
+}
+.h2g-premium .jd-machine-top .h2g-stage-label {color:#e2c98d}
+.h2g-premium .jd-rules-link {color:#f7dfab;border-color:#c6a05d80;background:#14291e}
+.h2g-premium .jd-cabinet-screen {
+  border:2px solid transparent;border-radius:13px;
+  background:#080e0c padding-box,var(--h2g-metal) border-box;
+  box-shadow:0 0 0 1px #b6782d70,0 3px 10px #0009,inset 0 0 9px #e1b04c18;
+}
+.h2g-premium .jd-cabinet-screen .jd-stage {background:#17130b}
+.h2g-premium .jd-cabinet-screen .jd-reels {background:#9b6e2d;gap:3px}
+.h2g-premium .jd-cabinet-screen .jd-reel {background:#08110d}
+.h2g-premium .jd-cabinet-screen .jd-cell {border-bottom-color:#c99a5570}
+.h2g-premium .jd-animal {
+  background-image:url('/jacare-media/h2-approved-atlas.svg');background-size:500% 100%;
+  background-repeat:no-repeat;filter:none;
+}
+.h2g-premium .jd-animal-name {
+  color:#fff8dd;font-weight:800;letter-spacing:.015em;text-shadow:0 1px 2px #000,0 1px 5px #000;
+}
+.h2g-premium .jd-animal:after {background:linear-gradient(0deg,#000c,transparent 26%)}
+.h2g-premium .jd-cell.jd-winning-cell:after {border-color:#ffdf98;box-shadow:inset 0 0 0 1px #a27032}
+.h2g-premium .jd-console {
+  background:linear-gradient(145deg,#153020,#081610);
+  border-color:#896536a8;box-shadow:inset 0 1px #d8c39a19;
+}
+.h2g-premium .jd-stake {background:#07130d;border-color:#96743e91}
+.h2g-premium .jd-stake-select button {color:#ffdda0;border-color:#b18b46;background:linear-gradient(#2a3828,#111e15)}
+.h2g-premium .jd-quick button,.h2g-premium .bj-quick button {border-color:#9c773f80;background:linear-gradient(#1b3828,#0d1d15)}
+.h2g-premium .jd-quick button[aria-pressed=true],.h2g-premium .bj-quick button[aria-pressed=true] {
+  color:#fff0c3;border-color:#e2bc6a;background:#53401f;
+}
+.h2g-premium .jd-spin,.h2g-premium .bj-primary,.h2g-premium .bj-actions button:first-child {
+  background:linear-gradient(180deg,#28643e,#114027 50%,#0c2c1d);
+  border:1px solid #d6b267;color:#fff5dc;
+  box-shadow:inset 0 1px #d0e7b733,0 2px 0 #10190e;
+  text-shadow:0 1px 2px #0006;
+}
+.h2g-premium .jd-spin:disabled,.h2g-premium .bj-primary:disabled {opacity:.55}
+.h2g-premium .h2g-result,.h2g-premium .bj-round-status {
+  border:1px solid #a98444;background:linear-gradient(130deg,#172d20,#08160f);
+  box-shadow:inset 0 1px #f5dd991c;
+}
+.h2g-premium .h2g-result .jd-receipt-total b {font-weight:900;font-variant-numeric:tabular-nums}
+.h2g-premium .h2g-result[data-outcome="profit"],.h2g-premium .bj-round-status[data-outcome="profit"] {border-color:#91bd8b}
+.h2g-premium .h2g-result[data-outcome="refund"],.h2g-premium .bj-round-status[data-outcome="refund"] {border-color:#a78c5d}
+.h2g-premium .h2g-result[data-outcome="loss"],.h2g-premium .h2g-result[data-outcome="partial"],.h2g-premium .bj-round-status[data-outcome="loss"] {border-color:#ac8c73}
+.h2g-premium .h2g-odds-summary {border-color:#9c804b80;background:#9c804b50}
+.h2g-premium .jd-details,.h2g-premium .jd-guide,.h2g-premium .bj-rules-dialog {background:#10251a;border-color:#a1844c}
+.h2g-premium .jd-guide-symbol .jd-animal {border:1px solid #9f7c3d}
+
+/* Blackjack: static cinematic lighting and a layered felt surface. The real
+   cards and hand positions stay on the existing high-DPI canvas. No video. */
+.h2g-premium .bt-scene-static {
+  border:2px solid transparent;border-radius:19px;
+  background:#091911 padding-box,var(--h2g-metal) border-box;
+  box-shadow:0 8px 25px #0008,0 0 0 1px #6f4f2b55;
+}
+.h2g-premium .bt-scene-static .bt-felt {
+  background:radial-gradient(ellipse at 12% 6%,#c58b3859 0%,transparent 18%),
+    radial-gradient(ellipse at 87% 9%,#a5643a55 0%,transparent 21%),
+    radial-gradient(ellipse at 60% 0%,#44324755 0%,transparent 35%),
+    linear-gradient(180deg,#1c1b20 0%,#0b2118 30%,#06120c 95%);
+}
+.h2g-premium .bt-felt:before {
+  content:"";position:absolute;inset:12% 3.5% 3.5%;
+  border:1px solid #cfa15a;border-radius:42% 42% 23% 23%;
+  background:repeating-linear-gradient(126deg,transparent 0 3px,#d2d8a30a 3px 4px),
+    repeating-linear-gradient(42deg,transparent 0 4px,#031b0b16 4px 5px),
+    radial-gradient(ellipse at 50% 31%,#285d38,#13432a 52%,#092319 90%);
+  box-shadow:0 0 0 3px #3a261a,0 0 0 5px #b08a49,0 0 0 8px #2e2118,
+    inset 0 0 0 1px #f4ce8566,inset 0 0 40px #031c0c77,0 13px 19px #0008;
+}
+.h2g-premium .bt-felt-rim {
+  inset:16% 6% 6%;border-radius:42% 42% 23% 23%;border:1px solid #ead3a052;
+  box-shadow:inset 0 0 0 2px #092a1866;z-index:1;
+}
+.h2g-premium .bt-felt-brand,.h2g-premium .bt-felt-dealer,.h2g-premium .bt-felt-player {z-index:1}
+.h2g-premium .bt-felt-brand {color:#ead29933;letter-spacing:.04em;font-weight:800}
+.h2g-premium .bt-felt-dealer,.h2g-premium .bt-felt-player {color:#f3e7c6;font-weight:750;letter-spacing:.14em}
+.h2g-premium .bt-scene-static .bt-scene-shade {background:linear-gradient(180deg,#070b1077,transparent 22%,transparent 83%,#0008)}
+.h2g-premium .bt-dealer-state,.h2g-premium .bt-dealer-score {
+  border:1px solid #c39c5560;border-radius:8px;background:#071810dc;padding:6px 8px;min-width:0;
+}
+.h2g-premium .bt-dealer-state {font-size:11px;line-height:1.15}
+.h2g-premium .bt-dealer-score span {font-size:10px}
+.h2g-premium .bt-seat {background:linear-gradient(#183825,#0a2016);border-color:#ae894a77}
+.h2g-premium .bt-seat-turn {border-color:#edd096}
+.h2g-premium .bj-controls-dock {background:linear-gradient(135deg,#173523,#081711);border-color:#997543}
+.h2g-premium .bj-actions button {background:linear-gradient(#3d3d2b,#211d13);border:1px solid #b5914d;color:#fff0c6}
+.h2g-premium .bj-actions button:first-child {background:linear-gradient(#28643e,#114027 50%,#0c2c1d)}
+
+@media(max-width:640px) {
+  .h2g-premium.h2g-lobby .bj-hub-shell {gap:13px}
+  .h2g-premium-hero {min-height:142px;padding:13px 8px;border-radius:15px}
+  .h2g-hero-emblem {width:38px;height:34px}
+  .h2g-hero-title {font-size:clamp(37px,10vw,53px)}
+  .h2g-premium.h2g-lobby .h2g-game-card {grid-template-columns:minmax(95px,40%) minmax(0,1fr);min-height:142px;border-radius:14px}
+  .h2g-premium .h2g-card-copy {padding:10px 10px 6px;gap:4px}
+  .h2g-premium .h2g-card-copy h3 {font-size:clamp(18px,5.3vw,24px)}
+  .h2g-premium.h2g-lobby .h2g-card-copy p {font-size:11px}
+  .h2g-premium .h2g-game-action {margin:0 9px 9px;min-height:32px;padding:5px 8px}
+  .h2g-premium .jd-cabinet-screen {padding:2px}
+  .h2g-premium .bt-dealer-state,.h2g-premium .bt-dealer-score {padding:4px 6px}
+  .h2g-premium .bt-felt:before {box-shadow:0 0 0 2px #3a261a,0 0 0 4px #b08a49,0 0 0 6px #2e2118,inset 0 0 20px #031c0c77}
+}
+@media(max-width:350px) {
+  .h2g-premium.h2g-lobby .h2g-game-card {grid-template-columns:minmax(88px,37%) minmax(0,1fr)}
+  .h2g-premium .h2g-card-copy h3 {font-size:18px}
+  .h2g-premium .jd-animal-turtle .jd-animal-name {font-size:8px}
+  .h2g-premium .bt-dealer-state {font-size:10px}
+}

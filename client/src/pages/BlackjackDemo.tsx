@@ -94,7 +94,7 @@ export default function BlackjackDemo({cpToken,onBack}:{cpToken:string;onBack:()
   const multiplayer=room?.mode==="multiplayer"&&(active||finished)||!active&&mode==="multiplayer";
   const net=self?self.payoutHalf/2-self.cost:0;
   const validCost=Number.isInteger(cost)&&cost>=1&&cost<=50&&cost<=(data?.balance??0);
-  return <main className="bj-page bj-compact bj-readable bj-table-screen gr-page h2g-skin h2g-blackjack h2g-stage-v2"><div className="bj-shell">
+  return <main className="bj-page bj-compact bj-readable bj-table-screen gr-page h2g-skin h2g-blackjack h2g-stage-v2 h2g-premium"><div className="bj-shell">
     <header className="bj-head">
       <button type="button" onClick={onBack} disabled={busy} aria-label="Voltar aos jogos"><ArrowLeft size={18}/> Jogos</button>
       <h1>BLACKJACK <em>21</em></h1>

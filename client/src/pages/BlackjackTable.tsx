@@ -52,6 +52,7 @@ function drawCard(
   rotation: number,
   scaleX: number,
   opacity: number,
+  premium: boolean,
 ) {
   ctx.save();
   ctx.globalAlpha = opacity;
@@ -68,10 +69,11 @@ function drawCard(
   const face = ctx.createLinearGradient(left, top, left + width, top + height);
   if (card) {
     face.addColorStop(0, "#fffdf7");
-    face.addColorStop(1, "#e9e2d2");
+    if (premium) face.addColorStop(0.6, "#fff9e9");
+    face.addColorStop(1, premium ? "#e8dcc3" : "#e9e2d2");
   } else {
-    face.addColorStop(0, "#294d38");
-    face.addColorStop(1, "#102e22");
+    face.addColorStop(0, premium ? "#8d2632" : "#294d38");
+    face.addColorStop(1, premium ? "#36101e" : "#102e22");
   }
   ctx.fillStyle = face;
   ctx.fill();
@@ -91,11 +93,22 @@ function drawCard(
       ctx.lineTo(left + offset + height, top + height);
       ctx.stroke();
     }
+    if (premium) {
+      for (let offset = -height; offset < width; offset += Math.max(5, width * 0.16)) {
+        ctx.beginPath();ctx.moveTo(left + offset + height, top);ctx.lineTo(left + offset, top + height);ctx.stroke();
+      }
+    }
     ctx.restore();
     roundedRect(ctx, left + width * 0.09, top + height * 0.055, width * 0.82, height * 0.89, width * 0.06);
     ctx.strokeStyle = "rgba(235,213,162,.78)";
     ctx.lineWidth = Math.max(0.8, width * 0.022);
     ctx.stroke();
+    if (premium) {
+      ctx.save();
+      ctx.beginPath();ctx.moveTo(0,-height*.29);ctx.lineTo(width*.28,0);ctx.lineTo(0,height*.29);ctx.lineTo(-width*.28,0);ctx.closePath();
+      ctx.fillStyle="#581d26";ctx.fill();ctx.strokeStyle="#e8c482";ctx.lineWidth=Math.max(.8,width*.02);ctx.stroke();
+      ctx.restore();
+    }
     ctx.fillStyle = "#f3dfb2";
     ctx.font = `700 ${Math.max(11, width * 0.27)}px Georgia, serif`;
     ctx.textAlign = "center";
@@ -113,7 +126,18 @@ function drawCard(
     ctx.textAlign = "center";
     ctx.textBaseline = "middle";
     ctx.font = `700 ${Math.max(23, width * 0.58)}px Georgia, serif`;
-    ctx.fillText(suits[card.suit], 0, 0);
+    if (premium && width >= 43 && ["J","Q","K"].includes(card.rank)) {
+      roundedRect(ctx,-width*.23,-height*.235,width*.46,height*.47,width*.055);
+      const panel=ctx.createLinearGradient(-width*.2,-height*.23,width*.2,height*.23);
+      panel.addColorStop(0,"#e5d4a9");panel.addColorStop(.5,"#fff9e8");panel.addColorStop(1,"#bd9b60");
+      ctx.fillStyle=panel;ctx.fill();ctx.strokeStyle="#a7894e";ctx.lineWidth=Math.max(.6,width*.013);ctx.stroke();
+      ctx.fillStyle=color;ctx.font=`700 ${width*.37}px Georgia,serif`;
+      ctx.fillText(card.rank,0,-height*.058);
+      ctx.font=`700 ${width*.26}px Georgia,serif`;
+      ctx.fillText(suits[card.suit],0,height*.105);
+    } else {
+      ctx.fillText(suits[card.suit], 0, 0);
+    }
     ctx.save();
     ctx.translate(width * 0.36, height * 0.39);
     ctx.rotate(Math.PI);
@@ -147,6 +171,7 @@ function drawHand(
   height: number,
   elapsed: number,
   reducedMotion: boolean,
+  premium: boolean,
 ) {
   if (!cards.length) return;
   const spacing = cardWidth * (cards.length > 4 ? 0.57 : 0.7);
@@ -175,7 +200,7 @@ function drawHand(
       ? Math.max(0.035, Math.abs(Math.cos(Math.PI * flipProgress)))
       : 1;
     const rotation = (index - (cards.length - 1) / 2) * 0.045 + (cue && !reducedMotion ? (1 - eased) * 0.12 : 0);
-    drawCard(ctx, x, y, cardWidth, cardHeight, hidden ? null : card, rotation, scaleX, cue && !reducedMotion ? Math.max(0.1, progress) : 1);
+    drawCard(ctx, x, y, cardWidth, cardHeight, hidden ? null : card, rotation, scaleX, cue && !reducedMotion ? Math.max(0.1, progress) : 1, premium);
   });
 }
 
@@ -224,6 +249,7 @@ function drawScene(
     rect.height,
     elapsed,
     reducedMotion,
+    staticScene,
   );
 
   const seatCount = Math.max(1, room.seats.length);
@@ -250,6 +276,7 @@ function drawScene(
       rect.height,
       elapsed,
       reducedMotion,
+      staticScene,
     );
   });
 }
