@@ -6,7 +6,7 @@ import JacareDemoExtraCredits from "@/components/JacareDemoExtraCredits";
 import JacareRoundAudit from "@/components/JacareRoundAudit";
 import GameActivityMonitor from "@/components/GameActivityMonitor";
 import {H2_GAMES,H2_GAME_IDS,type H2GameId} from "@shared/h2GameCatalog";
-function GamesVisibilityControl(){
+export function GamesVisibilityControl(){
  const utils=trpc.useUtils();
  const config=trpc.jacareDemo.lobbyVisibility.useQuery(undefined,{retry:false});
  const [draft,setDraft]=useState<H2GameId[]|null>(null);
