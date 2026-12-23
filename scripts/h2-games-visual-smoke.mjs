@@ -91,6 +91,12 @@ try{
     await page.locator(".h2g-odds-summary").waitFor({state:"visible"});
     assert.equal(await page.locator(".jd-cabinet-screen .jd-reel").count(),4);
     assert.equal(await page.locator(".jd-cabinet-screen .jd-cell").count(),12);
+    const clippedLabels=await page.locator(".jd-cabinet-screen .jd-animal-name").evaluateAll(labels=>labels.flatMap(el=>{
+      const range=document.createRange();
+      range.selectNodeContents(el);
+      return range.getBoundingClientRect().width>el.clientWidth+0.5?[el.textContent]:[];
+    }));
+    assert.deepEqual(clippedLabels,[],"Symbol labels must fit their cells");
     assert.equal(await page.locator(".h2g-odds-summary > div").count(),3);
     assert(await page.getByRole("button",{name:"GIRAR",exact:true}).isEnabled());
     await page.getByRole("button",{name:"Tabela e chances"}).click();
