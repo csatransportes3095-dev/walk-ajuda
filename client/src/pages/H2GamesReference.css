@@ -263,3 +263,13 @@
  .h2g-premium.h2g-reference.h2g-jacare .jd-machine-top .jd-rules-link{font-size:11px;padding:3px 5px;gap:3px}
  .h2g-premium.h2g-reference.h2g-jacare .jd-machine-top .jd-rules-link svg{width:12px}
 }
+
+/* A short phone needs a two-column receipt, not smaller touch controls. */
+@media(max-width:640px) and (max-height:680px){
+ .h2g-premium.h2g-reference.h2g-jacare .jd-prize-card{grid-template-columns:minmax(0,1fr) minmax(0,1fr);align-items:center;gap:3px 6px;padding:5px 6px}
+ .h2g-premium.h2g-reference.h2g-jacare .jd-receipt-copy{justify-items:start;text-align:left}
+ .h2g-premium.h2g-reference.h2g-jacare .jd-receipt-total{justify-content:flex-end;gap:2px 4px;text-align:right}
+ .h2g-premium.h2g-reference.h2g-jacare .jd-receipt-total b{font-size:clamp(20px,5.6vw,28px)}
+ .h2g-premium.h2g-reference.h2g-jacare .jd-receipt-total small{font-size:10px}
+ .h2g-premium.h2g-reference.h2g-jacare .h2g-receipt-metrics{grid-column:1/-1}
+}

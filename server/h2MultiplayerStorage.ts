@@ -52,7 +52,7 @@ async function storage(){
  await ready;return db;
 }
 async function save<S>(tx:Tx,room:MultiplayerRoom<S>,expires:number|null){
- await tx.execute(sql`UPDATE h2_multiplayer_rooms_v1 SET phase=${room.phase},player_count=${room.customers.length},
+ await tx.execute(sql`UPDATE h2_multiplayer_rooms_v1 SET phase=${room.phase},player_count=${room.customers.filter(id=>id>0).length},
    state_json=${JSON.stringify(room)},expires_at_ms=${expires} WHERE id=${room.id} AND game=${room.mode==="solo"?"solo:"+room.game:room.game}`);
 }
 // A waiting room is free to leave. Debit both customers in one transaction
@@ -94,7 +94,7 @@ function nextDeadline<S,A,V extends {turn:number|null}>(room:MultiplayerRoom<S>,
 // Keep the computer as a server-owned seat, never a customer identity.
 function advanceSolo<S,A,V extends OutcomeView>(room:MultiplayerRoom<S>,rules:MultiplayerRules<S,A,V>){
  if(room.mode!=="solo"||room.phase!=="playing"||room.state===null)return room;
- let state=room.state;
+ let state:S=room.state;
  for(let i=0;i<12&&!rules.finished(state)&&rules.project(state,0).turn===1;i++){
    if(!rules.computer)throw Error("missing_solo_computer");
    const next=rules.computer(state);

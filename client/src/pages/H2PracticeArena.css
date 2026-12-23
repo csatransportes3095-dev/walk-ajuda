@@ -412,3 +412,6 @@ button.h2p-card{cursor:pointer}
 
 .h2p-casino .h2p-mode-tabs{width:min(100%,540px)}
 .h2p-casino .h2p-mode-tabs button{min-width:0;font-size:clamp(10px,2.7vw,13px);white-space:normal;line-height:1.1;padding-inline:4px}
+
+/* Keep the selected mode legible over the legacy pressed-button rule. */
+.h2g-skin.h2p-page.h2p-casino .h2p-mode-tabs button[aria-pressed=true]{background:#e2b970;color:#182231;border-color:#f6d79d;box-shadow:none}
