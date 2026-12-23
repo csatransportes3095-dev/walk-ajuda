@@ -189,3 +189,19 @@ button.h2p-card{cursor:pointer}
 @media(prefers-reduced-motion:reduce){
  .h2p-page *{transition:none!important;animation:none!important}
 }
+
+/* Compact decisions and accessible, color-coded trick state. */
+.h2p-trick-lights{gap:9px;min-height:22px;align-items:center}
+.h2p-trick-lights span{display:block;width:26px;height:12px;padding:0;border-radius:999px;border:1px solid #b5cab570;background:#163d30}
+.h2p-trick-lights span[data-winner=player]{background:#65c889;border-color:#b4e6c2}
+.h2p-trick-lights span[data-winner=cpu]{background:#c65b64;border-color:#f1a9af}
+.h2p-trick-lights span[data-winner=tie]{background:#9ba8a1;border-color:#d5ded9}
+.h2p-truco-controls{display:flex;justify-content:center;gap:6px;flex-wrap:wrap}
+.h2p-truco-controls button{flex:1 1 75px;min-height:44px;max-width:180px;font:750 14px/1.1 system-ui,sans-serif;border:1px solid #b9cbb282;border-radius:10px;background:#24503c;color:#f4f2e6;padding:7px 8px}
+.h2p-truco-controls .h2p-run{background:#453531;border-color:#d3a19a80}
+.h2p-truco-controls button:disabled{opacity:.44}
+.h2p-audio-panel{display:grid;gap:9px;background:#172721;border:1px solid #7e918b;border-radius:12px;padding:12px;font-size:13px}
+.h2p-audio-panel label{display:flex;align-items:center;gap:10px;min-height:36px}
+.h2p-audio-panel input[type=range]{flex:1;min-width:90px;accent-color:#bcd5bc}
+.h2p-save-alert{font-size:12px;color:#f0d3a6;background:#382c1d;border-radius:8px;padding:8px}
+@media(max-width:640px){.h2p-truco{gap:5px}.h2p-truco .h2p-player{padding:0}.h2p-truco .h2p-fan-row{padding-top:4px}.h2p-truco .h2p-played{min-height:106px}.h2p-truco-controls button{max-width:none}}
