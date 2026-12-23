@@ -26,6 +26,7 @@ on:
       - 'shared/jacareDaily*'
       - 'shared/blackjack*'
       - 'scripts/h2-games-visual-smoke.mjs'
+      - 'scripts/h2-multiplayer-fixture.ts'
       - '.github/workflows/h2-games-visual-ci.yml'
 
 permissions:
@@ -70,6 +71,7 @@ jobs:
           "$RUNNER_TEMP/h2-games-browser/node_modules/.bin/playwright" install --with-deps chromium
       - name: Render actual game components with simulated API and no real session
         run: |
+          pnpm exec esbuild scripts/h2-multiplayer-fixture.ts --bundle --platform=node --format=esm --outfile="$RUNNER_TEMP/h2-games-browser/multiplayer-fixture.mjs"
           cp scripts/h2-games-visual-smoke.mjs "$RUNNER_TEMP/h2-games-browser/smoke.mjs"
           node "$RUNNER_TEMP/h2-games-browser/smoke.mjs"
       - name: Save desktop and mobile screenshots
