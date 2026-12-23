@@ -445,7 +445,8 @@ try{
               maxOverflow=Math.max(maxOverflow,document.documentElement.scrollWidth-document.documentElement.clientWidth);
               for(const p of pockets){
                 const r=p.getBoundingClientRect();
-                maxRadius=Math.max(maxRadius,...[[r.left,r.top],[r.right,r.top],[r.left,r.bottom],[r.right,r.bottom]].map(([x,y])=>Math.hypot(x-cx,y-cy)));
+                // The axis-aligned bounding box contains empty corners after rotation. Use the actual square\'s circumscribed radius, plus the result outline.
+                maxRadius=Math.max(maxRadius,Math.hypot(r.x+r.width/2-cx,r.y+r.height/2-cy)+Math.hypot(p.offsetWidth,p.offsetHeight)/2+(p.dataset.current==="true"?3:0));
               }
             }
           }finally{
