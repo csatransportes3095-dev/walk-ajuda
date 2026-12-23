@@ -245,6 +245,10 @@
   .h2g-lobby .h2g-lobby-wallet {gap:10px;padding:14px}
   .h2g-lobby .h2g-lobby-wallet>svg {width:34px;height:34px;padding:6px}
 }
+/* Keep the longest symbol label fully inside the narrowest supported reel. */
+@media(max-width:350px){
+  .h2g-jacare .jd-animal-turtle .jd-animal-name {font-size:8.5px;letter-spacing:-.02em}
+}
 @media(prefers-reduced-motion:reduce){
   .h2g-skin *,.h2g-skin *:before,.h2g-skin *:after {animation:none!important;transition:none!important}
 }
