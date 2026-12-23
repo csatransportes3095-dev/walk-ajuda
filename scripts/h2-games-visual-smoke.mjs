@@ -93,14 +93,16 @@ try{
       if(!url.pathname.startsWith("/api/trpc/"))return route.continue();
       const now=Date.now();
       const status={balance,nextGrantAt:now+86400000,serverNow:now,sequence,granted:0,last,housePercent:40,fund:10000000};
-      function spinFixture(){
+      function spinFixture(input){
         const index=spinCount++;
         assert(index<3,"Unexpected extra round");
         const symbol=index===0?"fish":index===1?"duck":null;
         const reward=[1,3,0][index];
         const board=[["fish","duck","turtle"],["duck","turtle","croc"],["turtle","croc","fish"],["croc","fish","duck"]];
-        if(symbol)for(const col of board)col[1]=symbol;
-        last={cost:1,reward,symbol,line:symbol?1:null,board,awards:symbol?[{kind:symbol,count:1,reward}]:[]};
+        const paylines=[[0,0,0,0],[1,1,1,1],[2,2,2,2],[0,1,1,0],[2,1,1,2]],selectedLine=input.selectedLine??1;
+        assert(input.terms.startsWith("v3:"+selectedLine+":")||input.selectedLine===undefined);
+        if(symbol)board.forEach((col,i)=>col[paylines[selectedLine][i]]=symbol);
+        last={cost:1,reward,symbol,line:symbol?selectedLine:null,board,awards:symbol?[{kind:symbol,count:1,reward}]:[]};
         balance+=reward-1;sequence++;
         return {...status,balance,sequence,last};
       }
@@ -139,7 +141,7 @@ try{
       const result=decodeURIComponent(url.pathname.slice("/api/trpc/".length)).split(",").map((name,index)=>{
         const input=(url.searchParams.get("batch")==="1"?requestBody?.[String(index)]:requestBody)?.json;
         const data=name==="jacareDemo.status"?status:
-          name==="jacareDemo.spin"?spinFixture():
+          name==="jacareDemo.spin"?spinFixture(input):
           name==="jacareDemo.blackjackStatus"?bjView():
           name==="jacareDemo.blackjackJoin"?joinFixture(input):
           name==="jacareDemo.blackjackAction"?actionFixture(input):
@@ -222,6 +224,8 @@ try{
     assert.deepEqual(clippedLabels,[],"Symbol labels must fit their cells");
     assert.equal(await page.locator(".h2g-odds-summary > div").count(),3);
     assert(await page.getByRole("button",{name:"GIRAR",exact:true}).isEnabled());
+    await page.getByRole("combobox",{name:"Linha da rodada"}).selectOption("3");
+    assert.equal(await page.getByRole("combobox",{name:"Linha da rodada"}).inputValue(),"3");
     await page.getByRole("button",{name:"Tabela e chances"}).click();
     await page.locator("dialog.jd-guide[open]").waitFor({state:"visible"});
     assert.equal(await page.locator("dialog.jd-guide tbody tr").count(),5);
@@ -453,7 +457,9 @@ try{
         assert.equal(await arena.locator(".h2p-table-emblem small").innerText(),"Rodada concluída");
         if(motionEnabled)assert(await page.evaluate(()=>window.__h2Motion.some(m=>m.player)),"Poker must animate the actual replacement into the player's hand");
       }else if(id==="domino"){
-        await arena.locator("button.h2p-tile").first().click();
+        const upright=await arena.locator(".h2p-domino-hand button.h2p-tile").evaluateAll(els=>els.every(el=>{const r=el.getBoundingClientRect();return r.height>r.width*1.5&&getComputedStyle(el).flexDirection==="column";}));
+         assert(upright,"Domino hand must use upright tiles");
+         await arena.locator("button.h2p-tile").first().click();
         const chosen=await arena.locator(".h2p-player button[aria-pressed=true]").getAttribute("data-piece-id");
         await arena.getByRole("button",{name:"Jogar à direita"}).click();
         await page.waitForFunction(()=>document.querySelector(".h2p-domino")?.dataset.phase!=="cpu");

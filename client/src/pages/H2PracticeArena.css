@@ -322,3 +322,80 @@ button.h2p-card{cursor:pointer}
  .h2p-page .h2p-tranca-piles .h2p-stack b{font-size:8px}
  .h2p-page .h2p-tranca .h2p-player .h2p-fan-row{padding-top:5px}
 }
+
+/* Casino workspace v2. Prevent the surrounding application from stretching
+   controls into tall tiles: the table, not a button, is the primary surface. */
+.h2g-skin.h2p-page.h2p-casino{
+ --h2p-text:#f8f3e8;--h2p-muted:#b6c2cd;--h2p-border:#64768755;--h2p-gold:#e5bd74;
+ display:block;min-height:100dvh;align-content:start;
+ background:radial-gradient(ellipse at 50% 0,#203142 0,#111927 42%,#080e16 100%);
+ padding:12px 12px max(16px,env(safe-area-inset-bottom));
+}
+.h2p-casino .h2p-shell{width:min(100%,1080px);height:auto;min-height:0;align-content:start;grid-auto-rows:max-content;gap:8px;margin:0 auto}
+.h2p-casino .h2p-head{min-height:56px;padding:0 2px}
+.h2p-casino .h2p-head h1{font-size:clamp(23px,4.4vw,36px);font-weight:780;letter-spacing:-.035em;color:#f8f0de}
+.h2p-casino .h2p-head small{color:#e3b96b}
+.h2p-casino .h2p-head button{background:#1a2634;border-color:#66788870;border-radius:9px}
+.h2p-casino .h2p-mode-tabs{padding:3px;border-radius:11px;background:#101925;border:1px solid #566b805c;gap:3px;width:min(100%,440px);justify-self:center}
+.h2p-casino .h2p-mode-tabs button{min-height:44px;height:44px;max-height:44px;padding:7px 12px;border-radius:8px;border-color:transparent;background:transparent;color:#c1ccda;flex:1 1 0}
+.h2p-casino .h2p-mode-tabs button[aria-pressed=true]{background:#e2b970;color:#1a2330;border-color:#f6d79d;box-shadow:none}
+.h2p-casino .h2p-score{background:#151e2b;border:1px solid #596b8055;padding:7px 12px;min-height:46px}
+.h2p-casino .h2p-score b{color:#f4d89c}
+.h2p-casino .h2p-score small,.h2p-casino .h2p-score>span{color:#b9c4d0}
+.h2p-casino .h2p-table{
+ border:6px solid transparent;border-radius:30px;gap:9px;padding:12px 14px;align-content:start;
+ background:repeating-linear-gradient(45deg,#d6ffe708 0 1px,transparent 1px 4px) padding-box,
+ radial-gradient(ellipse at 50% 40%,#16765c,#115342 64%,#073e32) padding-box,
+ linear-gradient(145deg,#261d19,#8d673f 14%,#d7b680 22%,#4d3024 36%,#281e1a 58%,#9e7146 83%,#d0a46a 92%,#33221c) border-box;
+ box-shadow:inset 0 0 0 2px #e8bf7d80,inset 0 0 0 7px #0a3429aa,inset 0 0 32px #04241a66,0 8px 24px #0008;
+}
+.h2p-casino .h2p-table:before{inset:9px;border:1px solid #e7d4a447;border-radius:21px}
+.h2p-casino .h2p-result{background:#151e2b;border:1px solid #566b8055;padding:8px 12px;align-content:center;min-height:46px;gap:3px}
+.h2p-casino .h2p-result>strong{font-size:17px;line-height:1.2}
+.h2p-casino .h2p-result>span{color:#c4cdd6;font-size:11px}
+.h2p-casino .h2p-actions button{min-height:44px;height:auto;max-height:56px;flex-grow:1;border-radius:9px;background:#245b4b;border-color:#75b7a283;color:#fff}
+.h2p-casino .h2p-actions .h2p-secondary{background:#192635;border-color:#687d925c}
+.h2p-casino .h2p-actions button[aria-pressed=true]{background:#e2b970;color:#1a2330;border-color:#f6d79d}
+.h2p-casino .h2p-mode-tabs button{background:transparent;color:#c1ccda}
+.h2p-casino .h2p-mode-tabs button[aria-pressed=true]{background:#e2b970;color:#1a2330}
+.h2p-casino .h2p-help{background:#111a26;border-color:#53647b66}
+.h2p-casino .h2p-card,.h2p-casino .h2p-card-back{border-radius:5px;box-shadow:0 1px 0 #fff8 inset,0 5px 7px #0008}
+.h2p-casino .h2p-card-back,.h2p-casino .h2p-stack{background:repeating-linear-gradient(45deg,transparent 0 5px,#e4bb7626 5px 6px),repeating-linear-gradient(-45deg,transparent 0 5px,#e4bb7626 5px 6px),#293854;border-color:#d7b975}
+.h2p-casino .h2p-truco .h2p-played{background:#0a3f3355;border:1px dashed #dfc78b66;border-radius:14px}
+.h2p-casino .h2p-tranca .h2p-meld-zone{background:#103d3466;border-color:#d2b97b66}
+.h2p-casino .h2p-domino-chain{flex-wrap:nowrap;justify-content:safe center;overflow-x:auto;overflow-y:hidden;min-height:100px;max-width:100%;padding:8px;scrollbar-width:thin;scrollbar-color:#c5aa75 #17382c;border-color:#b9c8aa66}
+.h2p-page .h2p-domino-hand{gap:5px;max-width:100%;justify-content:center}
+.h2p-page .h2p-domino-hand .h2p-tile,.h2p-page .h2p-domino-chain .h2p-tile[data-double=true]{
+ flex-direction:column;align-items:stretch;justify-content:center;width:clamp(33px,10vw,49px);height:auto;min-height:0;aspect-ratio:1/2;padding:3px;gap:2px;border:1px solid #a29b87;background:linear-gradient(145deg,#fffdf5,#e4dfd0);box-shadow:0 2px 0 #b7ab90,0 4px 6px #0007
+}
+.h2p-page .h2p-domino-hand .h2p-pips,.h2p-page .h2p-domino-chain .h2p-tile[data-double=true] .h2p-pips{width:100%;height:50%;min-height:0;flex:1 1 0;gap:1px}
+.h2p-page .h2p-domino-hand .h2p-pips+.h2p-pips,.h2p-page .h2p-domino-chain .h2p-tile[data-double=true] .h2p-pips+.h2p-pips{border-left:0;border-top:1px solid #9c9584;padding:2px 0 0}
+.h2p-page .h2p-domino-hand .h2p-pips i{max-width:6px}
+.h2p-casino .h2p-domino-chain .h2p-tile{width:clamp(39px,10vw,62px)}
+.h2p-casino .h2p-domino-chain .h2p-tile[data-double=true]{width:clamp(20px,5vw,31px)}
+.h2p-casino .h2p-chain-ends>button{min-height:50px;border-radius:8px}
+.h2p-page .h2p-wheel{border:8px solid #b68c52;background:radial-gradient(circle,#241a17 0 38%,#846744 39% 42%,#171b21 43% 71%,#8b5e3d 72%);box-shadow:0 0 0 2px #f0cf91,0 0 0 5px #59382b,inset 0 0 16px #0009,0 8px 20px #0009}
+.h2p-page .h2p-wheel-ring{background:var(--wheel-sectors);box-shadow:inset 0 0 0 2px #f3d2988a}
+.h2p-page .h2p-wheel-ring:before{content:"";position:absolute;inset:0;border-radius:50%;background:radial-gradient(circle,#151e27 0 44%,#98794a 45% 47%,#3b2b23 48% 58%,#d8b779 59% 61%,transparent 62%);pointer-events:none}
+.h2p-page .h2p-wheel-pocket{border:0;border-radius:2px;background:transparent;color:#fff;font-weight:800;text-shadow:0 1px 2px #000}
+.h2p-page .h2p-wheel-pocket[data-current=true]{background:#f2d490;color:#161b22;text-shadow:none;outline-color:#fff2cd}
+.h2p-page .h2p-wheel-center{background:radial-gradient(circle at 50% 30%,#314456,#121b27);border-color:#d2b071;box-shadow:0 0 0 4px #6e5039,0 6px 14px #000b}
+.h2p-casino[data-game=roulette] .h2p-predictions button:first-child{background:#8e263b;border-color:#e7a2ac}
+.h2p-casino[data-game=roulette] .h2p-predictions button:nth-child(2){background:#151b25;border-color:#778699}
+.h2p-casino[data-game=roulette] .h2p-predictions button:nth-child(3){background:#17694d;border-color:#86bfa7}
+.h2p-casino[data-game=roulette] .h2p-predictions button[aria-pressed=true]{outline:2px solid #f2d292;outline-offset:-2px;color:white}
+@media(min-width:641px){
+ .h2p-casino .h2p-table{padding:14px 20px;gap:10px}
+ .h2p-casino .h2p-tranca .h2p-fan:not(.h2p-fan-compact){--card-w:clamp(58px,10vw,76px)}
+ .h2p-casino .h2p-domino-board{width:min(100%,920px);justify-self:center}
+}
+@media(max-width:640px){
+ .h2g-skin.h2p-page.h2p-casino{padding:7px 8px 14px}
+ .h2p-casino .h2p-shell{gap:6px}
+ .h2p-casino .h2p-head{min-height:48px}
+ .h2p-casino .h2p-table{border-width:4px;border-radius:21px;padding:8px 7px;gap:6px}
+ .h2p-casino .h2p-table:before{inset:6px;border-radius:15px}
+ .h2p-casino .h2p-tranca-piles :is(.h2p-stock,.h2p-discard-target,.h2p-dead){min-height:66px}
+ .h2p-casino .h2p-domino-chain{min-height:84px}
+ .h2p-casino .h2p-roulette{justify-items:center}
+}

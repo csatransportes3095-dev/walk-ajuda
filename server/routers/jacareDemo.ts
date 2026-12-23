@@ -180,7 +180,7 @@ async function wallet(tx:Tx,id:number){
     if(half!==0&&half!==1)throw Error("invalid_half_credit");
     return {row,now,refill,half};
 }
-async function applyDaily(id:number,cost?:number,expectedSequence?:number,terms?:string){
+async function applyDaily(id:number,cost?:number,expectedSequence?:number,terms?:string,selectedLine?:number){
   const db=await storage();
   return db.transaction(async tx=>{
     const {row,now,refill,half}=await wallet(tx,id);
@@ -198,14 +198,14 @@ async function applyDaily(id:number,cost?:number,expectedSequence?:number,terms?
       throw new TRPCError({code:"CONFLICT",message:"Consulte seu saldo antes de girar."});
     }
     if(refill.balance<cost)throw new TRPCError({code:"BAD_REQUEST",message:"Créditos fictícios insuficientes."});
-    const quote=quoteRound(globalFund(totals),housePercent,cost);
+    const quote=quoteRound(globalFund(totals),housePercent,cost,selectedLine);
     if(terms!==quote.terms)throw new TRPCError({code:"CONFLICT",message:"O fundo coletivo ou a configuração mudou. Atualize a consulta para confirmar as novas chances."});
-    const {result,next,draw:drawIndex}=settleGlobal(totals,housePercent,cost,draw);
+    const {result,next,draw:drawIndex}=settleGlobal(totals,housePercent,cost,draw,selectedLine);
     const balance=refill.balance-cost+result.reward;
     const nextSequence=sequence+1;
     if(!Number.isSafeInteger(balance)||balance<0||balance>MAX_BALANCE||!Number.isSafeInteger(nextSequence))throw Error("demo_balance_limit");
     const resultJson=JSON.stringify(result);
-    const quoteJson=JSON.stringify({...quote,scale:ODDS_SCALE});
+    const quoteJson=JSON.stringify({...quote,scale:ODDS_SCALE,selectedLine:selectedLine??null});
     await tx.execute(sql`INSERT INTO jacare_demo_round_audit_v1(
       spent_after,customer_id,sequence_no,cost,house_percent,allocated_before,paid_before,contribution,
       reward,fund_after,balance_before,balance_after,half_credit,symbol,line_no,draw_index,quote_json,created_at_ms
@@ -585,5 +585,5 @@ export const jacareDemoRouter=router({
     return saved;
   }),
   status:publicProcedure.input(sessionInput).mutation(async({input})=>applyDaily(await customerId(input.cpToken))),
-  spin:publicProcedure.input(sessionInput.extend({sequence:z.number().int().min(0).max(Number.MAX_SAFE_INTEGER-1),cost:z.number().int().min(1).max(50),terms:z.string().min(1).max(120)})).mutation(async({input})=>applyDaily(await customerId(input.cpToken),input.cost,input.sequence,input.terms)),
+  spin:publicProcedure.input(sessionInput.extend({sequence:z.number().int().min(0).max(Number.MAX_SAFE_INTEGER-1),cost:z.number().int().min(1).max(50),terms:z.string().min(1).max(120),selectedLine:z.number().int().min(0).max(4).optional()})).mutation(async({input})=>applyDaily(await customerId(input.cpToken),input.cost,input.sequence,input.terms,input.selectedLine)),
 });

@@ -60,7 +60,7 @@ function LineGuide({result,cost,onClose}:{result:View;cost:number;onClose:()=>vo
   useEffect(()=>{const node=dialog.current;if(node&&!node.open)node.showModal();return()=>{if(node?.open)node.close();};},[]);
   return <dialog ref={dialog} className="jd-guide" onCancel={e=>{e.preventDefault();onClose();}}>
     <div className="jd-guide-head"><h2>Tabela, chances e linhas</h2><button type="button" aria-label="Fechar tabela" onClick={onClose}><X size={22}/></button></div>
-    <p>Uma combinação de quatro figuras iguais em uma das cinco linhas representa o único prêmio da rodada. Todas as linhas têm o mesmo multiplicador para a mesma figura.</p>
+    <p>Escolha uma das cinco linhas antes de girar. O valor escolhido vale para essa linha, e somente ela pode pagar na rodada. Todas as linhas têm o mesmo multiplicador e a mesma chance para a mesma figura. Não são cinco apostas simultâneas.</p>
     <div className="jd-line-options">{lineNames.map((name,i)=><button type="button" key={name} aria-pressed={line===i} onClick={()=>setLine(i)}>{i+1} · {name}</button>)}</div>
     <div className="jd-reels jd-guide-grid">{[0,1,2,3].map(c=><div key={c}>{[0,1,2].map(r=><div key={r} className={"jd-guide-cell"+(PAYLINES[line][c]===r?" jd-guide-on":"")}>{PAYLINES[line][c]===r?"✓":"·"}</div>)}</div>)}<LineOverlay line={line}/></div>
     <h3>Rodada de {formatDemoBRL(cost)} fictícios — multiplicadores</h3>
@@ -85,6 +85,7 @@ function playTone(ctx:AudioContext,animal:Animal,volume:number){
 function Game({cpToken,onBack,onMulti}:{cpToken:string;onBack:()=>void;onMulti:()=>void}){
   const [result,setResult]=useState<View|null>(null),[error,setError]=useState("");
   const [cost,setCost]=usePracticeSave("jacare-cost",()=>1,(v):v is number=>typeof v==="number"&&Number.isInteger(v)&&v>=1&&v<=50);
+  const [selectedLine,setSelectedLine]=usePracticeSave("jacare-active-line",()=>1,(v):v is number=>typeof v==="number"&&Number.isInteger(v)&&v>=0&&v<5);
   const [rolling,setRolling]=useState(false),[pending,setPending]=useState<DemoResult|null>(null),[stopped,setStopped]=useState(0);
   const [loading,setLoading]=useState(true),[guide,setGuide]=useState(false),[sound,setSound]=useState(false);
   const [volume,setVolume]=usePracticeSave("jacare-volume",()=>.7,(v):v is number=>typeof v==="number"&&Number.isFinite(v)&&v>=0&&v<=1);
@@ -120,7 +121,7 @@ function Game({cpToken,onBack,onMulti}:{cpToken:string;onBack:()=>void;onMulti:(
     busy.current=true;setError("");setPending(null);setStopped(0);setRolling(true);
     const reduce=!animate||reducedMotion();
     try{
-      const [data]=await Promise.all([spin.mutateAsync({cpToken,sequence:result.sequence,cost,terms:quoteRound(result.fund,result.housePercent,cost).terms}),sleep(reduce?0:650)]);
+      const [data]=await Promise.all([spin.mutateAsync({cpToken,sequence:result.sequence,cost,selectedLine,terms:quoteRound(result.fund,result.housePercent,cost,selectedLine).terms}),sleep(reduce?0:650)]);
       if(!live.current)return;
       setPending(data.last);
       if(!reduce){for(let n=1;n<=4;n++){if(!live.current)return;setStopped(n);if(n<4)await sleep(90);}}
@@ -132,7 +133,7 @@ function Game({cpToken,onBack,onMulti}:{cpToken:string;onBack:()=>void;onMulti:(
   }
   const last=result?.last,locked=loading||rolling||!!error||!result;
   const reward=last?.reward??0,net=reward-(last?.cost??0);
-  const currentQuote=result?quoteRound(result.fund,result.housePercent,cost):null;
+  const currentQuote=result?quoteRound(result.fund,result.housePercent,cost,selectedLine):null;
   const outcome=rolling?"pending":!last?"idle":net>0?"profit":net===0?"refund":reward>0?"partial":"loss";
   return <main className="jd-page jd-readable gr-page gr-slot jd-sprite-screen h2g-skin h2g-jacare h2g-stage-v2 h2g-premium h2g-reference" aria-label="Jacaré Dourado — demonstração"><div className="jd-shell">
     <header className="jd-top">
@@ -156,10 +157,11 @@ function Game({cpToken,onBack,onMulti}:{cpToken:string;onBack:()=>void;onMulti:(
 
         </div>
         <div className="jd-receipt-total"><b>{rolling||!last?"—":(net>0?"+":"")+formatDemoBRL(net)}</b><small>líquido fictício</small></div>
-        {!rolling&&last&&<div className="h2g-receipt-metrics"><div><span>Usado</span><b>{formatDemoBRL(last.cost)}</b></div><div><span>Combinação</span><b>{last.symbol?labels[last.symbol]:"—"}</b></div><div><span>Retorno</span><b>{formatDemoBRL(reward)}</b></div><div><span>Multiplicador</span><b>{last.cost>0?(reward/last.cost).toLocaleString("pt-BR",{maximumFractionDigits:2})+"×":"—"}</b></div></div>}
+        {!rolling&&last&&<div className="h2g-receipt-metrics"><div><span>Usado</span><b>{formatDemoBRL(last.cost)}</b></div><div><span>Combinação / linha</span><b>{last.symbol?labels[last.symbol]+(last.line===null?"":" · L"+(last.line+1)):"—"}</b></div><div><span>Retorno</span><b>{formatDemoBRL(reward)}</b></div><div><span>Multiplicador</span><b>{last.cost>0?(reward/last.cost).toLocaleString("pt-BR",{maximumFractionDigits:2})+"×":"—"}</b></div></div>}
       </div>
       <div className="jd-console">
         <div className="jd-controls">
+          <div className="jd-active-line"><label htmlFor="jd-active-line">LINHA ATIVA</label><select id="jd-active-line" aria-label="Linha da rodada" disabled={locked} value={selectedLine} onChange={e=>setSelectedLine(Number(e.target.value))}>{lineNames.map((name,i)=><option key={i} value={i}>{i+1} · {name}</option>)}</select></div>
           <div className="jd-stake"><span>VALOR FICTÍCIO</span><div className="jd-stake-select"><button type="button" aria-label="Diminuir valor" disabled={locked||cost<=1} onClick={()=>setCost(n=>Math.max(1,n-1))}><Minus size={20}/></button><strong aria-live="polite" aria-atomic="true">{formatDemoBRL(cost)}</strong><button type="button" aria-label="Aumentar valor" disabled={locked||cost>=50} onClick={()=>setCost(n=>Math.min(50,n+1))}><Plus size={20}/></button></div></div>
           <div className="jd-quick">{[1,5,10,20,50].map(n=><button type="button" key={n} disabled={locked} aria-pressed={n===cost} onClick={()=>setCost(n)}>{formatDemoWholeBRL(n)}</button>)}</div>
         </div>

@@ -94,3 +94,25 @@ describe("Collective virtual budget and fixed multipliers",()=>{
     }
   });
 });
+
+// Selecting a line fixes the exact line in the server quote and receipt.
+// It does not multiply the existing one-round distribution by five.
+describe("explicit Jacare payline",()=>{
+ it("binds the selected line to the quote and draws on that line only",()=>{
+  const totals={spent:100000,allocated:6000000,paid:0};
+  for(let line=0;line<5;line++){
+   const quote=quoteRound(globalFund(totals),40,5,line);
+   expect(quote.terms.startsWith("v3:"+line+":")).toBe(true);
+   expect(quote.table).toEqual(quoteRound(globalFund(totals),40,5).table);
+   const {result}=settleGlobal(totals,40,5,()=>0,line);
+   expect(result.line).toBe(line);expect(result.reward).toBe(5);
+   expect(PAYLINES[line].every((row,col)=>result.board[col][row]===result.symbol)).toBe(true);
+   expect(PAYLINES.map((rows,i)=>rows.every((row,col)=>result.board[col][row]===result.board[0][rows[0]])?i:-1).filter(i=>i>=0)).toEqual([line]);
+  }
+ });
+ it("does not show a winning line on a loss and rejects invalid lines",()=>{
+  const totals={spent:100000,allocated:6000000,paid:0};
+  expect(settleGlobal(totals,40,5,n=>n===ODDS_SCALE?n-1:0,4).result.line).toBeNull();
+  expect(()=>quoteRound(0,40,5,5)).toThrow("invalid_payline");
+ });
+});

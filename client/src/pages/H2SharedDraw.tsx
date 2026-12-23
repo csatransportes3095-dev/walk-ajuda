@@ -7,11 +7,12 @@ import {ConnectionNotice,DecisionClock,RoomLobby} from "./H2MultiplayerUX";
 
 const choicesLabel={red:"Vermelho",black:"Preto",green:"Zero",fish:"Peixe",duck:"Pato",turtle:"Tartaruga",croc:"Jacaré",bonus:"Bônus"} as const;
 type Choice=keyof typeof choicesLabel;
+const wheelSectors="conic-gradient(from -4.864864deg,"+WHEEL.map((n,i)=>{const color=rouletteColor(n)==="red"?"#a72c41":rouletteColor(n)==="green"?"#217b53":"#151b25";return color+" "+(i*360/37)+"deg "+((i+1)*360/37)+"deg";}).join(",")+")";
 function SharedWheel({number}:{number:number|null}){
  const angle=number===null?0:360-WHEEL.indexOf(number as typeof WHEEL[number])*360/37;
  return <section className="h2p-table h2p-roulette">
   <div className="h2p-wheel" role="img" aria-label={number===null?"Roleta europeia de 37 casas":"Roleta europeia · "+number+" · "+choicesLabel[rouletteColor(number)]}>
-   <div className="h2p-wheel-viewport"><div className="h2p-wheel-ring" style={{transform:"rotate("+angle+"deg)"}}>{WHEEL.map((n,i)=><span key={n} className={"h2p-wheel-pocket h2p-pocket-"+rouletteColor(n)} style={{"--i":i} as CSSProperties} data-current={number===n}>{n}</span>)}</div></div><span className="h2p-wheel-marker" aria-hidden="true"/>
+   <div className="h2p-wheel-viewport"><div className="h2p-wheel-ring" style={{transform:"rotate("+angle+"deg)","--wheel-sectors":wheelSectors} as CSSProperties}>{WHEEL.map((n,i)=><span key={n} className={"h2p-wheel-pocket h2p-pocket-"+rouletteColor(n)} style={{"--i":i} as CSSProperties} data-current={number===n}>{n}</span>)}</div></div><span className="h2p-wheel-marker" aria-hidden="true"/>
    <div className="h2p-wheel-center"><small>RESULTADO</small><b>{number??"—"}</b><span>{number===null?"0–36":choicesLabel[rouletteColor(number)]}</span></div>
   </div><p>37 casas · um único número para os dois jogadores.</p>
  </section>;

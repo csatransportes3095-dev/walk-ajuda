@@ -153,7 +153,7 @@ function Pips({n}:{n:number}){return <span className="h2p-pips" aria-hidden="tru
 function TileFace({tile,selected=false,onClick,onDrop}:{tile:Tile;selected?:boolean;onClick?:()=>void;onDrop?:DropAction}){
  const gesture=usePieceGesture(onDrop);
  const body=<><Pips n={tile.a}/><Pips n={tile.b}/></>,label=tile.a+"-"+tile.b;
- return onClick?<button className={"h2p-tile"+(selected?" h2p-selected":"")+(onDrop?" h2p-draggable":"")} data-piece-id={tile.id} type="button" aria-label={label} aria-pressed={selected} onPointerDown={gesture.onPointerDown} onPointerMove={gesture.onPointerMove} onPointerUp={gesture.onPointerUp} onPointerCancel={gesture.onPointerCancel} onLostPointerCapture={gesture.onLostPointerCapture} onClick={()=>{if(gesture.shouldClick())onClick();}}>{body}</button>:<div className="h2p-tile" data-piece-id={tile.id} role="img" aria-label={label}>{body}</div>;
+ return onClick?<button className={"h2p-tile"+(selected?" h2p-selected":"")+(onDrop?" h2p-draggable":"")} data-piece-id={tile.id} data-double={tile.a===tile.b} type="button" aria-label={label} aria-pressed={selected} onPointerDown={gesture.onPointerDown} onPointerMove={gesture.onPointerMove} onPointerUp={gesture.onPointerUp} onPointerCancel={gesture.onPointerCancel} onLostPointerCapture={gesture.onLostPointerCapture} onClick={()=>{if(gesture.shouldClick())onClick();}}>{body}</button>:<div className="h2p-tile" data-piece-id={tile.id} data-double={tile.a===tile.b} role="img" aria-label={label}>{body}</div>;
 }
 function Domino(){
  const [state,setState,saveFailed]=usePracticeSave("domino",startDomino,isDominoSave),[selected,setSelected]=usePracticeSave<string|null>("domino-selection",()=>null,nullableId);
@@ -186,6 +186,7 @@ function Domino(){
  <details className="h2p-help"><summary>Regras do treino</summary><p>Dominó duplo-seis com 28 peças. Toque na peça e na extremidade correspondente, ou arraste a peça até ela. Compre se não houver jogada e passe quando o monte acabar. Vence quem termina as peças ou, no bloqueio, quem soma menos pontos nas peças restantes.</p></details>
  </>;
 }
+const wheelSectors="conic-gradient(from -4.864864deg,"+WHEEL.map((n,i)=>{const color=rouletteColor(n)==="red"?"#a72c41":rouletteColor(n)==="green"?"#217b53":"#151b25";return color+" "+(i*360/37)+"deg "+((i+1)*360/37)+"deg";}).join(",")+")";
 function Roulette(){
  const [wheel,setWheel,saveFailed]=usePracticeSave<WheelSave>("roulette",()=>({number:null,prediction:null,rotation:0,pending:null}),isWheelSave);
  const {number,prediction,rotation,pending}=wheel;const audio=useTableAudio();
@@ -201,7 +202,7 @@ function Roulette(){
  <SaveNotice failed={saveFailed}/>
  <section className="h2p-table h2p-roulette">
  <div className="h2p-wheel" role="img" aria-label={number===null?"Roleta europeia de 37 casas":"Roleta europeia · "+number+" · "+colors[rouletteColor(number)]}>
- <div className="h2p-wheel-viewport"><div className="h2p-wheel-ring" style={{transform:"rotate("+rotation+"deg)"}}>{WHEEL.map((n,i)=><span key={n} className={"h2p-wheel-pocket h2p-pocket-"+rouletteColor(n)} style={{"--i":i} as CSSProperties} data-current={number===n}>{n}</span>)}</div></div><span className="h2p-wheel-marker" aria-hidden="true"/>
+ <div className="h2p-wheel-viewport"><div className="h2p-wheel-ring" style={{transform:"rotate("+rotation+"deg)","--wheel-sectors":wheelSectors} as CSSProperties}>{WHEEL.map((n,i)=><span key={n} className={"h2p-wheel-pocket h2p-pocket-"+rouletteColor(n)} style={{"--i":i} as CSSProperties} data-current={number===n}>{n}</span>)}</div></div><span className="h2p-wheel-marker" aria-hidden="true"/>
  <div className="h2p-wheel-center"><small>RESULTADO</small><b>{number??"—"}</b><span>{number===null?"0–36":colors[rouletteColor(number)]}</span></div></div>
  <p>37 casas · cada número tem a mesma chance (1/37).</p>
  </section>
@@ -476,7 +477,7 @@ export default function H2PracticeArena({game,onBack,cpToken}:{game:PracticeGame
  const audio=usePracticeAudio(),[settings,setSettings]=useState(false);
  const [mode,setMode]=usePracticeSave<"solo"|"multiplayer">("mode-"+game,()=>"solo",(v):v is "solo"|"multiplayer"=>v==="solo"||v==="multiplayer");
  const multi=mode==="multiplayer";
- return <PracticeAudio.Provider value={audio}><main onPointerDown={()=>{if(audio.prefs.enabled)audio.unlock()}} className="h2g-skin h2p-page" data-game={game}><div className="h2p-shell">
+ return <PracticeAudio.Provider value={audio}><main onPointerDown={()=>{if(audio.prefs.enabled)audio.unlock()}} className="h2g-skin h2p-page h2p-casino" data-game={game}><div className="h2p-shell">
  <header className="h2p-head"><button type="button" aria-label="Voltar aos jogos" onClick={onBack}><ArrowLeft/></button><div><small>{multi?"H2 GAMES · MULTIPLAYER":"H2 GAMES · TREINO"}</small><h1>{info.label}</h1></div><button type="button" aria-label="Configurações de áudio" aria-expanded={settings} onClick={()=>setSettings(v=>!v)}>{audio.prefs.enabled?<Volume2/>:<VolumeX/>}</button></header>
  {settings&&<section className="h2p-audio-panel"><label><input type="checkbox" checked={audio.prefs.enabled} onChange={e=>audio.update({...audio.prefs,enabled:e.target.checked})}/> Efeitos sonoros</label><label>Volume <input type="range" min={0} max={1} step={.05} value={audio.prefs.volume} aria-label="Volume" onChange={e=>audio.update({...audio.prefs,volume:Number(e.target.value)})}/></label><label><input type="checkbox" checked={audio.prefs.voice} onChange={e=>audio.update({...audio.prefs,voice:e.target.checked})}/> Voz em português</label></section>}
  <div className="h2p-actions h2p-mode-tabs" aria-label="Modo de jogo"><button type="button" aria-pressed={!multi} onClick={()=>setMode("solo")}>Solo</button><button type="button" aria-pressed={multi} onClick={()=>setMode("multiplayer")}>Multiplayer</button></div>
