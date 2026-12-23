@@ -8,6 +8,7 @@ import {useBlackjackAudio} from "./useBlackjackAudio";
 import "./GameRoom.css";
 import "./BlackjackDemo.css";
 import "./H2GamesVisual.css";
+import "./H2GamesReference.css";
 type View={balance:number;nextGrantAt:number;serverNow:number;room:PublicRoom|null};
 const fmt=(n:number)=>n.toLocaleString("pt-BR",{maximumFractionDigits:1});
 const outcomes={win:"Vitória",blackjack:"Blackjack natural",push:"Empate",loss:"Derrota"} as const;
