@@ -48,8 +48,8 @@ try{
   }
   assert(ready,"Local fixture did not start");
   browser=await chromium.launch({headless:true});
-  for(const [label,width,height] of [["desktop",1440,900],["mobile",390,844],["mobile-browser",390,650],["small",320,640]]){
-    const context=await browser.newContext({viewport:{width,height},reducedMotion:"reduce",deviceScaleFactor:1});
+  for(const [label,width,height] of [["desktop",1440,900],["mobile",390,844],["mobile-browser",390,650],["short-browser",360,600],["small",320,640]]){
+    const context=await browser.newContext({viewport:{width,height},reducedMotion:"reduce",deviceScaleFactor:width<=640?2:1,isMobile:width<=640,hasTouch:width<=640});
     const page=await context.newPage();
     const errors=[],videoRequests=[];
     let balance=12345678,sequence=1,last=null,spinCount=0;
@@ -74,16 +74,45 @@ try{
         balance+=reward-1;sequence++;
         return {...status,balance,sequence,last};
       }
-      function joinFixture(){
-        bjRoom={id:"fixture-room",mode:"solo",phase:"playing",revision:1,turn:0,deadline:now+90000,self:0,
-          dealer:[{rank:"8",suit:"clubs"},null],seats:[{label:"Você",cost:10,cards:[{rank:"A",suit:"spades"},{rank:"7",suit:"hearts"}],done:false,outcome:null,payoutHalf:0}]};
-        return {balance:balance-10,nextGrantAt:status.nextGrantAt,serverNow:now,room:bjRoom};
+      function bjView(){return {balance,nextGrantAt:status.nextGrantAt,serverNow:now,room:bjRoom};}
+      function joinFixture(input){
+        const cost=input.cost;
+        balance-=cost;
+        const multiplayer=input.mode==="multiplayer";
+        bjRoom={id:multiplayer?"fixture-multi":"fixture-room",mode:input.mode,phase:multiplayer?"waiting":"playing",
+          revision:1,turn:multiplayer?null:0,deadline:multiplayer?null:now+90000,self:0,
+          dealer:multiplayer?[]:[{rank:"6",suit:"hearts"},null],
+          seats:[{label:"Você",cost,cards:multiplayer?[]:[{rank:"8",suit:"spades"},{rank:"A",suit:"hearts"}],done:false,outcome:null,payoutHalf:0}]};
+        if(multiplayer)for(let n=2;n<=5;n++)bjRoom.seats.push({label:"Jogador "+n,cost,cards:[],done:false,outcome:null,payoutHalf:0});
+        return bjView();
       }
-      const result=decodeURIComponent(url.pathname.slice("/api/trpc/".length)).split(",").map(name=>{
+      function actionFixture(input){
+        assert.equal(input.roomId,bjRoom.id);
+        assert.equal(input.revision,bjRoom.revision);
+        bjRoom={...bjRoom,revision:bjRoom.revision+1,seats:bjRoom.seats.map(seat=>({...seat,cards:[...seat.cards]}))};
+        if(input.action==="hit"){
+          assert.equal(bjRoom.phase,"playing");
+          bjRoom.seats[0].cards.push({rank:"J",suit:"hearts"});
+        }else if(input.action==="stand"){
+          assert.equal(bjRoom.phase,"playing");
+          bjRoom.phase="finished";bjRoom.turn=null;bjRoom.deadline=null;
+          bjRoom.dealer=[{rank:"6",suit:"hearts"},{rank:"A",suit:"diamonds"}];
+          Object.assign(bjRoom.seats[0],{done:true,outcome:"win",payoutHalf:bjRoom.seats[0].cost*4});
+          balance+=bjRoom.seats[0].payoutHalf/2;
+        }else if(input.action==="leave"){
+          assert.equal(bjRoom.phase,"waiting");
+          balance+=bjRoom.seats[0].cost;bjRoom=null;
+        }else throw Error("Unexpected fixture action: "+input.action);
+        return bjView();
+      }
+      const requestBody=route.request().method()==="POST"?route.request().postDataJSON():null;
+      const result=decodeURIComponent(url.pathname.slice("/api/trpc/".length)).split(",").map((name,index)=>{
+        const input=(url.searchParams.get("batch")==="1"?requestBody?.[String(index)]:requestBody)?.json;
         const data=name==="jacareDemo.status"?status:
           name==="jacareDemo.spin"?spinFixture():
-          name==="jacareDemo.blackjackStatus"?{balance:bjRoom?balance-10:balance,nextGrantAt:status.nextGrantAt,serverNow:now,room:bjRoom}:
-          name==="jacareDemo.blackjackJoin"?joinFixture():
+          name==="jacareDemo.blackjackStatus"?bjView():
+          name==="jacareDemo.blackjackJoin"?joinFixture(input):
+          name==="jacareDemo.blackjackAction"?actionFixture(input):
           name==="jacareDemo.gamePresence"?{success:true}:null;
         assert(data!==null,"Unexpected fixture procedure: "+name);
         return {result:{data:{json:data}}};
@@ -182,13 +211,32 @@ try{
     assert.equal(await page.locator(".bt-stage video,.bt-scene-poster").count(),0,"Demo must not mount background video or poster");
     assert.deepEqual(videoRequests,[],"Demo must not download background videos");
     assert(await page.getByRole("button",{name:/Distribuir cartas/}).isEnabled());
+    async function blackjackViewport(phase){
+      if(width>640)return;
+      const elements=await page.evaluate(phase=>{
+        const selectors=[".bj-head",".bj-wallet",".bt-scene-static",".bj-round-status",...(phase==="setup"?[".bj-setup",".bj-quick",".bj-primary"]:[".bj-actions"])];
+        const seats=document.querySelector(".bt-seats");if(seats?.children.length)selectors.push(".bt-seats");
+        const viewport=window.visualViewport;
+        return selectors.map(selector=>{
+          const el=document.querySelector(selector),r=el.getBoundingClientRect();
+          return {selector,top:Math.round(r.top),bottom:Math.round(r.bottom),height:Math.round(viewport?.height??innerHeight),scrollY:window.scrollY,visible:r.top>=(viewport?.offsetTop??0)-1&&r.bottom<=(viewport?.offsetTop??0)+(viewport?.height??innerHeight)+1&&r.left>=-1&&r.right<=innerWidth+1};
+        });
+      },phase);
+      assert(elements.every(e=>e.visible&&Math.abs(e.scrollY)<=1),"Blackjack "+phase+" must fit the visible browser viewport: "+JSON.stringify(elements));
+      const actions=page.locator(phase==="setup"?".bj-primary":".bj-actions button");
+      assert(await actions.evaluateAll(buttons=>buttons.every(b=>{const r=b.getBoundingClientRect(),hit=document.elementFromPoint(r.x+r.width/2,r.y+r.height/2);return r.height>=44&&r.width>=44&&!!hit&&b.contains(hit);})), "Primary controls must be tappable, not covered");
+    }
+    await blackjackViewport("setup");
     await page.getByRole("button",{name:"Regras e pagamentos"}).click();
     await page.locator("dialog.bj-rules-dialog[open]").waitFor({state:"visible"});
+    assert.equal(await page.locator("dialog .bj-preferences button").count(),1,"Ambient sound setting remains available");
     await page.getByRole("button",{name:"Fechar regras"}).click();
     await layout("blackjack");
     await page.getByRole("button",{name:/Distribuir cartas/}).click();
     await page.getByRole("button",{name:"Pedir carta"}).waitFor({state:"visible"});
-    await page.locator(".bt-seat-summary").getByText("18 pts").waitFor({state:"visible"});
+    await page.locator(".bt-seat-summary").getByText("19 pts",{exact:true}).waitFor({state:"visible"});
+    assert.equal(await page.locator(".bt-seats-single").count(),1,"Solo score must be inside the table");
+    await blackjackViewport("playing");
     await page.waitForFunction(()=>{
       const canvas=document.querySelector(".bt-cards-canvas");
       if(!canvas||!canvas.width||!canvas.height)return false;
@@ -199,6 +247,34 @@ try{
     assert.equal(await page.locator(".bt-stage video").count(),0);
     assert.deepEqual(videoRequests,[]);
     await layout("blackjack-hand");
+    const beforeRound=balance;
+    await page.getByRole("button",{name:"Pedir carta"}).click();
+    await page.waitForFunction(()=>document.querySelector(".bt-sr-only[aria-live]")?.textContent.includes("J de copas"));
+    await blackjackViewport("playing");
+    await page.getByRole("button",{name:"Parar",exact:true}).click();
+    await page.locator(".bj-round-status[data-outcome=profit]").waitFor({state:"visible"});
+    assert.equal(await page.locator(".bj-round-status strong").innerText(),"Vitória");
+    assert.equal(await page.locator(".bj-net-value").innerText(),"+10 líquido");
+    assert.equal(balance,beforeRound+20);
+    await page.locator(".bj-wallet strong").getByText(balance.toLocaleString("pt-BR"),{exact:false}).waitFor({state:"visible"});
+    await blackjackViewport("setup");
+    await layout("blackjack-finished");
+    // Check that the actual card canvas has a safety margin at its edges once the hand is settled.
+    const edge=await page.locator(".bt-cards-canvas").evaluate(canvas=>{
+      const {width:w,height:h}=canvas,ctx=canvas.getContext("2d");
+      const edge=[ctx.getImageData(0,0,w,1).data,ctx.getImageData(0,h-1,w,1).data,ctx.getImageData(0,0,1,h).data,ctx.getImageData(w-1,0,1,h).data];
+      return edge.every(data=>{for(let i=3;i<data.length;i+=4)if(data[i]>80)return false;return true;});
+    });
+    assert(edge,"Card faces must not be cut off at the canvas edges");
+    await page.getByRole("button",{name:"Multiplayer",exact:true}).click();
+    await page.getByRole("button",{name:/Entrar na mesa/}).click();
+    await page.getByRole("button",{name:"Iniciar rodada"}).waitFor({state:"visible"});
+    assert.equal(await page.locator(".bt-seats .bt-seat").count(),5);
+    await blackjackViewport("waiting");
+    await layout("blackjack-multiplayer-waiting");
+    await page.getByRole("button",{name:"Sair e devolver"}).click();
+    await page.getByRole("button",{name:/Entrar na mesa/}).waitFor({state:"visible"});
+    await blackjackViewport("setup");
     await page.getByRole("button",{name:"Voltar aos jogos"}).click();
     await page.locator(".h2g-game-card").first().waitFor({state:"visible"});
     await context.close();
