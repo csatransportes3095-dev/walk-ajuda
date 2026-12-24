@@ -118,3 +118,85 @@ export function planSimulation(input: {
   return { mode: "simulation", ...keys, previewId: p.id, confirmationHash: p.confirmationHash,
     amountCents: p.amount, feeCents: p.fee, totalCents: p.total, expiresMs: p.expiresMs, createdMs: now };
 }
+
+
+/** A pure fixture decision for a preview response. No sleeping, fetch, secret
+ * access or automatic retry. The caller must preserve the original body/key
+ * and obtain a new signature timestamp for any later simulated attempt. */
+export type PreviewRetryDecision =
+  | { action: "ready"; preview: ReturnType<typeof parseOfficialPreview> }
+  | { action: "retry_same_preview"; notBeforeMs: number }
+  | { action: "review"; reason: "invalid_response" | "retry_budget" | "denied" | "idempotency_conflict" | "unrecognized" };
+
+export function classifyPreviewFixture(input: {
+  response: { status: number; body: unknown; retryAfter?: string } | null;
+  expectedAmountCents: number;
+  startedMs: number;
+  nowMs: number;
+  attempt: number;
+}): PreviewRetryDecision {
+  const { response, nowMs, startedMs, attempt } = input;
+  const review = (reason: Extract<PreviewRetryDecision, { action: "review" }>["reason"]): PreviewRetryDecision => ({ action: "review", reason });
+  // Local policy: no more than three attempts or five minutes in a preview
+  // cycle. Never shorten an upstream Retry-After to fit this budget.
+  if (![nowMs, startedMs, attempt].every(Number.isSafeInteger) || startedMs <= 0 ||
+      nowMs < startedMs || nowMs - startedMs > 300_000 || attempt < 1 || attempt > 3) return review("retry_budget");
+  if (response?.status === 201) {
+    try { return { action: "ready", preview: parseOfficialPreview(response.body, input.expectedAmountCents, nowMs) }; }
+    catch { return review("invalid_response"); }
+  }
+  const parsed = z.object({ code: z.string().max(80) }).safeParse(response?.body);
+  const code = parsed.success ? parsed.data.code : null;
+  const status = response?.status;
+  if (status === 409 && code === "idempotency_key_reused") return review("idempotency_conflict");
+  const transient = response === null ||
+    (status === 409 && code === "request_in_progress") ||
+    (status === 429 && code === "rate_limited") ||
+    (status === 500 && code === "internal_error") ||
+    (status === 503 && (code === "preview_pending" || code === "temporarily_unavailable")) ||
+    status === 502 || status === 504;
+  if (!transient) return review(status !== undefined && status >= 400 && status < 500 ? "denied" : "unrecognized");
+  if (attempt >= 3) return review("retry_budget");
+  const header = response?.retryAfter;
+  if (header !== undefined && !/^\d{1,10}$/.test(header)) return review("invalid_response");
+  const waitMs = Math.max(2_000 * 2 ** (attempt - 1), header === undefined ? 0 : Number(header) * 1000);
+  const notBeforeMs = nowMs + waitMs;
+  if (!Number.isSafeInteger(notBeforeMs) || notBeforeMs > startedMs + 300_000) return review("retry_budget");
+  return { action: "retry_same_preview", notBeforeMs };
+}
+
+const payoutObservationSchema = z.object({
+  id: z.string().regex(/^pay_[0-9a-f]{32}$/),
+  status: z.string().max(80),
+  amount: money, fee: money,
+  recipient: z.object({ name: recipientText, document_masked: recipientText, institution_name: recipientText }),
+  ownership: z.enum(["own", "third_party"]),
+  end_to_end_id: z.string().nullable(),
+  created_at: z.string(), updated_at: z.string(),
+});
+
+/** Classifies an official-shaped payout observation against the confirmed
+ * preview in the laboratory. Never submits, releases or resends an order.
+ * A simulated settlement is NOT an instruction to modify the ledger. */
+export function classifyPayoutFixture(raw: unknown, expected: {
+  providerId: string; amountCents: number; feeCents: number;
+  recipient: { name: string; document_masked: string; institution_name: string };
+  ownership: "own" | "third_party"; lastObservedMs: number; nowMs: number;
+}): "pending" | "simulated_settled" | "review" {
+  const parsed = payoutObservationSchema.safeParse(raw);
+  if (!parsed.success) return "review";
+  const p = parsed.data;
+  const created = Date.parse(p.created_at), updated = Date.parse(p.updated_at);
+  if (!Number.isSafeInteger(expected.nowMs) || !Number.isSafeInteger(expected.lastObservedMs) ||
+      !Number.isFinite(created) || !Number.isFinite(updated) || updated < created ||
+      updated < expected.lastObservedMs || updated > expected.nowMs + 5000 ||
+      p.id !== expected.providerId || p.amount !== expected.amountCents || p.fee !== expected.feeCents ||
+      p.ownership !== expected.ownership || p.recipient.name !== expected.recipient.name ||
+      p.recipient.document_masked !== expected.recipient.document_masked ||
+      p.recipient.institution_name !== expected.recipient.institution_name) return "review";
+  if (p.status === "processing" || p.status === "pending_approval") return p.end_to_end_id === null ? "pending" : "review";
+  if (p.status === "settled" && p.end_to_end_id && /^E[A-Za-z0-9]{31}$/.test(p.end_to_end_id)) return "simulated_settled";
+  // Unknown, refunded, rejected, failed, cancelled, or malformed settlement:
+  // retain review fence until an explicitly authorized reconciliation exists.
+  return "review";
+}
