@@ -1,0 +1,30 @@
+import express from "express";
+import jwt from "jsonwebtoken";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { registerValidraFinanceReadRoute } from "./validraFinanceReadRoute";
+import { createValidraFinanceReader } from "./validraFinanceRead";
+import type { Server } from "node:http";
+import type { AddressInfo } from "node:net";
+const secret="test-only-admin-finance-secret-not-production";
+let server:Server|undefined;
+afterEach(async()=>{if(server)await new Promise<void>(resolve=>server!.close(()=>resolve()));server=undefined;vi.unstubAllEnvs();});
+describe("Validra finance admin HTTP gate",()=>{
+  it("denies unauthenticated and non-admin sessions before requesting data",async()=>{
+    vi.stubEnv("JWT_SECRET",secret);vi.stubEnv("ADMIN_JWT_SECRET",secret);
+    const transport=vi.fn<typeof fetch>();
+    const reader=vi.fn(createValidraFinanceReader({},transport));
+    const app=express();registerValidraFinanceReadRoute(app,reader);
+    server=app.listen(0,"127.0.0.1");await new Promise<void>(resolve=>server!.once("listening",resolve));
+    const url="http://127.0.0.1:"+(server.address() as AddressInfo).port+"/api/admin/validra-finance/snapshot";
+    expect((await fetch(url)).status).toBe(403);
+    const user=jwt.sign({role:"user",sub:"test"},secret);
+    expect((await fetch(url,{headers:{cookie:"admin_token="+user}})).status).toBe(403);
+    expect(reader).not.toHaveBeenCalled();
+    const admin=jwt.sign({role:"admin",sub:"test"},secret);
+    const response=await fetch(url,{headers:{cookie:"admin_token="+admin}});
+    expect(response.status).toBe(200);expect(response.headers.get("cache-control")).toContain("no-store");
+    expect(await response.json()).toMatchObject({mode:"read_only",autoEnabled:false,balanceIssue:"not_configured"});
+    expect(reader).toHaveBeenCalledTimes(1);expect(transport).not.toHaveBeenCalled();
+    expect((await fetch(url,{method:"POST",headers:{cookie:"admin_token="+admin}})).status).toBe(404);
+  });
+});

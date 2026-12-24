@@ -9,6 +9,7 @@ process.env.TZ = "UTC";
 import "dotenv/config";
 import express from "express";
 import { registerValidraWebhook } from "../validraWebhook";
+import { registerValidraFinanceReadRoute } from "../validraFinanceReadRoute";
 import { startValidraRecoveryWorker } from "../validraPaymentRecovery";
 import { startValidraCartWorker } from "../validraCartWorker";
 import { startChassiCorePaymentWorker } from "../chassiCorePayments";
@@ -296,6 +297,7 @@ async function startServer() {
   app.use("/api/h2-android/agent", express.json({ limit: "24kb" }));
   registerH2AndroidAgentRoutes(app);
   registerValidraWebhook(app);
+  registerValidraFinanceReadRoute(app);
   app.use(createSiteAccessGateway());
   const server = createServer(app);
   // Recuperação automática e idempotente do agendamento encerrado por engano.

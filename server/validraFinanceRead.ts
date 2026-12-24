@@ -1,0 +1,146 @@
+import { z } from "zod";
+import { VALIDRA_FINANCE_THRESHOLD_CENTS, VALIDRA_FINANCE_REFRESH_MS, type FinanceBalance, type FinanceIssue, type FinancePayout, type FinancePayoutStatus, type FinanceSnapshot } from "../shared/validraFinanceView";
+
+// Deliberately separate from ValidraPayClient. No POST/preview/signing or
+// fallback to the current checkout key; no actual transfer path exists here.
+const API = "https://app.validrapay.com/v1";
+const money = z.string().regex(/^\d{1,12}\.\d{2}$/).transform(v => Number(v.replace(".", "")));
+const time = z.string().max(40).refine(v => /^\d{4}-\d{2}-\d{2}T/.test(v) && Number.isFinite(Date.parse(v)));
+const meSchema = z.object({
+  environment: z.literal("production"),
+  api_key: z.object({ scopes: z.array(z.string()) }),
+  principal: z.object({ role: z.enum(["holder", "representative"]) }),
+});
+const balanceSchema = z.discriminatedUnion("kind", [
+  z.object({ kind: z.literal("account_balance"), status: z.literal("ready"), available: money, blocked: money, read_at: time, source: z.literal("institution") }),
+  z.object({ kind: z.literal("representative_allowance"), available_to_send: money, sales_total: money, sent_total: money, recipient_returned_total: money, since: z.string().regex(/^\d{4}-\d{2}-\d{2}$/), computed_at: time }),
+]);
+const payoutSchema = z.object({
+  id: z.string().regex(/^pay_[0-9a-f]{32}$/),
+  status: z.string().max(80), amount: money, fee: money,
+  updated_at: time, end_to_end_id: z.string().nullable().optional(),
+});
+const historySchema = z.object({ items: z.array(payoutSchema).max(20), next_cursor: z.string().nullable() });
+const statuses = new Set<string>(["processing","pending_approval","settled","rejected","failed","cancelled","refunded_by_recipient","partially_refunded_by_recipient"]);
+type ReadPath = "/me" | "/balance" | "/payouts?limit=20";
+class FinanceReadError extends Error {
+  constructor(readonly issue: FinanceIssue, readonly retryMs = 0) { super(issue); }
+}
+function issueOf(error: unknown): FinanceIssue {
+  return error instanceof FinanceReadError ? error.issue : "unavailable";
+}
+function retryAfterMs(header: string | null, now: number) {
+  if (!header) return 0;
+  const ms = /^\d+$/.test(header) ? Number(header) * 1000 : Date.parse(header) - now;
+  return Number.isFinite(ms) ? Math.max(0, ms) : 0;
+}
+function parse<T>(schema: z.ZodType<T>, raw: unknown): T {
+  const parsed = schema.safeParse(raw);
+  if (!parsed.success) throw new FinanceReadError("invalid_response");
+  return parsed.data;
+}
+export function createValidraFinanceReader(env: NodeJS.ProcessEnv = process.env, transport: typeof fetch = fetch, now: () => number = Date.now) {
+  let cached: FinanceSnapshot | null = null;
+  let cachedUntil = 0;
+  let inFlight: Promise<FinanceSnapshot> | null = null;
+  let lastConfig: string | undefined;
+  let generation = 0;
+  async function load(key: string | undefined, autoRequested: boolean, signingSecretConfigured: boolean): Promise<{snapshot: FinanceSnapshot; waitMs: number}> {
+    const snapshot: FinanceSnapshot = {
+      mode: "read_only", autoEnabled: false, autoRequested, signingSecretConfigured,
+      thresholdCents: VALIDRA_FINANCE_THRESHOLD_CENTS, checkedAt: new Date(now()).toISOString(),
+      role: null, permissions: null, balance: null, balanceIssue: null,
+      history: null, historyIssue: null, moreHistory: false, thresholdReached: false,
+    };
+    let waitMs = VALIDRA_FINANCE_REFRESH_MS;
+    const mark = (error: unknown) => {
+      if (error instanceof FinanceReadError) waitMs = Math.max(waitMs, error.retryMs);
+      return issueOf(error);
+    };
+    // No raw provider bodies, key identifiers, recipient data or credentials
+    // are returned to the browser or written into logs.
+    async function get(path: ReadPath): Promise<unknown> {
+      let response: Response;
+      try {
+        response = await transport(API + path, {
+          method: "GET", headers: { Authorization: "Bearer " + key, Accept: "application/json" },
+          cache: "no-store", redirect: "error", signal: AbortSignal.timeout(10_000),
+        });
+      } catch { throw new FinanceReadError("unavailable"); }
+      const retry = retryAfterMs(response.headers.get("Retry-After"), now());
+      if (response.status === 202) throw new FinanceReadError("pending", retry);
+      if (response.status === 429) throw new FinanceReadError("rate_limited", retry);
+      if (response.status === 401 || response.status === 403) throw new FinanceReadError("unauthorized", retry);
+      if (!response.ok) throw new FinanceReadError("unavailable", retry);
+      try { return await response.json(); } catch { throw new FinanceReadError("invalid_response"); }
+    }
+    try {
+      if (!key) throw new FinanceReadError("not_configured");
+      if (!/^vpk_live_[A-Za-z0-9]{26}_[A-Z2-7]{52}$/.test(key)) throw new FinanceReadError("invalid_key");
+      const me = parse(meSchema, await get("/me"));
+      snapshot.role = me.principal.role;
+      const scopes = me.api_key.scopes;
+      snapshot.permissions = { balance: scopes.includes("balance:read"), payoutRead: scopes.includes("withdrawals:read"), payoutWrite: scopes.includes("withdrawals:write") };
+      await Promise.all([
+        (async () => {
+          try {
+            if (!snapshot.permissions!.balance) throw new FinanceReadError("missing_scope");
+            const b = parse(balanceSchema, await get("/balance"));
+            let balance: FinanceBalance;
+            if (b.kind === "account_balance" && me.principal.role === "holder") {
+              balance = { kind: b.kind, availableCents: b.available, blockedCents: b.blocked, reportedAt: b.read_at };
+            } else if (b.kind === "representative_allowance" && me.principal.role === "representative") {
+              balance = { kind: b.kind, availableCents: b.available_to_send, salesCents: b.sales_total, sentCents: b.sent_total, returnedCents: b.recipient_returned_total, since: b.since, reportedAt: b.computed_at };
+            } else throw new FinanceReadError("role_mismatch");
+            // A stale or future upstream reading must not mark the threshold as reached.
+            const age = now() - Date.parse(balance.reportedAt);
+            if (age < -5_000 || age > 120_000) throw new FinanceReadError("unavailable");
+            snapshot.balance = balance;
+            snapshot.thresholdReached = balance.availableCents >= snapshot.thresholdCents;
+          } catch (error) { snapshot.balanceIssue = mark(error); }
+        })(),
+        (async () => {
+          try {
+            if (!snapshot.permissions!.payoutRead) throw new FinanceReadError("missing_scope");
+            const page = parse(historySchema, await get("/payouts?limit=20"));
+            snapshot.history = page.items.map((p): FinancePayout => ({
+              id: p.id, amountCents: p.amount, feeCents: p.fee, updatedAt: p.updated_at,
+              status: (statuses.has(p.status) && (p.status !== "settled" || Boolean(p.end_to_end_id))) ? p.status as FinancePayoutStatus : "unknown",
+            }));
+            snapshot.moreHistory = page.next_cursor !== null;
+          } catch (error) { snapshot.historyIssue = mark(error); }
+        })(),
+      ]);
+    } catch (error) {
+      snapshot.balanceIssue = snapshot.historyIssue = mark(error);
+    }
+    snapshot.checkedAt = new Date(now()).toISOString();
+    return { snapshot, waitMs };
+  }
+  return async function snapshot(): Promise<FinanceSnapshot> {
+    const key = env.VALIDRA_FINANCE_API_KEY;
+    const autoRequested = env.VALIDRA_FINANCE_AUTO_ENABLED === "true";
+    // Presence/shape only. The signing secret is not used in this phase.
+    const signingSecretConfigured = /^vps_[A-Za-z0-9]{52}$/.test(env.VALIDRA_FINANCE_SIGNING_SECRET || "");
+    const config = JSON.stringify([key, autoRequested, signingSecretConfigured]);
+    if (lastConfig !== config) {
+      lastConfig = config; generation++; cached = null; cachedUntil = 0; inFlight = null;
+    }
+    if (cached && now() < cachedUntil) {
+      // A longer Retry-After from history must never keep an old balance
+      // marked eligible. A failed provider read is not a balance of zero.
+      if (cached.balance && now() - Date.parse(cached.balance.reportedAt) > 120_000) {
+        return { ...cached, balance: null, balanceIssue: "unavailable", thresholdReached: false };
+      }
+      return cached;
+    }
+    if (inFlight) return inFlight;
+    const current = generation;
+    const pending = load(key, autoRequested, signingSecretConfigured).then(({snapshot, waitMs}) => {
+      if (current === generation) { cached = snapshot; cachedUntil = now() + waitMs; }
+      return snapshot;
+    }).finally(() => { if (current === generation) inFlight = null; });
+    inFlight = pending;
+    return pending;
+  };
+}
