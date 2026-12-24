@@ -115,6 +115,15 @@ export function ValidraFinanceReadPanel() {
         </div>
         <p className="my-3 break-words text-3xl font-bold text-emerald-300" aria-live="polite">{monthData?.grossCents!=null?brl(monthData.grossCents):monthlyQuery.isFetching?"Consultando…":"—"}</p>
         {monthData?.grossCents!=null?<p className="text-xs text-gray-300">{monthData.paymentCount} cobrança(s) confirmada(s) · Atualizado em {date(monthData.checkedAt)}</p>:<p className="text-xs text-amber-200">{monthlyQuery.isFetching?"Consultando as cobranças deste período.":"Faturamento indisponível: a leitura não foi concluída. Nenhum total acumulado será usado como substituto."}</p>}
+        {monthData?.estimatedReceiptFeesCents!=null&&monthData?.estimatedReceiptNetCents!=null&&<div className="mt-3 grid gap-2 sm:grid-cols-2">
+          <div className="rounded-lg border border-gray-700 bg-gray-950/40 p-3">
+            <p className="text-xs text-gray-400">Tarifas de recebimento estimadas neste mês</p><p className="mt-1 font-semibold text-amber-200">{brl(monthData.estimatedReceiptFeesCents)}</p>
+          </div>
+          <div className="rounded-lg border border-gray-700 bg-gray-950/40 p-3">
+            <p className="text-xs text-gray-400">Líquido estimado após tarifas de recebimento</p><p className="mt-1 font-semibold text-emerald-200">{brl(monthData.estimatedReceiptNetCents)}</p>
+          </div>
+          <p className="text-xs text-gray-400 sm:col-span-2">3% por Pix recebido, mínimo de R$ 0,50 por cobrança, calculado individualmente. Não inclui devoluções nem tarifas de envio; não é saldo bancário.</p>
+        </div>}
         <p className="mt-2 text-xs text-gray-400">Pix confirmados no mês, antes de tarifas e devoluções. Somente cobranças visíveis à chave de recebimentos{monthData?.coverageFrom?" criadas desde "+calendarDate(monthData.coverageFrom):""}. Não inclui recebimentos fora dessas cobranças. Atualização da apuração até a cada 5 minutos; virada do mês automática.</p>
       </div>
     </div>
@@ -139,9 +148,9 @@ export function ValidraFinanceReadPanel() {
     </div>
     <div className="rounded-xl border border-gray-800 bg-gray-900 p-4">
       <h3 className="flex items-center gap-2 font-semibold text-white"><History className="h-5 w-5 text-blue-300"/> Últimos Pix enviados</h3>
-      <p className="mt-1 text-xs text-gray-400">Até 20 solicitações visíveis para a chave financeira. Não é extrato completo.</p>
+      <p className="mt-1 text-xs text-gray-400">Até 20 solicitações visíveis para a chave financeira. A tarifa de envio vem da API e não é a tarifa de 3% dos recebimentos. Não é extrato completo.</p>
       {data?.history===null||!data?<p className="mt-4 text-sm text-gray-400">Histórico indisponível ou aguardando leitura.</p>:data.history.length===0?<p className="mt-4 text-sm text-gray-400">Nenhum envio retornado nesta consulta.</p>:<div className="mt-3 space-y-2">{data.history.map(p=><div key={p.id} className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-gray-800 bg-gray-950/50 p-3">
-        <div><p className="font-semibold text-white">{brl(p.amountCents)}</p><p className="text-xs text-gray-400">Tarifa: {brl(p.feeCents)} · {date(p.updatedAt)}</p></div>
+        <div><p className="font-semibold text-white">{brl(p.amountCents)}</p><p className="text-xs text-gray-400">Tarifa de envio informada pela API: {brl(p.feeCents)} · {date(p.updatedAt)}</p></div>
         <span className={p.status==="settled"?"text-sm text-emerald-300":"text-sm text-amber-200"}>{statusLabel[p.status]}</span>
       </div>)}</div>}
       {data?.moreHistory&&<p className="mt-2 text-xs text-gray-400">Há registros anteriores. Consulte o portal da ValidraPay.</p>}

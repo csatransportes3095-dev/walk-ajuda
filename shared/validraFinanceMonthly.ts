@@ -16,6 +16,8 @@ export type MonthlyRevenue = {
   coverageFrom: string | null;
   checkedAt: string;
   grossCents: number | null;
+  estimatedReceiptFeesCents: number | null;
+  estimatedReceiptNetCents: number | null;
   paymentCount: number | null;
   issue: "not_configured" | "unauthorized" | "rate_limited" | "incomplete" | "unavailable" | null;
 };

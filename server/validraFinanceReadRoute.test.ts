@@ -13,7 +13,7 @@ describe("Validra finance admin HTTP gate",()=>{
     vi.stubEnv("JWT_SECRET",secret);vi.stubEnv("ADMIN_JWT_SECRET",secret);
     const transport=vi.fn<typeof fetch>();
     const reader=vi.fn(createValidraFinanceReader({},transport));
-    const monthly=vi.fn(async()=>({monthKey:"2026-12",fromDate:"2026-12-01",toDate:"2026-12-31",coverageFrom:null,checkedAt:"2026-12-24T06:00:00Z",grossCents:null,paymentCount:null,issue:"not_configured" as const}));
+    const monthly=vi.fn(async()=>({monthKey:"2026-12",fromDate:"2026-12-01",toDate:"2026-12-31",coverageFrom:null,checkedAt:"2026-12-24T06:00:00Z",grossCents:null,estimatedReceiptFeesCents:null,estimatedReceiptNetCents:null,paymentCount:null,issue:"not_configured" as const}));
     const app=express();registerValidraFinanceReadRoute(app,reader,monthly);
     server=app.listen(0,"127.0.0.1");await new Promise<void>(resolve=>server!.once("listening",resolve));
     const url="http://127.0.0.1:"+(server.address() as AddressInfo).port+"/api/admin/validra-finance/snapshot";

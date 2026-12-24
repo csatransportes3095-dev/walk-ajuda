@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { estimateValidraReceipt } from "../shared/validraFinanceView";
 import { validraFinanceMonth, type MonthlyRevenue } from "../shared/validraFinanceMonthly";
 
 // Separate, read-only listing using the existing receiving credential. No
@@ -41,7 +42,7 @@ export function createMonthlyRevenueReader(env:NodeJS.ProcessEnv=process.env,tra
   async function load(key:string|undefined,since:string|undefined,started:number):Promise<{result:MonthlyRevenue;wait:number}>{
     const m=validraFinanceMonth(started);
     const result:MonthlyRevenue={monthKey:m.monthKey,fromDate:m.fromDate,toDate:m.toDate,coverageFrom:null,
-      checkedAt:new Date(started).toISOString(),grossCents:null,paymentCount:null,issue:null};
+      checkedAt:new Date(started).toISOString(),grossCents:null,estimatedReceiptFeesCents:null,estimatedReceiptNetCents:null,paymentCount:null,issue:null};
     let wait=CACHE_MS;
     try{
       if(!key||!/^vpk_live_[A-Za-z0-9]{26}_[A-Z2-7]{52}$/.test(key))throw new MonthlyReadError("not_configured");
@@ -52,7 +53,8 @@ export function createMonthlyRevenueReader(env:NodeJS.ProcessEnv=process.env,tra
       // use the confirmed payment's charge paid_at in the Brasília month.
       // Never present partial pagination as a complete monetary total.
       const seen=new Map<string,{amount:number;paidAt:string;paymentId:string}>();
-      let calls=0, gross=0;
+      let calls=0, gross=0, fees=0;
+      const paymentIds=new Set<string>();
       for(let from=start;from<end;){
         const to=Math.min(end,from+30*DAY);
         const params=new URLSearchParams([["created_from",secondsIso(from)],["created_to",secondsIso(to)],
@@ -81,9 +83,14 @@ export function createMonthlyRevenueReader(env:NodeJS.ProcessEnv=process.env,tra
               if(existing.amount!==c.payment.amount||existing.paidAt!==c.paid_at||existing.paymentId!==c.payment.end_to_end_id)throw new MonthlyReadError("incomplete");
               continue;
             }
+            if(paymentIds.has(c.payment.end_to_end_id))throw new MonthlyReadError("incomplete");
+            const estimate=estimateValidraReceipt(c.payment.amount);
+            if(!estimate)throw new MonthlyReadError("incomplete");
+            paymentIds.add(c.payment.end_to_end_id);
             seen.set(c.id,{amount:c.payment.amount,paidAt:c.paid_at,paymentId:c.payment.end_to_end_id});
             gross+=c.payment.amount;
-            if(!Number.isSafeInteger(gross))throw new MonthlyReadError("incomplete");
+            fees+=estimate.feeCents;
+            if(!Number.isSafeInteger(gross)||!Number.isSafeInteger(fees))throw new MonthlyReadError("incomplete");
           }
           const cursor=parsed.data.next_cursor;
           if(cursor===null)break;
@@ -95,6 +102,7 @@ export function createMonthlyRevenueReader(env:NodeJS.ProcessEnv=process.env,tra
       // If midnight occurred mid-read, do not return a previous month.
       if(validraFinanceMonth(now()).monthKey!==m.monthKey)throw new MonthlyReadError("incomplete");
       result.grossCents=gross;result.paymentCount=seen.size;
+      result.estimatedReceiptFeesCents=fees;result.estimatedReceiptNetCents=gross-fees;
     }catch(error){
       result.issue=error instanceof MonthlyReadError?error.issue:"unavailable";
       if(error instanceof MonthlyReadError)wait=Math.max(wait,error.waitMs);

@@ -25,7 +25,7 @@ describe("ValidraPay monthly gross revenue",()=>{
       return json({items:[crossing,current],next_cursor:null});
     });
     const read=createMonthlyRevenueReader(env,mock,()=>now);
-    expect(await read("2026-10-21")).toMatchObject({grossCents:7500,paymentCount:2,coverageFrom:"2026-10-21",fromDate:"2026-12-01",toDate:"2026-12-31",issue:null});
+    expect(await read("2026-10-21")).toMatchObject({grossCents:7500,estimatedReceiptFeesCents:225,estimatedReceiptNetCents:7275,paymentCount:2,coverageFrom:"2026-10-21",fromDate:"2026-12-01",toDate:"2026-12-31",issue:null});
     expect(mock.mock.calls.length).toBeGreaterThan(2);
     for(const [url,init] of mock.mock.calls){
       const u=new URL(String(url)),p=u.searchParams;
@@ -38,7 +38,7 @@ describe("ValidraPay monthly gross revenue",()=>{
   });
   it("returns zero only after a successful complete empty listing",async()=>{
     const mock=vi.fn<typeof fetch>().mockImplementation(async()=>json({items:[],next_cursor:null}));
-    expect(await createMonthlyRevenueReader(env,mock,()=>now)()).toMatchObject({grossCents:0,paymentCount:0,issue:null});
+    expect(await createMonthlyRevenueReader(env,mock,()=>now)()).toMatchObject({grossCents:0,estimatedReceiptFeesCents:0,estimatedReceiptNetCents:0,paymentCount:0,issue:null});
     expect(mock.mock.calls.length).toBeGreaterThan(0);
   });
   it("fails closed on malformed or incomplete pages, repeated cursors and rate limit",async()=>{
@@ -76,6 +76,24 @@ describe("ValidraPay monthly gross revenue",()=>{
     expect(ui).toContain("Disponível para solicitar Pix");
     expect(ui).toContain("Gatilho proposto:");
     expect(ui).toContain("Últimos Pix enviados");
+    expect(ui).toContain("Tarifa de envio informada pela API:");
+    expect(ui).toContain("Tarifas de recebimento estimadas neste mês");
     expect(ui).toContain("Envios automáticos bloqueados");
   });
+});
+
+it("calculates the receipt minimum separately for each paid charge, not on the month's sum",async()=>{
+  const paid="2026-12-10T12:00:00Z",created="2026-12-10T11:00:00Z";
+  const items=[charge(11,paid,created,"10.00"),charge(12,paid,created,"20.00"),charge(13,paid,created,"100.00"),charge(14,paid,created,"5.00")];
+  const mock=vi.fn<typeof fetch>().mockImplementation(async()=>json({items,next_cursor:null}));
+  const result=await createMonthlyRevenueReader(env,mock,()=>now)();
+  expect(result).toMatchObject({grossCents:13500,estimatedReceiptFeesCents:460,estimatedReceiptNetCents:13040,paymentCount:4,issue:null});
+  expect(result.estimatedReceiptFeesCents).not.toBe(405);
+});
+it("never reports any partial fee/net total when a payment identifier conflicts",async()=>{
+  const paid="2026-12-10T12:00:00Z",created="2026-12-10T11:00:00Z";
+  const a=charge(1,paid,created,"10.00");
+  const b={...charge(2,paid,created,"10.00"),payment:a.payment};
+  const mock=vi.fn<typeof fetch>().mockImplementation(async()=>json({items:[a,b],next_cursor:null}));
+  expect(await createMonthlyRevenueReader(env,mock,()=>now)()).toMatchObject({grossCents:null,estimatedReceiptFeesCents:null,estimatedReceiptNetCents:null,issue:"incomplete"});
 });
