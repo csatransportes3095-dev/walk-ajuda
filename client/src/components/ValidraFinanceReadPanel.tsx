@@ -2,6 +2,7 @@ import { useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { validraFinanceMonth, type MonthlyRevenue } from "@shared/validraFinanceMonthly";
 import { ValidraFinanceMonitorPanel } from "./ValidraFinanceMonitorPanel";
+import { ValidraFinanceDestinationPanel } from "./ValidraFinanceDestinationPanel";
 import { Wallet, ShieldCheck, RefreshCw, BellRing, History, AlertTriangle, LockKeyhole } from "lucide-react";
 import { estimateValidraReceipt, VALIDRA_FINANCE_REFRESH_MS, VALIDRA_FINANCE_THRESHOLD_CENTS, type FinanceSnapshot, type FinanceIssue, type FinanceReadDiagnostic, type FinanceKeyFormat, type FinancePayoutStatus } from "@shared/validraFinanceView";
 
@@ -128,6 +129,7 @@ export function ValidraFinanceReadPanel() {
         <p className="mt-2 text-xs text-gray-400">Pix confirmados no mês, antes de tarifas e devoluções. Somente cobranças visíveis à chave de recebimentos{monthData?.coverageFrom?" criadas desde "+calendarDate(monthData.coverageFrom):""}. Não inclui recebimentos fora dessas cobranças. Atualização da apuração até a cada 5 minutos; virada do mês automática.</p>
       </div>
     </div>
+    <ValidraFinanceDestinationPanel />
     <ValidraFinanceMonitorPanel />
     <div className="grid gap-4 lg:grid-cols-2">
       <div className="rounded-xl border border-gray-800 bg-gray-900 p-4">

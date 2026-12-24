@@ -1,0 +1,57 @@
+name: ValidraPay financeiro - cadastro protegido de destino
+on:
+  pull_request:
+    branches: [fix/h2ads-proxy-failover-20261213]
+    paths:
+      - 'server/validraFinanceDestination*.ts'
+      - 'shared/validraFinanceDestination.ts'
+      - 'client/src/components/ValidraFinanceDestinationPanel.tsx'
+      - '.github/workflows/validra-finance-destination.yml'
+permissions:
+  contents: read
+jobs:
+  destination-registration:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    services:
+      mysql:
+        image: mysql:8.0
+        env:
+          MYSQL_ROOT_PASSWORD: destination_fixture_only
+          MYSQL_DATABASE: h2_validra_destination_test
+        ports:
+          - 3306:3306
+        options: >-
+          --health-cmd="mysqladmin ping -h 127.0.0.1 -uroot -pdestination_fixture_only"
+          --health-interval=5s --health-timeout=5s --health-retries=20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Limit changes to recipient registration and its integration
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          set -euo pipefail
+          git diff --name-only "$BASE_SHA" HEAD | while IFS= read -r file; do
+            case "$file" in
+              server/validraFinanceDestination.ts|server/validraFinanceDestinationStore.ts|server/validraFinanceDestinationRoute.ts|server/validraFinanceDestination.test.ts|server/validraFinanceDestination.mysql.test.ts|shared/validraFinanceDestination.ts|client/src/components/ValidraFinanceDestinationPanel.tsx|client/src/components/ValidraFinanceReadPanel.tsx|client/src/components/ValidraFinanceMonitorPanel.tsx|server/_core/index.ts|.github/workflows/validra-finance-destination.yml|docs/validra-finance-destination.md) ;;
+              *) echo "Unexpected change outside recipient registration: $file"; exit 1 ;;
+            esac
+          done
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - name: Recipient validation, encryption, and admin access tests
+        run: pnpm exec vitest run server/validraFinanceDestination.test.ts
+      - name: Isolated MySQL persistence and concurrency tests
+        env:
+          VALIDRA_DESTINATION_TEST_DATABASE_URL: mysql://root:destination_fixture_only@127.0.0.1:3306/h2_validra_destination_test
+        run: |
+          test -n "$VALIDRA_DESTINATION_TEST_DATABASE_URL"
+          pnpm exec vitest run server/validraFinanceDestination.mysql.test.ts
+      - run: pnpm build
