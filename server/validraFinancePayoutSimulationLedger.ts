@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { createPool, type PoolConnection, type RowDataPacket } from "mysql2/promise";
-import { planSimulation, type SimulationPlan } from "./validraFinancePayoutSimulation";
+import { classifyPayoutFixture, parseOfficialPreview, planSimulation, type SimulationPlan } from "./validraFinancePayoutSimulation";
 
 /**
  * Persistent simulation journal. It can ONLY connect to the disposable MySQL
@@ -10,6 +10,9 @@ type State = "reserved" | "simulated_settled" | "review";
 type Order = RowDataPacket & {
   order_id: string; intent_hash: string; preview_id: string; order_key: string;
   state: State; amount_cents: number; fee_cents: number; total_cents: number;
+  created_ms: number; recipient_json: string; provider_id: string | null;
+  observed_created_ms: number | null; last_observed_ms: number | null;
+  observation_hash: string | null; settlement_id: string | null;
 };
 type Gate = RowDataPacket & { id: number };
 const LAB_DATABASE = "h2_validra_payout_test";
@@ -37,6 +40,9 @@ export async function openPayoutSimulationLedger(url: string) {
       "preview_key VARCHAR(68) CHARACTER SET ascii COLLATE ascii_bin NOT NULL UNIQUE," +
       "amount_cents BIGINT NOT NULL,fee_cents BIGINT NOT NULL,total_cents BIGINT NOT NULL," +
       "created_ms BIGINT NOT NULL,state ENUM('reserved','simulated_settled','review') NOT NULL," +
+      "recipient_json TEXT NOT NULL,provider_id VARCHAR(36) CHARACTER SET ascii COLLATE ascii_bin UNIQUE," +
+      "observed_created_ms BIGINT NULL,last_observed_ms BIGINT NULL,observation_hash CHAR(64) NULL," +
+      "settlement_id VARCHAR(32) CHARACTER SET ascii COLLATE ascii_bin UNIQUE," +
       "KEY payout_sim_state(state),KEY payout_sim_day(created_ms)) ENGINE=InnoDB");
   } catch {
     await pool.end();
@@ -62,6 +68,7 @@ export async function openPayoutSimulationLedger(url: string) {
   async function reserve(input: Parameters<typeof planSimulation>[0]) {
     const p = planSimulation(input);
     const intent = digest(p);
+    const recipient = parseOfficialPreview(input.rawPreview, input.expectedAmountCents, input.nowMs).recipient;
     return serial(async connection => {
       const [existing] = await connection.execute<Order[]>(
         "SELECT * FROM validra_payout_simulation_orders WHERE order_id=? FOR UPDATE", [p.orderId]);
@@ -83,26 +90,86 @@ export async function openPayoutSimulationLedger(url: string) {
       const used = Number(totals[0]?.used);
       if (!Number.isSafeInteger(used) || used < 0 || used + p.totalCents > LAB_DAY_CAP_CENTS) throw Error("local_day_limit");
       await connection.execute(
-        "INSERT INTO validra_payout_simulation_orders (order_id,intent_hash,preview_id,order_key,preview_key,amount_cents,fee_cents,total_cents,created_ms,state) VALUES (?,?,?,?,?,?,?,?,?,'reserved')",
-        [p.orderId, intent, p.previewId, p.orderKey, p.previewKey, p.amountCents, p.feeCents, p.totalCents, p.createdMs]);
+        "INSERT INTO validra_payout_simulation_orders (order_id,intent_hash,preview_id,order_key,preview_key,amount_cents,fee_cents,total_cents,created_ms,recipient_json,state) VALUES (?,?,?,?,?,?,?,?,?,?,'reserved')",
+        [p.orderId, intent, p.previewId, p.orderKey, p.previewKey, p.amountCents, p.feeCents, p.totalCents, p.createdMs, JSON.stringify(recipient)]);
       return { created: true, orderId: p.orderId, orderKey: p.orderKey, state: "reserved" as const };
     });
   }
 
-  /** Only synthetic outcomes. No transport or automatic retry exists.
-   * A timeout, crash or ambiguous result blocks every new cycle until a later
-   * explicitly designed and authorized reconciliation procedure. */
-  async function recordOutcome(orderId: string, outcome: "simulated_settled" | "review") {
-    if (!/^[0-9a-f]{64}$/.test(orderId) || !["simulated_settled","review"].includes(outcome)) throw Error("invalid_outcome");
+  async function lockedOrder(connection: PoolConnection, orderId: string) {
+    if (!/^[0-9a-f]{64}$/.test(orderId)) throw Error("invalid_order");
+    const [rows] = await connection.execute<Order[]>(
+      "SELECT * FROM validra_payout_simulation_orders WHERE order_id=? FOR UPDATE", [orderId]);
+    if (!rows[0]) throw Error("order_missing");
+    return rows[0];
+  }
+  async function fence(connection: PoolConnection, orderId: string) {
+    await connection.execute("UPDATE validra_payout_simulation_orders SET state='review' WHERE order_id=?", [orderId]);
+    return "review" as const;
+  }
+
+  /** Explicit, synthetic acknowledgment only. This is NOT an authenticated
+   * provider response. Bind the fixture ID before accepting observations. */
+  async function acknowledgeFixture(orderId: string, fixtureProviderId: string) {
     return serial(async connection => {
-      const [rows] = await connection.execute<Order[]>(
-        "SELECT * FROM validra_payout_simulation_orders WHERE order_id=? FOR UPDATE", [orderId]);
-      const row = rows[0];
-      if (!row) throw Error("order_missing");
-      if (row.state === outcome) return outcome;
-      if (row.state !== "reserved") throw Error("immutable_outcome");
-      await connection.execute("UPDATE validra_payout_simulation_orders SET state=? WHERE order_id=?", [outcome, orderId]);
-      return outcome;
+      const row = await lockedOrder(connection, orderId);
+      if (row.state === "review") return "review" as const;
+      if (!/^pay_[0-9a-f]{32}$/.test(fixtureProviderId)) return fence(connection, orderId);
+      if (row.provider_id !== null) {
+        return row.provider_id === fixtureProviderId ? row.state : fence(connection, orderId);
+      }
+      if (row.state !== "reserved") return fence(connection, orderId);
+      const [used] = await connection.execute<Order[]>(
+        "SELECT order_id FROM validra_payout_simulation_orders WHERE provider_id=?", [fixtureProviderId]);
+      if (used.length) return fence(connection, orderId);
+      await connection.execute("UPDATE validra_payout_simulation_orders SET provider_id=? WHERE order_id=?", [fixtureProviderId, orderId]);
+      return "reserved" as const;
+    });
+  }
+
+  /** No caller-selected settlement. The fixture response must match the
+   * persisted recipient, amount, fee and previously bound synthetic ID.
+   * Uncertain, stale, contradictory or duplicate evidence fences all cycles. */
+  async function recordObservation(orderId: string, raw: unknown, nowMs: number) {
+    return serial(async connection => {
+      const row = await lockedOrder(connection, orderId);
+      if (row.state === "review") return "review" as const;
+      if (!row.provider_id || !Number.isSafeInteger(nowMs) || nowMs < Number(row.created_ms)) return fence(connection, orderId);
+      const expectedRecipient = JSON.parse(row.recipient_json) as Parameters<typeof classifyPayoutFixture>[1]["recipient"];
+      const result = classifyPayoutFixture(raw, {
+        providerId: row.provider_id, amountCents: Number(row.amount_cents), feeCents: Number(row.fee_cents),
+        recipient: expectedRecipient, ownership: "own", lastObservedMs: Number(row.last_observed_ms ?? row.created_ms), nowMs,
+      });
+      if (result === "review") return fence(connection, orderId);
+      // The classifier validated these fields. Only persist synthetic evidence.
+      const observation = raw as { status: string; created_at: string; updated_at: string; end_to_end_id: string | null };
+      const created = Date.parse(observation.created_at), updated = Date.parse(observation.updated_at);
+      const observationHash = createHash("sha256").update(JSON.stringify([
+        observation.status, created, updated, observation.end_to_end_id,
+      ])).digest("hex");
+      if (created < Number(row.created_ms) ||
+          (row.observed_created_ms !== null && created !== Number(row.observed_created_ms)) ||
+          (row.last_observed_ms !== null && updated === Number(row.last_observed_ms) && row.observation_hash !== observationHash) ||
+          (row.state === "simulated_settled" && (result !== "simulated_settled" || row.settlement_id !== observation.end_to_end_id))) {
+        return fence(connection, orderId);
+      }
+      if (result === "simulated_settled") {
+        const [used] = await connection.execute<Order[]>(
+          "SELECT order_id FROM validra_payout_simulation_orders WHERE settlement_id=? AND order_id<>?", [observation.end_to_end_id, orderId]);
+        if (used.length) return fence(connection, orderId);
+      }
+      const state = result === "pending" ? "reserved" : "simulated_settled";
+      await connection.execute(
+        "UPDATE validra_payout_simulation_orders SET state=?,observed_created_ms=?,last_observed_ms=?,observation_hash=?,settlement_id=? WHERE order_id=?",
+        [state, created, updated, observationHash, observation.end_to_end_id, orderId]);
+      return state;
+    });
+  }
+  /** A timeout or missing response cannot be used as proof of failure. */
+  async function markReview(orderId: string) {
+    return serial(async connection => {
+      await lockedOrder(connection, orderId);
+      return fence(connection, orderId);
     });
   }
   async function get(orderId: string) {
@@ -111,5 +178,5 @@ export async function openPayoutSimulationLedger(url: string) {
       "SELECT order_id,order_key,state,amount_cents,fee_cents,total_cents FROM validra_payout_simulation_orders WHERE order_id=?", [orderId]);
     return rows[0] ?? null;
   }
-  return { reserve, recordOutcome, get, close: () => pool.end() };
+  return { reserve, acknowledgeFixture, recordObservation, markReview, get, close: () => pool.end() };
 }
