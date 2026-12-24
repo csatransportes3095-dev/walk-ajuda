@@ -10,6 +10,8 @@ import "dotenv/config";
 import express from "express";
 import { registerValidraWebhook } from "../validraWebhook";
 import { registerValidraFinanceReadRoute } from "../validraFinanceReadRoute";
+import { registerValidraFinanceMonitorRoute } from "../validraFinanceReadMonitorRoute";
+import { startValidraFinanceMonitor } from "../validraFinanceReadMonitor";
 import { startValidraRecoveryWorker } from "../validraPaymentRecovery";
 import { startValidraCartWorker } from "../validraCartWorker";
 import { startChassiCorePaymentWorker } from "../chassiCorePayments";
@@ -298,6 +300,7 @@ async function startServer() {
   registerH2AndroidAgentRoutes(app);
   registerValidraWebhook(app);
   registerValidraFinanceReadRoute(app);
+  registerValidraFinanceMonitorRoute(app);
   app.use(createSiteAccessGateway());
   const server = createServer(app);
   // Recuperação automática e idempotente do agendamento encerrado por engano.
@@ -774,6 +777,7 @@ async function startServer() {
       return caller.uploads.submitFiles(recovery.snapshot.input as Parameters<typeof caller.uploads.submitFiles>[0]);
     });
     startValidraCartWorker();
+    startValidraFinanceMonitor();
     startChassiCorePaymentWorker();
     // Empréstimos: reconcilia multas sem depender do ADM aberto.
     // Reutiliza a rotina do painel e os bloqueios de concorrência do MySQL.
