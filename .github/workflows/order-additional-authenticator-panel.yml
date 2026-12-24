@@ -4,6 +4,8 @@ on:
     branches: [fix/h2ads-proxy-failover-20261213]
     paths:
       - 'client/src/components/OrderAdditionalLoginsAdmin.tsx'
+      - 'client/src/components/OrderAdditionalAuthenticatorCode.tsx'
+      - 'shared/orderAdditionalAuthenticatorClock.ts'
       - 'client/src/components/OrderAuthenticatorPanel.tsx'
       - 'client/src/pages/AdminOrders.tsx'
       - 'server/orderAuthenticatorPanelVisual.test.ts'

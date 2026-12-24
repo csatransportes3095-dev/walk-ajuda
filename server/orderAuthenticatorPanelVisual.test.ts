@@ -20,12 +20,16 @@ describe("shared red ADM panel presentation", () => {
     expect(html).toContain("Synthetic test content");
     expect(html).not.toContain(' open=""');
   });
+  it("can open the additional panel initially without changing the primary default",()=>{
+    const html=renderToStaticMarkup(createElement(OrderAuthenticatorPanel,{title:"AUTENTICADOR DO LOGIN 2",initialOpen:true,children:"Synthetic"}));
+    expect(html).toContain('open=""');
+  });
   it("uses one shell without mounting the primary authentication component in additional cards", () => {
     const main = readFileSync("client/src/pages/AdminOrders.tsx", "utf8");
     const extra = readFileSync("client/src/components/OrderAdditionalLoginsAdmin.tsx", "utf8");
     const shell = readFileSync("client/src/components/OrderAuthenticatorPanel.tsx", "utf8");
     expect(main).toContain('<OrderAuthenticatorPanel title="AUTENTICADOR DO PEDIDO">');
-    expect(extra).toContain('<OrderAuthenticatorPanel title={"AUTENTICADOR DO LOGIN " + displayOrder}>');
+    expect(extra).toContain('<OrderAuthenticatorPanel title={"AUTENTICADOR DO LOGIN " + displayOrder} initialOpen>');
     expect(extra).not.toContain("OrderLoginAuthenticatorCode");
     expect(extra).not.toContain("bg-emerald-950/20");
     expect(shell).not.toMatch(/trpc|useMutation|useQuery|generateTotp|clipboard/);

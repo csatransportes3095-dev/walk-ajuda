@@ -4,6 +4,7 @@ import { toast } from 'sonner';
 import { trpc } from '@/lib/trpc';
 import { OrderLoginCopyButton } from '@/components/OrderLoginCopyButton';
 import { OrderAuthenticatorPanel } from '@/components/OrderAuthenticatorPanel';
+import { OrderAdditionalAuthenticatorCode } from '@/components/OrderAdditionalAuthenticatorCode';
 import { AuthenticatorQrAdminField, type PendingQr } from '@/components/AuthenticatorQrAdminField';
 import { OrderLoginCnhField, OrderLoginGlobalGroup } from '@/components/OrderLoginExtrasFields';
 import { cnhCodeSchema } from '@shared/orderLoginPresentation';
@@ -38,7 +39,6 @@ function AdditionalLoginCard({
   const [savedAuthCode, setSavedAuthCode] = useState(initial.authCode);
   const authenticatorChanged = draft.authCode !== savedAuthCode || pendingQr !== undefined;
   const loginTitle = draft.label.trim() || 'Login ' + displayOrder;
-  const [now, setNow] = useState(() => Date.now());
   const setField = (key: Field, value: string) => {
     setDraft(prev => ({ ...prev, [key]: value }));
     setDirty(true);
@@ -66,16 +66,6 @@ function AdditionalLoginCard({
     },
     onError: error => toast.error(error.message || 'Não foi possível excluir.'),
   });
-  const code = trpc.loginData.getAdditionalAuthenticatorCodeForAdmin.useQuery(
-    { registrationId, id },
-    { enabled: expanded && !authenticatorChanged && Boolean(savedAuthCode), refetchInterval: expanded && !authenticatorChanged && savedAuthCode ? 5000 : false, staleTime: 0 },
-  );
-  useEffect(() => {
-    if (!expanded) return;
-    const timer = window.setInterval(() => setNow(Date.now()), 1000);
-    return () => window.clearInterval(timer);
-  }, [expanded]);
-  const seconds = code.data?.expiresAt ? Math.max(0, Math.ceil((code.data.expiresAt - now) / 1000)) : 0;
   const generatePhone = () => {
     const digits = Array.from(crypto.getRandomValues(new Uint32Array(9))).map(n => String(n % 10)).join('');
     const ddds = ['71','73','74','75','77','79','81','82','83','84','85','86','87','88','89','91','92','93','94','95','96','97','98','99'];
@@ -147,13 +137,18 @@ function AdditionalLoginCard({
             <textarea rows={3} value={draft.loginNotes} onChange={e => setField('loginNotes', e.target.value)}
               className="mt-1 w-full rounded-lg border border-white/15 bg-background px-3 py-2 text-xs text-white" />
           </label>
-          <OrderAuthenticatorPanel title={"AUTENTICADOR DO LOGIN " + displayOrder}>
+          <OrderAuthenticatorPanel title={"AUTENTICADOR DO LOGIN " + displayOrder} initialOpen>
           <section aria-label={"Autenticador de " + loginTitle} data-testid="additional-login-authenticator" className="space-y-3 rounded-xl border border-red-500/30 bg-[#14090b] p-3">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <h4 className="flex min-w-0 items-center gap-2 break-words text-sm font-black tracking-wide text-white"><ShieldCheck className="h-5 w-5 shrink-0 text-red-300" /> AUTENTICADOR PRIVADO DO ADM</h4>
-              <span role="status" className={`text-xs font-semibold ${authenticatorChanged ? 'text-amber-300' : 'text-emerald-300'}`}>{authenticatorChanged ? 'Alterações não salvas' : savedAuthCode || hasAuthenticatorQr ? 'Configuração salva' : 'Não configurado'}</span>
+              <span role="status" className={`text-xs font-semibold ${authenticatorChanged ? 'text-amber-300' : 'text-emerald-300'}`}>{authenticatorChanged ? 'Alterações não salvas' : savedAuthCode ? 'Configuração salva' : hasAuthenticatorQr ? 'QR salvo · falta a chave' : 'Não configurado'}</span>
             </div>
             <p className="text-xs text-white/60">Configuração independente. Salvar este cartão não modifica o autenticador dos outros logins. Use somente contas cuja administração esteja autorizada.</p>
+            {!authenticatorChanged && !save.isPending && Boolean(savedAuthCode) ? (
+              <OrderAdditionalAuthenticatorCode key={registrationId + ":" + id} registrationId={registrationId} id={id} loginTitle={loginTitle} />
+            ) : <p className="rounded-lg border border-white/10 bg-black/20 p-3 text-xs text-amber-200" role="status">
+              {save.isPending ? 'Salvando configuração deste login…' : authenticatorChanged ? 'Salve este login para atualizar o código.' : 'Nenhuma chave salva neste login. Cole a chave Base32 abaixo e salve este cartão. Um QR salvo sozinho não gera o contador.'}
+            </p>}
             <label className="min-w-0 text-xs text-white/60">Chave do autenticador deste login
               <div className="mt-1 flex gap-1">
                 <input type="password" autoComplete="off" spellCheck={false} aria-label={"Chave do autenticador de " + loginTitle} value={draft.authCode} onChange={e => setField('authCode', e.target.value.toUpperCase().replace(/[\s-]/g, ''))}
@@ -162,8 +157,7 @@ function AdditionalLoginCard({
               </div>
             </label>
 
-            {!authenticatorChanged && !save.isPending && !code.isFetching && code.data?.code && seconds > 0 && <p className="font-mono text-xl font-bold tracking-widest text-cyan-200">{code.data.code} <span className="text-xs text-cyan-200/60">({seconds}s)</span></p>}
-            {authenticatorChanged && <p className="text-xs text-amber-200">Salve este login para atualizar sua configuração.</p>}
+            <p className="text-xs text-white/50">A chave deve ser inserida neste campo privado, não em Texto / Instruções para o cliente.</p>
             <AuthenticatorQrAdminField registrationId={registrationId} additionalLoginId={id}
               authenticatorSecret={draft.authCode} hasExistingQr={hasAuthenticatorQr}
               pendingValue={pendingQr} onPendingValueChange={v => { setPendingQr(v); setDirty(true); }} disabled={busy} />
@@ -207,7 +201,7 @@ export function OrderAdditionalLoginsAdmin({ registrationId }: { registrationId:
       {list.isError && <p className="text-xs text-red-300">Não foi possível carregar os logins adicionais. Nenhum dado foi alterado.</p>}
       {list.isLoading && <p className="text-xs text-white/50">Carregando logins...</p>}
       {list.data?.map(row => (
-        <AdditionalLoginCard key={row.id} registrationId={registrationId} id={row.id}
+        <AdditionalLoginCard key={registrationId + ":" + row.id} registrationId={registrationId} id={row.id}
           displayOrder={row.displayOrder} initial={asDraft(row)} hasAuthenticatorQr={row.hasAuthenticatorQr} autoExpand={newLoginIds.includes(row.id)}
           onDeleted={() => void list.refetch()} />
       ))}
