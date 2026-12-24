@@ -17,3 +17,28 @@ export function additionalAuthenticatorWindow(snapshot: AdditionalAuthenticatorS
     progress: Math.min(100, Math.max(0, remaining / 30_000 * 100)),
   };
 }
+
+/** A time sample from the existing uncached /api/ping response.
+ *  Use a monotonic browser timer, never the device's wall clock.
+ *  Add the entire request duration conservatively: a code may disappear
+ *  slightly early, but must never remain copyable beyond server expiry. */
+export type AdditionalAuthenticatorServerClock = {
+  serverAtReceive: number; receivedAt: number;
+};
+export function sampleAdditionalAuthenticatorClock(serverTimestamp: number, startedAt: number, receivedAt: number): AdditionalAuthenticatorServerClock | null {
+  const duration = receivedAt - startedAt;
+  if (!Number.isFinite(serverTimestamp) || serverTimestamp < 0 ||
+      !Number.isFinite(startedAt) || !Number.isFinite(receivedAt) ||
+      duration < 0 || duration > 5000) return null;
+  return { serverAtReceive: serverTimestamp + duration, receivedAt };
+}
+export function additionalAuthenticatorServerNow(sample: AdditionalAuthenticatorServerClock | null | undefined, monotonicNow: number): number | null {
+  if (!sample || !Number.isFinite(monotonicNow)) return null;
+  const elapsed = Math.max(0, monotonicNow - sample.receivedAt);
+  if (!Number.isFinite(elapsed) || elapsed > 45_000 || !Number.isFinite(sample.serverAtReceive)) return null;
+  return sample.serverAtReceive + elapsed;
+}
+/** Applies only to the private per-login TOTP query, including batches. */
+export function isAdditionalAuthenticatorCodeRequest(url: string): boolean {
+  return /(?:\/api\/trpc\/|,)loginData\.getAdditionalAuthenticatorCodeForAdmin(?:,|$)/.test(url.split("?")[0]);
+}

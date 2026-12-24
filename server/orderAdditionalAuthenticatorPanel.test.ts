@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { readFileSync } from "node:fs";
-import { additionalAuthenticatorWindow } from "../shared/orderAdditionalAuthenticatorClock";
+import { additionalAuthenticatorWindow, sampleAdditionalAuthenticatorClock, additionalAuthenticatorServerNow, isAdditionalAuthenticatorCodeRequest } from "../shared/orderAdditionalAuthenticatorClock";
 import { generateTotp } from "./adminAuthenticatorVault";
 const card=readFileSync("client/src/components/OrderAdditionalLoginsAdmin.tsx","utf8");
 const qr=readFileSync("client/src/components/AuthenticatorQrAdminField.tsx","utf8");
@@ -36,7 +36,11 @@ describe("additional login authenticator isolation",()=>{
     expect(live).not.toMatch(/getCodeForOrder|generateTotp|findB2CodeInput|localStorage/);
     expect(live).toContain('role="timer"');
     expect(live).toContain("Troca em 00:");
-    expect(live).toContain("expiresAt - Date.now() + 120");
+    expect(live).toContain("expiresAt - serverTime + 120");
+    expect(live).toContain('fetch("/api/ping", { cache: "no-store"');
+    expect(live).toContain("additionalAuthenticatorServerNow(sample, performance.now())");
+    expect(live).not.toContain("Date.now()");
+    expect(readFileSync("client/src/main.tsx","utf8")).toContain('privateCode ? { cache: "no-store" as const }');
     expect(live).toContain("copyLoginText(current.code)");
     expect(card).toContain("disabled={busy}");
     expect(card).toContain("setNewLoginIds");
@@ -76,5 +80,33 @@ describe("independent additional login 30-second windows",()=>{
     expect(additionalAuthenticatorWindow(null,0).code).toBeNull();
     expect(additionalAuthenticatorWindow({code:"invalid",expiresAt:30_000},0).code).toBeNull();
     expect(additionalAuthenticatorWindow({code:"012345",expiresAt:60_000},0)).toMatchObject({status:"clock",code:null});
+  });
+});
+
+describe("server-synchronized additional authenticator",()=>{
+  it("handles a device clock that is minutes ahead or behind without exposing expired codes",()=>{
+    const serverTime=Date.UTC(2026,0,1,0,0,2),started=200,received=400;
+    const sample=sampleAdditionalAuthenticatorClock(serverTime,started,received)!;
+    const snapshot=generateTotp("GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ",serverTime);
+    for(const deviceSkew of [-300_000,300_000]){
+      expect(additionalAuthenticatorWindow(snapshot,serverTime+deviceSkew).code).toBeNull();
+      expect(additionalAuthenticatorWindow(snapshot,additionalAuthenticatorServerNow(sample,received)!).code).toBe(snapshot.code);
+    }
+    const untilExpiry=snapshot.expiresAt-sample.serverAtReceive;
+    expect(additionalAuthenticatorWindow(snapshot,additionalAuthenticatorServerNow(sample,received+untilExpiry-1)!).seconds).toBe(1);
+    expect(additionalAuthenticatorWindow(snapshot,additionalAuthenticatorServerNow(sample,received+untilExpiry)!).code).toBeNull();
+  });
+  it("rejects invalid or stale clock samples and never guesses server time",()=>{
+    expect(sampleAdditionalAuthenticatorClock(NaN,0,20)).toBeNull();
+    expect(sampleAdditionalAuthenticatorClock(1000,0,6000)).toBeNull();
+    expect(sampleAdditionalAuthenticatorClock(1000,50,40)).toBeNull();
+    expect(additionalAuthenticatorServerNow({serverAtReceive:1000,receivedAt:0},45_001)).toBeNull();
+    expect(additionalAuthenticatorWindow({code:"012345",expiresAt:30000},NaN).code).toBeNull();
+  });
+  it("bypasses browser HTTP cache only for the additional code request",()=>{
+    expect(isAdditionalAuthenticatorCodeRequest("/api/trpc/loginData.getAdditionalAuthenticatorCodeForAdmin?batch=1")).toBe(true);
+    expect(isAdditionalAuthenticatorCodeRequest("https://example.invalid/api/trpc/loginData.listAdditional,loginData.getAdditionalAuthenticatorCodeForAdmin?batch=1")).toBe(true);
+    expect(isAdditionalAuthenticatorCodeRequest("/api/trpc/loginData.listAdditional?batch=1")).toBe(false);
+    expect(isAdditionalAuthenticatorCodeRequest("/api/trpc/adminAuthenticator.getCodeForOrder")).toBe(false);
   });
 });

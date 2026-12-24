@@ -6,6 +6,7 @@ on:
       - 'client/src/components/OrderAdditionalLoginsAdmin.tsx'
       - 'client/src/components/OrderAdditionalAuthenticatorCode.tsx'
       - 'shared/orderAdditionalAuthenticatorClock.ts'
+      - 'client/src/main.tsx'
       - 'scripts/order-additional-authenticator-browser.mjs'
       - 'scripts/order-additional-authenticator-vite.config.ts'
       - 'scripts/order-additional-authenticator-fixture.ts'
