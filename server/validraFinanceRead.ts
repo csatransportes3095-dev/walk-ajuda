@@ -126,7 +126,14 @@ export function createValidraFinanceReader(env: NodeJS.ProcessEnv = process.env,
     if (lastConfig !== config) {
       lastConfig = config; generation++; cached = null; cachedUntil = 0; inFlight = null;
     }
-    if (cached && now() < cachedUntil) return cached;
+    if (cached && now() < cachedUntil) {
+      // A longer Retry-After from history must never keep an old balance
+      // marked eligible. A failed provider read is not a balance of zero.
+      if (cached.balance && now() - Date.parse(cached.balance.reportedAt) > 120_000) {
+        return { ...cached, balance: null, balanceIssue: "unavailable", thresholdReached: false };
+      }
+      return cached;
+    }
     if (inFlight) return inFlight;
     const current = generation;
     const pending = load(key, autoRequested, signingSecretConfigured).then(({snapshot, waitMs}) => {

@@ -84,3 +84,13 @@ describe("Validra finance read-only",()=>{
     expect(panel).toContain("Limite do representante, não é o saldo bancário real");
   });
 });
+
+it("does not keep an old balance eligible while a history rate limit is active",async()=>{
+  let ms=now;
+  const transport=vi.fn<typeof fetch>().mockImplementation(async url=>String(url).endsWith("/me")?json(me):String(url).endsWith("/balance")?json(allowance):json({},429,{"Retry-After":"300"}));
+  const read=createValidraFinanceReader({...env},transport,()=>ms);
+  expect(await read()).toMatchObject({thresholdReached:true,historyIssue:"rate_limited"});
+  ms+=121_000;
+  expect(await read()).toMatchObject({thresholdReached:false,balance:null,balanceIssue:"unavailable"});
+  expect(transport).toHaveBeenCalledTimes(3);
+});
