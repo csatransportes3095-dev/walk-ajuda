@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { financeLocalDay } from "../shared/validraFinanceMonitor";
 import { estimateValidraReceipt } from "../shared/validraFinanceView";
 import { validraFinanceMonth, type MonthlyRevenue } from "../shared/validraFinanceMonthly";
 
@@ -53,7 +54,8 @@ export function createMonthlyRevenueReader(env:NodeJS.ProcessEnv=process.env,tra
       // use the confirmed payment's charge paid_at in the Brasília month.
       // Never present partial pagination as a complete monetary total.
       const seen=new Map<string,{amount:number;paidAt:string;paymentId:string}>();
-      let calls=0, gross=0, fees=0;
+      let calls=0, gross=0, fees=0, dailyGross=0, dailyCount=0;
+      const day=financeLocalDay(started);
       const paymentIds=new Set<string>();
       for(let from=start;from<end;){
         const to=Math.min(end,from+30*DAY);
@@ -89,6 +91,7 @@ export function createMonthlyRevenueReader(env:NodeJS.ProcessEnv=process.env,tra
             paymentIds.add(c.payment.end_to_end_id);
             seen.set(c.id,{amount:c.payment.amount,paidAt:c.paid_at,paymentId:c.payment.end_to_end_id});
             gross+=c.payment.amount;
+            if(financeLocalDay(paid)===day){dailyGross+=c.payment.amount;dailyCount++;}
             fees+=estimate.feeCents;
             if(!Number.isSafeInteger(gross)||!Number.isSafeInteger(fees))throw new MonthlyReadError("incomplete");
           }
@@ -102,6 +105,7 @@ export function createMonthlyRevenueReader(env:NodeJS.ProcessEnv=process.env,tra
       // If midnight occurred mid-read, do not return a previous month.
       if(validraFinanceMonth(now()).monthKey!==m.monthKey)throw new MonthlyReadError("incomplete");
       result.grossCents=gross;result.paymentCount=seen.size;
+      result.daily={date:day,grossCents:dailyGross,paymentCount:dailyCount};
       result.estimatedReceiptFeesCents=fees;result.estimatedReceiptNetCents=gross-fees;
     }catch(error){
       result.issue=error instanceof MonthlyReadError?error.issue:"unavailable";
@@ -112,7 +116,7 @@ export function createMonthlyRevenueReader(env:NodeJS.ProcessEnv=process.env,tra
   }
   return async function monthly(since?:string){
     const started=now(),key=env.VALIDRA_API_KEY;
-    const configKey=JSON.stringify([key,since,validraFinanceMonth(started).monthKey]);
+    const configKey=JSON.stringify([key,since,financeLocalDay(started)]);
     if(config!==configKey){config=configKey;generation++;cached=null;expires=0;pending=null;}
     if(cached&&started<expires)return cached;
     if(pending)return pending;

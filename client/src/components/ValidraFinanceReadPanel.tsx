@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { validraFinanceMonth, type MonthlyRevenue } from "@shared/validraFinanceMonthly";
+import { ValidraFinanceMonitorPanel } from "./ValidraFinanceMonitorPanel";
 import { Wallet, ShieldCheck, RefreshCw, BellRing, History, AlertTriangle, LockKeyhole } from "lucide-react";
 import { estimateValidraReceipt, VALIDRA_FINANCE_REFRESH_MS, VALIDRA_FINANCE_THRESHOLD_CENTS, type FinanceSnapshot, type FinanceIssue, type FinanceReadDiagnostic, type FinanceKeyFormat, type FinancePayoutStatus } from "@shared/validraFinanceView";
 
@@ -127,6 +128,7 @@ export function ValidraFinanceReadPanel() {
         <p className="mt-2 text-xs text-gray-400">Pix confirmados no mês, antes de tarifas e devoluções. Somente cobranças visíveis à chave de recebimentos{monthData?.coverageFrom?" criadas desde "+calendarDate(monthData.coverageFrom):""}. Não inclui recebimentos fora dessas cobranças. Atualização da apuração até a cada 5 minutos; virada do mês automática.</p>
       </div>
     </div>
+    <ValidraFinanceMonitorPanel />
     <div className="grid gap-4 lg:grid-cols-2">
       <div className="rounded-xl border border-gray-800 bg-gray-900 p-4">
         <h3 className="flex items-center gap-2 font-semibold text-white"><BellRing className="h-5 w-5 text-amber-300"/> Alertas do ADM</h3>
@@ -136,7 +138,7 @@ export function ValidraFinanceReadPanel() {
           <p className="text-gray-300">{diagnosticMessage(d)}</p>
           <p className="break-all text-xs text-gray-400">Referência para suporte: {d.requestId}</p>
         </div>)}
-        <p className="mt-3 text-xs text-gray-400">Alertas visuais enquanto o painel está aberto. E-mail financeiro e WhatsApp de saques serão integrados em etapa separada. E-mails atuais de pagamento permanecem intactos.</p>
+        <p className="mt-3 text-xs text-gray-400">Alertas desta consulta. O monitor do servidor registra eventos persistentes em um painel separado. E-mails atuais de pagamento permanecem intactos.</p>
       </div>
       <div className="rounded-xl border border-gray-800 bg-gray-900 p-4">
         <h3 className="flex items-center gap-2 font-semibold text-white"><ShieldCheck className="h-5 w-5 text-emerald-300"/> Simulador de recebimento</h3>

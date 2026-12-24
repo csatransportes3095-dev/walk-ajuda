@@ -19,5 +19,6 @@ export type MonthlyRevenue = {
   estimatedReceiptFeesCents: number | null;
   estimatedReceiptNetCents: number | null;
   paymentCount: number | null;
+  daily?: { date:string; grossCents:number; paymentCount:number };
   issue: "not_configured" | "unauthorized" | "rate_limited" | "incomplete" | "unavailable" | null;
 };

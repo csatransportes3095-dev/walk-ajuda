@@ -3,8 +3,10 @@ import { isAdminJwtValid } from "./_core/trpc";
 import { createValidraFinanceReader } from "./validraFinanceRead";
 import { createMonthlyRevenueReader } from "./validraFinanceReadMonthly";
 
-const read = createValidraFinanceReader();
-const monthly = createMonthlyRevenueReader();
+export const readValidraFinanceSnapshot = createValidraFinanceReader();
+export const readValidraFinanceMonthly = createMonthlyRevenueReader();
+const read = readValidraFinanceSnapshot;
+const monthly = readValidraFinanceMonthly;
 /** Admin cookie is verified before any provider request. No public or write route. */
 export function registerValidraFinanceReadRoute(app: Express, getSnapshot = read, getMonthly = monthly) {
   app.get("/api/admin/validra-finance/snapshot", async (req, res) => {
