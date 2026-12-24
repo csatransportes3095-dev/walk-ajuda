@@ -23,7 +23,7 @@ const makeInput = (cycle: number, preview: number = cycle, name = "TITULAR FICTI
 };
 type Ledger = Awaited<ReturnType<typeof openPayoutSimulationLedger>>;
 
-describe("Phase 2B persistent MySQL simulation", () => {
+describe.skipIf(!process.env.VALIDRA_PAYOUT_SIMULATION_DATABASE_URL)("Phase 2B persistent MySQL simulation", () => {
   let first: Ledger;
   let second: Ledger;
   let resetPool: Pool;
