@@ -105,11 +105,16 @@ export function planSimulation(input: {
   if (e.mode !== "simulation" || !["holder", "representative"].includes(e.role) ||
       e.writeScope !== true || e.readScope !== true || (e.role === "representative" && e.mandateConfirmed !== true)) throw Error("authorization_missing");
   if (!Number.isSafeInteger(e.cooldownUntilMs) || e.cooldownUntilMs <= 0 || e.cooldownUntilMs > now) throw Error("cooldown");
-  if (!Number.isSafeInteger(e.checkedAtMs) || e.checkedAtMs > now || now - e.checkedAtMs > 60_000) throw Error("stale_balance");
+  // A snapshot taken during the cooldown is not proof of readiness after it.
+  if (!Number.isSafeInteger(e.checkedAtMs) || e.checkedAtMs < e.cooldownUntilMs ||
+      e.checkedAtMs > now || now - e.checkedAtMs > 60_000) throw Error("stale_balance");
   if (!input.confirmedPreviewHash || input.confirmedPreviewHash !== p.confirmationHash) throw Error("recipient_not_confirmed");
   // Conservative initial policy: only the account holder's own destination.
   if (p.ownership !== "own") throw Error("third_party_blocked");
-  if (p.checks.within_limits !== true || p.checks.max_sendable === null || p.amount > p.checks.max_sendable) throw Error("limit_blocked");
+  // Documented per-transfer range, in addition to the official preview
+  // and the stricter local limits. The actual preview fee is authoritative.
+  if (p.amount < 500 || p.amount > 100_000 ||
+      p.checks.within_limits !== true || p.checks.max_sendable === null || p.amount > p.checks.max_sendable) throw Error("limit_blocked");
   if (e.role === "holder" ? p.checks.balance_covers_fee !== true : p.checks.balance_covers_fee !== null) throw Error("balance_not_verified");
   if (!cents(e.availableCents) || !cents(e.reserveCents) || !cents(e.maxOrderCents) ||
       e.institutionAvailableCents === null || !cents(e.institutionAvailableCents)) throw Error("balance_not_verified");
