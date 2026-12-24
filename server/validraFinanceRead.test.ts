@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { createValidraFinanceReader } from "./validraFinanceRead";
+import { createValidraFinanceReader, parseFinanceCredential } from "./validraFinanceRead";
 import { estimateValidraReceipt } from "../shared/validraFinanceView";
 import { readFileSync } from "node:fs";
 
@@ -93,4 +93,34 @@ it("does not keep an old balance eligible while a history rate limit is active",
   ms+=121_000;
   expect(await read()).toMatchObject({thresholdReached:false,balance:null,balanceIssue:"unavailable"});
   expect(transport).toHaveBeenCalledTimes(3);
+});
+
+describe("financial credential copy/paste",()=>{
+  const id=key.slice(0,35),secret=key.slice(36);
+  const basic=Buffer.from(id+":"+secret,"utf8").toString("base64");
+  it("accepts the complete documented Bearer or Basic forms, without sending the header label as a token",async()=>{
+    for(const [raw,format] of [[key,"bearer_key"],[" \n"+key+"\n ","bearer_key"],["Authorization: Bearer "+key,"bearer_header"],["Bearer "+id+"_\n"+secret,"bearer_header"],["Authorization: Basic "+basic,"basic_header"],["Basic "+basic,"basic_header"]] as const){
+      const {mock}=fixture();
+      const read=createValidraFinanceReader({...env,VALIDRA_FINANCE_API_KEY:raw},mock,()=>now);
+      const result=await read();
+      expect(result).toMatchObject({keyFormat:format,thresholdReached:true,autoEnabled:false});
+      expect(mock.mock.calls.every(([,init])=>init?.method==="GET"&&(init.headers as Record<string,string>).Authorization==="Bearer "+key)).toBe(true);
+      expect(JSON.stringify(result)).not.toContain(secret);
+      expect(JSON.stringify(result)).not.toContain(basic);
+    }
+  });
+  it("reports incomplete/misplaced credentials by category only, with zero API calls",async()=>{
+    for(const [raw,format] of [[id,"client_id_only"],["Authorization: Bearer "+id,"client_id_only"],[secret,"client_secret_only"],[env.VALIDRA_FINANCE_SIGNING_SECRET,"signing_secret"],["Basic "+Buffer.from(id+":short").toString("base64"),"invalid_format"],['"'+key+'"',"invalid_format"],[key+"x","invalid_format"],[key+"\u0000","invalid_format"]] as const){
+      const mock=vi.fn<typeof fetch>();
+      const result=await createValidraFinanceReader({...env,VALIDRA_FINANCE_API_KEY:raw},mock,()=>now)();
+      expect(result).toMatchObject({keyFormat:format,balanceIssue:"invalid_key",thresholdReached:false,balance:null,autoEnabled:false});
+      expect(mock).not.toHaveBeenCalled();
+      expect(JSON.stringify(result)).not.toContain(raw);
+      expect(parseFinanceCredential(raw).key).toBeNull();
+    }
+  });
+  it("does not accept an empty or unlabelled Basic blob",()=>{
+    expect(parseFinanceCredential("  ")).toEqual({key:null,format:"missing"});
+    expect(parseFinanceCredential(basic)).toEqual({key:null,format:"invalid_format"});
+  });
 });

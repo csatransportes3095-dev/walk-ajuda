@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { VALIDRA_FINANCE_THRESHOLD_CENTS, VALIDRA_FINANCE_REFRESH_MS, type FinanceBalance, type FinanceIssue, type FinancePayout, type FinancePayoutStatus, type FinanceSnapshot } from "../shared/validraFinanceView";
+import { VALIDRA_FINANCE_THRESHOLD_CENTS, VALIDRA_FINANCE_REFRESH_MS, type FinanceBalance, type FinanceKeyFormat, type FinanceIssue, type FinancePayout, type FinancePayoutStatus, type FinanceSnapshot } from "../shared/validraFinanceView";
 
 // Deliberately separate from ValidraPayClient. No POST/preview/signing or
 // fallback to the current checkout key; no actual transfer path exists here.
@@ -39,15 +39,46 @@ function parse<T>(schema: z.ZodType<T>, raw: unknown): T {
   if (!parsed.success) throw new FinanceReadError("invalid_response");
   return parsed.data;
 }
+
+/** Recognize the official credential representations only. Normalize copy/paste
+ * whitespace around a value (and ASCII wrapping inside a copied token).
+ * Never expose the token, decoded bytes or any substring in diagnostics. */
+const fullKeyPattern = /^vpk_live_[A-Za-z0-9]{26}_[A-Z2-7]{52}$/;
+export function parseFinanceCredential(raw: string | undefined): { key: string | null; format: FinanceKeyFormat } {
+  const invalid = (format: FinanceKeyFormat = "invalid_format") => ({ key: null, format });
+  if (!raw || !raw.trim()) return invalid("missing");
+  if (raw.length > 512 || /[\x00-\x08\x0B\x0C\x0E-\x1F\x7F]/.test(raw)) return invalid();
+  const value = raw.trim().replace(/^Authorization:[ \t]*/i, "");
+  const bearer = /^Bearer[ \t]+([\s\S]+)$/i.exec(value);
+  const basic = /^Basic[ \t]+([\s\S]+)$/i.exec(value);
+  const compact = (s: string) => s.replace(/[ \t\r\n]/g, "");
+  if (basic) {
+    const encoded = compact(basic[1]);
+    if (!/^[A-Za-z0-9+/]+={0,2}$/.test(encoded) || encoded.length % 4 !== 0) return invalid();
+    const bytes = Buffer.from(encoded, "base64");
+    if (bytes.toString("base64") !== encoded) return invalid();
+    const decoded = bytes.toString("utf8");
+    const parts = /^(vpk_live_[A-Za-z0-9]{26}):([A-Z2-7]{52})$/.exec(decoded);
+    return parts ? { key: parts[1] + "_" + parts[2], format: "basic_header" } : invalid();
+  }
+  const token = compact(bearer ? bearer[1] : value);
+  if (fullKeyPattern.test(token)) return { key: token, format: bearer ? "bearer_header" : "bearer_key" };
+  if (/^vpk_live_[A-Za-z0-9]{26}$/.test(token)) return invalid("client_id_only");
+  if (/^[A-Z2-7]{52}$/.test(token)) return invalid("client_secret_only");
+  if (/^vps_[A-Za-z0-9]{52}$/.test(token)) return invalid("signing_secret");
+  return invalid();
+}
+
 export function createValidraFinanceReader(env: NodeJS.ProcessEnv = process.env, transport: typeof fetch = fetch, now: () => number = Date.now) {
   let cached: FinanceSnapshot | null = null;
   let cachedUntil = 0;
   let inFlight: Promise<FinanceSnapshot> | null = null;
   let lastConfig: string | undefined;
   let generation = 0;
-  async function load(key: string | undefined, autoRequested: boolean, signingSecretConfigured: boolean): Promise<{snapshot: FinanceSnapshot; waitMs: number}> {
+  async function load(credential: ReturnType<typeof parseFinanceCredential>, autoRequested: boolean, signingSecretConfigured: boolean): Promise<{snapshot: FinanceSnapshot; waitMs: number}> {
+    const key = credential.key;
     const snapshot: FinanceSnapshot = {
-      mode: "read_only", autoEnabled: false, autoRequested, signingSecretConfigured,
+      mode: "read_only", autoEnabled: false, autoRequested, signingSecretConfigured, keyFormat: credential.format,
       thresholdCents: VALIDRA_FINANCE_THRESHOLD_CENTS, checkedAt: new Date(now()).toISOString(),
       role: null, permissions: null, balance: null, balanceIssue: null,
       history: null, historyIssue: null, moreHistory: false, thresholdReached: false,
@@ -75,8 +106,7 @@ export function createValidraFinanceReader(env: NodeJS.ProcessEnv = process.env,
       try { return await response.json(); } catch { throw new FinanceReadError("invalid_response"); }
     }
     try {
-      if (!key) throw new FinanceReadError("not_configured");
-      if (!/^vpk_live_[A-Za-z0-9]{26}_[A-Z2-7]{52}$/.test(key)) throw new FinanceReadError("invalid_key");
+      if (!key) throw new FinanceReadError(credential.format === "missing" ? "not_configured" : "invalid_key");
       const me = parse(meSchema, await get("/me"));
       snapshot.role = me.principal.role;
       const scopes = me.api_key.scopes;
@@ -118,11 +148,12 @@ export function createValidraFinanceReader(env: NodeJS.ProcessEnv = process.env,
     return { snapshot, waitMs };
   }
   return async function snapshot(): Promise<FinanceSnapshot> {
-    const key = env.VALIDRA_FINANCE_API_KEY;
+    const raw = env.VALIDRA_FINANCE_API_KEY;
+    const credential = parseFinanceCredential(raw);
     const autoRequested = env.VALIDRA_FINANCE_AUTO_ENABLED === "true";
     // Presence/shape only. The signing secret is not used in this phase.
     const signingSecretConfigured = /^vps_[A-Za-z0-9]{52}$/.test(env.VALIDRA_FINANCE_SIGNING_SECRET || "");
-    const config = JSON.stringify([key, autoRequested, signingSecretConfigured]);
+    const config = JSON.stringify([raw, autoRequested, signingSecretConfigured]);
     if (lastConfig !== config) {
       lastConfig = config; generation++; cached = null; cachedUntil = 0; inFlight = null;
     }
@@ -136,7 +167,7 @@ export function createValidraFinanceReader(env: NodeJS.ProcessEnv = process.env,
     }
     if (inFlight) return inFlight;
     const current = generation;
-    const pending = load(key, autoRequested, signingSecretConfigured).then(({snapshot, waitMs}) => {
+    const pending = load(credential, autoRequested, signingSecretConfigured).then(({snapshot, waitMs}) => {
       if (current === generation) { cached = snapshot; cachedUntil = now() + waitMs; }
       return snapshot;
     }).finally(() => { if (current === generation) inFlight = null; });

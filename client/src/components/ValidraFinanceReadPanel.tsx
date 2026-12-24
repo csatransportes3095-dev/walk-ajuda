@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { Wallet, ShieldCheck, RefreshCw, BellRing, History, AlertTriangle, LockKeyhole } from "lucide-react";
-import { estimateValidraReceipt, VALIDRA_FINANCE_REFRESH_MS, VALIDRA_FINANCE_THRESHOLD_CENTS, type FinanceSnapshot, type FinanceIssue, type FinancePayoutStatus } from "@shared/validraFinanceView";
+import { estimateValidraReceipt, VALIDRA_FINANCE_REFRESH_MS, VALIDRA_FINANCE_THRESHOLD_CENTS, type FinanceSnapshot, type FinanceIssue, type FinanceKeyFormat, type FinancePayoutStatus } from "@shared/validraFinanceView";
 
 const brl = (v: number) => new Intl.NumberFormat("pt-BR", { style: "currency", currency: "BRL" }).format(v / 100);
 const date = (v: string) => new Date(v).toLocaleString("pt-BR", {timeZone:"America/Sao_Paulo"});
@@ -15,6 +15,16 @@ const issues: Record<FinanceIssue,string> = {
   unavailable: "Não foi possível obter uma leitura atual. Não considere o saldo disponível.",
   invalid_response: "Resposta não reconhecida. Consulta bloqueada por segurança.",
   role_mismatch: "Tipo de saldo incompatível com o perfil da chave.",
+};
+const keyFormatLabel: Record<FinanceKeyFormat,string> = {
+  missing:"Chave financeira ausente.",
+  client_id_only:"Somente o Client ID foi encontrado (35 caracteres). Falta o Client Secret. Use o Bearer completo ou o cabeçalho Basic completo.",
+  client_secret_only:"Somente o Client Secret foi encontrado. Falta o Client ID. Use o Bearer completo ou o cabeçalho Basic completo.",
+  signing_secret:"Foi encontrado um segredo de assinatura no campo da chave de API. Confira as duas variáveis.",
+  invalid_format:"Formato não reconhecido. Copie o cabeçalho Bearer completo da ValidraPay (ou o cabeçalho Basic completo). Não use aspas.",
+  bearer_key:"Chave Bearer completa reconhecida.",
+  bearer_header:"Cabeçalho Bearer completo reconhecido.",
+  basic_header:"Cabeçalho Basic completo reconhecido.",
 };
 const statusLabel: Record<FinancePayoutStatus,string> = {
   processing:"Em processamento", pending_approval:"Aguardando aprovação", settled:"Liquidado", rejected:"Recusado",
@@ -43,7 +53,7 @@ export function ValidraFinanceReadPanel() {
   ] as const : balance?.kind==="account_balance" ? [["Saldo bloqueado",balance.blockedCents]] as const : [];
   const alerts: string[] = [];
   if (query.isError) alerts.push("Não foi possível consultar a central. Confira a sessão do ADM.");
-  if (data?.balanceIssue) alerts.push(issues[data.balanceIssue]);
+  if (data?.balanceIssue) alerts.push(data.balanceIssue==="invalid_key" ? keyFormatLabel[data.keyFormat] : issues[data.balanceIssue]);
   if (data?.historyIssue && data.historyIssue!==data.balanceIssue) alerts.push("Histórico: "+issues[data.historyIssue]);
   if (data?.autoRequested) alerts.push("Variável de automação solicitada, porém este módulo não permite envios.");
   if (data?.thresholdReached) alerts.push("Meta de "+brl(threshold)+" atingida na leitura consultada. Nenhum Pix será iniciado nesta etapa.");
@@ -71,6 +81,7 @@ export function ValidraFinanceReadPanel() {
         <div className="space-y-3 rounded-xl border border-gray-700 bg-gray-950/60 p-4">
           <div className="flex items-center gap-2 text-amber-300"><LockKeyhole className="h-5 w-5"/><strong>Envios automáticos bloqueados</strong></div>
           <p className="text-sm text-gray-300">Nenhuma ordem de Pix pode ser criada por este módulo, mesmo com a variável de ativação ligada.</p>
+          {data&&<p className="text-xs text-gray-400">Formato da API: {keyFormatLabel[data.keyFormat]} Nenhum valor secreto é exibido.</p>}
           <p className="text-xs text-gray-400">Perfil: {data?.role==="representative"?"Representante":data?.role==="holder"?"Titular":"Não confirmado"} · Reserva planejada: R$ 0,00</p>
           <p className="text-xs text-gray-400">Consulta de saldo: {data?.permissions?.balance?"Autorizada":data?.permissions?"Não autorizada":"A verificar"} · Consulta de Pix: {data?.permissions?.payoutRead?"Autorizada":data?.permissions?"Não autorizada":"A verificar"}</p>
           <p className="text-xs text-gray-400">Escopo de envio: {data?.permissions?.payoutWrite?"Presente (não prova mandato)":data?.permissions?"Ausente":"A verificar"} · Segredo de assinatura: {data?.signingSecretConfigured?"Formato configurado":"A conferir"}</p>
