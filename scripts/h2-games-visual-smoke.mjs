@@ -406,6 +406,8 @@ try{
       const arena=page.locator('.h2p-page[data-game="'+id+'"]');
       await arena.waitFor({state:"visible"});
       await settleMotion();
+      if(["domino","truco-paulista","truco-mineiro","tranca"].includes(id))assert.equal(await arena.locator(".h2p-table > .h2p-score").count(),1,"Score belongs inside table");
+      assert.equal(await arena.getByText("Em andamento",{exact:true}).count(),0,"No redundant ongoing-result panel");
       await layout(id+"-start");
       await clearMotion();
       if(id.startsWith("truco-")){
@@ -479,21 +481,23 @@ try{
         await arena.getByRole("button",{name:"Trocar cartas",exact:true}).click();
         await settleMotion();
         assert.equal(await arena.locator('.h2p-player [data-piece-id="'+oldId+'"]').count(),0);
-        assert.notEqual(await arena.locator(".h2p-result").getAttribute("data-outcome"),"idle");
+        assert.notEqual(await arena.locator(".h2p-round-summary").getAttribute("data-outcome"),"idle");
         assert(await arena.getByRole("button",{name:"Baralho encerrado",exact:true}).isDisabled());
         assert.equal(await arena.locator(".h2p-table-emblem small").innerText(),"Rodada concluída");
         if(motionEnabled)assert(await page.evaluate(()=>window.__h2Motion.some(m=>m.player)),"Poker must animate the actual replacement into the player's hand");
       }else if(id==="domino"){
         const upright=await arena.locator(".h2p-domino-hand button.h2p-tile").evaluateAll(els=>els.every(el=>{const r=el.getBoundingClientRect();return r.height>r.width*1.5&&getComputedStyle(el).flexDirection==="column";}));
          assert(upright,"Domino hand must use upright tiles");
-         await arena.locator("button.h2p-tile").first().click();
-        const chosen=await arena.locator(".h2p-player button[aria-pressed=true]").getAttribute("data-piece-id");
-        await arena.getByRole("button",{name:"Jogar à direita"}).click();
+        const first=arena.locator(".h2p-domino-hand button.h2p-tile").first(),chosen=await first.getAttribute("data-piece-id");
+        assert.equal(await arena.locator(".h2p-chain-ends").count(),0);
+        assert.equal(await arena.locator(".h2p-table > .h2p-score").count(),1);
+        await first.click(); // Empty board has one legal side, no second action.
         await page.waitForFunction(()=>document.querySelector(".h2p-domino")?.dataset.phase!=="cpu");
         await settleMotion();
         assert.equal(await arena.locator('.h2p-domino-chain [data-piece-id="'+chosen+'"]').count(),1);
         if(motionEnabled)assert(await page.evaluate(id=>window.__h2Motion.some(m=>m.id===id&&!m.player),chosen),"Played tile must transfer to the actual chain");
       }else if(id==="roulette"){
+        if(width<=640){const action=await arena.getByRole("button",{name:"Sortear número"}).boundingBox();assert(action&&action.y+action.height<=height+12,"Roulette primary action should fit the compact viewport");}
         await arena.getByRole("button",{name:"Sortear número"}).click();
         await arena.locator(".h2p-wheel-pocket[data-current=true]").waitFor({state:"visible"});
         assert.equal(await arena.locator(".h2p-wheel-pocket[data-current=true]").count(),1);
@@ -715,8 +719,7 @@ try{
           }else if(game==="domino"){
             const tile=first.hand.find(t=>second.hand.some(x=>x.a===t.a||x.b===t.a||x.a===t.b||x.b===t.b))??first.hand[0];
             await table.locator('.h2p-player button[data-piece-id="'+tile.id+'"]').click();
-            await table.getByRole("button",{name:"Jogar à direita",exact:true}).click();
-            await sync(other,3);
+            await sync(other,3); // First tile auto-places.
             assert.equal(await otherTable.locator('.h2p-domino-chain [data-piece-id="'+tile.id+'"]').count(),1);
             let n=3;
             while(humanRooms.get(game).phase==="playing"&&privateView(202).turn===1&&!privateView(202).hasMove&&privateView(202).stockCount){
@@ -724,9 +727,12 @@ try{
             }
             const v=privateView(202),next=v.hand.find(t=>dominoSides(t,v.chain).length);
             if(next){
-              const end=dominoSides(next,v.chain)[0];
+              const sides=dominoSides(next,v.chain);
               await otherTable.locator('.h2p-player button[data-piece-id="'+next.id+'"]').click();
-              await otherTable.getByRole("button",{name:end==="left"?"Jogar à esquerda":"Jogar à direita",exact:true}).click();
+              if(sides.length===2){
+                assert.equal(await otherTable.locator(".h2p-domino-tip[data-open=true]").count(),2);
+                await otherTable.getByRole("button",{name:"Encaixar na ponta esquerda",exact:true}).click();
+              }
             }else await otherTable.getByRole("button",{name:"Passar",exact:true}).click();
             await sync(page,n+1);
             assert.equal(privateView(101).turn,0);

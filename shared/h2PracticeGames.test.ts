@@ -1,6 +1,6 @@
 import {describe,it,expect} from "vitest";
 import {H2_GAME_IDS,normalizeGameVisibility} from "./h2GameCatalog";
-import {deck,shuffle,trucoStrength,trucoWinner,startTruco,playTruco,pokerScore,comparePoker,startPoker,drawPoker,dominoSet,startDomino,dominoSides,dominoAction,advanceDominoCpu,WHEEL,rouletteColor,spinWheel,type RNG,type Card,type Suit} from "./h2PracticeGames";
+import {deck,shuffle,trucoStrength,trucoWinner,startTruco,playTruco,pokerScore,comparePoker,startPoker,drawPoker,dominoSet,startDomino,dominoSides,dominoTap,dominoAction,advanceDominoCpu,WHEEL,rouletteColor,spinWheel,type RNG,type Card,type Suit} from "./h2PracticeGames";
 import {startTranca,trancaAction,advanceTrancaCpu,validMeld,trancaScore,redThree,blackThree,type TrancaState} from "./h2Tranca";
 const card=(rank:number,suit:Suit,copy=0):Card=>({rank,suit,id:copy+"-"+suit+"-"+rank});
 function rng(seed:number):RNG{return max=>{seed=(Math.imul(seed,1664525)+1013904223)>>>0;return seed%max;};}
@@ -172,5 +172,17 @@ describe("Staged table turns",()=>{
    expect(next.stock).toEqual(normal.stock);
    expect(next.winner).toEqual(normal.winner);
    expect(next.cpuPending).toBe(false);
+ });
+});
+
+describe("Direct domino interaction",()=>{
+ it("auto-places the opening piece and unique matches, requires a tap on an end only for two matches",()=>{
+  const tile={id:"1-3",a:1,b:3},chain=[{id:"1-2",a:1,b:2}];
+  expect(dominoTap(tile,[])).toBe("right");
+  expect(dominoTap(tile,chain)).toBe("left");
+  expect(dominoTap({id:"2-4",a:2,b:4},chain)).toBe("right");
+  expect(dominoTap({id:"1-2",a:1,b:2},chain)).toBe("choose");
+  expect(dominoTap({id:"4-5",a:4,b:5},chain)).toBeNull();
+  expect(dominoTap(tile,[{id:"1-1",a:1,b:1}])).toBe("choose");
  });
 });

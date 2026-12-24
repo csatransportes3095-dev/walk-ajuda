@@ -415,3 +415,64 @@ button.h2p-card{cursor:pointer}
 
 /* Keep the selected mode legible over the legacy pressed-button rule. */
 .h2g-skin.h2p-page.h2p-casino .h2p-mode-tabs button[aria-pressed=true]{background:#e2b970;color:#182231;border-color:#f6d79d;box-shadow:none}
+
+/* Direct interaction hotfix: real chain endpoints, embedded score and
+   transient result banner. No changes to engine, credits or hidden state. */
+.h2p-casino .h2p-table>.h2p-score{grid-column:1/-1;align-self:start;width:100%;min-width:0;min-height:0;padding:4px 8px;border-radius:9px;background:#072b2688;border-color:#c4ddc34d;gap:4px}
+.h2p-casino .h2p-table>.h2p-score div{gap:4px}
+.h2p-casino .h2p-table>.h2p-score b{font-size:clamp(18px,4vw,24px)}
+.h2p-casino .h2p-table>.h2p-score small,.h2p-casino .h2p-table>.h2p-score>span{color:#e3ebe5;font-size:9px;line-height:1.1}
+.h2p-casino .h2p-domino-board{gap:3px}
+.h2p-casino .h2p-domino-chain{min-height:88px;padding:8px 30px;overflow-x:auto;overflow-y:hidden;justify-content:safe center}
+.h2p-chain-piece{position:relative;flex:none;display:flex;align-items:center;justify-content:center}
+.h2p-chain-piece[data-first=true]{margin-inline-start:16px}
+.h2p-chain-piece[data-last=true]{margin-inline-end:16px}
+.h2p-domino-tip{position:absolute;z-index:5;top:50%;transform:translateY(-50%);width:44px;height:66px;min-height:44px;padding:0;border:0;background:transparent;color:#fff7d8;border-radius:9px;display:grid;place-items:center;touch-action:manipulation}
+.h2p-domino-tip-left{left:-18px}
+.h2p-domino-tip-right{right:-18px}
+.h2p-chain-piece[data-first=true][data-last=true] .h2p-domino-tip{width:calc(50% + 34px)}
+.h2p-chain-piece[data-first=true][data-last=true] .h2p-domino-tip-left{left:-34px}
+.h2p-chain-piece[data-first=true][data-last=true] .h2p-domino-tip-right{right:-34px}
+.h2p-domino-tip:disabled{background:transparent;opacity:1;cursor:default}
+.h2p-domino-tip[data-open=true]{border:2px dashed #ffe09b;background:#b6ce7933;box-shadow:0 0 12px #edd39599;cursor:pointer}
+.h2p-domino-tip span{display:grid;place-items:center;width:21px;height:21px;border-radius:50%;background:#f3d58c;color:#15382a;font-size:18px;font-weight:900}
+.h2p-domino-tip:focus-visible{outline:2px solid white;outline-offset:2px}
+.h2p-domino-tools{display:flex;justify-content:center;min-width:0}
+.h2p-casino .h2p-domino-tools .h2p-stock{min-height:44px;display:flex;align-items:center;justify-content:center;gap:7px;width:auto;min-width:116px;padding:4px 8px}
+.h2p-casino .h2p-domino-tools .h2p-stock small{font-size:11px}
+.h2p-casino .h2p-domino-hand .h2p-tile[data-playable=false]{opacity:.68;filter:saturate(.7);cursor:default}
+.h2p-casino .h2p-domino-hand .h2p-tile[data-playable=true]{border-color:#e7ce8b}
+.h2p-casino .h2p-domino-hand .h2p-tile.h2p-selected{outline:2px solid #ffe5a0;outline-offset:2px}
+.h2p-round-summary{grid-column:1/-1;display:flex;align-items:center;justify-content:center;flex-wrap:wrap;gap:4px 7px;color:#e9e5d7;font-size:11px;text-align:center;padding:3px 5px;line-height:1.2}
+.h2p-round-summary strong{font-size:15px;color:#f7e2aa}
+.h2p-round-summary[data-outcome=player] strong{color:#dcf0cf}
+.h2p-round-summary[data-outcome=cpu] strong{color:#f7c9ba}
+.h2p-round-banner{position:fixed;inset:0;z-index:2147483000;display:grid;place-items:center;pointer-events:none;padding:16px;text-align:center}
+.h2p-round-banner>div{max-width:min(90vw,520px);min-width:min(74vw,310px);padding:20px 28px;display:grid;gap:8px;border:1px solid #e3c886;border-radius:18px;background:linear-gradient(135deg,#0e2e26f5,#101b2af7);box-shadow:0 0 28px #d0b16f4d,0 15px 45px #0009;color:#ffe9b6;animation:h2p-round-pop 2.4s ease-out both}
+.h2p-round-banner span{font-size:11px;letter-spacing:.22em;font-weight:750}
+.h2p-round-banner b{font-size:clamp(24px,6vw,42px);font-weight:850;line-height:1.1;overflow-wrap:anywhere}
+.h2p-round-banner[data-outcome=cpu]>div{border-color:#cba49c;color:#ffe1d6;background:linear-gradient(135deg,#402821fa,#161c29fa)}
+.h2p-round-banner[data-outcome=tie]>div{color:#edf1e8}
+@keyframes h2p-round-pop{0%{opacity:0;transform:scale(.86)}12%{opacity:1;transform:scale(1.035)}22%,82%{opacity:1;transform:scale(1)}100%{opacity:0;transform:scale(.97)}}
+@media(prefers-reduced-motion:reduce){.h2p-round-banner>div{animation:none}}
+.h2p-casino[data-game=roulette] .h2p-shell,.h2p-casino[data-game=roulette] .h2p-shared-draw,.h2p-casino[data-game=roulette] .h2p-shared-round{gap:5px}
+.h2p-casino[data-game=roulette] .h2p-roulette{padding:9px;gap:4px}
+.h2p-casino[data-game=roulette] .h2p-wheel{--diameter:min(72vw,300px);--radius:calc(var(--diameter)*.5 - 27px)}
+.h2p-wheel-status,.h2p-draw-status{display:flex;align-items:center;justify-content:center;flex-wrap:wrap;gap:3px 7px;font-size:11px;text-align:center;color:#dce8df;padding:3px 5px;line-height:1.25}
+.h2p-draw-status strong{font-size:13px;color:#f4ddaa}
+.h2p-draw-status>span{font-size:11px}
+.h2p-casino .h2p-stakes[data-compact=true]{padding:5px 8px;gap:3px}
+.h2p-casino .h2p-stakes[data-compact=true] small{font-size:10px}
+.h2p-casino[data-game=roulette] .h2p-draw-actions{gap:4px}
+.h2p-casino[data-game=roulette] .h2p-draw-actions button{flex-basis:0;min-width:0;font-size:11px;padding:4px 5px}
+.h2p-casino[data-game=roulette] .h2p-draw-actions button:first-child{flex-grow:1.5}
+@media(max-width:640px){
+ .h2p-casino .h2p-table>.h2p-score small,.h2p-casino .h2p-table>.h2p-score>span{font-size:8px;letter-spacing:0}
+ .h2p-casino .h2p-domino-chain{min-height:78px;padding:6px 22px}
+ .h2p-casino[data-game=roulette] .h2p-wheel{--diameter:min(64vw,244px)}
+ .h2p-casino[data-game=roulette] .h2p-roulette{padding:7px}
+}
+@media(max-width:640px) and (max-height:680px){
+ .h2p-casino[data-game=roulette] .h2p-wheel{--diameter:min(56vw,210px)}
+ .h2p-casino[data-game=roulette] .h2p-head{min-height:44px}
+}
