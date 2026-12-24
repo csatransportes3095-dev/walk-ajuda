@@ -1,5 +1,6 @@
 import { z } from "zod";
-import { VALIDRA_FINANCE_THRESHOLD_CENTS, VALIDRA_FINANCE_REFRESH_MS, type FinanceBalance, type FinanceKeyFormat, type FinanceIssue, type FinancePayout, type FinancePayoutStatus, type FinanceSnapshot } from "../shared/validraFinanceView";
+import { randomUUID } from "node:crypto";
+import { VALIDRA_FINANCE_THRESHOLD_CENTS, VALIDRA_FINANCE_REFRESH_MS, type FinanceBalance, type FinanceReadDiagnostic, type FinanceKeyFormat, type FinanceIssue, type FinancePayout, type FinancePayoutStatus, type FinanceSnapshot } from "../shared/validraFinanceView";
 
 // Deliberately separate from ValidraPayClient. No POST/preview/signing or
 // fallback to the current checkout key; no actual transfer path exists here.
@@ -23,6 +24,28 @@ const payoutSchema = z.object({
 const historySchema = z.object({ items: z.array(payoutSchema).max(20), next_cursor: z.string().nullable() });
 const statuses = new Set<string>(["processing","pending_approval","settled","rejected","failed","cancelled","refunded_by_recipient","partially_refunded_by_recipient"]);
 type ReadPath = "/me" | "/balance" | "/payouts?limit=20";
+const stages: Record<ReadPath, FinanceReadDiagnostic["stage"]> = {"/me":"identity","/balance":"balance","/payouts?limit=20":"history"};
+const knownErrorCodes = new Set<string>(["unauthorized","forbidden","account_not_ready","account_unavailable","account_not_enabled","account_limited","send_on_hold","payouts_not_enabled","rate_limited","cooldown_active","request_in_progress","temporarily_unavailable","internal_error"]);
+
+/** Keep the configured authentication scheme. No fallback attempts, no secret
+ * values in the response, no second Authorization header. */
+function authorizationValue(key: string, format: FinanceKeyFormat) {
+  if (format !== "basic_header") return "Bearer " + key;
+  const at = key.lastIndexOf("_");
+  return "Basic " + Buffer.from(key.slice(0, at) + ":" + key.slice(at + 1), "utf8").toString("base64");
+}
+
+async function readDiagnostic(response: Response, path: ReadPath, sentId: string): Promise<FinanceReadDiagnostic> {
+  let code: FinanceReadDiagnostic["code"] = "unknown";
+  try {
+    const parsed = z.object({code:z.string()}).safeParse(await response.json());
+    if (parsed.success && knownErrorCodes.has(parsed.data.code)) code = parsed.data.code as FinanceReadDiagnostic["code"];
+  } catch { /* Never return raw bodies or upstream error messages. */ }
+  const receivedId = response.headers.get("X-Request-Id");
+  // Only our generated reference or the provider's documented req_ format.
+  const requestId = receivedId === sentId || (receivedId && /^req_[0-9a-f]{32}$/.test(receivedId)) ? receivedId : sentId;
+  return {stage:stages[path],httpStatus:response.status,code,requestId};
+}
 class FinanceReadError extends Error {
   constructor(readonly issue: FinanceIssue, readonly retryMs = 0) { super(issue); }
 }
@@ -78,7 +101,7 @@ export function createValidraFinanceReader(env: NodeJS.ProcessEnv = process.env,
   async function load(credential: ReturnType<typeof parseFinanceCredential>, autoRequested: boolean, signingSecretConfigured: boolean): Promise<{snapshot: FinanceSnapshot; waitMs: number}> {
     const key = credential.key;
     const snapshot: FinanceSnapshot = {
-      mode: "read_only", autoEnabled: false, autoRequested, signingSecretConfigured, keyFormat: credential.format,
+      mode: "read_only", autoEnabled: false, autoRequested, signingSecretConfigured, keyFormat: credential.format, diagnostics: [],
       thresholdCents: VALIDRA_FINANCE_THRESHOLD_CENTS, checkedAt: new Date(now()).toISOString(),
       role: null, permissions: null, balance: null, balanceIssue: null,
       history: null, historyIssue: null, moreHistory: false, thresholdReached: false,
@@ -91,14 +114,17 @@ export function createValidraFinanceReader(env: NodeJS.ProcessEnv = process.env,
     // No raw provider bodies, key identifiers, recipient data or credentials
     // are returned to the browser or written into logs.
     async function get(path: ReadPath): Promise<unknown> {
+      if (!key) throw new FinanceReadError("invalid_key");
+      const requestId = "h2finance-" + randomUUID().replace(/-/g, "");
       let response: Response;
       try {
         response = await transport(API + path, {
-          method: "GET", headers: { Authorization: "Bearer " + key, Accept: "application/json" },
+          method: "GET", headers: { Authorization: authorizationValue(key, credential.format), Accept: "application/json", "X-Request-Id": requestId },
           cache: "no-store", redirect: "error", signal: AbortSignal.timeout(10_000),
         });
       } catch { throw new FinanceReadError("unavailable"); }
       const retry = retryAfterMs(response.headers.get("Retry-After"), now());
+      if (!response.ok) snapshot.diagnostics.push(await readDiagnostic(response, path, requestId));
       if (response.status === 202) throw new FinanceReadError("pending", retry);
       if (response.status === 429) throw new FinanceReadError("rate_limited", retry);
       if (response.status === 401 || response.status === 403) throw new FinanceReadError("unauthorized", retry);

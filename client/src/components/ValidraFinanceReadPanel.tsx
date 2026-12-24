@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { Wallet, ShieldCheck, RefreshCw, BellRing, History, AlertTriangle, LockKeyhole } from "lucide-react";
-import { estimateValidraReceipt, VALIDRA_FINANCE_REFRESH_MS, VALIDRA_FINANCE_THRESHOLD_CENTS, type FinanceSnapshot, type FinanceIssue, type FinanceKeyFormat, type FinancePayoutStatus } from "@shared/validraFinanceView";
+import { estimateValidraReceipt, VALIDRA_FINANCE_REFRESH_MS, VALIDRA_FINANCE_THRESHOLD_CENTS, type FinanceSnapshot, type FinanceIssue, type FinanceReadDiagnostic, type FinanceKeyFormat, type FinancePayoutStatus } from "@shared/validraFinanceView";
 
 const brl = (v: number) => new Intl.NumberFormat("pt-BR", { style: "currency", currency: "BRL" }).format(v / 100);
 const date = (v: string) => new Date(v).toLocaleString("pt-BR", {timeZone:"America/Sao_Paulo"});
@@ -26,6 +26,16 @@ const keyFormatLabel: Record<FinanceKeyFormat,string> = {
   bearer_header:"Cabeçalho Bearer completo reconhecido.",
   basic_header:"Cabeçalho Basic completo reconhecido.",
 };
+const stageLabel: Record<FinanceReadDiagnostic["stage"],string> = {
+  identity:"Autenticação (/me)", balance:"Consulta de disponibilidade", history:"Histórico de Pix enviados",
+};
+function diagnosticMessage(d: FinanceReadDiagnostic) {
+  if (d.httpStatus === 401) return "A API recusou a credencial. Confira se a chave financeira atual está ativa e se o cabeçalho copiado pertence a ela.";
+  if (d.httpStatus === 403) return "A API recusou esta operação. Confira com o titular as permissões e restrições da conta.";
+  if (d.code === "cooldown_active") return "A API informou carência de segurança. Nenhum envio será realizado.";
+  if (d.httpStatus === 429) return "Limite de consultas atingido; respeitando a espera informada pela API.";
+  return "A consulta não foi concluída. Use a referência abaixo ao falar com o suporte.";
+}
 const statusLabel: Record<FinancePayoutStatus,string> = {
   processing:"Em processamento", pending_approval:"Aguardando aprovação", settled:"Liquidado", rejected:"Recusado",
   failed:"Falhou", cancelled:"Cancelado", refunded_by_recipient:"Devolvido", partially_refunded_by_recipient:"Devolução parcial", unknown:"Em revisão",
@@ -95,6 +105,11 @@ export function ValidraFinanceReadPanel() {
       <div className="rounded-xl border border-gray-800 bg-gray-900 p-4">
         <h3 className="flex items-center gap-2 font-semibold text-white"><BellRing className="h-5 w-5 text-amber-300"/> Alertas do ADM</h3>
         <div className="mt-3 space-y-2" role="status">{alerts.length?alerts.map(message=><div key={message} className="flex items-start gap-2 rounded-lg border border-amber-800/40 bg-amber-950/20 p-3 text-sm text-amber-100"><AlertTriangle className="mt-0.5 h-4 w-4 shrink-0"/>{message}</div>):<p className="text-sm text-gray-400">{data?"Sem alertas nesta leitura.":"Aguardando consulta."}</p>}</div>
+        {(data?.diagnostics??[]).map(d=><div key={d.stage} className="mt-3 space-y-2 rounded-lg border border-amber-800/40 bg-gray-950/60 p-3 text-sm">
+          <p className="font-medium text-amber-200">{stageLabel[d.stage]} · HTTP {d.httpStatus}{d.code!=="unknown"?" · "+d.code:""}</p>
+          <p className="text-gray-300">{diagnosticMessage(d)}</p>
+          <p className="break-all text-xs text-gray-400">Referência para suporte: {d.requestId}</p>
+        </div>)}
         <p className="mt-3 text-xs text-gray-400">Alertas visuais enquanto o painel está aberto. E-mail financeiro e WhatsApp de saques serão integrados em etapa separada. E-mails atuais de pagamento permanecem intactos.</p>
       </div>
       <div className="rounded-xl border border-gray-800 bg-gray-900 p-4">

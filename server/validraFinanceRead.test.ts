@@ -104,7 +104,8 @@ describe("financial credential copy/paste",()=>{
       const read=createValidraFinanceReader({...env,VALIDRA_FINANCE_API_KEY:raw},mock,()=>now);
       const result=await read();
       expect(result).toMatchObject({keyFormat:format,thresholdReached:true,autoEnabled:false});
-      expect(mock.mock.calls.every(([,init])=>init?.method==="GET"&&(init.headers as Record<string,string>).Authorization==="Bearer "+key)).toBe(true);
+      const expectedAuth=format==="basic_header"?"Basic "+basic:"Bearer "+key;
+      expect(mock.mock.calls.every(([,init])=>init?.method==="GET"&&(init.headers as Record<string,string>).Authorization===expectedAuth)).toBe(true);
       expect(JSON.stringify(result)).not.toContain(secret);
       expect(JSON.stringify(result)).not.toContain(basic);
     }
@@ -122,5 +123,43 @@ describe("financial credential copy/paste",()=>{
   it("does not accept an empty or unlabelled Basic blob",()=>{
     expect(parseFinanceCredential("  ")).toEqual({key:null,format:"missing"});
     expect(parseFinanceCredential(basic)).toEqual({key:null,format:"invalid_format"});
+  });
+});
+
+describe("financial authentication diagnostics",()=>{
+  const basic="Basic "+Buffer.from(key.slice(0,35)+":"+key.slice(36),"utf8").toString("base64");
+  it("preserves Basic and sends a single authenticated GET without trying alternate credentials after denial",async()=>{
+    for (const status of [401,403]) {
+      const code=status===401?"unauthorized":"forbidden";
+      const reference="req_"+"a".repeat(32);
+      const {mock}=fixture({"/v1/me":json({code,detail:"private "+key,client_secret:key.slice(36)},status,{"X-Request-Id":reference})});
+      const result=await createValidraFinanceReader({...env,VALIDRA_FINANCE_API_KEY:"Authorization: "+basic},mock,()=>now)();
+      expect(result).toMatchObject({role:null,balance:null,history:null,thresholdReached:false,autoEnabled:false,balanceIssue:"unauthorized",diagnostics:[{stage:"identity",httpStatus:status,code,requestId:reference}]});
+      expect(mock).toHaveBeenCalledTimes(1);
+      expect(mock.mock.calls[0][0]).toBe("https://app.validrapay.com/v1/me");
+      expect(mock.mock.calls[0][1]).toMatchObject({method:"GET",headers:{Authorization:basic}});
+      expect(JSON.stringify(result)).not.toContain(key.slice(36));
+      expect(JSON.stringify(result)).not.toContain("private");
+      expect(JSON.stringify(result)).not.toContain(basic);
+    }
+  });
+  it("keeps independent endpoint errors and only returns allowlisted diagnostics",async()=>{
+    const {mock,read}=fixture({"/v1/balance":json({code:"account_not_ready"},403),"/v1/payouts":json({code:key,detail:basic},403,{"X-Request-Id":key})});
+    const result=await read();
+    expect(result.role).toBe("representative");
+    expect(result.diagnostics).toEqual(expect.arrayContaining([
+      expect.objectContaining({stage:"balance",httpStatus:403,code:"account_not_ready",requestId:expect.stringMatching(/^h2finance-[0-9a-f]{32}$/)}),
+      expect.objectContaining({stage:"history",httpStatus:403,code:"unknown",requestId:expect.stringMatching(/^h2finance-[0-9a-f]{32}$/)}),
+    ]));
+    expect(JSON.stringify(result)).not.toContain(key);
+    expect(JSON.stringify(result)).not.toContain(basic);
+    const request=mock.mock.calls.find(([url])=>String(url).includes("/payouts?"));
+    expect(result.diagnostics.find(d=>d.stage==="history")?.requestId).toBe((request?.[1]?.headers as Record<string,string>)["X-Request-Id"]);
+  });
+  it("retains the original HTTP status even if the provider returns HTML rather than JSON",async()=>{
+    const {read}=fixture({"/v1/me":new Response("<html>private content</html>",{status:401})});
+    const result=await read();
+    expect(result.diagnostics).toMatchObject([{stage:"identity",httpStatus:401,code:"unknown"}]);
+    expect(JSON.stringify(result)).not.toContain("private content");
   });
 });
