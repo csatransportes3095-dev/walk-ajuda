@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
-import {spawn} from "node:child_process";
-import {writeFile,rm} from "node:fs/promises";
+import {spawn,spawnSync} from "node:child_process";
+import {writeFile,rm,mkdtemp} from "node:fs/promises";
+import {tmpdir} from "node:os";
 import path from "node:path";
 import {chromium} from "playwright";
 import {generateTotp} from "./totp-fixture.mjs";
@@ -10,9 +11,9 @@ const root=process.cwd(),origin="http://127.0.0.1:4176";
 const html=path.join(root,"client/order-auth-browser-fixture.html"),entry=path.join(root,"client/src/order-auth-browser-fixture.tsx");
 const files=[];
 const sleep=ms=>new Promise(r=>setTimeout(r,ms));
-let server,browser;
+let server,browser,output;
 try {
- await writeFile(html,'<!doctype html><html lang="pt-BR"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><div id="root"></div><script type="module" src="/src/order-auth-browser-fixture.tsx"></script></html>',{flag:"wx"});files.push(html);
+ await writeFile(html,'<!doctype html><html lang="pt-BR"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Autenticadores - teste sintético</title></head><body><div id="root"></div><script type="module" src="/src/order-auth-browser-fixture.tsx"></script></body></html>',{flag:"wx"});files.push(html);
  await writeFile(entry,`import {createRoot} from "react-dom/client";
 import {QueryClient,QueryClientProvider} from "@tanstack/react-query";
 import {httpBatchLink} from "@trpc/client";
@@ -23,7 +24,15 @@ import {OrderAdditionalLoginsAdmin} from "./components/OrderAdditionalLoginsAdmi
 const queryClient=new QueryClient({defaultOptions:{queries:{retry:false},mutations:{retry:false}}});
 const client=trpc.createClient({links:[httpBatchLink({url:"/api/trpc",transformer:superjson})]});
 createRoot(document.getElementById("root")!).render(<trpc.Provider client={client} queryClient={queryClient}><QueryClientProvider client={queryClient}><OrderAdditionalLoginsAdmin registrationId={701}/></QueryClientProvider></trpc.Provider>);`,{flag:"wx"});files.push(entry);
- server=spawn("pnpm",["exec","vite","--host","127.0.0.1","--port","4176","--strictPort"],{cwd:root,env:{...process.env,NODE_ENV:"production"},stdio:"inherit",detached:true});
+ // Exercise a compiled browser bundle, not a Vite dev page with injected
+ // runtime/debug scripts. The error assertion remains strict.
+ output=await mkdtemp(path.join(tmpdir(),"order-auth-preview-"));
+ const config=path.join(root,"scripts/order-additional-authenticator-vite.config.ts");
+ const env={...process.env,NODE_ENV:"production",ORDER_AUTH_FIXTURE_OUT:output};
+ const build=spawnSync("pnpm",["exec","vite","build","--config",config],{cwd:root,env,stdio:"inherit",timeout:120000});
+ if(build.error)throw build.error;
+ assert.equal(build.status,0,"Compiled fixture build failed");
+ server=spawn("pnpm",["exec","vite","preview","--config",config,"--host","127.0.0.1","--port","4176","--strictPort"],{cwd:root,env,stdio:"inherit",detached:true});
  let ready=false;
  for(let i=0;i<90;i++){if(server.exitCode!==null)throw Error("Fixture server stopped");try{if((await fetch(origin+"/order-auth-browser-fixture.html")).ok){ready=true;break;}}catch{}await sleep(1000);}
  assert(ready,"Fixture server not ready");
@@ -31,11 +40,16 @@ createRoot(document.getElementById("root")!).render(<trpc.Provider client={clien
  for(const width of [1440,390]){
   const context=await browser.newContext({viewport:{width,height:900}});
   const page=await context.newPage(),errors=[],writes=[];
-  page.on("pageerror",e=>errors.push(e.message));
+  page.on("pageerror",e=>errors.push(e.stack||e.message));
+  const session=await context.newCDPSession(page);
+  await session.send("Debugger.enable");
+  session.on("Debugger.scriptFailedToParse",e=>errors.push("Script parse failure: "+(e.url||"(inline script)")+":"+e.startLine));
   const keyA="GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ",keyB="AAAAAAAAAAAAAAAA";
   const row=(id,displayOrder,authCode)=>({id,registrationId:701,displayOrder,label:"Login "+displayOrder,loginPhone:"",loginEmail:"",loginPassword:"",authCode,cnhCode:"",emailLink:"",loginNotes:"",loginGroupLink:"",hasAuthenticatorQr:false});
   const rows=[row(12,2,""),row(13,3,keyB)];
-  let virtualNow=Date.now();
+  // Fixed public test epoch away from the expiry boundary: avoid a random
+  // initial 1-second window while mounting the two cards.
+  let virtualNow=Date.UTC(2026,0,1,0,0,2);
   await page.clock.install({time:new Date(virtualNow)});
   function handle(name,input){
    if(name==="loginData.listAdditional"){assert.equal(input.registrationId,701);return rows;}
@@ -74,7 +88,14 @@ createRoot(document.getElementById("root")!).render(<trpc.Provider client={clien
   await auth2.getByText("Nenhum autenticador vinculado a este login.").waitFor();
   const note=login2.locator("textarea");await note.fill("Rascunho sintético não salvo");
   // Password inputs have no implicit textbox role.
-  await auth2.getByLabel("Chave do autenticador de Login 2",{exact:true}).fill(keyA);
+  const secretInput=auth2.getByLabel("Chave do autenticador de Login 2",{exact:true});
+  await secretInput.fill("INVALID");
+  assert(await auth2.getByRole("button",{name:"CRIAR E VINCULAR",exact:true}).isDisabled());
+  await secretInput.fill(keyA);
+  await auth2.getByRole("button",{name:"Mostrar chave",exact:true}).click();
+  assert.equal(await secretInput.getAttribute("type"),"text");
+  await auth2.getByRole("button",{name:"Ocultar chave",exact:true}).click();
+  assert.equal(await secretInput.getAttribute("type"),"password");
   await auth2.getByRole("button",{name:"CRIAR E VINCULAR",exact:true}).click();
   const code2=auth2.getByRole("button",{name:"Copiar código temporário de Login 2"}),code3=auth3.getByRole("button",{name:"Copiar código temporário de Login 3"});
   await code2.waitFor();await code3.waitFor();
@@ -115,4 +136,5 @@ createRoot(document.getElementById("root")!).render(<trpc.Provider client={clien
  if(browser)await browser.close();
  if(server?.pid){try{process.kill(-server.pid,"SIGTERM");}catch{}}
  for(const file of files)await rm(file,{force:true});
+ if(output)await rm(output,{recursive:true,force:true});
 }
