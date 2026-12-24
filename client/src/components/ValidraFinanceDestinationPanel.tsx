@@ -1,7 +1,29 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { Landmark, LockKeyhole } from "lucide-react";
 import type { FinanceDestinationChange, FinanceDestinationKind, FinanceDestinationView } from "@shared/validraFinanceDestination";
+import type { FinanceDestinationPreview, FinanceDestinationPreviewResult } from "@shared/validraFinanceDestinationPreview";
+const previewPath="/api/admin/validra-finance/destination-preview";
+const brl=(c:number)=>new Intl.NumberFormat("pt-BR",{style:"currency",currency:"BRL"}).format(c/100);
+const date=(iso:string)=>new Date(iso).toLocaleString("pt-BR",{timeZone:"America/Sao_Paulo"});
+const previewErrors:Record<string,string>={
+  wait:"A consulta anterior ainda está dentro da espera de segurança.",
+  cooldown_active:"A ValidraPay informou carência de segurança. Respeite o prazo indicado.",
+  destination_changed:"O destinatário mudou. Atualize o cadastro e confira a chave mascarada.",
+  candidate_unreadable:"O cadastro protegido não pode ser lido. Confira a configuração antes de recadastrar.",
+  destination_unavailable:"A ValidraPay não retornou um recebedor disponível para esta chave.",
+  third_party_not_enabled:"A ValidraPay informou que a conta não tem envio para terceiros habilitado.",
+  not_configured:"Credencial financeira ou segredo de assinatura não disponível no servidor.",
+  signature_invalid:"A assinatura foi recusada. Confira a configuração com segurança.",
+  signature_expired:"A assinatura expirou. Confira o relógio do servidor.",
+  forbidden:"A ValidraPay recusou a permissão da consulta.",
+  unauthorized:"A credencial financeira foi recusada.",
+  representative_allowance_exceeded:"A ValidraPay informou disponibilidade insuficiente do representante.",
+  insufficient_balance_for_fee:"A ValidraPay informou disponibilidade insuficiente para valor e tarifa.",
+  preview_pending:"A consulta ainda está em processamento na instituição.",
+  rate_limited:"Limite de consultas atingido. Respeite o prazo informado.",
+  invalid_response:"A resposta da instituição não pôde ser validada.",
+};
 
 const path="/api/admin/validra-finance/destination-candidate";
 const labels:Record<FinanceDestinationKind,string>={cpf:"CPF",cnpj:"CNPJ",email:"E-mail",phone:"Celular",random:"Chave aleatória"};
@@ -10,19 +32,43 @@ async function read({signal}:{signal:AbortSignal}):Promise<FinanceDestinationVie
   if(!response.ok)throw Error("unavailable");return response.json();
 }
 export function ValidraFinanceDestinationPanel(){
-  const query=useQuery({queryKey:["validra-finance-destination"],queryFn:read,retry:false,gcTime:0,refetchOnWindowFocus:true});
+  const query=useQuery({queryKey:["validra-finance-destination"],queryFn:read,retry:false,gcTime:0,refetchOnWindowFocus:true,refetchInterval:30000});
   const [kind,setKind]=useState<FinanceDestinationKind>("cpf");
   const [key,setKey]=useState("");
   const [confirmed,setConfirmed]=useState(false);
   const [busy,setBusy]=useState(false);
   const [message,setMessage]=useState("");
   const data=query.isError?undefined:query.data;
+  const [preview,setPreview]=useState<FinanceDestinationPreview|null>(null);
+  const [previewMessage,setPreviewMessage]=useState("");
+  const [clock,setClock]=useState(Date.now);
+  useEffect(()=>{setPreview(null);setPreviewMessage("");},[data?.revision]);
+  useEffect(()=>{
+    if(!preview)return;
+    const timer=window.setInterval(()=>setClock(Date.now()),1000);
+    return ()=>window.clearInterval(timer);
+  },[preview]);
+  const validPreview=preview&&data?.candidate&&preview.revision===data.revision&&Date.parse(preview.expiresAt)>clock?preview:null;
+  async function validate(){
+    if(busy||!data?.revision||!data.candidate)return;
+    setBusy(true);setPreview(null);setPreviewMessage("");
+    try{
+      const r=await fetch(previewPath,{method:"POST",credentials:"same-origin",cache:"no-store",headers:{"Content-Type":"application/json","X-H2-Finance-Control":"1"},body:JSON.stringify({revision:data.revision})});
+      if(!r.ok){setPreviewMessage("Consulta não concluída. Confira a sessão e tente novamente quando disponível.");return;}
+      const result:FinanceDestinationPreviewResult=await r.json();
+      if(result.status==="ready"&&result.preview.revision===data.revision&&result.preview.payoutEnabled===false){setClock(Date.now());setPreview(result.preview);setPreviewMessage("Dados retornados pela prévia oficial. Confira o recebedor; nenhum Pix foi solicitado.");}
+      else if(result.status==="unavailable"){setPreviewMessage((previewErrors[result.code]??"A consulta não está disponível. Nenhum Pix foi solicitado.")+(result.retryAt?" Nova tentativa a partir de "+date(result.retryAt)+".":""));}
+      else setPreviewMessage("Resposta não reconhecida.");
+      await query.refetch();
+    }catch{setPreviewMessage("Não foi possível concluir a consulta. Nenhuma ordem de Pix foi criada.");}
+    finally{setBusy(false);}
+  }
   async function change(action:"save"|"remove"){
     if(!data||busy)return;
     if(action==="save"&&(!key.trim()||!confirmed))return;
     if(action==="remove"&&!window.confirm("Remover o destino cadastrado no H2? Nenhum Pix será enviado."))return;
     const value:FinanceDestinationChange=action==="save"?{action,expectedRevision:data.revision,kind,key}:{action,expectedRevision:data.revision};
-    setBusy(true);setMessage("");
+    setBusy(true);setMessage("");setPreview(null);setPreviewMessage("");
     try{
       const response=await fetch(path,{method:"POST",credentials:"same-origin",cache:"no-store",
         headers:{"Content-Type":"application/json","X-H2-Finance-Control":"1"},body:JSON.stringify(value)});
@@ -39,8 +85,25 @@ export function ValidraFinanceDestinationPanel(){
     <div className="space-y-2 rounded-lg border border-gray-700 bg-gray-950/50 p-3 text-sm">
       <p className="font-medium text-white">{!data?"Cadastro indisponível ou aguardando leitura":data.storageIssue?"Cadastro protegido indisponível. Cadastre novamente ou remova.":data.candidate?"Chave cadastrada: "+labels[data.candidate.kind]+" · "+data.candidate.maskedKey:"Nenhum destinatário cadastrado no ADM."}</p>
       {data?.candidate&&<p className="text-xs text-gray-400">Gravado em {new Date(data.candidate.savedAt).toLocaleString("pt-BR",{timeZone:"America/Sao_Paulo"})}.</p>}
-      <p className="text-amber-200">Validação bancária: pendente. Nome, documento e instituição serão confirmados na prévia oficial.</p>
+      <p className="text-amber-200">{validPreview?"Prévia oficial disponível para conferência; não autoriza envio.":preview?"Prévia expirada. Consulte novamente.":"Validação bancária pendente: consulte a prévia oficial."}</p>
       <p className="flex items-center gap-2 text-amber-200"><LockKeyhole className="h-4 w-4"/> Transferência automática desativada</p>
+    </div>
+    <div className="space-y-3 rounded-lg border border-gray-700 bg-gray-950/50 p-3">
+      <p className="text-sm font-semibold text-white">Validação bancária oficial</p>
+      <p className="text-xs text-gray-400">Consulta da chave cadastrada com valor de referência de R$ 5,00. Não cria ordem, débito ou autorização de saque.</p>
+      <button type="button" disabled={busy||query.isFetching||!data?.candidate||!data.revision||!!data.storageIssue} onClick={()=>void validate()} className="rounded-lg bg-sky-700 px-4 py-2 text-sm font-medium text-white disabled:opacity-50">{busy?"Processando…":"Validar destinatário Pix"}</button>
+      {previewMessage&&<p role="status" className="text-sm text-gray-200">{previewMessage}</p>}
+      {validPreview&&<dl className="space-y-2 break-words text-sm text-gray-200">
+        <div><dt className="text-xs text-gray-400">Nome do recebedor</dt><dd>{validPreview.recipient.name}</dd></div>
+        <div><dt className="text-xs text-gray-400">CPF/CNPJ mascarado</dt><dd>{validPreview.recipient.documentMasked}</dd></div>
+        <div><dt className="text-xs text-gray-400">Instituição bancária</dt><dd>{validPreview.recipient.institutionName}</dd></div>
+        <div><dt className="text-xs text-gray-400">Titularidade relativa à conta ValidraPay</dt><dd>{validPreview.ownership==="own"?"Próprio titular":"Terceiro — não autoriza envio automático"}</dd></div>
+        <div><dt className="text-xs text-gray-400">Valor de referência / tarifa / total estimado</dt><dd>{brl(validPreview.amountCents)} / {brl(validPreview.feeCents)} / {brl(validPreview.totalCents)}</dd></div>
+        <div><dt className="text-xs text-gray-400">Dentro dos limites informados</dt><dd>{validPreview.withinLimits?"Sim":"Não"}</dd></div>
+        <div><dt className="text-xs text-gray-400">Saldo cobre valor e tarifa</dt><dd>{validPreview.balanceCoversFee===null?"Não informado pela instituição":validPreview.balanceCoversFee?"Sim":"Não"}</dd></div>
+        <div><dt className="text-xs text-gray-400">Prévia válida até</dt><dd>{date(validPreview.expiresAt)}</dd></div>
+        <p className="text-xs text-amber-200">Conferência temporária, não é autorização de saque. Nenhum dado bancário desta prévia é salvo.</p>
+      </dl>}
     </div>
     <form className="space-y-3" onSubmit={e=>{e.preventDefault();void change("save");}}>
       <label className="block text-sm text-gray-300" htmlFor="h2-destination-kind">Tipo de chave Pix</label>
@@ -57,6 +120,6 @@ export function ValidraFinanceDestinationPanel(){
       </div>
     </form>
     {message&&<p role="status" className="text-sm text-gray-200">{message}</p>}
-    <p className="text-xs text-gray-400">A chave é armazenada de forma cifrada no servidor. O painel retorna apenas uma versão mascarada. A integração com a ValidraPay e a autorização da titular serão verificadas separadamente.</p>
+    <p className="text-xs text-gray-400">A chave é armazenada de forma cifrada no servidor. O painel retorna apenas uma versão mascarada. A consulta oficial não confirma mandato, não salva uma autorização e não libera transferências.</p>
   </section>;
 }
