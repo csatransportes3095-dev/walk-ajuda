@@ -53,8 +53,11 @@ describe('manual CNH / global group rules', () => {
     expect(client).toContain('cnhCode: clientCnhCode(row.cnhCode)');
     const additional = route.slice(route.indexOf('    listReleasedForClient:'), route.indexOf('    getAdditionalQrForClient:'));
     expect(additional).toContain('cnhCode: clientCnhCode(row.cnhCode)');
-    expect(source).toContain("['Código de Habilitação CNH', clientCnhCode(login.cnhCode)]");
+    // Delivery emails are notification-only. The six-digit CNH belongs in
+    // the authenticated, released portal payloads verified above, not in mail.
+    expect(source).not.toContain("['Código de Habilitação CNH', clientCnhCode(login.cnhCode)]");
     expect(source).not.toContain("['Código de Habilitação CNH', login.cnhCode]");
+    expect(source).toContain("deliveryNotification: ['entregue', 'pedido_entregue'].includes(input.status)");
     const admin = route.slice(route.indexOf('    get: adminProcedure'), route.indexOf('    saveCredentials:'));
     expect(admin).toContain('...safeRow');
     expect(client).toContain('if (releases[0] && releases[0].released !== 1) return null;');
