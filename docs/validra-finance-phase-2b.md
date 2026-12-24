@@ -16,6 +16,15 @@ Não existe cliente HTTP de envio ou de prévia nesta etapa; a função de prév
 
 O identificador de ciclo precisa vir futuramente de um evento de negócio persistente; jamais criar um novo identificador em cada consulta ou retentativa. A chave do provedor tem janela de idempotência documentada de 72h; o diário local não apaga ordens nem libera pendências por essa janela. Um resultado desconhecido exige reconciliação autorizada; não existe caminho de reenvio ou desbloqueio de revisão nesta PR. A confirmação por hash é um vínculo técnico do laboratório, não uma prova de aprovação humana ou mandato.
 
+## Preparação da fase 2C — conciliação persistente de fixtures
+
+O diário não aceita mais um estado de liquidação escolhido diretamente pelo chamador. A reserva vincula o recebedor confirmado (nome, documento mascarado e instituição), o valor e a tarifa; um reconhecimento sintético explícito vincula um ID de envio fictício. A observação posterior deve corresponder à intenção persistida e a esse ID, inclusive depois de reabrir a conexão.
+
+- Observações pendentes mantêm o bloqueio; liquidação simulada requer E2E válido e único. IDs de envio e E2E não podem ser reaproveitados por outra ordem.
+- Respostas ausentes, atrasadas, conflitantes, de outro recebedor ou com tarifa diferente exigem revisão. Repetição exata de uma observação válida é idempotente.
+- Revisão permanece bloqueada; inclusive uma contradição posterior à liquidação cria bloqueio sem apagar o E2E original. Não há procedimento automático de liberar ou reenviar.
+- O reconhecimento é um fixture, não uma resposta autenticada da instituição. Nenhum dos novos métodos foi conectado a uma rota, cliente HTTP ou monitor de produção. A tabela foi ampliada exclusivamente para o MySQL descartável da homologação; uma cópia local antiga do fixture deve ser recriada antes de executar os testes. Não executar essa DDL em produção.
+
 ## Homologação externa ainda necessária
 
 1. Solicitar sandbox oficial à ValidraPay (contato@validrapay.com), endereço e instruções de uso. Nunca usar credenciais de produção como substituto.
