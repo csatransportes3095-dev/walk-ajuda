@@ -1,0 +1,74 @@
+import {afterAll,beforeAll,beforeEach,describe,expect,it,vi} from "vitest";
+import {createPool,type Pool} from "mysql2/promise";
+import {drizzle} from "drizzle-orm/mysql2";
+vi.mock("./db",()=>({getDb:vi.fn(),getSetting:vi.fn()}));
+vi.mock("./backupRestoreService",()=>({isSystemRestoreLocked:()=>false}));
+vi.mock("./validraFinanceReadRoute",()=>({readValidraFinanceSnapshot:vi.fn(),readValidraFinanceMonthly:vi.fn()}));
+import {getDb,getSetting} from "./db";
+import {ensureFinanceMonitorStorage,pollFinanceMonitor,deliverFinanceNotice,getFinanceMonitorView,configureFinanceMonitor} from "./validraFinanceReadMonitor";
+import type {FinanceSnapshot} from "../shared/validraFinanceView";
+import type {MonthlyRevenue} from "../shared/validraFinanceMonthly";
+const url=process.env.VALIDRA_FINANCE_TEST_DATABASE_URL;
+const now=Date.parse("2026-12-24T23:00:00Z");
+const snapshot=(time:number):FinanceSnapshot=>({mode:"read_only",autoEnabled:false,autoRequested:false,signingSecretConfigured:true,keyFormat:"basic_header",diagnostics:[],thresholdCents:10000,checkedAt:new Date(time).toISOString(),role:"representative",permissions:{balance:true,payoutRead:true,payoutWrite:true},balance:{kind:"representative_allowance",availableCents:12000,salesCents:12000,sentCents:0,returnedCents:0,since:"2026-10-21",reportedAt:new Date(time).toISOString()},balanceIssue:null,history:[],historyIssue:null,moreHistory:false,thresholdReached:true});
+const monthly=(time:number):MonthlyRevenue=>({monthKey:"2026-12",fromDate:"2026-12-01",toDate:"2026-12-31",coverageFrom:"2026-10-21",checkedAt:new Date(time).toISOString(),grossCents:12000,estimatedReceiptFeesCents:360,estimatedReceiptNetCents:11640,paymentCount:2,issue:null,daily:{date:"2026-12-24",grossCents:10000,paymentCount:1}});
+describe.skipIf(!url)("Finance monitor isolated MySQL",()=>{
+  let pool:Pool;
+  let db:ReturnType<typeof drizzle>;
+  beforeAll(async()=>{
+    const parsed=new URL(url!);
+    if(parsed.hostname!=="127.0.0.1"||parsed.pathname!=="/h2_validra_finance_test")throw Error("Test database must be local isolated fixture");
+    pool=createPool(url!);db=drizzle(pool);vi.mocked(getDb).mockResolvedValue(db);
+    vi.mocked(getSetting).mockResolvedValue("finance-fixture@example.test");
+    vi.stubEnv("RESEND_API_KEY","fixture-only");
+    await ensureFinanceMonitorStorage(db);
+  });
+  beforeEach(async()=>{
+    await pool.execute("DELETE FROM validra_finance_monitor_events");
+    await pool.execute("UPDATE validra_finance_monitor_state SET enabled=1,email_enabled=0,state_json=NULL,lease_token=NULL,lease_until=0 WHERE id=1");
+  });
+  afterAll(async()=>{vi.unstubAllEnvs();if(pool)await pool.end();});
+  it("serializes competing workers, persists notices, and deduplicates the daily report on a later poll",async()=>{
+    await configureFinanceMonitor({enabled:true,emailEnabled:true});
+    let time=now;
+    const deps={now:()=>time,snapshot:vi.fn(async()=>snapshot(time)),monthly:vi.fn(async()=>monthly(time))};
+    const outcomes=await Promise.all([pollFinanceMonitor(db,deps),pollFinanceMonitor(db,deps)]);
+    expect(outcomes.filter(Boolean)).toHaveLength(1);
+    expect(deps.snapshot).toHaveBeenCalledTimes(1);
+    let view=await getFinanceMonitorView();
+    expect(view.events.map(e=>e.kind).sort()).toEqual(["daily","threshold"]);
+    expect(view.events.every(e=>e.emailState==="queued")).toBe(true);
+    time+=61000;
+    expect(await pollFinanceMonitor(db,{now:()=>time,snapshot:async()=>snapshot(time),monthly:async()=>monthly(time)})).toBe(true);
+    view=await getFinanceMonitorView();expect(view.events).toHaveLength(2);
+    expect(view.lastCheckAt).toBe(new Date(time).toISOString());
+    const send=vi.fn(async()=>{});
+    const mail={to:"finance-fixture@example.test",send,now:()=>time};
+    await Promise.all([deliverFinanceNotice(db,mail),deliverFinanceNotice(db,mail),deliverFinanceNotice(db,mail)]);
+    expect(send).toHaveBeenCalledTimes(2);
+    expect((await getFinanceMonitorView()).events.every(e=>e.emailState==="accepted")).toBe(true);
+    expect(await deliverFinanceNotice(db,mail)).toBe(false);
+    expect(send).toHaveBeenCalledTimes(2);
+  });
+  it("pausing invalidates a pending read and prevents future work",async()=>{
+    let release!:()=>void;let ready!:()=>void;
+    const entered=new Promise<void>(r=>ready=r),gate=new Promise<void>(r=>release=r);
+    const deps={now:()=>now,snapshot:async()=>{ready();await gate;return snapshot(now);},monthly:async()=>monthly(now)};
+    const task=pollFinanceMonitor(db,deps);
+    await entered;await configureFinanceMonitor({enabled:false,emailEnabled:false});release();
+    expect(await task).toBe(false);
+    expect(await pollFinanceMonitor(db,deps)).toBe(false);
+    expect(await getFinanceMonitorView()).toMatchObject({enabled:false,events:[],payoutEnabled:false});
+  });
+  it("does not retry uncertain email delivery and cancels queued notices when paused",async()=>{
+    await configureFinanceMonitor({enabled:true,emailEnabled:true});
+    await pollFinanceMonitor(db,{now:()=>now,snapshot:async()=>snapshot(now),monthly:async()=>monthly(now)});
+    const send=vi.fn(async()=>{throw Error("synthetic timeout after transport");});
+    await deliverFinanceNotice(db,{to:"finance-fixture@example.test",send,now:()=>now});
+    expect((await getFinanceMonitorView()).events.some(e=>e.emailState==="review")).toBe(true);
+    await configureFinanceMonitor({enabled:false,emailEnabled:false});
+    expect(await deliverFinanceNotice(db,{to:"finance-fixture@example.test",send,now:()=>now+100000})).toBe(false);
+    expect(send).toHaveBeenCalledTimes(1);
+    expect((await getFinanceMonitorView()).events.map(e=>e.emailState).sort()).toEqual(["cancelled","review"]);
+  });
+});

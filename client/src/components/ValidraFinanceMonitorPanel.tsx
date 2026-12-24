@@ -24,7 +24,7 @@ export function ValidraFinanceMonitorPanel(){
       <button type="button" disabled={mutation.isPending} onClick={()=>mutation.mutate({enabled:!data.enabled,emailEnabled:data.emailEnabled})} className="rounded-lg border border-gray-600 px-3 py-2 text-sm text-white disabled:opacity-50">{data.enabled?"Pausar monitoramento":"Ativar monitoramento"}</button>
       <button type="button" disabled={mutation.isPending||(!data.emailReady&&!data.emailEnabled)} onClick={()=>mutation.mutate({enabled:data.enabled,emailEnabled:!data.emailEnabled})} className="rounded-lg border border-gray-600 px-3 py-2 text-sm text-white disabled:opacity-50">{data.emailEnabled?"Pausar e-mails financeiros":"Ativar e-mails financeiros"}</button>
     </div>}
-    <p className="text-xs text-gray-400">{data?.emailReady?"Canal de e-mail do ADM disponível.":"E-mail do ADM ou serviço de envio ainda não disponível."} E-mails atuais de pagamento não são alterados. WhatsApp ainda não integrado.</p>
+    <p className="text-xs text-gray-400">{data?.emailReady?"Canal de e-mail do ADM disponível.":"E-mail do ADM ou serviço de envio ainda não disponível."} E-mails atuais de pagamento não são alterados. Confira o destinatário administrativo nas configurações de e-mail antes de ativar. Avisos que já estiverem em envio poderão terminar após a pausa. WhatsApp ainda não integrado.</p>
     {mutation.isError&&<p role="alert" className="text-sm text-amber-200">Não foi possível salvar o controle. Confira a sessão e o canal de e-mail.</p>}
     <div className="rounded-lg border border-amber-900/60 p-3 text-sm text-amber-100 space-y-1">
       <p className="flex items-center gap-2 font-medium"><ShieldCheck className="h-5 w-5"/> Transferência automática desativada</p>

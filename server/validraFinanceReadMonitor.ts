@@ -33,6 +33,7 @@ function stateOf(row:Row):MonitorState {
 }
 function stamp(ms:number|null){return ms===null?null:new Date(ms).toISOString();}
 export async function getFinanceMonitorView():Promise<FinanceMonitorView>{
+  if(isSystemRestoreLocked())throw Error("finance_monitor_unavailable");
   const db=await database();await ensureFinanceMonitorStorage(db);
   const [rows]=await db.execute(sql`SELECT * FROM validra_finance_monitor_state WHERE id=1`);
   const row=(rows as unknown as Row[])[0];const state=stateOf(row);
