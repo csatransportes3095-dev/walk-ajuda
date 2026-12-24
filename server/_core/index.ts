@@ -11,6 +11,7 @@ import express from "express";
 import { registerValidraWebhook } from "../validraWebhook";
 import { registerValidraFinanceReadRoute } from "../validraFinanceReadRoute";
 import { registerValidraFinanceMonitorRoute } from "../validraFinanceReadMonitorRoute";
+import { registerValidraFinanceDestinationRoute } from "../validraFinanceDestinationRoute";
 import { startValidraFinanceMonitor } from "../validraFinanceReadMonitor";
 import { startValidraRecoveryWorker } from "../validraPaymentRecovery";
 import { startValidraCartWorker } from "../validraCartWorker";
@@ -301,6 +302,7 @@ async function startServer() {
   registerValidraWebhook(app);
   registerValidraFinanceReadRoute(app);
   registerValidraFinanceMonitorRoute(app);
+  registerValidraFinanceDestinationRoute(app);
   app.use(createSiteAccessGateway());
   const server = createServer(app);
   // Recuperação automática e idempotente do agendamento encerrado por engano.
