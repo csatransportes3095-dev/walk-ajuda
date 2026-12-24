@@ -76,5 +76,6 @@ it("requires admin and same-origin custom JSON for changing monitoring only",asy
   expect((await fetch(url,{method:"POST",headers,body:JSON.stringify({enabled:true,emailEnabled:true,payoutEnabled:true})})).status).toBe(400);
   expect(configure).not.toHaveBeenCalled();
   expect((await fetch(url,{method:"POST",headers,body})).status).toBe(200);
-  expect(configure).toHaveBeenCalledExactlyOnceWith({enabled:false,emailEnabled:false});
+  expect(configure).toHaveBeenCalledTimes(1);
+  expect(configure).toHaveBeenCalledWith({enabled:false,emailEnabled:false});
 });
