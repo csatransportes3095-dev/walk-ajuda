@@ -1,5 +1,6 @@
 import { useState } from "react";
 import { useQuery } from "@tanstack/react-query";
+import { validraFinanceMonth, type MonthlyRevenue } from "@shared/validraFinanceMonthly";
 import { Wallet, ShieldCheck, RefreshCw, BellRing, History, AlertTriangle, LockKeyhole } from "lucide-react";
 import { estimateValidraReceipt, VALIDRA_FINANCE_REFRESH_MS, VALIDRA_FINANCE_THRESHOLD_CENTS, type FinanceSnapshot, type FinanceIssue, type FinanceReadDiagnostic, type FinanceKeyFormat, type FinancePayoutStatus } from "@shared/validraFinanceView";
 
@@ -46,6 +47,12 @@ async function fetchSnapshot({signal}: {signal: AbortSignal}): Promise<FinanceSn
   if (!response.ok) throw Error("finance_unavailable");
   return response.json();
 }
+async function fetchMonthly({signal}:{signal:AbortSignal}):Promise<MonthlyRevenue>{
+  const response=await fetch("/api/admin/validra-finance/monthly",{credentials:"same-origin",cache:"no-store",signal});
+  if(!response.ok)throw Error("monthly_unavailable");
+  return response.json();
+}
+const calendarDate=(value:string)=>value.split("-").reverse().join("/");
 export function ValidraFinanceReadPanel() {
   const [gross,setGross] = useState("100");
   const numeric = gross.trim().replace(",",".");
@@ -58,9 +65,11 @@ export function ValidraFinanceReadPanel() {
   const threshold = data?.thresholdCents ?? VALIDRA_FINANCE_THRESHOLD_CENTS;
   const progress = balance ? Math.min(100,balance.availableCents/threshold*100) : 0;
   const representative = balance?.kind === "representative_allowance";
-  const metrics = representative ? [
-    ["Vendas informadas",balance.salesCents],["Pix enviados informados",balance.sentCents],["Devoluções informadas",balance.returnedCents]
-  ] as const : balance?.kind==="account_balance" ? [["Saldo bloqueado",balance.blockedCents]] as const : [];
+  const monthlyQuery=useQuery({queryKey:["validra-finance-monthly"],queryFn:fetchMonthly,refetchInterval:VALIDRA_FINANCE_REFRESH_MS,
+    refetchIntervalInBackground:false,retry:false,gcTime:0,staleTime:0,refetchOnWindowFocus:true});
+  const month=validraFinanceMonth(Date.now());
+  const monthData=!monthlyQuery.isError&&monthlyQuery.data?.monthKey===month.monthKey?monthlyQuery.data:undefined;
+  const period=monthData??month;
   const alerts: string[] = [];
   if (query.isError) alerts.push("Não foi possível consultar a central. Confira a sessão do ADM.");
   if (data?.balanceIssue) alerts.push(data.balanceIssue==="invalid_key" ? keyFormatLabel[data.keyFormat] : issues[data.balanceIssue]);
@@ -75,8 +84,8 @@ export function ValidraFinanceReadPanel() {
         <div className="flex items-center gap-3"><Wallet className="h-7 w-7 text-emerald-400"/><div>
           <h2 className="text-xl font-bold text-white">H2 Finance · ValidraPay</h2><p className="text-xs text-gray-400">Consulta segura · somente leitura</p>
         </div></div>
-        <button type="button" disabled={query.isFetching} onClick={()=>void query.refetch()} className="inline-flex items-center gap-2 rounded-lg border border-gray-700 px-3 py-2 text-sm text-white disabled:opacity-50">
-          <RefreshCw className={"h-4 w-4 "+(query.isFetching?"animate-spin":"")}/> Atualizar leitura
+        <button type="button" disabled={query.isFetching||monthlyQuery.isFetching} onClick={()=>{void query.refetch();void monthlyQuery.refetch();}} className="inline-flex items-center gap-2 rounded-lg border border-gray-700 px-3 py-2 text-sm text-white disabled:opacity-50">
+          <RefreshCw className={"h-4 w-4 "+(query.isFetching||monthlyQuery.isFetching?"animate-spin":"")}/> Atualizar leitura
         </button>
       </div>
       <div className="mt-5 grid gap-3 lg:grid-cols-2">
@@ -98,8 +107,16 @@ export function ValidraFinanceReadPanel() {
           <p className="text-xs text-gray-400">Atualização a cada 60 segundos com o painel aberto; {data?"última consulta: "+date(data.checkedAt):"aguardando primeira consulta"}.</p>
         </div>
       </div>
-      {metrics.length>0&&<div className="mt-4 grid gap-3 sm:grid-cols-3">{metrics.map(([label,value])=><div className="rounded-lg border border-gray-700 p-3" key={label}><p className="text-xs text-gray-400">{label}</p><p className="mt-1 font-bold text-white">{brl(value)}</p></div>)}</div>}
-      {representative&&<p className="mt-2 text-xs text-gray-500">Totais do representante desde {balance.since}; não são extrato nem faturamento de hoje.</p>}
+      <div className="mt-4 rounded-xl border border-emerald-800/50 bg-emerald-950/20 p-4" aria-label="Faturamento do mês">
+        <div className="flex flex-wrap items-start justify-between gap-2">
+          <div><p className="text-sm font-medium text-emerald-200">Faturamento bruto do mês</p>
+            <p className="mt-1 text-xs text-gray-300">{calendarDate(period.fromDate)} a {calendarDate(period.toDate)} · Horário de Brasília</p></div>
+          <span className="rounded-md bg-gray-900 px-2 py-1 text-xs text-gray-400">Mês atual</span>
+        </div>
+        <p className="my-3 break-words text-3xl font-bold text-emerald-300" aria-live="polite">{monthData?.grossCents!=null?brl(monthData.grossCents):monthlyQuery.isFetching?"Consultando…":"—"}</p>
+        {monthData?.grossCents!=null?<p className="text-xs text-gray-300">{monthData.paymentCount} cobrança(s) confirmada(s) · Atualizado em {date(monthData.checkedAt)}</p>:<p className="text-xs text-amber-200">{monthlyQuery.isFetching?"Consultando as cobranças deste período.":"Faturamento indisponível: a leitura não foi concluída. Nenhum total acumulado será usado como substituto."}</p>}
+        <p className="mt-2 text-xs text-gray-400">Pix confirmados no mês, antes de tarifas e devoluções. Somente cobranças visíveis à chave de recebimentos{monthData?.coverageFrom?" criadas desde "+calendarDate(monthData.coverageFrom):""}. Não inclui recebimentos fora dessas cobranças. Atualização da apuração até a cada 5 minutos; virada do mês automática.</p>
+      </div>
     </div>
     <div className="grid gap-4 lg:grid-cols-2">
       <div className="rounded-xl border border-gray-800 bg-gray-900 p-4">

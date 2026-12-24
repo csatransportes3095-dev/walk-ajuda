@@ -6,6 +6,7 @@ on:
       - 'server/validraFinanceRead*.ts'
       - 'server/_core/index.ts'
       - 'shared/validraFinanceView.ts'
+      - 'shared/validraFinanceMonthly.ts'
       - 'client/src/components/ValidraFinanceReadPanel.tsx'
       - 'client/src/pages/AdminFinanceiro.tsx'
       - '.github/workflows/validra-finance-readonly.yml'
@@ -32,5 +33,5 @@ jobs:
           cache: pnpm
       - run: pnpm install --frozen-lockfile
       - name: Synthetic API and admin authorization tests
-        run: pnpm exec vitest run server/validraFinanceRead.test.ts server/validraFinanceReadRoute.test.ts server/validraPay.test.ts server/validraCartApi.test.ts server/validraCartTotals.test.ts server/checkoutPaymentProvider.exclusive.test.ts
+        run: pnpm exec vitest run server/validraFinanceRead.test.ts server/validraFinanceReadRoute.test.ts server/validraFinanceReadMonthly.test.ts server/validraPay.test.ts server/validraCartApi.test.ts server/validraCartTotals.test.ts server/checkoutPaymentProvider.exclusive.test.ts
       - run: pnpm build

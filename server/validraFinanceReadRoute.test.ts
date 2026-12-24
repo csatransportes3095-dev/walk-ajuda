@@ -13,7 +13,8 @@ describe("Validra finance admin HTTP gate",()=>{
     vi.stubEnv("JWT_SECRET",secret);vi.stubEnv("ADMIN_JWT_SECRET",secret);
     const transport=vi.fn<typeof fetch>();
     const reader=vi.fn(createValidraFinanceReader({},transport));
-    const app=express();registerValidraFinanceReadRoute(app,reader);
+    const monthly=vi.fn(async()=>({monthKey:"2026-12",fromDate:"2026-12-01",toDate:"2026-12-31",coverageFrom:null,checkedAt:"2026-12-24T06:00:00Z",grossCents:null,paymentCount:null,issue:"not_configured" as const}));
+    const app=express();registerValidraFinanceReadRoute(app,reader,monthly);
     server=app.listen(0,"127.0.0.1");await new Promise<void>(resolve=>server!.once("listening",resolve));
     const url="http://127.0.0.1:"+(server.address() as AddressInfo).port+"/api/admin/validra-finance/snapshot";
     expect((await fetch(url)).status).toBe(403);
@@ -26,5 +27,14 @@ describe("Validra finance admin HTTP gate",()=>{
     expect(await response.json()).toMatchObject({mode:"read_only",autoEnabled:false,balanceIssue:"not_configured"});
     expect(reader).toHaveBeenCalledTimes(1);expect(transport).not.toHaveBeenCalled();
     expect((await fetch(url,{method:"POST",headers:{cookie:"admin_token="+admin}})).status).toBe(404);
+    const monthUrl=url.replace("/snapshot","/monthly");
+    expect((await fetch(monthUrl)).status).toBe(403);
+    expect((await fetch(monthUrl,{headers:{cookie:"admin_token="+user}})).status).toBe(403);
+    expect(monthly).not.toHaveBeenCalled();
+    const monthResponse=await fetch(monthUrl,{headers:{cookie:"admin_token="+admin}});
+    expect(monthResponse.status).toBe(200);expect(monthResponse.headers.get("cache-control")).toContain("no-store");
+    expect(await monthResponse.json()).toMatchObject({monthKey:"2026-12",grossCents:null});
+    expect(monthly).toHaveBeenCalledTimes(1);
+    expect((await fetch(monthUrl,{method:"POST",headers:{cookie:"admin_token="+admin}})).status).toBe(404);
   });
 });
