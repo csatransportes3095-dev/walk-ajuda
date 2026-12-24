@@ -97,6 +97,11 @@ export function dominoSides(tile:Tile,chain:readonly Tile[]):("left"|"right")[]{
  const left=chain[0].a,right=chain[chain.length-1].b;
  return [...(tile.a===left||tile.b===left?["left" as const]:[]),...(tile.a===right||tile.b===right?["right" as const]:[])];
 }
+/** Tap a playable tile: auto-place if exactly one end is legal. */
+export function dominoTap(tile:Tile,chain:readonly Tile[]):"left"|"right"|"choose"|null{
+ const sides=dominoSides(tile,chain);
+ return sides.length===1?sides[0]:sides.length===2?"choose":null;
+}
 function placeTile(tile:Tile,chain:Tile[],side:"left"|"right"){
  if(!dominoSides(tile,chain).includes(side))throw Error("Illegal tile");
  if(!chain.length){chain.push(tile);return;}

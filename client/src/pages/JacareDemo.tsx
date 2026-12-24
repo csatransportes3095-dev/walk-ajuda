@@ -15,6 +15,7 @@ import {H2_GAMES,H2_GAME_IDS,type H2GameId} from "@shared/h2GameCatalog";
 import {PracticeScope,sessionScope,usePracticeSave} from "./usePracticeSave";
 import H2PracticeArena,{H2PracticePreview} from "./H2PracticeArena";
 import H2SharedDraw from "./H2SharedDraw";
+import {RoundNotice} from "./H2MultiplayerUX";
 type View={balance:number;nextGrantAt:number;serverNow:number;sequence:number;granted:number;last:DemoResult|null;housePercent:number;fund:number};
 const chance=(weight:number)=>(weight*100/ODDS_SCALE).toLocaleString("pt-BR",{maximumFractionDigits:4})+"%";
 const labels:Record<Animal,string>={croc:"Jacaré",fish:"Peixe",duck:"Pato",turtle:"Tartaruga",bonus:"Bônus"};
@@ -162,6 +163,7 @@ function Game({cpToken,onBack,onMulti}:{cpToken:string;onBack:()=>void;onMulti:(
         <div className="jd-receipt-total"><b>{rolling||!last?"—":(net>0?"+":"")+formatDemoBRL(net)}</b><small>líquido fictício</small></div>
         {!rolling&&last&&<div className="h2g-receipt-metrics"><div><span>Usado</span><b>{formatDemoBRL(last.cost)}</b></div><div><span>Combinação / linha</span><b>{last.symbol?labels[last.symbol]+(last.line===null?"":" · L"+(last.line+1)):"—"}</b></div><div><span>Retorno</span><b>{formatDemoBRL(reward)}</b></div><div><span>Multiplicador</span><b>{last.cost>0?(reward/last.cost).toLocaleString("pt-BR",{maximumFractionDigits:2})+"×":"—"}</b></div></div>}
       </div>
+      {!rolling&&last&&result&&<RoundNotice title={net>0?"Ganho líquido":net===0?"Devolução integral":reward>0?"Devolução parcial":"Sem prêmio"} tone={net>0?"player":net===0?"tie":"cpu"} eventKey={String(result.sequence)} inline={false} motion={animate}/>}
       <div className="jd-console">
         <div className="jd-controls">
           <div className="jd-stake"><span>VALOR FICTÍCIO</span><div className="jd-stake-select"><button type="button" aria-label="Diminuir valor" disabled={locked||cost<=1} onClick={()=>setCost(n=>Math.max(1,n-1))}><Minus size={20}/></button><strong aria-live="polite" aria-atomic="true">{formatDemoBRL(cost)}</strong><button type="button" aria-label="Aumentar valor" disabled={locked||cost>=50} onClick={()=>setCost(n=>Math.min(50,n+1))}><Plus size={20}/></button></div></div>
