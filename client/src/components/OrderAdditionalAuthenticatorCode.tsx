@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { Clock3, Copy, RefreshCw } from "lucide-react";
+import { Clock3, Copy, RefreshCw, Trash2 } from "lucide-react";
 import { toast } from "sonner";
 import { trpc } from "@/lib/trpc";
 import { copyLoginText } from "@/components/OrderLoginCopyButton";
@@ -8,8 +8,8 @@ import { additionalAuthenticatorWindow } from "@shared/orderAdditionalAuthentica
 /** Mounted only for an expanded additional login with a saved key.
  * No main-order query, secret prop, DOM lookup or browser-generated TOTP.
  * A new mount after saving requires a fresh response for this exact card. */
-export function OrderAdditionalAuthenticatorCode({ registrationId, id, loginTitle }: {
-  registrationId: number; id: number; loginTitle: string;
+export function OrderAdditionalAuthenticatorCode({ registrationId, id, loginTitle, disabled, onDelete }: {
+  registrationId: number; id: number; loginTitle: string; disabled: boolean; onDelete: () => void;
 }) {
   const [visible, setVisible] = useState(() => typeof document === "undefined" || !document.hidden);
   const [now, setNow] = useState(() => Date.now());
@@ -69,7 +69,7 @@ export function OrderAdditionalAuthenticatorCode({ registrationId, id, loginTitl
       className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-red-500/30 bg-slate-950/80 p-3">
       <div className="min-w-0">
         <p className="break-words text-sm font-black text-white">{loginTitle}</p>
-        <p className="text-xs text-slate-300">Código exclusivo deste cartão</p>
+        <p className="text-xs text-slate-300">Conta vinculada a este login · código exclusivo</p>
       </div>
       {liveCode ? (
         <div className="flex shrink-0 flex-col items-end gap-1">
@@ -94,6 +94,7 @@ export function OrderAdditionalAuthenticatorCode({ registrationId, id, loginTitl
           </button>}
         </div>
       )}
+      <button type="button" onClick={onDelete} disabled={disabled} aria-label={"Excluir autenticador de " + loginTitle} title="Excluir somente este autenticador" className="shrink-0 rounded-lg border border-red-500/30 bg-red-500/10 p-2 text-red-300 hover:bg-red-500/20 disabled:opacity-40"><Trash2 className="h-4 w-4" aria-hidden="true" /></button>
     </div>
   );
 }
