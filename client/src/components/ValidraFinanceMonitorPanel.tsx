@@ -28,7 +28,7 @@ export function ValidraFinanceMonitorPanel(){
     {mutation.isError&&<p role="alert" className="text-sm text-amber-200">Não foi possível salvar o controle. Confira a sessão e o canal de e-mail.</p>}
     <div className="rounded-lg border border-amber-900/60 p-3 text-sm text-amber-100 space-y-1">
       <p className="flex items-center gap-2 font-medium"><ShieldCheck className="h-5 w-5"/> Transferência automática desativada</p>
-      <p>Destino: {data?.destinationConfigured?(data.destinationFormatValid?"Cadastrado no ambiente; titularidade ainda não verificada.":"Formato da chave Pix inválido."):"Não cadastrado no ambiente."}</p>
+      <p>O cadastro do destinatário pelo ADM é exibido no painel acima. {data?.destinationConfigured?"Há também uma configuração de ambiente antiga, que não autoriza envios.":""}</p>
       <p className="text-xs">A ativação do envio exigirá mandato do titular, validação oficial do destino e uma etapa separada de segurança. Os botões acima não movimentam dinheiro.</p>
     </div>
     <h4 className="flex items-center gap-2 font-semibold text-white"><BellRing className="h-4 w-4"/> Alertas financeiros persistentes</h4>
