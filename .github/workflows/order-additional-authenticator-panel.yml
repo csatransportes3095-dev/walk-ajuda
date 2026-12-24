@@ -4,11 +4,15 @@ on:
     branches: [fix/h2ads-proxy-failover-20261213]
     paths:
       - 'client/src/components/OrderAdditionalLoginsAdmin.tsx'
+      - 'client/src/components/OrderAdditionalAuthenticatorCode.tsx'
+      - 'shared/orderAdditionalAuthenticatorClock.ts'
       - 'client/src/components/OrderAuthenticatorPanel.tsx'
       - 'client/src/pages/AdminOrders.tsx'
       - 'server/orderAuthenticatorPanelVisual.test.ts'
       - 'client/src/components/AuthenticatorQrAdminField.tsx'
       - 'server/orderAdditionalAuthenticatorPanel.test.ts'
+      - 'server/orderLoginImprovements.test.ts'
+      - 'server/emailDeliveryPrivacy.test.ts'
       - 'client/src/pages/OrderTracking.tsx'
       - 'shared/orderLoginVisibility.ts'
       - 'server/orderLoginVisibility.test.ts'
@@ -57,5 +61,5 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - name: Verify existing Render source preparation compatibility
         run: node --test scripts/order-login-render-compat.test.mjs
-      - run: pnpm exec vitest run server/orderAuthenticatorPanelVisual.test.ts server/orderAdditionalAuthenticatorPanel.test.ts server/orderLoginVisibility.test.ts server/orderLoginImprovements.test.ts server/adminAuthenticatorOrder.test.ts server/adminAuthenticatorVault.test.ts
+      - run: pnpm exec vitest run server/orderAuthenticatorPanelVisual.test.ts server/orderAdditionalAuthenticatorPanel.test.ts server/orderLoginVisibility.test.ts server/orderLoginImprovements.test.ts server/adminAuthenticatorOrder.test.ts server/adminAuthenticatorVault.test.ts server/emailDeliveryPrivacy.test.ts
       - run: pnpm build
