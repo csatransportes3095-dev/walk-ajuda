@@ -63,7 +63,7 @@ export function StakePanel({cpToken,room,selected,onSelect,disabled,solo=false,r
 /** One transient, non-blocking announcement per settled result/hand.
  *  The small inline receipt stays available after the animation.
  *  It never changes room state or wallet and never intercepts input. */
-export function RoundNotice({title,tone="neutral",eventKey=title,children,inline=true}:{title:string;tone?:"player"|"cpu"|"tie"|"neutral";eventKey?:string;children?:ReactNode;inline?:boolean}){
+export function RoundNotice({title,tone="neutral",eventKey=title,children,inline=true,motion=true}:{title:string;tone?:"player"|"cpu"|"tie"|"neutral";eventKey?:string;children?:ReactNode;inline?:boolean;motion?:boolean}){
  const [visible,setVisible]=useState(true);
  useEffect(()=>{
    setVisible(true);
@@ -72,6 +72,6 @@ export function RoundNotice({title,tone="neutral",eventKey=title,children,inline
  },[eventKey,title,tone]);
  return <>
   {inline&&<div className="h2p-round-summary" data-outcome={tone} role="status" aria-live="polite"><strong>{title}</strong>{children}</div>}
-  {visible&&typeof document!=="undefined"&&createPortal(<div key={eventKey+"-"+title} className="h2p-round-banner" data-outcome={tone} aria-hidden="true"><div><span>H2 GAMES</span><b>{title}</b></div></div>,document.body)}
+  {visible&&typeof document!=="undefined"&&createPortal(<div key={eventKey+"-"+title} className="h2p-round-banner" data-outcome={tone} data-static={!motion} aria-hidden="true"><div><span>H2 GAMES</span><b>{title}</b></div></div>,document.body)}
  </>;
 }

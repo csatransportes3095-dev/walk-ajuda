@@ -479,6 +479,9 @@ try{
         await first.click({position:{x:8,y:12}});
         assert.equal(await first.getAttribute("aria-pressed"),"true");
         await arena.getByRole("button",{name:"Trocar cartas",exact:true}).click();
+        const banner=page.locator(".h2p-round-banner");await banner.waitFor({state:"visible"});
+        const manifest=await banner.evaluate(el=>{const r=el.firstElementChild.getBoundingClientRect();return {x:r.x+r.width/2,y:r.y+r.height/2,w:innerWidth,h:innerHeight,pointer:getComputedStyle(el).pointerEvents};});
+        assert(Math.abs(manifest.x-manifest.w/2)<2&&Math.abs(manifest.y-manifest.h/2)<2&&manifest.pointer==="none","Result notice must be centered and non-blocking: "+JSON.stringify(manifest));
         await settleMotion();
         assert.equal(await arena.locator('.h2p-player [data-piece-id="'+oldId+'"]').count(),0);
         assert.notEqual(await arena.locator(".h2p-round-summary").getAttribute("data-outcome"),"idle");
@@ -497,7 +500,7 @@ try{
         assert.equal(await arena.locator('.h2p-domino-chain [data-piece-id="'+chosen+'"]').count(),1);
         if(motionEnabled)assert(await page.evaluate(id=>window.__h2Motion.some(m=>m.id===id&&!m.player),chosen),"Played tile must transfer to the actual chain");
       }else if(id==="roulette"){
-        if(width<=640){const action=await arena.getByRole("button",{name:"Sortear número"}).boundingBox();assert(action&&action.y+action.height<=height+12,"Roulette primary action should fit the compact viewport");}
+        if(width<=640){await page.evaluate(()=>window.scrollTo(0,0));const action=await arena.getByRole("button",{name:"Sortear número"}).boundingBox();assert(action&&action.y>=0&&action.y+action.height<=height+12,"Roulette primary action should fit the compact viewport: "+JSON.stringify(action));}
         await arena.getByRole("button",{name:"Sortear número"}).click();
         await arena.locator(".h2p-wheel-pocket[data-current=true]").waitFor({state:"visible"});
         assert.equal(await arena.locator(".h2p-wheel-pocket[data-current=true]").count(),1);
@@ -725,7 +728,7 @@ try{
             while(humanRooms.get(game).phase==="playing"&&privateView(202).turn===1&&!privateView(202).hasMove&&privateView(202).stockCount){
               await otherTable.getByRole("button",{name:"Comprar peça",exact:true}).click();await sync(other,++n);
             }
-            const v=privateView(202),next=v.hand.find(t=>dominoSides(t,v.chain).length);
+            const v=privateView(202),next=v.hand.find(t=>dominoSides(t,v.chain).length===2)??v.hand.find(t=>dominoSides(t,v.chain).length);
             if(next){
               const sides=dominoSides(next,v.chain);
               await otherTable.locator('.h2p-player button[data-piece-id="'+next.id+'"]').click();
@@ -862,8 +865,8 @@ try{
     }
     // Exercise the actual paid-solo screens, separate from free practice and
     // the existing two-human tests. Check browser resume and the visible wallet.
-    if(label==="desktop"||label==="mobile"){
-      for(const game of allGames.slice(2)){
+    if(label==="desktop"||width<=640){
+      for(const game of label==="desktop"||label==="mobile"?allGames.slice(2):["roulette"]){
         const before=balance,key="solo:"+game;
         await page.locator('.h2g-practice-tile[data-game="'+game+'"]').click();
         await page.getByRole("button",{name:"Solo com fichas",exact:true}).click();
@@ -876,6 +879,7 @@ try{
         const room=humanRooms.get(key);
         assert.equal(room.stake,5);assert.equal(room.mode,"solo");assert.equal(balance,before-5);
         assert.equal(await page.locator(".h2p-decision-clock").count(),0);
+        if(game==="roulette"&&width<=640){await page.evaluate(()=>window.scrollTo(0,0));const action=await page.getByRole("button",{name:"Confirmar previsão",exact:true}).boundingBox();assert(action&&action.y>=0&&action.y+action.height<=height+12,"Paid solo roulette must keep the decision in view: "+JSON.stringify(action));}
         await layout(game+"-solo-fichas");
         await page.getByRole("button",{name:"Voltar aos jogos",exact:true}).click();
         await page.locator('.h2g-practice-tile[data-game="'+game+'"]').click();

@@ -7,7 +7,7 @@ import BlackjackTable from "./BlackjackTable";
 import {tableMotion,type TableMotion} from "@shared/blackjackPresentation";
 import {useBlackjackAudio} from "./useBlackjackAudio";
 import {usePracticeSave} from "./usePracticeSave";
-import {DecisionClock} from "./H2MultiplayerUX";
+import {DecisionClock,RoundNotice} from "./H2MultiplayerUX";
 import "./H2PracticeArena.css";
 import "./GameRoom.css";
 import "./BlackjackDemo.css";
@@ -117,6 +117,7 @@ export default function BlackjackDemo({cpToken,onBack}:{cpToken:string;onBack:()
       playing?<><div><strong>{yours?"Sua vez":(room.turn!==null?room.seats[room.turn].label:"Dealer")+" está jogando"}</strong><span>{room.mode==="solo"?"Sua mão fica salva ao sair.":"Mesa compartilhada · 90 s por turno."}</span></div></>:
       <div><strong>{busy?"Confirmando com o servidor":"Escolha o valor da rodada"}</strong><span>R$ simulados, sem valor monetário.</span></div>}
     </div>
+    {outcomesVisible&&room&&self?.outcome&&<RoundNotice title={self.outcome==="win"?"Você venceu":self.outcome==="blackjack"?"Blackjack!":self.outcome==="push"?"Empate":"Dealer venceu"} tone={net>0?"player":net===0?"tie":"cpu"} eventKey={room.id+"-"+room.revision} inline={false}/>}
     {playing&&room.mode==="multiplayer"&&room.deadline!==null&&data&&<DecisionClock deadline={room.deadline} serverNow={data.serverNow}/>}
     {error&&<div className="bj-error" role="alert"><span>Mesa sem confirmação. {error}</span><button disabled={busy} onClick={()=>void reload()}>Consultar novamente</button>{pendingJoin.current&&!active&&<button disabled={busy} onClick={()=>{pendingJoin.current=null;void reload();}}>Voltar à seleção</button>}</div>}
     <div className="bj-controls-dock">

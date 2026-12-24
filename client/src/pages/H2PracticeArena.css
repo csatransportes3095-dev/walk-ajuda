@@ -476,3 +476,5 @@ button.h2p-card{cursor:pointer}
  .h2p-casino[data-game=roulette] .h2p-wheel{--diameter:min(56vw,210px)}
  .h2p-casino[data-game=roulette] .h2p-head{min-height:44px}
 }
+
+.h2p-round-banner[data-static=true]>div{animation:none}

@@ -181,7 +181,7 @@ describe("Direct domino interaction",()=>{
   expect(dominoTap(tile,[])).toBe("right");
   expect(dominoTap(tile,chain)).toBe("left");
   expect(dominoTap({id:"2-4",a:2,b:4},chain)).toBe("right");
-  expect(dominoTap({id:"1-2",a:1,b:2},chain)).toBe("choose");
+  expect(dominoTap({id:"1-2",a:1,b:2},[{id:"1-5",a:1,b:5},{id:"2-5",a:5,b:2}])).toBe("choose");
   expect(dominoTap({id:"4-5",a:4,b:5},chain)).toBeNull();
   expect(dominoTap(tile,[{id:"1-1",a:1,b:1}])).toBe("choose");
  });
