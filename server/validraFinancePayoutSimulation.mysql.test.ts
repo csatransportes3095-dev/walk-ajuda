@@ -22,6 +22,18 @@ const makeInput = (cycle: number, preview: number = cycle, name = "TITULAR FICTI
     confirmedPreviewHash: parseOfficialPreview(rawPreview, 9950, now).confirmationHash };
 };
 type Ledger = Awaited<ReturnType<typeof openPayoutSimulationLedger>>;
+const providerId = (n: number) => "pay_" + n.toString(16).padStart(32, "0");
+const e2e = (n: number) => "E" + n.toString().padStart(31, "0");
+const observation = (n: number, status = "settled", offset = 1000) => ({
+  id: providerId(n), status, amount: "99.50", fee: "0.50",
+  recipient: { name: "TITULAR FICTICIO", document_masked: "***.123.456-**", institution_name: "BANCO FICTICIO" },
+  ownership: "own", end_to_end_id: status === "settled" ? e2e(n) : null,
+  created_at: new Date(now).toISOString(), updated_at: new Date(now + offset).toISOString(),
+});
+async function settle(ledger: Ledger, orderId: string, n: number) {
+  expect(await ledger.acknowledgeFixture(orderId, providerId(n))).toBe("reserved");
+  expect(await ledger.recordObservation(orderId, observation(n), now + 2000)).toBe("simulated_settled");
+}
 
 describe.skipIf(!process.env.VALIDRA_PAYOUT_SIMULATION_DATABASE_URL)("Phase 2B persistent MySQL simulation", () => {
   let first: Ledger;
@@ -68,16 +80,17 @@ describe.skipIf(!process.env.VALIDRA_PAYOUT_SIMULATION_DATABASE_URL)("Phase 2B p
       expect((await reopened.get(a.orderId))?.state).toBe("reserved");
       expect((await reopened.reserve(makeInput(4))).created).toBe(false);
       await expect(reopened.reserve(makeInput(5))).rejects.toThrow("unresolved_order");
-      await reopened.recordOutcome(a.orderId, "review");
+      await reopened.markReview(a.orderId);
       await expect(second.reserve(makeInput(6))).rejects.toThrow("unresolved_order");
-      await expect(second.recordOutcome(a.orderId, "simulated_settled")).rejects.toThrow("immutable_outcome");
+      expect(await second.acknowledgeFixture(a.orderId, providerId(4))).toBe("review");
+      expect(await second.recordObservation(a.orderId, observation(4), now + 2000)).toBe("review");
     } finally { await reopened.close(); }
   });
   it("rejects changed intent and never reuses a preview across different cycles", async () => {
     const a = await first.reserve(makeInput(7));
     await expect(second.reserve(makeInput(7, 7, "OUTRO TITULAR FICTICIO"))).rejects.toThrow("cycle_conflict");
-    await first.recordOutcome(a.orderId, "simulated_settled");
-    expect(await second.recordOutcome(a.orderId, "simulated_settled")).toBe("simulated_settled");
+    await settle(first, a.orderId, 7);
+    expect(await second.recordObservation(a.orderId, observation(7), now + 2000)).toBe("simulated_settled");
     expect((await second.reserve(makeInput(7))).created).toBe(false);
     await expect(second.reserve(makeInput(8, 7))).rejects.toThrow("preview_already_used");
     expect((await second.reserve(makeInput(8))).created).toBe(true);
@@ -85,8 +98,88 @@ describe.skipIf(!process.env.VALIDRA_PAYOUT_SIMULATION_DATABASE_URL)("Phase 2B p
   it("persists the conservative daily debit cap across connections", async () => {
     for (let i = 10; i < 20; i++) {
       const order = await first.reserve(makeInput(i));
-      await second.recordOutcome(order.orderId, "simulated_settled");
+      await settle(second, order.orderId, i);
     }
     await expect(second.reserve(makeInput(20))).rejects.toThrow("local_day_limit");
+  });
+  it("does not accept settlement without a previously bound synthetic acknowledgment", async () => {
+    const a = await first.reserve(makeInput(21));
+    expect(await first.recordObservation(a.orderId, observation(21), now + 2000)).toBe("review");
+    expect(await second.acknowledgeFixture(a.orderId, providerId(21))).toBe("review");
+    await expect(second.reserve(makeInput(22))).rejects.toThrow("unresolved_order");
+  });
+  it("persists expected recipient and provider ID across connections, rejects substitution", async () => {
+    const a = await first.reserve(makeInput(23));
+    await first.acknowledgeFixture(a.orderId, providerId(23));
+    const reopened = await openPayoutSimulationLedger(url);
+    try {
+      const o = observation(23);
+      expect(await reopened.recordObservation(a.orderId, {
+        ...o, recipient: { ...o.recipient, name: "OUTRO TITULAR FICTICIO" },
+      }, now + 2000)).toBe("review");
+      expect(await first.recordObservation(a.orderId, o, now + 2000)).toBe("review");
+      await expect(second.reserve(makeInput(24))).rejects.toThrow("unresolved_order");
+    } finally { await reopened.close(); }
+  });
+  it("accepts pending then matching settlement across connections; exact replay is idempotent", async () => {
+    const a = await first.reserve(makeInput(25));
+    expect(await first.acknowledgeFixture(a.orderId, providerId(25))).toBe("reserved");
+    expect(await second.acknowledgeFixture(a.orderId, providerId(25))).toBe("reserved");
+    expect(await second.recordObservation(a.orderId, observation(25, "processing"), now + 2000)).toBe("reserved");
+    await expect(first.reserve(makeInput(26))).rejects.toThrow("unresolved_order");
+    const settled = observation(25, "settled", 2000);
+    expect(await first.recordObservation(a.orderId, settled, now + 3000)).toBe("simulated_settled");
+    expect(await second.recordObservation(a.orderId, settled, now + 3000)).toBe("simulated_settled");
+    expect((await second.reserve(makeInput(26))).created).toBe(true);
+  });
+  it("fences a conflicting provider acknowledgment or observation", async () => {
+    const a = await first.reserve(makeInput(27));
+    await first.acknowledgeFixture(a.orderId, providerId(27));
+    expect(await second.recordObservation(a.orderId, observation(28), now + 2000)).toBe("review");
+    expect(await first.acknowledgeFixture(a.orderId, providerId(27))).toBe("review");
+  });
+  it("never binds a provider ID already belonging to another order", async () => {
+    const a = await first.reserve(makeInput(29));
+    await settle(first, a.orderId, 29);
+    const b = await second.reserve(makeInput(30));
+    expect(await second.acknowledgeFixture(b.orderId, providerId(29))).toBe("review");
+    await expect(first.reserve(makeInput(31))).rejects.toThrow("unresolved_order");
+  });
+  it("does not accept the same end-to-end ID for two orders", async () => {
+    const a = await first.reserve(makeInput(32));
+    await settle(first, a.orderId, 32);
+    const b = await second.reserve(makeInput(33));
+    await second.acknowledgeFixture(b.orderId, providerId(33));
+    expect(await first.recordObservation(b.orderId, {
+      ...observation(33), end_to_end_id: e2e(32),
+    }, now + 2000)).toBe("review");
+    await expect(first.reserve(makeInput(34))).rejects.toThrow("unresolved_order");
+  });
+  it("fences a stale observation or a conflicting status at the same timestamp", async () => {
+    const a = await first.reserve(makeInput(35));
+    await first.acknowledgeFixture(a.orderId, providerId(35));
+    await first.recordObservation(a.orderId, observation(35, "processing", 2000), now + 3000);
+    expect(await second.recordObservation(a.orderId, observation(35, "settled", 1000), now + 3000)).toBe("review");
+    await expect(first.reserve(makeInput(36))).rejects.toThrow("unresolved_order");
+  });
+  it("fences contradictory evidence after settlement without releasing the original E2E", async () => {
+    const a = await first.reserve(makeInput(37));
+    await settle(first, a.orderId, 37);
+    expect(await second.recordObservation(a.orderId, observation(37, "processing", 2000), now + 3000)).toBe("review");
+    expect(await first.recordObservation(a.orderId, observation(37), now + 3000)).toBe("review");
+    await expect(second.reserve(makeInput(38))).rejects.toThrow("unresolved_order");
+    const [rows] = await resetPool.query("SELECT settlement_id FROM validra_payout_simulation_orders WHERE order_id=?", [a.orderId]);
+    expect(rows).toEqual([{ settlement_id: e2e(37) }]);
+  });
+  it("fences same-time contradictory observations and changed fee", async () => {
+    const a = await first.reserve(makeInput(39));
+    await first.acknowledgeFixture(a.orderId, providerId(39));
+    await first.recordObservation(a.orderId, observation(39, "processing"), now + 2000);
+    expect(await second.recordObservation(a.orderId, observation(39), now + 2000)).toBe("review");
+  });
+  it("fences a fee mismatch even when provider ID and recipient match", async () => {
+    const a = await first.reserve(makeInput(40));
+    await first.acknowledgeFixture(a.orderId, providerId(40));
+    expect(await second.recordObservation(a.orderId, { ...observation(40), fee: "0.51" }, now + 2000)).toBe("review");
   });
 });
