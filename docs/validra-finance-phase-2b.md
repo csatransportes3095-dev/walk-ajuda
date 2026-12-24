@@ -35,3 +35,19 @@ O diário não aceita mais um estado de liquidação escolhido diretamente pelo 
 6. Somente depois, revisão de segurança e nova autorização expressa para qualquer ativação de produção. Manter o monitor da fase 2A intacto e a transferência automática bloqueada.
 
 As respostas sintéticas não validam uma chave Pix real. Aprovação do CI não equivale a homologação do sandbox, mandato, saldo ou produção.
+
+
+## Roteiro de retomada após carência de segurança
+
+A carência do provedor não deve ser contornada. O horário exibido no portal é uma informação operacional, não uma autorização de envio; não codificar uma data fixa de desbloqueio. Depois da janela informada, reconsultar o estado oficial e obter evidência nova. Qualquer recusa de carência ou indisponibilidade permanece bloqueante.
+
+A política local interpreta R$100 como disponibilidade mínima, com tarifa incluída no débito. O simulador aplica a faixa oficial de R$5 a R$1.000 por envio, sem substituir limites menores, incluindo o teto diário local de laboratório. Exemplo exclusivamente sintético: se a tarifa indicada na prévia for R$2,92, enviar R$97,08 consome R$100,00; enviar R$100,00 com tarifa de R$3,00 requer R$103,00. O valor da tarifa no portal manual não substitui o campo fee da prévia oficial. Não usar o limite diário como saldo bancário nem como disponibilidade do representante.
+
+Ordem das verificações antes de qualquer futura ativação:
+1. Manter a consulta e o alerta financeiro existentes independentes da função de saída; não rotacionar credenciais para contornar carência.
+2. Confirmar acesso ao sandbox, mandato atual, permissões efetivas e dados atualizados após a carência.
+3. Homologar a prévia oficial com destino confirmado, limites, tarifa e titularidade. A classificação own é relativa ao titular da Conta de pagamento, não ao usuário representante; destino classificado como third_party continua bloqueado nesta política de laboratório.
+4. Exigir evidência independente de saldo institucional para o representante, sem presumir que ele possa consultá-la pela sua chave. Se não houver procedimento autorizado para obtê-la, permanecer bloqueado e alinhar com a instituição.
+5. Exercitar conciliação, idempotência, falhas e revogação no sandbox, depois revisão e autorização separadas. O término da carência não aciona saque automaticamente.
+
+A documentação pública é de produção; o sandbox tem credenciais e endereço próprios fornecidos pela ValidraPay. Nenhuma chamada real ou adaptação de produção é introduzida aqui.
