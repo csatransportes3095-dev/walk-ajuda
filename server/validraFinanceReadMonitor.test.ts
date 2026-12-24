@@ -58,7 +58,8 @@ describe("Finance monitoring only",()=>{
 let server:Server|undefined;
 afterEach(async()=>{if(server)await new Promise<void>(r=>server!.close(()=>r()));server=undefined;vi.unstubAllEnvs();});
 it("requires admin and same-origin custom JSON for changing monitoring only",async()=>{
-  const secret="monitor-test-only-secret";
+  // Synthetic fixture must satisfy the real admin JWT minimum length (32 characters).
+  const secret="monitor-test-only-secret-not-production";
   vi.stubEnv("JWT_SECRET",secret);vi.stubEnv("ADMIN_JWT_SECRET",secret);
   const view:FinanceMonitorView={enabled:true,emailEnabled:false,emailReady:true,lastCheckAt:null,lastSuccessfulAt:null,payoutEnabled:false,destinationConfigured:false,destinationFormatValid:false,events:[]};
   const read=vi.fn(async()=>view),configure=vi.fn(async()=>view);
