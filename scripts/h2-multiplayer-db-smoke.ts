@@ -29,8 +29,8 @@ async function main(){
   const {jacareDemoRouter}=await import("../server/routers/jacareDemo");
   const caller=()=>jacareDemoRouter.createCaller({user:null,req:{headers:{}} as any,res:{} as any});
   const tok=(id:number)=>tokens.get(id)!;
-  const api=(game:string,id:number,command:any)=>{
-    const client=caller(),input={cpToken:tok(id),game,command};
+  const api=(game:string,id:number,command:any,mode:"solo"|"multiplayer"="multiplayer")=>{
+    const client=caller(),input={cpToken:tok(id),game,command,mode};
     return (game.startsWith("truco")?client.humanTruco(input as any):game==="roulette"||game==="jacare"?client.sharedDraw(input as any):client.humanTable(input as any)) as Promise<any>;
   };
   const status=(game:string,id:number)=>api(game,id,{kind:"status"});
@@ -107,6 +107,79 @@ async function main(){
     console.log("PASS authenticated MySQL concurrent room "+game);
   }
   assert.deepEqual([await wallet(101),await wallet(202)],balance);
+  // Paid matches are still exclusively fictitious. Verify every new adapter
+  // uses the existing wallet, charges only at start, and settles exactly once.
+  for(const game of games.filter(g=>g!=="blackjack")){
+    const baseline=[await wallet(101),await wallet(202)];
+    for(const loser of [101,202]){
+      const [a,b]=await Promise.all([101,202].map(id=>api(game,id,{kind:"join",requestId:randomUUID(),stake:5})));
+      assert.equal(a.room.id,b.room.id);assert.equal(a.room.stake,5);
+      assert.deepEqual([await wallet(101),await wallet(202)],baseline.map((v,i)=>v+(loser===202?(i===0?-5:5):0)));
+      const room=(await status(game,101)).room;
+      const start={kind:"start",roomId:room.id,revision:room.revision};
+      const [s1,s2]=await Promise.all([api(game,101,start),api(game,202,start)]);
+      assert.equal(s1.room.revision,s2.room.revision);
+      const charged=[await wallet(101),await wallet(202)];
+      const expected=baseline.map((v,i)=>v-5+(loser===202?(i===0?-5:5):0));
+      assert.deepEqual(charged,expected);
+      const active=(await status(game,loser)).room;
+      const [f1,f2]=await Promise.all([act(game,loser,active,{type:"forfeit"}),act(game,loser,active,{type:"forfeit"})]);
+      assert.equal(f1.room.revision,f2.room.revision);
+      assert.equal(f1.room.payout,0);
+      const winner=loser===101?202:101;
+      assert.equal((await status(game,winner)).room.payout,10);
+      const [ledger]=await conn.execute("SELECT customer_id,stake,payout FROM h2_multiplayer_credit_ledger_v1 WHERE room_id=? ORDER BY customer_id",[room.id]);
+      assert.deepEqual((ledger as any[]).map(l=>[Number(l.customer_id),Number(l.stake),Number(l.payout)]),[[101,5,loser===101?0:10],[202,5,loser===202?0:10]]);
+    }
+    assert.deepEqual([await wallet(101),await wallet(202)],baseline);
+    console.log("PASS fictitious stake start, duplicate settlement and wallet "+game);
+  }
+  // Same predictions always tie; both contributions must return.
+  const [t1,t2]=await Promise.all([101,202].map(id=>api("roulette",id,{kind:"join",requestId:randomUUID(),stake:10})));
+  assert.equal(t1.room.id,t2.room.id);
+  const tieWaiting=(await status("roulette",101)).room;
+  await api("roulette",101,{kind:"start",roomId:tieWaiting.id,revision:tieWaiting.revision});
+  let first=(await status("roulette",101)).room;
+  const lead=first.self===0?101:202,follow=lead===101?202:101;
+  first=(await status("roulette",lead)).room;
+  await act("roulette",lead,first,{type:"predict",choice:"red"});
+  await act("roulette",follow,(await status("roulette",follow)).room,{type:"predict",choice:"red"});
+  assert.equal((await status("roulette",101)).room.payout,10);
+  assert.equal((await status("roulette",202)).room.payout,10);
+  assert.deepEqual([await wallet(101),await wallet(202)],balance);
+  // Matching must distinguish the amount and waiting must not debit.
+  const u=await api("poker",101,{kind:"join",requestId:randomUUID(),stake:5});
+  const v=await api("poker",202,{kind:"join",requestId:randomUUID(),stake:10});
+  assert.notEqual(u.room.id,v.room.id);
+  for(const [id,r] of [[101,u.room],[202,v.room]] as const)await api("poker",id,{kind:"leave",roomId:r.id,revision:r.revision});
+  assert.deepEqual([await wallet(101),await wallet(202)],balance);
+  console.log("PASS distinct stake matchmaking, tie refund and free waiting");
+  // Solo funds and computer strategy are also authoritative. Use customer
+  // 303 to leave the original Blackjack baseline for 101/202 unchanged.
+  for(const game of games.filter(g=>g!=="blackjack"&&g!=="jacare")){
+    const id=303,before=await wallet(id),requestId=randomUUID();
+    const joinCmd={kind:"join",requestId,stake:5};
+    const [a,b]=await Promise.all([api(game,id,joinCmd,"solo"),api(game,id,joinCmd,"solo")]);
+    assert.equal(a.room.id,b.room.id);assert.equal(a.room.mode,"solo");assert.equal(a.room.phase,"playing");
+    assert.equal(a.room.players[1].label,"Computador");assert.equal(a.room.self,0);
+    assert.equal(await wallet(id),before-5);
+    assert.equal((await api(game,404,{kind:"status"},"solo")).room,null);
+    let r=(await api(game,id,{kind:"status"},"solo")).room;
+    const move=game.startsWith("truco")?{type:"card",cardId:r.state.hand[0].id}:game==="poker"?{type:"poker-draw",ids:[]}:game==="domino"?{type:"domino-place",id:r.state.hand[0].id,side:"right"}:game==="tranca"?{type:"tranca-draw"}:{type:"predict",choice:"red"};
+    const cmd={kind:"act",roomId:r.id,revision:r.revision,action:move};
+    const [one,two]=await Promise.all([api(game,id,cmd,"solo"),api(game,id,cmd,"solo")]);
+    assert.equal(one.room.revision,two.room.revision);
+    r=(await api(game,id,{kind:"status"},"solo")).room;
+    if(r.phase==="playing"){
+      assert(r.state.turn===0||r.state.turn===null,"Computer never leaves a turn unresolved");
+      r=(await api(game,id,{kind:"act",roomId:r.id,revision:r.revision,action:{type:"forfeit"}},"solo")).room;
+    }
+    assert.equal(r.phase,"finished");assert.equal(await wallet(id),before-5+r.payout);
+    const [ledger]=await conn.execute("SELECT customer_id,stake,payout FROM h2_multiplayer_credit_ledger_v1 WHERE room_id=?",[r.id]);
+    assert.deepEqual((ledger as any[]).map(l=>[Number(l.customer_id),Number(l.stake),Number(l.payout)]),[[id,5,r.payout]]);
+    const replay=await api(game,id,joinCmd,"solo");assert.equal(replay.room.id,r.id);
+    console.log("PASS authoritative solo debit, computer and settlement "+game);
+  }
   // Waiting expiry is a server decision; mutate only the isolated fixture.
   const waiting=await join("poker",303);
   await conn.execute("UPDATE h2_multiplayer_rooms_v1 SET expires_at_ms=1 WHERE id=?",[waiting.room.id]);

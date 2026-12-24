@@ -47,3 +47,19 @@ export function sharedDrawRules(game:SharedDrawGame,rng:RNG=randomInt):Multiplay
    initial:()=>({game,turn:0,choices:[null,null],result:null,winner:null,forfeited:false}),
    apply:(s,seat,action)=>apply(s,seat,action,rng),finished:s=>s.winner!==null,project};
 }
+
+/** The solo wheel uses the same 37 equally likely numbers. No fake human
+ *  opponent, and no client-provided result or payout. */
+export function soloRouletteRules(rng:RNG=randomInt):MultiplayerRules<SharedDrawState,SharedDrawAction,SharedDrawView>{
+ return {game:"roulette",minPlayers:2,maxPlayers:2,
+  initial:()=>({game:"roulette",turn:0,choices:[null,null],result:null,winner:null,forfeited:false}),
+  apply:(s,seat,a)=>{
+   if(seat!==0||s.turn!==0||s.winner!==null)return s;
+   if(a.type==="forfeit")return {...s,winner:1,turn:null,forfeited:true};
+   if(a.type!=="predict"||!["red","black","green"].includes(a.choice))return s;
+   const result=draw("roulette",rng);
+   if(result.game!=="roulette")throw Error("invalid_roulette");
+   return {...s,choices:[a.choice,null],result,winner:result.color===a.choice?0:1,turn:null};
+  },finished:s=>s.winner!==null,project,
+  soloWinMultiplier:s=>s.choices[0]==="green"?36:2};
+}

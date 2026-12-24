@@ -56,7 +56,8 @@ export function dailyGrant(balance:number,nextAt:number,now:number){
 }
 // The display line identifies the most valuable tier in the aggregate result.
 // It is not a second draw and never creates a second payout.
-export function makeResult(tickets:Ticket[],random:(upper:number)=>number):DemoResult{
+export function makeResult(tickets:Ticket[],random:(upper:number)=>number,selectedLine?:number):DemoResult{
+  if(selectedLine!==undefined&&(!Number.isInteger(selectedLine)||selectedLine<0||selectedLine>=PAYLINES.length))throw Error("invalid_payline");
   if(!tickets.length||tickets.length>MAX_COST)throw Error("invalid_cost");
   const awards=ANIMALS.map(kind=>{
     const selected=tickets.filter(t=>t.kind===kind&&t.reward>0);
@@ -64,7 +65,7 @@ export function makeResult(tickets:Ticket[],random:(upper:number)=>number):DemoR
   }).filter(a=>a.count>0);
   const reward=awards.reduce((sum,a)=>sum+a.reward,0);
   const symbol=awards.length?awards[awards.length-1].kind:null;
-  const line=symbol?random(PAYLINES.length):null;
+  const line=symbol?(selectedLine??random(PAYLINES.length)):null;
   const filler=ANIMALS.filter(kind=>kind!=="bonus"&&kind!==symbol);
   // Different species between adjacent columns; no accidental matching line.
   const shift=random(filler.length);
@@ -92,18 +93,19 @@ export function multiplierTable(percent:number){
   rewardBudget(percent);
   return PRIZE_TABLE.map((t,i)=>({kind:t.kind,multiplier:t.base,weight:GLOBAL_PRIZE_COUNTS[i]*(100-percent)}));
 }
-export function quoteRound(fund:number,percent:number,cost:number){
+export function quoteRound(fund:number,percent:number,cost:number,selectedLine?:number){
+  if(selectedLine!==undefined&&(!Number.isInteger(selectedLine)||selectedLine<0||selectedLine>=PAYLINES.length))throw Error("invalid_payline");
   if(!Number.isSafeInteger(fund)||fund<0||!Number.isInteger(cost)||cost<MIN_COST||cost>MAX_COST)throw Error("invalid_global_quote");
   const available=fund+cost*(100-percent);
   if(!Number.isSafeInteger(available))throw Error("invalid_global_quote");
   const table=multiplierTable(percent).map(t=>({...t,payout:t.multiplier*cost,eligible:available>=t.multiplier*cost*100,activeWeight:available>=t.multiplier*cost*100?t.weight:0}));
   const winWeight=table.reduce((sum,t)=>sum+t.activeWeight,0);
   // Confirm the exact distribution shown to the player; don't settle a changed quote.
-  const terms="v2:"+percent+":"+cost+":"+table.map(t=>t.activeWeight).join(",");
+  const terms=(selectedLine===undefined?"v2:":"v3:"+selectedLine+":")+percent+":"+cost+":"+table.map(t=>t.activeWeight).join(",");
   return {table,winWeight,terms,available};
 }
-export function settleGlobal(totals:GlobalTotals,percent:number,cost:number,random:(upper:number)=>number){
-  const quote=quoteRound(globalFund(totals),percent,cost);
+export function settleGlobal(totals:GlobalTotals,percent:number,cost:number,random:(upper:number)=>number,selectedLine?:number){
+  const quote=quoteRound(globalFund(totals),percent,cost,selectedLine);
   const draw=random(ODDS_SCALE);
   if(!Number.isInteger(draw)||draw<0||draw>=ODDS_SCALE)throw Error("invalid_random");
   let remaining=draw;
@@ -113,7 +115,7 @@ export function settleGlobal(totals:GlobalTotals,percent:number,cost:number,rand
     remaining-=entry.activeWeight;
   }
   // Ineligible prize categories have zero probability. Their weights are not reassigned.
-  const old=makeResult([{kind:winner?.kind??"fish",reward:winner?.payout??0}],random);
+  const old=makeResult([{kind:winner?.kind??"fish",reward:winner?.payout??0}],random,selectedLine);
   const result={...old,cost,mode:"global-multiplier-v1" as const};
   const next={spent:totals.spent+cost,allocated:totals.allocated+cost*(100-percent),paid:totals.paid+result.reward};
   globalFund(next);

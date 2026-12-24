@@ -180,7 +180,7 @@ async function wallet(tx:Tx,id:number){
     if(half!==0&&half!==1)throw Error("invalid_half_credit");
     return {row,now,refill,half};
 }
-async function applyDaily(id:number,cost?:number,expectedSequence?:number,terms?:string){
+async function applyDaily(id:number,cost?:number,expectedSequence?:number,terms?:string,selectedLine?:number){
   const db=await storage();
   return db.transaction(async tx=>{
     const {row,now,refill,half}=await wallet(tx,id);
@@ -198,14 +198,14 @@ async function applyDaily(id:number,cost?:number,expectedSequence?:number,terms?
       throw new TRPCError({code:"CONFLICT",message:"Consulte seu saldo antes de girar."});
     }
     if(refill.balance<cost)throw new TRPCError({code:"BAD_REQUEST",message:"Créditos fictícios insuficientes."});
-    const quote=quoteRound(globalFund(totals),housePercent,cost);
+    const quote=quoteRound(globalFund(totals),housePercent,cost,selectedLine);
     if(terms!==quote.terms)throw new TRPCError({code:"CONFLICT",message:"O fundo coletivo ou a configuração mudou. Atualize a consulta para confirmar as novas chances."});
-    const {result,next,draw:drawIndex}=settleGlobal(totals,housePercent,cost,draw);
+    const {result,next,draw:drawIndex}=settleGlobal(totals,housePercent,cost,draw,selectedLine);
     const balance=refill.balance-cost+result.reward;
     const nextSequence=sequence+1;
     if(!Number.isSafeInteger(balance)||balance<0||balance>MAX_BALANCE||!Number.isSafeInteger(nextSequence))throw Error("demo_balance_limit");
     const resultJson=JSON.stringify(result);
-    const quoteJson=JSON.stringify({...quote,scale:ODDS_SCALE});
+    const quoteJson=JSON.stringify({...quote,scale:ODDS_SCALE,selectedLine:selectedLine??null});
     await tx.execute(sql`INSERT INTO jacare_demo_round_audit_v1(
       spent_after,customer_id,sequence_no,cost,house_percent,allocated_before,paid_before,contribution,
       reward,fund_after,balance_before,balance_after,half_credit,symbol,line_no,draw_index,quote_json,created_at_ms
@@ -504,7 +504,7 @@ const humanTrucoAction=z.discriminatedUnion("type",[
 ]);
 const roomRevision={roomId:z.string().uuid(),revision:z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER)};
 const humanTrucoCommand=z.discriminatedUnion("kind",[
-  z.object({kind:z.literal("status")}),z.object({kind:z.literal("join"),requestId:z.string().uuid()}),
+  z.object({kind:z.literal("status")}),z.object({kind:z.literal("join"),requestId:z.string().uuid(),stake:z.number().int().min(0).max(50).optional()}),
   z.object({kind:z.literal("start"),...roomRevision}),z.object({kind:z.literal("leave"),...roomRevision}),
   z.object({kind:z.literal("act"),...roomRevision,action:humanTrucoAction}),
 ]);
@@ -521,7 +521,7 @@ const humanTableAction=z.discriminatedUnion("type",[
  z.object({type:z.literal("forfeit")}),
 ]);
 const humanTableCommand=z.discriminatedUnion("kind",[
- z.object({kind:z.literal("status")}),z.object({kind:z.literal("join"),requestId:z.string().uuid()}),
+ z.object({kind:z.literal("status")}),z.object({kind:z.literal("join"),requestId:z.string().uuid(),stake:z.number().int().min(0).max(50).optional()}),
  z.object({kind:z.literal("start"),...roomRevision}),z.object({kind:z.literal("leave"),...roomRevision}),
  z.object({kind:z.literal("act"),...roomRevision,action:humanTableAction}),
 ]);
@@ -531,25 +531,28 @@ const sharedDrawAction=z.discriminatedUnion("type",[
  z.object({type:z.literal("forfeit")}),
 ]);
 const sharedDrawCommand=z.discriminatedUnion("kind",[
- z.object({kind:z.literal("status")}),z.object({kind:z.literal("join"),requestId:z.string().uuid()}),
+ z.object({kind:z.literal("status")}),z.object({kind:z.literal("join"),requestId:z.string().uuid(),stake:z.number().int().min(0).max(50).optional()}),
  z.object({kind:z.literal("start"),...roomRevision}),z.object({kind:z.literal("leave"),...roomRevision}),
  z.object({kind:z.literal("act"),...roomRevision,action:sharedDrawAction}),
 ]);
 export const jacareDemoRouter=router({
-  sharedDraw:publicProcedure.input(sessionInput.extend({game:sharedDrawGame,command:sharedDrawCommand})).mutation(async({input})=>{
+  sharedDraw:publicProcedure.input(sessionInput.extend({game:sharedDrawGame,mode:z.enum(["solo","multiplayer"]).optional(),command:sharedDrawCommand})).mutation(async({input})=>{
     const id=await customerId(input.cpToken);
     const visible=input.command.kind==="join"||input.command.kind==="start"?(await readGameVisibility()).games.includes(input.game):true;
-    return sharedDraw(id,input.game,input.command,visible);
+    await storage();
+    return sharedDraw(id,input.game,input.command,visible,adjustWallet,input.mode==="solo");
   }),
-  humanTable:publicProcedure.input(sessionInput.extend({game:humanTableGame,command:humanTableCommand})).mutation(async({input})=>{
+  humanTable:publicProcedure.input(sessionInput.extend({game:humanTableGame,mode:z.enum(["solo","multiplayer"]).optional(),command:humanTableCommand})).mutation(async({input})=>{
     const id=await customerId(input.cpToken);
     const visible=input.command.kind==="join"||input.command.kind==="start"?(await readGameVisibility()).games.includes(input.game):true;
-    return humanTable(id,input.game,input.command,visible);
+    await storage();
+    return humanTable(id,input.game,input.command,visible,adjustWallet,input.mode==="solo");
   }),
-  humanTruco:publicProcedure.input(sessionInput.extend({game:humanTrucoGame,command:humanTrucoCommand})).mutation(async({input})=>{
+  humanTruco:publicProcedure.input(sessionInput.extend({game:humanTrucoGame,mode:z.enum(["solo","multiplayer"]).optional(),command:humanTrucoCommand})).mutation(async({input})=>{
     const id=await customerId(input.cpToken);
     const visible=input.command.kind==="join"||input.command.kind==="start"?(await readGameVisibility()).games.includes(input.game):true;
-    return humanTruco(id,input.game,input.command,visible);
+    await storage();
+    return humanTruco(id,input.game,input.command,visible,adjustWallet,input.mode==="solo");
   }),
   lobbyVisibility:publicProcedure.query(readGameVisibility),
   setLobbyVisibility:adminProcedure.input(z.object({games:gameVisibilitySchema})).mutation(async({input})=>{
@@ -585,5 +588,5 @@ export const jacareDemoRouter=router({
     return saved;
   }),
   status:publicProcedure.input(sessionInput).mutation(async({input})=>applyDaily(await customerId(input.cpToken))),
-  spin:publicProcedure.input(sessionInput.extend({sequence:z.number().int().min(0).max(Number.MAX_SAFE_INTEGER-1),cost:z.number().int().min(1).max(50),terms:z.string().min(1).max(120)})).mutation(async({input})=>applyDaily(await customerId(input.cpToken),input.cost,input.sequence,input.terms)),
+  spin:publicProcedure.input(sessionInput.extend({sequence:z.number().int().min(0).max(Number.MAX_SAFE_INTEGER-1),cost:z.number().int().min(1).max(50),terms:z.string().min(1).max(120),selectedLine:z.number().int().min(0).max(4).optional()})).mutation(async({input})=>applyDaily(await customerId(input.cpToken),input.cost,input.sequence,input.terms,input.selectedLine)),
 });

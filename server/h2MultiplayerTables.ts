@@ -1,7 +1,7 @@
 // Authoritative two-human variants of the existing practice games.
 // Private hands, reserve cards and stock order never appear in the public view.
-import {startPoker,comparePoker,pokerScore,startDomino,dominoAction,dominoSides,randomInt,type RNG,type PokerHand,type DominoState,type TrickResult} from "../shared/h2PracticeGames";
-import {startTranca,trancaAction,trancaScore,blackThree,validMeld,type TrancaState,type TrancaSeat} from "../shared/h2Tranca";
+import {startPoker,comparePoker,pokerScore,startDomino,advanceDominoCpu,dominoAction,dominoSides,randomInt,type RNG,type PokerHand,type DominoState,type TrickResult} from "../shared/h2PracticeGames";
+import {startTranca,advanceTrancaCpu,trancaAction,trancaScore,blackThree,validMeld,type TrancaState,type TrancaSeat} from "../shared/h2Tranca";
 import type {MultiplayerRules} from "./h2MultiplayerRoom";
 
 export type HumanTableGame="poker"|"domino"|"tranca";
@@ -87,6 +87,16 @@ function project(s:HumanTableState,seatNumber:number){
   pileLocked:!top||blackThree(top)||top.rank===3};
 }
 export type HumanTableView=ReturnType<typeof project>;
+function computer(s:HumanTableState):HumanTableState{
+ if(s.turn!==1||winner(s)!==null)return s;
+ if(s.game==="domino")return {...s,turn:0,board:advanceDominoCpu({...s.board,cpuPending:true})};
+ if(s.game==="tranca")return {...s,turn:0,table:advanceTrancaCpu({...s.table,phase:"cpu"})};
+ const cards=s.hand.cpu,score=pokerScore(cards),counts=new Map<number,number>();
+ for(const c of cards)counts.set(c.rank,(counts.get(c.rank)??0)+1);
+ const keep=cards.find(c=>c.rank===score[1]);
+ const ids=score[0]>=4?[]:cards.filter(c=>(counts.get(c.rank)??0)===1&&(score[0]!==0||c.id!==keep?.id)).map(c=>c.id);
+ return apply(s,1,{type:"poker-draw",ids});
+}
 export function humanTableRules(game:HumanTableGame,rng:RNG=randomInt):MultiplayerRules<HumanTableState,HumanTableAction,HumanTableView>{
- return {game,minPlayers:2,maxPlayers:2,initial:()=>init(game,rng),apply,finished:s=>winner(s)!==null,project};
+ return {game,minPlayers:2,maxPlayers:2,initial:()=>init(game,rng),apply,finished:s=>winner(s)!==null,project,computer};
 }

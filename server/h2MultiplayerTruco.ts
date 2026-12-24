@@ -1,6 +1,6 @@
 // Two human seats, using the same proven point rules as individual Truco.
 // "player" and "cpu" are internal seat keys only; no computer moves are invoked.
-import {createTrucoMatch,playMatchCard,offerRaise,acceptRaise,runTruco,nextTrucoHand,nextRaise,matchWinner,type Side,type TrucoMatch} from "../shared/h2TrucoMatch";
+import {createTrucoMatch,advanceTrucoCpu,playMatchCard,offerRaise,acceptRaise,runTruco,nextTrucoHand,nextRaise,matchWinner,type Side,type TrucoMatch} from "../shared/h2TrucoMatch";
 import {randomInt,type RNG,type TrucoVariant} from "../shared/h2PracticeGames";
 import type {MultiplayerRules} from "./h2MultiplayerRoom";
 
@@ -23,6 +23,7 @@ export function humanTrucoRules(game:TrucoVariant,rng:RNG=randomInt):Multiplayer
   return {game,minPlayers:2,maxPlayers:2,
     initial:()=>createTrucoMatch(game,[0,0],1,rng),
     finished:s=>matchWinner(s)!==null,
+    computer:s=>advanceTrucoCpu(s,rng),
     project:view,
     apply:(s,seat,action)=>{
       const side=sideFor(seat);

@@ -30,18 +30,20 @@ function Asset({kind}:{kind:Animal}){
   </div>;
 }
 const idleBoard:Animal[][]=[["fish","duck","turtle"],["duck","turtle","croc"],["turtle","croc","fish"],["croc","fish","duck"]];
-function LineOverlay({line}:{line:number}){
-  return <svg className="jd-line-svg" viewBox="0 0 400 300" preserveAspectRatio="none" aria-hidden="true">
-    <polyline points={PAYLINES[line].map((r,c)=>(50+c*100)+","+(50+r*100)).join(" ")} fill="none" stroke="#e9d49b" strokeOpacity=".82" strokeWidth="2.5" strokeLinejoin="round" strokeLinecap="round" vectorEffect="non-scaling-stroke"/>
-    {PAYLINES[line].map((r,c)=><circle key={c} cx={50+c*100} cy={50+r*100} r="5" fill="#fff0b4" stroke="#805d2d" strokeWidth="1.5"/>)}
+function LineOverlay({line,preview=false}:{line:number;preview?:boolean}){
+  return <svg className="jd-line-svg" data-line={line} data-line-kind={preview?"selection":"result"} viewBox="0 0 400 300" preserveAspectRatio="none" aria-hidden="true">
+    <polyline points={PAYLINES[line].map((r,c)=>(50+c*100)+","+(50+r*100)).join(" ")} fill="none" stroke={preview?"#9be6f2":"#e9d49b"} strokeOpacity={preview?.9:.82} strokeDasharray={preview?"6 5":undefined} strokeWidth="2.5" strokeLinejoin="round" strokeLinecap="round" vectorEffect="non-scaling-stroke"/>
+    {PAYLINES[line].map((r,c)=><circle key={c} cx={50+c*100} cy={50+r*100} r={preview?4:5} fill={preview?"#163344":"#fff0b4"} stroke={preview?"#9be6f2":"#805d2d"} strokeWidth="1.5"/>)}
   </svg>;
 }
-function Reels({result,pending,rolling,stopped,animate}:{result:Pick<DemoResult,"board"|"line">|null|undefined;pending:Pick<DemoResult,"board"|"line">|null;rolling:boolean;stopped:number;animate:boolean}){
+function Reels({result,pending,rolling,stopped,animate,selectedLine}:{result:Pick<DemoResult,"board"|"line">|null|undefined;pending:Pick<DemoResult,"board"|"line">|null;rolling:boolean;stopped:number;animate:boolean;selectedLine?:number}){
   const sprite=useJacareReelSprite();
   const final=pending??result;
   const board=final?.board??idleBoard;
-  const line=!rolling&&result?.line!=null?result.line:null;
-  return <div className="jd-reels" aria-label="Quatro colunas e três linhas">
+  const resultLine=!rolling&&result?.line!=null?result.line:null;
+  const previewLine=!rolling&&selectedLine!==undefined&&selectedLine!==resultLine?selectedLine:null;
+  const line=previewLine===null?resultLine:null;
+  return <div className="jd-reels" aria-label={"Quatro colunas e três linhas"+(previewLine!==null?" · Linha selecionada "+(previewLine+1)+", sem indicação de prêmio":line!==null?" · Linha premiada "+(line+1):"")}>
     {[0,1,2,3].map(col=>{
       const moving=animate&&rolling&&col>=stopped;
       const strip:Animal[]=["croc","fish","duck","turtle","fish","duck"];
@@ -51,18 +53,19 @@ function Reels({result,pending,rolling,stopped,animate}:{result:Pick<DemoResult,
       </div>;
     })}
     {line!==null&&<LineOverlay line={line}/>}
+    {previewLine!==null&&<LineOverlay line={previewLine} preview/>}
   </div>;
 }
-function LineGuide({result,cost,onClose}:{result:View;cost:number;onClose:()=>void}){
-  const quote=quoteRound(result.fund,result.housePercent,cost);
-  const [line,setLine]=useState(1);
+function LineGuide({result,cost,line,onSelect,onClose}:{result:View;cost:number;line:number;onSelect:(line:number)=>void;onClose:()=>void}){
+  const quote=quoteRound(result.fund,result.housePercent,cost,line);
   const dialog=useRef<HTMLDialogElement>(null);
   useEffect(()=>{const node=dialog.current;if(node&&!node.open)node.showModal();return()=>{if(node?.open)node.close();};},[]);
   return <dialog ref={dialog} className="jd-guide" onCancel={e=>{e.preventDefault();onClose();}}>
     <div className="jd-guide-head"><h2>Tabela, chances e linhas</h2><button type="button" aria-label="Fechar tabela" onClick={onClose}><X size={22}/></button></div>
-    <p>Uma combinação de quatro figuras iguais em uma das cinco linhas representa o único prêmio da rodada. Todas as linhas têm o mesmo multiplicador para a mesma figura.</p>
-    <div className="jd-line-options">{lineNames.map((name,i)=><button type="button" key={name} aria-pressed={line===i} onClick={()=>setLine(i)}>{i+1} · {name}</button>)}</div>
-    <div className="jd-reels jd-guide-grid">{[0,1,2,3].map(c=><div key={c}>{[0,1,2].map(r=><div key={r} className={"jd-guide-cell"+(PAYLINES[line][c]===r?" jd-guide-on":"")}>{PAYLINES[line][c]===r?"✓":"·"}</div>)}</div>)}<LineOverlay line={line}/></div>
+    <p>Escolha uma das cinco linhas antes de girar. O valor escolhido vale para essa linha, e somente ela pode pagar na rodada. Todas as linhas têm o mesmo multiplicador e a mesma chance para a mesma figura. Não são cinco apostas simultâneas.</p>
+    <div className="jd-line-options">{lineNames.map((name,i)=><button type="button" key={name} aria-pressed={line===i} onClick={()=>onSelect(i)}>{i+1} · {name}</button>)}</div>
+    <div className="jd-reels jd-guide-grid">{[0,1,2,3].map(c=><div key={c}>{[0,1,2].map(r=><div key={r} className={"jd-guide-cell"+(PAYLINES[line][c]===r?" jd-guide-on":"")}>{PAYLINES[line][c]===r?"✓":"·"}</div>)}</div>)}<LineOverlay line={line} preview/></div>
+    <p>A linha escolhida neste painel também será usada na próxima rodada.</p>
     <h3>Rodada de {formatDemoBRL(cost)} fictícios — multiplicadores</h3>
     <p>A distribuição atual tem mais devoluções e pequenos prêmios, com prêmios maiores mais raros. Devolução integral não é ganho líquido. Não há garantia de prêmio em uma sequência de giros.</p>
     <table><thead><tr><th>Símbolo</th><th>Multiplicador</th><th>Prêmio</th><th>Chance</th></tr></thead><tbody>{quote.table.map(t=><tr key={t.kind}><td><div className="h2g-guide-symbol"><Asset kind={t.kind}/><span>{labels[t.kind]}</span></div></td><td>{t.multiplier}×</td><td>{formatDemoBRL(t.payout)}</td><td>{chance(t.activeWeight)}</td></tr>)}</tbody></table>
@@ -85,6 +88,7 @@ function playTone(ctx:AudioContext,animal:Animal,volume:number){
 function Game({cpToken,onBack,onMulti}:{cpToken:string;onBack:()=>void;onMulti:()=>void}){
   const [result,setResult]=useState<View|null>(null),[error,setError]=useState("");
   const [cost,setCost]=usePracticeSave("jacare-cost",()=>1,(v):v is number=>typeof v==="number"&&Number.isInteger(v)&&v>=1&&v<=50);
+  const [selectedLine,setSelectedLine]=usePracticeSave("jacare-active-line",()=>1,(v):v is number=>typeof v==="number"&&Number.isInteger(v)&&v>=0&&v<5);
   const [rolling,setRolling]=useState(false),[pending,setPending]=useState<DemoResult|null>(null),[stopped,setStopped]=useState(0);
   const [loading,setLoading]=useState(true),[guide,setGuide]=useState(false),[sound,setSound]=useState(false);
   const [volume,setVolume]=usePracticeSave("jacare-volume",()=>.7,(v):v is number=>typeof v==="number"&&Number.isFinite(v)&&v>=0&&v<=1);
@@ -120,7 +124,7 @@ function Game({cpToken,onBack,onMulti}:{cpToken:string;onBack:()=>void;onMulti:(
     busy.current=true;setError("");setPending(null);setStopped(0);setRolling(true);
     const reduce=!animate||reducedMotion();
     try{
-      const [data]=await Promise.all([spin.mutateAsync({cpToken,sequence:result.sequence,cost,terms:quoteRound(result.fund,result.housePercent,cost).terms}),sleep(reduce?0:650)]);
+      const [data]=await Promise.all([spin.mutateAsync({cpToken,sequence:result.sequence,cost,selectedLine,terms:quoteRound(result.fund,result.housePercent,cost,selectedLine).terms}),sleep(reduce?0:650)]);
       if(!live.current)return;
       setPending(data.last);
       if(!reduce){for(let n=1;n<=4;n++){if(!live.current)return;setStopped(n);if(n<4)await sleep(90);}}
@@ -132,7 +136,7 @@ function Game({cpToken,onBack,onMulti}:{cpToken:string;onBack:()=>void;onMulti:(
   }
   const last=result?.last,locked=loading||rolling||!!error||!result;
   const reward=last?.reward??0,net=reward-(last?.cost??0);
-  const currentQuote=result?quoteRound(result.fund,result.housePercent,cost):null;
+  const currentQuote=result?quoteRound(result.fund,result.housePercent,cost,selectedLine):null;
   const outcome=rolling?"pending":!last?"idle":net>0?"profit":net===0?"refund":reward>0?"partial":"loss";
   return <main className="jd-page jd-readable gr-page gr-slot jd-sprite-screen h2g-skin h2g-jacare h2g-stage-v2 h2g-premium h2g-reference" aria-label="Jacaré Dourado — demonstração"><div className="jd-shell">
     <header className="jd-top">
@@ -145,9 +149,9 @@ function Game({cpToken,onBack,onMulti}:{cpToken:string;onBack:()=>void;onMulti:(
       <div className="jd-daily"><Gift size={19}/><div><b>Recarga gratuita</b><span>+{formatDemoWholeBRL(1000)} / 24h · {result?clock(remaining):"—"}</span></div></div>
     </div>
     <section className="jd-machine gr-cabinet jd-cinema">
-      <div className="jd-machine-top"><button type="button" className="jd-rules-link" disabled={rolling||loading} title="Modo solo · abrir sala compartilhada" onClick={onMulti}>Multiplayer</button><button type="button" className="jd-rules-link" disabled={!result||rolling} onClick={()=>setGuide(true)}><List size={16}/> Tabela e chances</button></div>
+      <div className="jd-machine-top"><button type="button" className="jd-rules-link" disabled={rolling||loading} title="Modo solo · abrir sala compartilhada" onClick={onMulti}>Multiplayer</button><div className="jd-active-line"><label htmlFor="jd-active-line">LINHA ATIVA</label><select id="jd-active-line" aria-label="Linha da rodada" disabled={locked} value={selectedLine} onChange={e=>setSelectedLine(Number(e.target.value))}>{lineNames.map((name,i)=><option key={i} value={i}>{i+1} · {name}</option>)}</select></div><button type="button" className="jd-rules-link" disabled={!result||rolling} onClick={()=>setGuide(true)}><List size={16}/> Tabela e chances</button></div>
       <div className="h2g-board-region">
-        <div className="jd-cabinet-screen"><div className="jd-stage"><Reels result={last} pending={pending} rolling={rolling} stopped={stopped} animate={animate}/></div></div>
+        <div className="jd-cabinet-screen"><div className="jd-stage"><Reels result={last} pending={pending} rolling={rolling} stopped={stopped} animate={animate} selectedLine={selectedLine}/></div></div>
       </div>
       <div className="jd-prize-card h2g-result" data-outcome={outcome} role="status" aria-live="polite" aria-atomic="true">
         <div className="jd-receipt-copy">
@@ -156,7 +160,7 @@ function Game({cpToken,onBack,onMulti}:{cpToken:string;onBack:()=>void;onMulti:(
 
         </div>
         <div className="jd-receipt-total"><b>{rolling||!last?"—":(net>0?"+":"")+formatDemoBRL(net)}</b><small>líquido fictício</small></div>
-        {!rolling&&last&&<div className="h2g-receipt-metrics"><div><span>Usado</span><b>{formatDemoBRL(last.cost)}</b></div><div><span>Combinação</span><b>{last.symbol?labels[last.symbol]:"—"}</b></div><div><span>Retorno</span><b>{formatDemoBRL(reward)}</b></div><div><span>Multiplicador</span><b>{last.cost>0?(reward/last.cost).toLocaleString("pt-BR",{maximumFractionDigits:2})+"×":"—"}</b></div></div>}
+        {!rolling&&last&&<div className="h2g-receipt-metrics"><div><span>Usado</span><b>{formatDemoBRL(last.cost)}</b></div><div><span>Combinação / linha</span><b>{last.symbol?labels[last.symbol]+(last.line===null?"":" · L"+(last.line+1)):"—"}</b></div><div><span>Retorno</span><b>{formatDemoBRL(reward)}</b></div><div><span>Multiplicador</span><b>{last.cost>0?(reward/last.cost).toLocaleString("pt-BR",{maximumFractionDigits:2})+"×":"—"}</b></div></div>}
       </div>
       <div className="jd-console">
         <div className="jd-controls">
@@ -175,7 +179,7 @@ function Game({cpToken,onBack,onMulti}:{cpToken:string;onBack:()=>void;onMulti:(
         {error&&<div role="alert" className="jd-error"><p>{error}</p><button type="button" onClick={()=>void reload()}>Consultar sessão</button><a href="/login">Login principal</a></div>}
       </div>
     </section>
-    {guide&&result&&<LineGuide result={result} cost={cost} onClose={()=>setGuide(false)}/>}
+    {guide&&result&&<LineGuide result={result} cost={cost} line={selectedLine} onSelect={setSelectedLine} onClose={()=>setGuide(false)}/>}
     <details className="jd-details"><summary><Info size={18}/> Preferências e regras</summary><div className="jd-display-options"><label className="bj-volume-control">Volume <input type="range" aria-label="Volume do Jacaré" min={0} max={1} step={.05} value={volume} onChange={e=>setVolume(Number(e.target.value))}/></label><button type="button" aria-pressed={animate} disabled={rolling||systemReduce} onClick={()=>setMotion(v=>!v)}>Movimento: {animate?"ligado":"reduzido"}</button>{systemReduce&&<span>Preferência do dispositivo</span>}</div><p>O saldo é individual, acumulativo e sem valor monetário. A indicação em R$ é apenas visual: 1 crédito representa R$ 1,00 fictício, sem direito a conversão. A conta recebe 1.000 créditos gratuitos a cada 24 horas desde o primeiro acesso à nova versão; recargas vencidas são somadas quando você retorna. Cada rodada utiliza de 1 a 50 créditos. As premiações retornam ao saldo fictício. O prêmio é o multiplicador da figura vezes o custo da rodada, sujeito ao fundo coletivo. As chances e a disponibilidade estão na tabela. Não há dinheiro real, depósitos, saques, compra de créditos ou conversão em dinheiro.</p></details>
     <footer className="jd-footer"><span>DEMO · 18+</span><span>R$ fictícios · sem valor monetário</span></footer>
   </div></main>;
@@ -184,7 +188,7 @@ function Game({cpToken,onBack,onMulti}:{cpToken:string;onBack:()=>void;onMulti:(
 function JacareModes({cpToken,onBack}:{cpToken:string;onBack:()=>void}){
  const [mode,setMode]=usePracticeSave<"solo"|"multiplayer">("mode-jacare",()=>"solo",(v):v is "solo"|"multiplayer"=>v==="solo"||v==="multiplayer");
  if(mode==="solo")return <Game cpToken={cpToken} onBack={onBack} onMulti={()=>setMode("multiplayer")}/>;
- return <main className="h2g-skin h2p-page h2g-jacare h2g-stage-v2 h2g-premium h2g-reference jd-readable jd-sprite-screen" data-game="jacare"><div className="h2p-shell">
+ return <main className="h2g-skin h2p-page h2p-casino h2g-jacare h2g-stage-v2 h2g-premium h2g-reference jd-readable jd-sprite-screen" data-game="jacare"><div className="h2p-shell">
   <header className="h2p-head"><button type="button" aria-label="Voltar aos jogos" onClick={onBack}><ArrowLeft/></button><div><small>H2 GAMES · MULTIPLAYER</small><h1>Jacaré Dourado</h1></div><Crown aria-hidden="true"/></header>
   <div className="h2p-actions h2p-mode-tabs" aria-label="Modo de jogo"><button type="button" aria-pressed={false} onClick={()=>setMode("solo")}>Solo</button><button type="button" aria-pressed={true} onClick={()=>setMode("multiplayer")}>Multiplayer</button></div>
   <H2SharedDraw game="jacare" cpToken={cpToken} renderJacare={board=><section className="h2p-table h2p-shared-jacare-board" data-result-ready={!!board}>

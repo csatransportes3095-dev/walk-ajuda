@@ -242,3 +242,38 @@
 .h2g-premium.h2g-reference.h2g-bj-workspace .h2p-decision-clock{width:100%;max-width:none}
 .h2g-premium.h2g-reference.h2g-bj-workspace .bj-error button{min-height:44px}
 .h2g-premium.h2g-reference.h2g-jacare .jd-rules-link{min-height:44px}
+
+/* Compact active payline control, distinct from the historical result overlay. */
+.h2g-premium.h2g-reference.h2g-jacare .jd-active-line{display:flex;align-items:center;gap:8px;justify-content:space-between;min-width:0;padding:3px 6px;background:#101b1b;border:1px solid #aa946b70;border-radius:8px}
+.h2g-premium.h2g-reference.h2g-jacare .jd-active-line label{font-size:10px;font-weight:800;color:#ecd8a7}
+.h2g-premium.h2g-reference.h2g-jacare .jd-active-line select{min-width:0;max-width:68%;min-height:44px;font-size:12px;color:#f7e9ca;background:#20382e;border:1px solid #b89b6670;border-radius:7px;padding:4px 8px}
+@media(max-width:640px){
+ .h2g-premium.h2g-reference.h2g-jacare .jd-active-line{padding:0 5px;gap:4px}
+ .h2g-premium.h2g-reference.h2g-jacare .jd-active-line select{min-height:44px;max-width:69%;font-size:11px}
+}
+
+.h2g-premium.h2g-reference.h2g-jacare .jd-machine-top{display:grid;grid-template-columns:auto minmax(0,1fr) auto;gap:4px}
+.h2g-premium.h2g-reference.h2g-jacare .jd-active-line{min-height:44px;max-width:100%;justify-self:center;width:min(100%,235px)}
+.h2g-premium.h2g-reference.h2g-jacare .jd-active-line select{min-height:40px;max-width:100%;flex:1}
+@media(max-width:640px){
+ .h2g-premium.h2g-reference.h2g-jacare .jd-machine-top{grid-template-columns:auto minmax(0,1fr) auto}
+ .h2g-premium.h2g-reference.h2g-jacare .jd-active-line label{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}
+ .h2g-premium.h2g-reference.h2g-jacare .jd-active-line{padding:0;min-height:44px}
+ .h2g-premium.h2g-reference.h2g-jacare .jd-active-line select{padding:2px;font-size:11px;min-height:44px;width:100%}
+ .h2g-premium.h2g-reference.h2g-jacare .jd-machine-top .jd-rules-link{font-size:11px;padding:3px 5px;gap:3px}
+ .h2g-premium.h2g-reference.h2g-jacare .jd-machine-top .jd-rules-link svg{width:12px}
+}
+
+/* A short phone needs a two-column receipt, not smaller touch controls. */
+@media(max-width:640px) and (max-height:680px){
+ .h2g-premium.h2g-reference.h2g-jacare .jd-prize-card{grid-template-columns:minmax(0,1fr) minmax(0,1fr);align-items:center;gap:3px 6px;padding:5px 6px}
+ .h2g-premium.h2g-reference.h2g-jacare .jd-receipt-copy{justify-items:start;text-align:left}
+ .h2g-premium.h2g-reference.h2g-jacare .jd-receipt-total{justify-content:flex-end;gap:2px 4px;text-align:right}
+ .h2g-premium.h2g-reference.h2g-jacare .jd-receipt-total b{font-size:clamp(20px,5.6vw,28px)}
+ .h2g-premium.h2g-reference.h2g-jacare .jd-receipt-total small{font-size:10px}
+ .h2g-premium.h2g-reference.h2g-jacare .h2g-receipt-metrics{grid-column:1/-1}
+}
+
+/* A dashed blue selection is not a paid combination. Keep the previous
+   receipt unchanged while the player configures the next fictitious round. */
+.h2g-premium.h2g-reference.h2g-jacare .jd-line-svg[data-line-kind=selection]{opacity:.95;filter:drop-shadow(0 1px 1px #001927)}
