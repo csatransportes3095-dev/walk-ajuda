@@ -131,3 +131,58 @@ describe("Phase 2B preview recovery and reconciliation fixtures", () => {
       expect(classifyPayoutFixture({ ...payout, status }, expected)).toBe("review");
   });
 });
+
+
+describe("Phase 2C readiness after cooldown and fee-inclusive allowance", () => {
+  function fixture(amountCents: number, feeCents: number, changes: Partial<SimulationEvidence> = {}) {
+    const rawPreview = { ...raw, amount: decimalAmount(amountCents), fee: decimalAmount(feeCents),
+      total: decimalAmount(amountCents + feeCents),
+      checks: { ...raw.checks, max_sendable: decimalAmount(amountCents) } };
+    return { cycleId, rawPreview, expectedAmountCents: amountCents, nowMs: now,
+      confirmedPreviewHash: parseOfficialPreview(rawPreview, amountCents, now).confirmationHash,
+      evidence: { ...evidence, ...changes } };
+  }
+  it("rejects a cached check made before the security hold expired", () => {
+    expect(() => planSimulation(fixture(9708, 292, {
+      cooldownUntilMs: now - 1000, checkedAtMs: now - 1001,
+    }))).toThrow("stale_balance");
+  });
+  it("does not proceed during the cooldown even when synthetic funds cover the fee", () => {
+    expect(() => planSimulation(fixture(9708, 292, { cooldownUntilMs: now + 1 }))).toThrow("cooldown");
+    expect(planSimulation(fixture(9708, 292, { cooldownUntilMs: now })).totalCents).toBe(10000);
+  });
+  it("treats the R$100 threshold as total availability, not net transfer", () => {
+    const result = planSimulation(fixture(9708, 292));
+    expect(result.amountCents).toBe(9708);
+    expect(result.feeCents).toBe(292);
+    expect(result.totalCents).toBe(10000);
+    expect(() => planSimulation(fixture(10000, 300))).toThrow("insufficient_or_local_limit");
+    expect(planSimulation(fixture(10000, 300, {
+      availableCents: 10300, institutionAvailableCents: 10300,
+    })).totalCents).toBe(10300);
+  });
+  it("blocks low representative allowance even when the simulated institution balance is high", () => {
+    const data = fixture(9708, 292, { role: "representative", mandateConfirmed: true,
+      availableCents: 64, institutionAvailableCents: 300000 });
+    const rawPreview = { ...data.rawPreview, checks: { ...data.rawPreview.checks, balance_covers_fee: null } };
+    expect(() => planSimulation({ ...data, rawPreview,
+      confirmedPreviewHash: parseOfficialPreview(rawPreview, 9708, now).confirmationHash,
+    })).toThrow("insufficient_or_local_limit");
+  });
+  it("enforces the documented R$5 to R$1000 transfer range even when a fixture claims larger limits", () => {
+    const ample = { availableCents: 200000, institutionAvailableCents: 200000, maxOrderCents: 200000 };
+    expect(() => planSimulation(fixture(499, 50, ample))).toThrow("limit_blocked");
+    expect(() => planSimulation(fixture(100001, 3001, ample))).toThrow("limit_blocked");
+    expect(planSimulation(fixture(500, 50, ample)).amountCents).toBe(500);
+    expect(planSimulation(fixture(100000, 3000, ample)).amountCents).toBe(100000);
+  });
+  it("requires separate valid mandate and institution evidence after expiry for representatives", () => {
+    const data = fixture(9708, 292, { role: "representative", cooldownUntilMs: now,
+      mandateConfirmed: false });
+    const rawPreview = { ...data.rawPreview, checks: { ...data.rawPreview.checks, balance_covers_fee: null } };
+    const confirmed = { ...data, rawPreview, confirmedPreviewHash: parseOfficialPreview(rawPreview, 9708, now).confirmationHash };
+    expect(() => planSimulation(confirmed)).toThrow("authorization_missing");
+    expect(() => planSimulation({ ...confirmed, evidence: { ...confirmed.evidence,
+      mandateConfirmed: true, institutionAvailableCents: null } })).toThrow("balance_not_verified");
+  });
+});
