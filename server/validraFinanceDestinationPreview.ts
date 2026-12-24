@@ -58,7 +58,7 @@ export async function requestDestinationPreview(input:{revision:string;key:strin
     response=await transport(URL,{method:"POST",headers:{Authorization:input.credentials.authorization,"Content-Type":"application/json",Accept:"application/json","Idempotency-Key":input.idem,"Validra-Request-Signature":signPreview(body,input.idem,input.credentials.secret,Math.floor(now()/1000))},body,redirect:"error",cache:"no-store",signal:AbortSignal.timeout(15000)});
   }catch{return fallback("unavailable",true);}
   let raw:unknown;
-  try{raw=await readJson(response);}catch{return fallback("invalid_response",response.status===201||response.status>=500);}
+  try{raw=await readJson(response);}catch{return fallback("invalid_response",response.status===201||response.status===429||response.status>=500,retryTime(null,response.headers.get("Retry-After"),now()));}
   const time=now();
   if(response.status!==201){
     const problem=z.object({code:z.string(),reason:z.string().optional()}).safeParse(raw);
