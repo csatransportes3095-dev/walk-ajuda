@@ -13,6 +13,7 @@ export type FinanceSnapshot = {
   autoEnabled: false;
   autoRequested: boolean;
   signingSecretConfigured: boolean;
+  keyFormat: FinanceKeyFormat;
   thresholdCents: number;
   checkedAt: string;
   role: FinanceRole | null;
@@ -31,3 +32,5 @@ export function estimateValidraReceipt(grossCents: number) {
   const feeCents = Math.max(50, Math.round(grossCents * 3 / 100));
   return { grossCents, feeCents, netCents: grossCents - feeCents };
 }
+
+export type FinanceKeyFormat = "missing" | "client_id_only" | "client_secret_only" | "signing_secret" | "invalid_format" | "bearer_key" | "bearer_header" | "basic_header";
