@@ -1,3 +1,4 @@
+import { isAdditionalAuthenticatorCodeRequest } from "@shared/orderAdditionalAuthenticatorClock";
 import "./lib/vehicleModelCheckoutHotfix";
 import { installWhatsappDesktopCompat } from "@/lib/whatsappDesktopCompat";
 import { trpc } from "@/lib/trpc";
@@ -83,11 +84,14 @@ queryClient.getMutationCache().subscribe(event => {
   }
 });
 
+// Do not reuse a private, short-lived TOTP HTTP response, even within a tRPC batch.
 function fetchWithTimeout(timeoutMs: number) {
   return (input: RequestInfo | URL, init?: RequestInit) => {
     const controller = new AbortController();
     const timeoutId = setTimeout(() => controller.abort(), timeoutMs);
-    return globalThis.fetch(input, { ...(init ?? {}), credentials: "include", signal: controller.signal }).finally(() => clearTimeout(timeoutId));
+    const requestUrl = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+    const privateCode = isAdditionalAuthenticatorCodeRequest(requestUrl);
+    return globalThis.fetch(input, { ...(init ?? {}), ...(privateCode ? { cache: "no-store" as const } : {}), credentials: "include", signal: controller.signal }).finally(() => clearTimeout(timeoutId));
   };
 }
 const trpcClient = trpc.createClient({ links: [splitLink({ condition(op) { return op.type === "mutation"; }, true: httpBatchLink({ url: "/api/trpc", transformer: superjson, fetch: fetchWithTimeout(150000) }), false: httpBatchLink({ url: "/api/trpc", transformer: superjson, fetch: fetchWithTimeout(30000) }) })] });

@@ -50,7 +50,8 @@ createRoot(document.getElementById("root")!).render(<trpc.Provider client={clien
   // Fixed public test epoch away from the expiry boundary: avoid a random
   // initial 1-second window while mounting the two cards.
   let virtualNow=Date.UTC(2026,0,1,0,0,2);
-  await page.clock.install({time:new Date(virtualNow)});
+  const skew=width===1440?300_000:-300_000;
+  await page.clock.install({time:new Date(virtualNow+skew)});
   function handle(name,input){
    if(name==="loginData.listAdditional"){assert.equal(input.registrationId,701);return rows;}
    if(name==="loginData.getGlobalGroup")return {configured:false,groupLink:null,revision:0};
@@ -71,6 +72,7 @@ createRoot(document.getElementById("root")!).render(<trpc.Provider client={clien
   await page.route("**/*",async route=>{
    const url=new URL(route.request().url());
    if(url.origin!==origin)return route.abort();
+   if(url.pathname==="/api/ping")return route.fulfill({status:200,contentType:"application/json",headers:{"cache-control":"no-store"},body:JSON.stringify({ok:true,ts:virtualNow})});
    if(!url.pathname.startsWith("/api/trpc/"))return route.continue();
    try{
     const names=decodeURIComponent(url.pathname.slice("/api/trpc/".length)).split(",");
@@ -85,6 +87,7 @@ createRoot(document.getElementById("root")!).render(<trpc.Provider client={clien
   await login3.getByRole("button",{name:/Login 3.*Editar/}).click();
   const auth2=login2.getByTestId("additional-login-authenticator"),auth3=login3.getByTestId("additional-login-authenticator");
   await auth3.getByRole("button",{name:"Copiar código temporário de Login 3"}).waitFor();
+  assert(Math.abs(await page.evaluate(()=>Date.now())-virtualNow)>240_000,"Test must have a real wall-clock offset");
   await auth2.getByText("Nenhum autenticador vinculado a este login.").waitFor();
   const note=login2.locator("textarea");await note.fill("Rascunho sintético não salvo");
   // Password inputs have no implicit textbox role.
@@ -129,7 +132,7 @@ createRoot(document.getElementById("root")!).render(<trpc.Provider client={clien
   assert.equal(await code2.count(),0);await code3.waitFor();
   assert.equal(writes.length,2);assert.equal(writes[1].authenticatorQrAction,"delete");
   assert.deepEqual(errors,[]);
-  console.log("PASS "+width+": link, live code, QR, rollover, reload and isolated delete; synthetic data only");
+  console.log("PASS "+width+": server clock skew "+skew+"ms, link, live code, QR, rollover, reload and isolated delete; synthetic data only");
   await context.close();
  }
 }finally{

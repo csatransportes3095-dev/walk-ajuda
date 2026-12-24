@@ -1,9 +1,30 @@
 import { useEffect, useRef, useState } from "react";
+import { useQuery } from "@tanstack/react-query";
 import { Clock3, Copy, RefreshCw, Trash2 } from "lucide-react";
 import { toast } from "sonner";
 import { trpc } from "@/lib/trpc";
 import { copyLoginText } from "@/components/OrderLoginCopyButton";
-import { additionalAuthenticatorWindow } from "@shared/orderAdditionalAuthenticatorClock";
+import { additionalAuthenticatorWindow, sampleAdditionalAuthenticatorClock, additionalAuthenticatorServerNow } from "@shared/orderAdditionalAuthenticatorClock";
+
+async function readServerClock({ signal }: { signal: AbortSignal }) {
+  const controller = new AbortController();
+  const cancel = () => controller.abort();
+  signal.addEventListener("abort", cancel, { once: true });
+  if (signal.aborted) controller.abort();
+  const timeout = window.setTimeout(cancel, 8000);
+  const startedAt = performance.now();
+  try {
+    const response = await fetch("/api/ping", { cache: "no-store", credentials: "same-origin", signal: controller.signal });
+    if (!response.ok) throw Error("clock_unavailable");
+    const body: { ok?: boolean; ts?: number } = await response.json();
+    const sample = sampleAdditionalAuthenticatorClock(body.ok === true ? body.ts ?? NaN : NaN, startedAt, performance.now());
+    if (!sample) throw Error("clock_invalid");
+    return sample;
+  } finally {
+    window.clearTimeout(timeout);
+    signal.removeEventListener("abort", cancel);
+  }
+}
 
 /** Mounted only for an expanded additional login with a saved key.
  * No main-order query, secret prop, DOM lookup or browser-generated TOTP.
@@ -12,8 +33,17 @@ export function OrderAdditionalAuthenticatorCode({ registrationId, id, loginTitl
   registrationId: number; id: number; loginTitle: string; disabled: boolean; onDelete: () => void;
 }) {
   const [visible, setVisible] = useState(() => typeof document === "undefined" || !document.hidden);
-  const [now, setNow] = useState(() => Date.now());
+  const [now, setNow] = useState(() => performance.now());
   const lastRefreshedExpiry = useRef<number | null>(null);
+  // One clock query shared by all cards; it contains only server time.
+  // No main-order secret or code is requested for time synchronization.
+  const clock = useQuery({
+    queryKey: ["order-additional-authenticator-server-clock"],
+    queryFn: readServerClock,
+    enabled: visible, staleTime: 10_000, gcTime: 0, retry: false,
+    refetchOnWindowFocus: "always", refetchOnMount: "always",
+    refetchInterval: visible ? 15_000 : false, refetchIntervalInBackground: false,
+  });
   const code = trpc.loginData.getAdditionalAuthenticatorCodeForAdmin.useQuery(
     { registrationId, id },
     {
@@ -23,14 +53,14 @@ export function OrderAdditionalAuthenticatorCode({ registrationId, id, loginTitl
     },
   );
   useEffect(() => {
-    const visibility = () => { setNow(Date.now()); setVisible(!document.hidden); };
+    const visibility = () => { setNow(performance.now()); setVisible(!document.hidden); };
     document.addEventListener("visibilitychange", visibility);
     return () => document.removeEventListener("visibilitychange", visibility);
   }, []);
   useEffect(() => {
     if (!visible) return;
-    setNow(Date.now());
-    const timer = window.setInterval(() => setNow(Date.now()), 250);
+    setNow(performance.now());
+    const timer = window.setInterval(() => setNow(performance.now()), 250);
     return () => window.clearInterval(timer);
   }, [visible]);
   // Preserve an unexpired code while polling; hide it on query errors and
@@ -38,22 +68,26 @@ export function OrderAdditionalAuthenticatorCode({ registrationId, id, loginTitl
   const confirmed = visible && code.isFetchedAfterMount && !code.isPlaceholderData && !code.isError;
   const expiresAt = confirmed ? code.data?.expiresAt : undefined;
   const refetch = code.refetch;
+  const sample = clock.data;
+  const serverNow = additionalAuthenticatorServerNow(sample, now);
   useEffect(() => {
     if (!visible || !expiresAt || lastRefreshedExpiry.current === expiresAt) return;
-    const delay = Math.max(0, expiresAt - Date.now() + 120);
+    const serverTime = additionalAuthenticatorServerNow(sample, performance.now());
+    if (serverTime === null) return;
+    const delay = Math.max(0, expiresAt - serverTime + 120);
     if (delay > 31_120) return;
     const timer = window.setTimeout(() => {
       lastRefreshedExpiry.current = expiresAt;
-      setNow(Date.now());
+      setNow(performance.now());
       void refetch();
     }, delay);
     return () => window.clearTimeout(timer);
-  }, [visible, expiresAt, refetch]);
-  const windowState = additionalAuthenticatorWindow(confirmed ? code.data : null, now);
+  }, [visible, expiresAt, sample, refetch]);
+  const windowState = additionalAuthenticatorWindow(confirmed ? code.data : null, serverNow ?? NaN);
   const liveCode = windowState.code;
   const copy = async () => {
     // Revalidate at the click, not at the last render tick.
-    const current = additionalAuthenticatorWindow(confirmed && !document.hidden ? code.data : null, Date.now());
+    const current = additionalAuthenticatorWindow(confirmed && !document.hidden ? code.data : null, additionalAuthenticatorServerNow(sample, performance.now()) ?? NaN);
     if (!current.code) { toast.error("Código expirado. Aguarde a atualização."); return; }
     try {
       if (!await copyLoginText(current.code)) throw Error("clipboard_unavailable");
@@ -61,8 +95,11 @@ export function OrderAdditionalAuthenticatorCode({ registrationId, id, loginTitl
     } catch { toast.error("Não foi possível copiar o código."); }
   };
   const message = code.isError ? "Não foi possível consultar o código deste login." :
-    windowState.status === "clock" ? "Confira a data e hora automáticas do aparelho." :
-    confirmed && code.data === null ? "Chave inválida ou não disponível. Confira e salve a chave deste login." :
+    confirmed && code.data === null ? "Chave inválida ou não disponível. Confira a chave salva neste login." :
+    serverNow === null ? (clock.isError ? "Não foi possível sincronizar o horário do servidor." : "Sincronizando horário do servidor…") :
+    windowState.status === "clock" ? "A validade recebida não corresponde ao horário do servidor. Atualize." :
+    confirmed && windowState.status === "unconfigured" ? "Resposta do autenticador inválida. Atualize ou confira a chave salva." :
+    confirmed && windowState.status === "expired" && !code.isFetching ? "Código expirado. Aguardando novo código do servidor." :
     "Atualizando código…";
   return (
     <div data-testid="additional-login-live-code" data-login-id={id} data-registration-id={registrationId}
@@ -88,7 +125,7 @@ export function OrderAdditionalAuthenticatorCode({ registrationId, id, loginTitl
       ) : (
         <div className="flex min-w-0 flex-wrap items-center gap-2">
           <span role="status" className="text-xs text-amber-200">{message}</span>
-          {visible && <button type="button" disabled={code.isFetching} onClick={() => void refetch()} aria-label={"Atualizar código de " + loginTitle}
+          {visible && <button type="button" disabled={code.isFetching} onClick={() => { void Promise.all([clock.refetch(), refetch()]); }} aria-label={"Atualizar código de " + loginTitle}
             className="rounded-md border border-red-400/30 px-2 py-1 text-xs text-red-200 disabled:opacity-50">
             <RefreshCw className={"mr-1 inline h-3 w-3 " + (code.isFetching ? "animate-spin" : "")} aria-hidden="true" /> Atualizar
           </button>}
