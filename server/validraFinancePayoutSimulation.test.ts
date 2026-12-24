@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { AUTO_PAYOUT_ENABLED, decimalAmount, parseOfficialPreview, planSimulation,
-  preparePreviewRequest, simulationKeys, type SimulationEvidence } from "./validraFinancePayoutSimulation";
+  preparePreviewRequest, simulationKeys, classifyPreviewFixture, classifyPayoutFixture, type SimulationEvidence } from "./validraFinancePayoutSimulation";
 
 const now = Date.parse("2026-12-24T12:00:00Z");
 const cycleId = "a".repeat(64);
@@ -76,5 +76,58 @@ describe("ValidraPay Phase 2B isolated protocol", () => {
       { availableCents: 9999 }, { institutionAvailableCents: 9999 },
       { reserveCents: 1 }, { maxOrderCents: 9949 },
     ]) expect(() => planSimulation(input(raw, { ...evidence, ...changed }))).toThrow("insufficient_or_local_limit");
+  });
+});
+
+
+describe("Phase 2B preview recovery and reconciliation fixtures", () => {
+  const classify = (response: Parameters<typeof classifyPreviewFixture>[0]["response"], attempt = 1, nowMs = now) =>
+    classifyPreviewFixture({ response, attempt, nowMs, startedMs: now, expectedAmountCents: 9950 });
+  it("recognizes only a valid successful preview", () => {
+    expect(classify({ status: 201, body: raw }).action).toBe("ready");
+    expect(classify({ status: 201, body: { ...raw, total: "0.00" } })).toEqual({ action: "review", reason: "invalid_response" });
+    expect(classify({ status: 200, body: raw }).action).toBe("review");
+  });
+  it("respects Retry-After, using only the same preview operation", () => {
+    expect(classify({ status: 503, body: { code: "preview_pending" }, retryAfter: "17" })).toEqual({ action: "retry_same_preview", notBeforeMs: now + 17_000 });
+    expect(classify({ status: 429, body: { code: "rate_limited" }, retryAfter: "1" }, 2)).toEqual({ action: "retry_same_preview", notBeforeMs: now + 4000 });
+    expect(classify(null).action).toBe("retry_same_preview");
+    expect(classify({ status: 409, body: { code: "request_in_progress" } }).action).toBe("retry_same_preview");
+  });
+  it("halts on excessive, malformed or exhausted retry budgets", () => {
+    expect(classify(null, 3)).toEqual({ action: "review", reason: "retry_budget" });
+    expect(classify({ status: 429, body: { code: "rate_limited" }, retryAfter: "301" })).toEqual({ action: "review", reason: "retry_budget" });
+    expect(classify({ status: 503, body: { code: "preview_pending" }, retryAfter: "-1" })).toEqual({ action: "review", reason: "invalid_response" });
+    expect(classify(null, 2, now + 299000)).toEqual({ action: "review", reason: "retry_budget" });
+  });
+  it("never retries idempotency conflicts, forbidden, cooldown or unknown responses", () => {
+    expect(classify({ status: 409, body: { code: "idempotency_key_reused" } })).toEqual({ action: "review", reason: "idempotency_conflict" });
+    for (const [status, code] of [[401, "signature_expired"], [403, "forbidden"], [422, "cooldown_active"], [422, "destination_unavailable"], [503, "unknown"] ] as const)
+      expect(classify({ status, body: { code } }).action).toBe("review");
+  });
+  const payout = {
+    id: "pay_" + "2".repeat(32), status: "settled", amount: "99.50", fee: "0.50",
+    recipient: { name: raw.recipient.name, document_masked: raw.recipient.document_masked, institution_name: raw.recipient.institution_name },
+    ownership: "own", end_to_end_id: "E" + "1".repeat(31),
+    created_at: "2026-12-24T11:59:00Z", updated_at: "2026-12-24T12:00:00Z",
+  };
+  const expected = { providerId: payout.id, amountCents: 9950, feeCents: 50, recipient: payout.recipient,
+    ownership: "own" as const, lastObservedMs: now - 30000, nowMs: now };
+  it("requires a matching provider identifier, amount, fee, recipient and settlement reference", () => {
+    expect(classifyPayoutFixture(payout, expected)).toBe("simulated_settled");
+    for (const changed of [
+      { id: "pay_" + "3".repeat(32) }, { amount: "99.51" }, { fee: "0.51" },
+      { recipient: { ...payout.recipient, name: "OUTRO TITULAR" } }, { end_to_end_id: null },
+      { end_to_end_id: "fake" }, { ownership: "third_party" },
+      { updated_at: "2026-12-24T11:59:10Z" }, { updated_at: "2026-12-24T12:01:00Z" },
+    ]) expect(classifyPayoutFixture({ ...payout, ...changed }, expected)).toBe("review");
+  });
+  it("keeps nonfinal, refunded, failed and unknown outcomes from releasing a new order", () => {
+    for (const status of ["processing", "pending_approval"]) {
+      expect(classifyPayoutFixture({ ...payout, status, end_to_end_id: null }, expected)).toBe("pending");
+      expect(classifyPayoutFixture({ ...payout, status }, expected)).toBe("review");
+    }
+    for (const status of ["rejected", "failed", "cancelled", "refunded_by_recipient", "partially_refunded_by_recipient", "unknown"])
+      expect(classifyPayoutFixture({ ...payout, status }, expected)).toBe("review");
   });
 });
