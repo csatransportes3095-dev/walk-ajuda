@@ -6,6 +6,9 @@ on:
       - 'client/src/components/OrderAdditionalLoginsAdmin.tsx'
       - 'client/src/components/OrderAdditionalAuthenticatorCode.tsx'
       - 'shared/orderAdditionalAuthenticatorClock.ts'
+      - 'scripts/order-additional-authenticator-browser.mjs'
+      - 'scripts/order-additional-authenticator-vite.config.ts'
+      - 'scripts/order-additional-authenticator-fixture.ts'
       - 'client/src/components/OrderAuthenticatorPanel.tsx'
       - 'client/src/pages/AdminOrders.tsx'
       - 'server/orderAuthenticatorPanelVisual.test.ts'
@@ -63,3 +66,11 @@ jobs:
         run: node --test scripts/order-login-render-compat.test.mjs
       - run: pnpm exec vitest run server/orderAuthenticatorPanelVisual.test.ts server/orderAdditionalAuthenticatorPanel.test.ts server/orderLoginVisibility.test.ts server/orderLoginImprovements.test.ts server/adminAuthenticatorOrder.test.ts server/adminAuthenticatorVault.test.ts server/emailDeliveryPrivacy.test.ts
       - run: pnpm build
+
+      - name: Browser test of linking, QR, code renewal and scoped deletion (synthetic logins only)
+        run: |
+          npm install --prefix "$RUNNER_TEMP/order-auth-browser" --no-save --ignore-scripts playwright@1.56.1
+          "$RUNNER_TEMP/order-auth-browser/node_modules/.bin/playwright" install --with-deps chromium
+          pnpm exec esbuild scripts/order-additional-authenticator-fixture.ts --bundle --platform=node --format=esm --outfile="$RUNNER_TEMP/order-auth-browser/totp-fixture.mjs"
+          cp scripts/order-additional-authenticator-browser.mjs "$RUNNER_TEMP/order-auth-browser/smoke.mjs"
+          node "$RUNNER_TEMP/order-auth-browser/smoke.mjs"

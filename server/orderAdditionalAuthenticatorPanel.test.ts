@@ -21,7 +21,12 @@ describe("additional login authenticator isolation",()=>{
     expect(card).toContain("getAdditionalQrForAdmin.invalidate({ registrationId, id })");
     expect(card).toContain("getAdditionalAuthenticatorCodeForAdmin.invalidate({ registrationId, id })");
     expect(card).toContain("registrationId, id, ...draft");
-    expect(card).toContain("!authenticatorChanged && !save.isPending && Boolean(savedAuthCode)");
+    expect(card).toContain("Boolean(savedAuthCode) && !save.isPending && !saveAuthenticator.isPending");
+    expect(card).toContain("CRIAR E VINCULAR");
+    expect(card).toContain("saveAuthenticator.mutate({ registrationId, id, ...patch })");
+    expect(card).toContain("saveAuthenticator.mutate({ registrationId, id, authCode: '', authenticatorQrAction: 'delete' })");
+    expect(live).toContain("onClick={onDelete}");
+    expect(card).toContain("authenticatorSecret={savedAuthCode}");
     expect(card).toContain("registrationId={registrationId} id={id} loginTitle={loginTitle}");
     expect(card).toContain('key={registrationId + ":" + row.id}');
     expect(live).toContain("getAdditionalAuthenticatorCodeForAdmin.useQuery(\n    { registrationId, id },");
