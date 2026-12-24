@@ -1,6 +1,7 @@
 import { useState, useMemo, useRef } from "react";
 import { trpc } from "@/lib/trpc";
 import AdminHeader from "@/components/AdminHeader";
+import { ValidraFinanceReadPanel } from "@/components/ValidraFinanceReadPanel";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -33,7 +34,7 @@ function fmtDateTime(ts: number | null | undefined): string {
 function startOfDay(d: Date) { const x = new Date(d); x.setHours(0, 0, 0, 0); return x.getTime(); }
 function endOfDay(d: Date) { const x = new Date(d); x.setHours(23, 59, 59, 999); return x.getTime(); }
 
-type TabId = "resumo" | "vendas" | "fluxo" | "relatorios";
+type TabId = "resumo" | "vendas" | "fluxo" | "relatorios" | "validra";
 type StatusFilter = "all" | "pendente" | "pago" | "cancelado";
 type GroupBy = "day" | "week" | "month" | "year";
 
@@ -273,12 +274,13 @@ export default function AdminFinanceiro() {
         </div>
 
         {/* Abas */}
-        <div className="flex gap-1 mb-6 bg-gray-900 p-1 rounded-xl border border-gray-800 w-fit">
+        <div className="flex flex-wrap gap-1 mb-6 bg-gray-900 p-1 rounded-xl border border-gray-800 w-fit">
           {([
             { id: "resumo", label: "📊 Resumo" },
             { id: "vendas", label: "🛒 Vendas" },
             { id: "fluxo", label: "📈 Fluxo de Caixa" },
             { id: "relatorios", label: "📄 Relatórios" },
+            { id: "validra", label: "💳 ValidraPay" },
           ] as { id: TabId; label: string }[]).map(t => (
             <button key={t.id} onClick={() => setTab(t.id)}
               className={`px-4 py-2 rounded-lg text-sm font-medium transition-colors ${tab === t.id ? "bg-green-600 text-white" : "text-gray-400 hover:text-white hover:bg-gray-800"}`}>
@@ -286,6 +288,8 @@ export default function AdminFinanceiro() {
             </button>
           ))}
         </div>
+
+        {tab === "validra" && <ValidraFinanceReadPanel />}
 
         {/* ── ABA RESUMO ── */}
         {tab === "resumo" && (

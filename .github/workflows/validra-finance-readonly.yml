@@ -1,0 +1,36 @@
+name: ValidraPay financeiro - consulta isolada
+on:
+  pull_request:
+    branches: [fix/h2ads-proxy-failover-20261213]
+    paths:
+      - 'server/validraFinanceRead*.ts'
+      - 'server/_core/index.ts'
+      - 'shared/validraFinanceView.ts'
+      - 'client/src/components/ValidraFinanceReadPanel.tsx'
+      - 'client/src/pages/AdminFinanceiro.tsx'
+      - '.github/workflows/validra-finance-readonly.yml'
+permissions:
+  contents: read
+jobs:
+  finance-read:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Preserve checkout, customer data, webhooks and existing payment notifications
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          git diff --exit-code "$BASE_SHA" HEAD -- server/validraPay.ts server/validraWebhook.ts server/validraNoticeWorker.ts server/validraCartWorker.ts server/validraCheckout.ts server/validraCommercial.ts server/routers.ts server/loans server/routers/loans.ts drizzle client/src/components/ValidraCartCheckout.tsx client/src/pages/OrderTracking.tsx
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - name: Synthetic API and admin authorization tests
+        run: pnpm exec vitest run server/validraFinanceRead.test.ts server/validraFinanceReadRoute.test.ts server/validraPay.test.ts server/validraCartApi.test.ts server/validraCartTotals.test.ts server/checkoutPaymentProvider.exclusive.test.ts
+      - run: pnpm build
