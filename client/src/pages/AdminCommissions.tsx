@@ -1,4 +1,4 @@
-import { commissionReferrerKey, planCommissionConsolidation, canAuthorizeCommissionException } from "@shared/commissionConsolidation";
+import { commissionReferrerKey, planCommissionConsolidation, canAuthorizeCommissionException, parseCommissionOrderPriceCents, COMMISSION_EXCEPTION_MIN_ORDER_CENTS } from "@shared/commissionConsolidation";
 import { buildBatchPixRequestLink, buildLegacyPixRequestLink } from "@shared/commissionBatchPixRequest";
 import { useState } from "react";
 import { trpc } from "@/lib/trpc";
@@ -681,6 +681,7 @@ export default function AdminCommissions() {
                     const isInvalid = classifyAdminCommission(c) === "invalid";
                     const isPromotion = Boolean((c as any).promotionNoCommission);
                     const canAuthorizeException=canAuthorizeCommissionException(c);
+                    const purchaseCents=parseCommissionOrderPriceCents(c.productPurchasePrice);
                     const isEligible = classifyAdminCommission(c) === "liberado";
                     const isUnderReview = classifyAdminCommission(c) === "a_liberar";
                     const isLegacyWaiting = legacyIds.has(c.registrationId);
@@ -784,12 +785,17 @@ export default function AdminCommissions() {
                           </div>
                         </div>
 
+                        {isInvalid && !c.batchId && !canAuthorizeException && (
+                          <div className="w-full xl:w-auto max-w-[240px] rounded-lg border border-slate-600 bg-slate-800/40 p-2 text-[11px] text-slate-300">
+                            {purchaseCents===null?"Valor do pedido ausente ou inválido.":purchaseCents<=COMMISSION_EXCEPTION_MIN_ORDER_CENTS?"Ativação indisponível: pedido precisa ser superior a R$ 450,00.":"Ativação indisponível: confira os bloqueios de pagamento, cancelamento, cupom ou titular."}
+                          </div>
+                        )}
                         {canAuthorizeException && (
                           <div className="w-full xl:w-auto min-w-[200px] rounded-xl border border-amber-400/40 bg-amber-500/10 p-3 space-y-2">
                             {exceptionEdit?.registrationId===c.registrationId ? (
                               <>
                                 <p className="text-xs font-black text-amber-200">ATIVAR COMISSÃO — EXCEÇÃO ADM</p>
-                                <p className="text-[11px] text-slate-300">Somente esta indicação. A classificação anterior ficará no histórico.</p>
+                                <p className="text-[11px] text-slate-300">Pedido de {formatMoney(purchaseCents||0)} — superior a R$ 450,00. Somente esta indicação. A classificação anterior ficará no histórico.</p>
                                 <label className="block text-xs text-white">Valor da comissão (R$)
                                   <input value={exceptionEdit.value} inputMode="decimal" placeholder="50,00"
                                     onChange={e=>setExceptionEdit(previous=>previous?{...previous,value:e.target.value.replace(/[^0-9.,]/g,"")}:previous)}
