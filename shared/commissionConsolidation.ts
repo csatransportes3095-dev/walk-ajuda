@@ -12,11 +12,12 @@ export type ConsolidationRow = AdminCommissionRow & {
   frozenReferrerPhone?: string | null;
   cartCouponCode?: string | null;
   batchId?: number | null;
+  consolidationBlocked?: boolean;
 };
 
 export function isPendingConsolidation(row: ConsolidationRow): boolean {
   const key = commissionReferrerKey(row.referredByPhone);
-  return Boolean(key) && !row.batchId && !String(row.cartCouponCode ?? "").trim() &&
+  return Boolean(key) && !row.batchId && !row.consolidationBlocked && !String(row.cartCouponCode ?? "").trim() &&
     (!row.frozenReferrerPhone || commissionReferrerKey(row.frozenReferrerPhone) === key) &&
     classifyAdminCommission(row) === "a_liberar" &&
     Number.isSafeInteger(row.commissionValue) && Number(row.commissionValue) > 0 &&
