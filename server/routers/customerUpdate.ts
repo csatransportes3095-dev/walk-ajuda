@@ -18,7 +18,10 @@ import {
 import { syncUnifiedCustomerRegistry } from "../customerIdentity";
 import { storagePut } from "../storage";
 import { getMissingCustomerProfileFields } from "../customerProfileRequirements";
-import { generateNextCustomerNumber } from "../customerNumberSequence";
+import { generateNextCustomerNumber, withCustomerNumberAllocation, assignCustomerNumber } from "../customerNumberSequence";
+import { parse as parseCookieHeader } from "cookie";
+import jwt from "jsonwebtoken";
+import { getAdminJwtSecret } from "../adminJwt";
 import { getVerifiedCustomerOtpSession, isCustomerOtpModeEnabled } from "../customerOtpAccess";
 
 const SESSION_DURATION_MS = 90 * 24 * 60 * 60 * 1000;
@@ -115,6 +118,27 @@ async function createSession(db: any, phone: string) {
     VALUES (${phone}, ${token}, ${expiresAt}, NOW(), NOW())
   `);
   return token;
+}
+
+function verifiedNumberAdmin(cookieHeader:string|undefined):string {
+  try {
+    const token=parseCookieHeader(cookieHeader||"").admin_token;
+    const secret=getAdminJwtSecret();
+    if(!token||!secret)throw new Error("missing");
+    const payload=jwt.verify(token,secret);
+    if(typeof payload==="string"||payload.role!=="admin"||typeof payload.sub!=="string"||!payload.sub.trim()||payload.sub.length>128)
+      throw new Error("invalid");
+    return payload.sub;
+  }catch{throw new TRPCError({code:"FORBIDDEN",message:"Sessão administrativa inválida."});}
+}
+async function changeOfficialNumber(...args:Parameters<typeof assignCustomerNumber>) {
+  try {return await assignCustomerNumber(...args);}
+  catch(error){
+    if(error instanceof TRPCError)throw error;
+    const e=error as {code?:unknown;cause?:{code?:unknown}}|null;
+    console.error("[customer-number] allocation failed",String(e?.cause?.code??e?.code??"unknown").replace(/[^a-zA-Z0-9_-]/g,"").slice(0,80));
+    throw new TRPCError({code:"CONFLICT",message:"Não foi possível confirmar o número de cadastro. Atualize a tela antes de tentar novamente."});
+  }
 }
 
 export const customerUpdateRouter = router({
@@ -234,40 +258,22 @@ export const customerUpdateRouter = router({
 
   generateCustomerNumber: adminProcedure
     .input(z.object({ customerId: z.number().int().positive() }))
-    .mutation(async ({ input }) => {
-      const db = await getDb() as any;
-      if (!db) throw new TRPCError({ code: "INTERNAL_SERVER_ERROR", message: "Banco indisponível." });
-      const current = await rows(db, sql`
-        SELECT id, customerNumber
-        FROM customers
-        WHERE id=${input.customerId} AND deletedAt IS NULL
-        LIMIT 1
-      `);
-      if (!current[0]) {
-        throw new TRPCError({ code: "NOT_FOUND", message: "Cadastro não encontrado." });
-      }
-      if (current[0].customerNumber != null) {
-        return { success: true, customerNumber: Number(current[0].customerNumber), unchanged: true };
-      }
+    .mutation(async ({input,ctx})=>{
+      const db=await getDb();
+      if(!db)throw new TRPCError({code:"INTERNAL_SERVER_ERROR",message:"Banco indisponível."});
+      return changeOfficialNumber(db,input,verifiedNumberAdmin(ctx.req.headers.cookie));
+    }),
 
-      const customerNumber = await generateNextCustomerNumber(db);
-      await db.execute(sql`
-        UPDATE customers
-        SET customerNumber=${customerNumber}, updatedAt=NOW()
-        WHERE id=${input.customerId} AND deletedAt IS NULL AND customerNumber IS NULL
-      `);
-
-      const refreshed = await rows(db, sql`
-        SELECT customerNumber
-        FROM customers
-        WHERE id=${input.customerId}
-        LIMIT 1
-      `);
-      return {
-        success: true,
-        customerNumber: Number(refreshed[0]?.customerNumber || customerNumber),
-        unchanged: false,
-      };
+  regenerateCustomerNumber: adminProcedure
+    .input(z.object({
+      customerId:z.number().int().positive(),
+      expectedNumber:z.number().int().min(-2147483648).max(2147483647),
+      confirmed:z.literal(true),
+    }))
+    .mutation(async ({input,ctx})=>{
+      const db=await getDb();
+      if(!db)throw new TRPCError({code:"INTERNAL_SERVER_ERROR",message:"Banco indisponível."});
+      return changeOfficialNumber(db,input,verifiedNumberAdmin(ctx.req.headers.cookie),true);
     }),
 
   adminCreatePartial: adminProcedure
@@ -330,12 +336,13 @@ export const customerUpdateRouter = router({
         referredBy = String(referrer.name || "").trim();
       }
 
-      const customerNumber = await generateNextCustomerNumber(db);
       const name = normalizeCustomerText(String(input.name || "")) || "CADASTRO RECUPERADO";
       const city = normalizeCustomerText(String(input.city || ""));
       const profilePhotoUrl = String(input.profilePhotoUrl || "").trim();
 
-      await db.execute(sql`
+      await withCustomerNumberAllocation(db,async tx=>{
+      const customerNumber=await generateNextCustomerNumber(tx);
+      await tx.execute(sql`
         INSERT INTO customers (
           customerNumber, name, phone, email, city, uf, cpf,
           referredBy, referredByPhone, profilePhotoUrl
@@ -345,6 +352,7 @@ export const customerUpdateRouter = router({
           ${referredBy ? normalizeCustomerText(referredBy) : null}, ${referredByPhone || null}, ${profilePhotoUrl || null}
         )
       `);
+      });
 
       try {
         await syncUnifiedCustomerRegistry();
