@@ -15,20 +15,24 @@ export type ConsolidationRow = AdminCommissionRow & {
   consolidationBlocked?: boolean;
 };
 
-export function isPendingConsolidation(row: ConsolidationRow): boolean {
+function isEligibleConsolidation(row: ConsolidationRow, status: "a_liberar" | "liberado"): boolean {
   const key = commissionReferrerKey(row.referredByPhone);
   return Boolean(key) && !row.batchId && !row.consolidationBlocked && !String(row.cartCouponCode ?? "").trim() &&
     (!row.frozenReferrerPhone || commissionReferrerKey(row.frozenReferrerPhone) === key) &&
-    classifyAdminCommission(row) === "a_liberar" &&
+    classifyAdminCommission(row) === status &&
     Number.isSafeInteger(row.commissionValue) && Number(row.commissionValue) > 0 &&
     Number(row.commissionValue) <= 100_000_000 &&
     Number.isSafeInteger(Number(row.registrationId)) && Number(row.registrationId) > 0;
 }
 
-export function planCommissionConsolidation(rows: readonly ConsolidationRow[], phone: string) {
+export function isPendingConsolidation(row: ConsolidationRow): boolean {
+  return isEligibleConsolidation(row, "a_liberar");
+}
+
+export function planCommissionConsolidation(rows: readonly ConsolidationRow[], phone: string, status: "a_liberar" | "liberado" = "a_liberar") {
   const key = commissionReferrerKey(phone);
   if (!key) throw new Error("Telefone do indicador inválido.");
-  const eligible = rows.filter(row => commissionReferrerKey(row.referredByPhone) === key && isPendingConsolidation(row));
+  const eligible = rows.filter(row => commissionReferrerKey(row.referredByPhone) === key && isEligibleConsolidation(row, status));
   const items = eligible.map(row => ({ registrationId: Number(row.registrationId), commissionValue: Number(row.commissionValue) }))
     .sort((a,b) => a.registrationId - b.registrationId);
   if (new Set(items.map(item => item.registrationId)).size !== items.length)

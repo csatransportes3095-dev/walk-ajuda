@@ -2,7 +2,7 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { createPool } from "mysql2/promise";
 import { drizzle } from "drizzle-orm/mysql2";
 import { sql } from "drizzle-orm";
-import { assertCommissionNotInBatch, confirmCommissionBatchPayment, ensureCommissionBatchSchema, releaseCommissionBatch, withCommissionWriteLock } from "./referralCommissionBatch";
+import { assertCommissionNotInBatch, confirmCommissionBatchPayment, ensureCommissionBatchSchema, releaseCommissionBatch, withCommissionWriteLock, undoCommissionBatchRelease, confirmLegacyCommissionPayment, undoLegacyCommissionRelease, attachCommissionPixRequestMarks, markCommissionPixRequested, buildCommissionPixRequestScopes } from "./referralCommissionBatch";
 
 const fixtureUrl = process.env.COMMISSION_BATCH_TEST_DB;
 const phone = "11987654321";
@@ -26,7 +26,9 @@ async function loadRows(connection: Db) {
   const result: any = await connection.execute(sql`SELECT a.id AS registrationId,a.ownerPhone AS referredByPhone,
     COALESCE(o.commissionValue,a.amount) AS commissionValue,o.releaseStatus AS manualStatus,
     h.commissionPaid,h.referralInvalid,r.status AS commissionStatus,
-    i.batchId,b.status AS batchStatus FROM accessCodePhones a
+    i.batchId,b.status AS batchStatus,b.totalCents AS batchTotal,b.itemCount AS batchCount,b.referrerPhone AS batchReferrerPhone,
+    (SELECT CAST(MAX(audit.id) AS CHAR) FROM referralCommissionManualAudit audit WHERE audit.registrationId=a.id) AS manualAuditRevision
+    FROM accessCodePhones a
     JOIN orderStatusHistory h ON h.registrationId=a.id
     JOIN referralCommissionAttributions r ON r.registrationId=a.id
     LEFT JOIN referralCommissionManualOverrides o ON o.registrationId=a.id
@@ -36,7 +38,7 @@ async function loadRows(connection: Db) {
     commissionValue:Number(row.commissionValue), batchId:row.batchId ? Number(row.batchId) : null,
     consolidationBlocked:Number(row.commissionPaid) === 1 || Number(row.referralInvalid) === 1}));
 }
-async function count(table: "referralCommissionBatches" | "referralCommissionBatchItems" | "referralCommissionManualAudit" | "referralCommissionManualOverrides") {
+async function count(table: "referralCommissionPixRequests" | "referralCommissionBatches" | "referralCommissionBatchReversedItems" | "referralCommissionBatchItems" | "referralCommissionManualAudit" | "referralCommissionManualOverrides") {
   const result: any = await db.execute(sql`SELECT COUNT(*) AS n FROM ${sql.identifier(table)}`);
   return Number(result[0][0].n);
 }
@@ -62,7 +64,7 @@ describe.skipIf(!fixtureUrl)("isolated MySQL commission batch transactions using
   }, 30000);
   beforeEach(async () => {
     await db.execute(sql`DROP TRIGGER IF EXISTS fail_commission_fixture_audit`);
-    for (const table of ["referralCommissionBatchItems","referralCommissionBatches","referralCommissionManualAudit",
+    for (const table of ["referralCommissionPixRequests","referralCommissionBatchReversedItems","referralCommissionBatchItems","referralCommissionBatches","referralCommissionManualAudit",
       "referralCommissionManualOverrides","referralCommissionAttributions","orderStatusHistory","accessCodePhones"])
       await db.execute(sql`DELETE FROM ${sql.identifier(table)}`);
   });
@@ -129,5 +131,149 @@ describe.skipIf(!fixtureUrl)("isolated MySQL commission batch transactions using
     await db.execute(sql`UPDATE orderStatusHistory SET referralInvalid=1 WHERE registrationId=3`);
     await expect(confirm(second.batchId,"fixture-reference-002")).rejects.toThrow();
     expect((await loadRows(db)).find(row=>row.registrationId===3)?.commissionPaid).toBe(0);
+  });
+  const undo = (batchId:number, count:number, total=count*5000) =>
+    undoCommissionBatchRelease(db,loadRows,{batchId,count,total,confirmedUnpaid:true},"fixture-admin");
+
+  async function seedLegacy(id:number) {
+    await seed(id);
+    await db.execute(sql`INSERT INTO referralCommissionManualOverrides
+      (registrationId,commissionValue,releaseStatus,updatedBy) VALUES (${id},5000,'liberado','fixture-admin')`);
+  }
+
+  it.each([1,2])("undoes %i indications, archives original batch and permits one new release",async n=>{
+    const ids=Array.from({length:n},(_,i)=>i+1);
+    for(const id of ids)await seed(id);
+    const batch=await release(ids);
+    await expect(undo(batch.batchId,n,n*5000-1)).rejects.toThrow();
+    expect(await count("referralCommissionBatchItems")).toBe(n);
+    expect(await undo(batch.batchId,n)).toMatchObject({total:n*5000,count:n});
+    expect(await count("referralCommissionBatches")).toBe(1);
+    expect(await count("referralCommissionBatchItems")).toBe(0);
+    expect(await count("referralCommissionBatchReversedItems")).toBe(n);
+    expect(await count("referralCommissionManualAudit")).toBe(n*2);
+    expect((await loadRows(db)).every(row=>row.commissionPaid===0 && row.manualStatus==="a_liberar")).toBe(true);
+    const archive:any=await db.execute(sql`SELECT b.status,a.commissionValue,a.reversedBy FROM referralCommissionBatches b
+      JOIN referralCommissionBatchReversedItems a ON a.batchId=b.id WHERE b.id=${batch.batchId}`);
+    expect(archive[0]).toHaveLength(n);
+    expect(archive[0].every((row:any)=>row.status==="desfeita" && Number(row.commissionValue)===5000 && row.reversedBy==="fixture-admin")).toBe(true);
+    await expect(undo(batch.batchId,n)).rejects.toThrow();
+    await expect(confirm(batch.batchId)).rejects.toThrow();
+    const second=await release(ids);
+    expect(second.batchId).not.toBe(batch.batchId);
+    expect(await count("referralCommissionBatchItems")).toBe(n);
+    expect(await count("referralCommissionBatchReversedItems")).toBe(n);
+  });
+  it("blocks undo if paid flags or receipt evidence exist, including paid batches",async()=>{
+    await seed(1);
+    const batch=await release([1]);
+    await db.execute(sql`UPDATE referralCommissionAttributions SET paymentReference='external-evidence' WHERE registrationId=1`);
+    await expect(undo(batch.batchId,1)).rejects.toThrow();
+    await db.execute(sql`UPDATE referralCommissionAttributions SET paymentReference=NULL WHERE registrationId=1`);
+    await confirm(batch.batchId);
+    await expect(undo(batch.batchId,1)).rejects.toThrow();
+    expect(await count("referralCommissionBatchReversedItems")).toBe(0);
+    expect(await count("referralCommissionBatchItems")).toBe(1);
+  });
+  it("rolls back every undo change if an audit write fails",async()=>{
+    await seed(1);await seed(2);
+    const batch=await release([1,2]);
+    await db.execute(sql.raw("CREATE TRIGGER fail_commission_fixture_audit BEFORE INSERT ON referralCommissionManualAudit FOR EACH ROW BEGIN IF NEW.registrationId = 2 THEN SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'fixture rollback'; END IF; END"));
+    await expect(undo(batch.batchId,2)).rejects.toThrow();
+    expect(await count("referralCommissionBatchReversedItems")).toBe(0);
+    expect(await count("referralCommissionBatchItems")).toBe(2);
+    expect((await loadRows(db)).every(row=>row.manualStatus==="liberado")).toBe(true);
+  });
+  it("serializes undo versus confirmation so only one can succeed",async()=>{
+    await seed(1);await seed(2);
+    const batch=await release([1,2]);
+    const outcomes=await Promise.allSettled([undo(batch.batchId,2),confirm(batch.batchId)]);
+    expect(outcomes.filter(x=>x.status==="fulfilled")).toHaveLength(1);
+    const rows=await loadRows(db);
+    expect(rows.every(row=>row.commissionPaid===1 && row.batchStatus==="paga") ||
+      rows.every(row=>row.commissionPaid===0 && row.manualStatus==="a_liberar" && !row.batchId)).toBe(true);
+  },20000);
+  it.each([1,2])("confirms %i previously released indications atomically with one receipt and batch",async n=>{
+    const ids=Array.from({length:n},(_,i)=>i+1);
+    for(const id of ids)await seedLegacy(id);
+    expect(await count("referralCommissionBatches")).toBe(0);
+    const input={referrerPhone:phone,registrationIds:ids,total:5000*n,paymentReference:"fixture-legacy-001",confirmed:true as const};
+    await expect(confirmLegacyCommissionPayment(db,loadRows,{...input,total:input.total-1},"fixture-admin")).rejects.toThrow();
+    expect(await count("referralCommissionBatches")).toBe(0);
+    const result=await confirmLegacyCommissionPayment(db,loadRows,input,"fixture-admin");
+    expect(result).toMatchObject({total:5000*n,count:n});
+    expect(await count("referralCommissionBatches")).toBe(1);
+    expect((await loadRows(db)).every(row=>row.commissionPaid===1 && row.batchStatus==="paga")).toBe(true);
+    await expect(confirmLegacyCommissionPayment(db,loadRows,input,"fixture-admin")).rejects.toThrow();
+  });
+  it("undoes an old single release without creating a batch or payment",async()=>{
+    await seedLegacy(1);
+    const input={referrerPhone:phone,registrationIds:[1],total:5000,confirmedUnpaid:true as const};
+    await expect(undoLegacyCommissionRelease(db,loadRows,input,"fixture-admin")).resolves.toMatchObject({total:5000,count:1});
+    expect(await count("referralCommissionBatches")).toBe(0);
+    expect(await count("referralCommissionManualAudit")).toBe(1);
+    expect((await loadRows(db))[0]).toMatchObject({commissionPaid:0,manualStatus:"a_liberar"});
+    await expect(undoLegacyCommissionRelease(db,loadRows,input,"fixture-admin")).rejects.toThrow();
+    await expect(release([1])).resolves.toMatchObject({total:5000,count:1});
+  });
+  const markPix=async (ids:number[],key:string,actor="fixture-admin")=>
+    markCommissionPixRequested(db,loadRows,{requestKey:key,registrationIds:ids,confirmedSent:true},actor);
+
+  it.each([1,2])("persists Pix requested for %i released indications without recording payment",async n=>{
+    const ids=Array.from({length:n},(_,i)=>i+1);
+    for(const id of ids)await seed(id);
+    const batch=await release(ids);
+    const before=await attachCommissionPixRequestMarks(db,await loadRows(db));
+    expect(before.every(row=>row.pixRequestedAt===null)).toBe(true);
+    const key=before[0].pixRequestKey!;
+    expect(key).toMatch(/^[a-f0-9]{64}$/);
+    expect(before.every(row=>row.pixRequestKey===key)).toBe(true);
+    await expect(markPix([999],key)).rejects.toThrow();
+    const mark=await markPix(ids,key);
+    expect(mark.pixRequestedAt).toBeGreaterThan(0);
+    expect(await markPix(ids,key,"other-admin")).toEqual(mark);
+    expect(await count("referralCommissionPixRequests")).toBe(1);
+    const refreshed=await attachCommissionPixRequestMarks(db,await loadRows(db));
+    expect(refreshed.every(row=>row.pixRequestedAt===mark.pixRequestedAt && row.pixRequestedBy==="fixture-admin" &&
+      row.batchStatus==="liberado" && row.commissionPaid===0)).toBe(true);
+    expect(await count("referralCommissionBatches")).toBe(1);
+    await undo(batch.batchId,n);
+    expect((await attachCommissionPixRequestMarks(db,await loadRows(db))).every(row=>row.pixRequestKey===null)).toBe(true);
+    await expect(markPix(ids,key)).rejects.toThrow();
+    await release(ids);
+    const after=await attachCommissionPixRequestMarks(db,await loadRows(db));
+    expect(after.every(row=>row.pixRequestedAt===null && row.pixRequestKey!==key)).toBe(true);
+    expect(await count("referralCommissionPixRequests")).toBe(1);
+  });
+
+  it("marks a previously released single commission without migrating it or inventing a payment",async()=>{
+    await seedLegacy(1);
+    let rows=await attachCommissionPixRequestMarks(db,await loadRows(db));
+    const originalKey=rows[0].pixRequestKey!;
+    expect(originalKey).toMatch(/^[a-f0-9]{64}$/);
+    await markPix([1],originalKey);
+    rows=await attachCommissionPixRequestMarks(db,await loadRows(db));
+    expect(rows[0]).toMatchObject({pixRequestedBy:"fixture-admin",commissionPaid:0,manualStatus:"liberado",batchId:null});
+    expect(await count("referralCommissionBatches")).toBe(0);
+    await seedLegacy(2);
+    rows=await attachCommissionPixRequestMarks(db,await loadRows(db));
+    expect(rows.every(row=>row.pixRequestedAt===null && row.pixRequestKey!==originalKey)).toBe(true);
+    await expect(markPix([1],originalKey)).rejects.toThrow();
+    const key=rows[0].pixRequestKey!;
+    await markPix([1,2],key);
+    const selection={referrerPhone:phone,registrationIds:[1,2],total:10000,confirmedUnpaid:true as const};
+    await undoLegacyCommissionRelease(db,loadRows,selection,"fixture-admin");
+    expect((await attachCommissionPixRequestMarks(db,await loadRows(db))).every(row=>row.pixRequestKey===null)).toBe(true);
+    await expect(markPix([1,2],key)).rejects.toThrow();
+  });
+
+  it("refuses Pix-request marks for a paid or inconsistent release",async()=>{
+    await seed(1);
+    const batch=await release([1]);
+    const scope=buildCommissionPixRequestScopes(await loadRows(db))[0];
+    await confirm(batch.batchId);
+    await expect(markPix([1],scope.requestKey)).rejects.toThrow();
+    expect(await count("referralCommissionPixRequests")).toBe(0);
+    expect((await attachCommissionPixRequestMarks(db,await loadRows(db)))[0].pixRequestKey).toBeNull();
   });
 });
