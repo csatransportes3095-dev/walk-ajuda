@@ -1,3 +1,4 @@
+import { ensureCommissionBatchSchema, releaseCommissionBatch, confirmCommissionBatchPayment, withCommissionWriteLock, assertCommissionNotInBatch } from "./referralCommissionBatch";
 import { videoSharePreviewRouter } from "./videoSharePreview";
 import { validateShareImageUpload } from "./shareImageUpload";
 import { getH2BrowserIdentity, publishH2BrowserIcon, restoreH2BrowserIcon } from "./h2BrowserIdentity";
@@ -490,6 +491,199 @@ const storefrontCardBackgroundInput = {
     .nullable().optional(),
   cardBackgroundOpacity: z.number().int().min(0).max(100).nullable().optional(),
 };
+
+async function listAdminReferralCommissions(db: NonNullable<Awaited<ReturnType<typeof import('./db').getDb>>>) {
+      await ensureCommissionReferralStatusColumns(db);
+      await ensureCommissionBatchSchema(db);
+      const commissionCandidates = await loadCommissionCandidates(db);
+      const { getCommissionManualOverrides, applyManualCommissionOverride } = await import('./referralCommissionManual');
+      const rows = await db.execute(`
+        SELECT
+          acp.id as registrationId,
+          acp.cartCouponCode as cartCouponCode,
+          rca.referrerPhone as frozenReferrerPhone,
+          bi.batchId as batchId,
+          b.totalCents as batchTotal,
+          b.itemCount as batchCount,
+          b.status as batchStatus,
+          acp.phone,
+          c.name as customerName,
+          c.customerNumber as customerNumber,
+          COALESCE(
+            NULLIF(TRIM(c.referredBy), ''),
+            (
+              SELECT NULLIF(TRIM(cr.name), '') FROM customers cr
+              WHERE RIGHT(REGEXP_REPLACE(cr.phone, '[^0-9]', ''), 11) = RIGHT(REGEXP_REPLACE(c.referredByPhone, '[^0-9]', ''), 11)
+              LIMIT 1
+            ),
+            c.referredByPhone
+          ) as referredBy,
+          c.referredByPhone,
+          rca.status as frozenCommissionStatus,
+          rca.commissionRule as frozenCommissionRule,
+          rca.commissionValue as frozenCommissionValue,
+          rca.invalidReason as frozenCommissionInvalidReason,
+          rca.orderNumber as frozenOrderNumber,
+          rca.serviceName as frozenServiceName,
+          rca.serviceOption as frozenServiceOption,
+          rca.createdAt as frozenCreatedAt,
+          (SELECT sa.status FROM scheduleAppointments sa
+             WHERE sa.registrationId=acp.id AND sa.subOrderIndex=0
+             ORDER BY sa.id DESC LIMIT 1) AS appointmentStatus,
+          (SELECT sa.confirmedAt FROM scheduleAppointments sa
+             WHERE sa.registrationId=acp.id AND sa.subOrderIndex=0
+             ORDER BY sa.id DESC LIMIT 1) AS appointmentConfirmedAt,
+          (SELECT st2.label FROM orderStatusHistory osh2
+             LEFT JOIN orderStatusTypes st2 ON st2.\`key\`=osh2.status
+             WHERE osh2.registrationId=acp.id
+             ORDER BY osh2.createdAt DESC,osh2.id DESC LIMIT 1) AS latestStatusLabel,
+          (
+            SELECT osh.status FROM orderStatusHistory osh
+            WHERE osh.registrationId = acp.id
+            ORDER BY osh.createdAt DESC LIMIT 1
+          ) as latestStatus,
+          (
+            SELECT osh.serviceName FROM orderStatusHistory osh
+            WHERE osh.registrationId = acp.id AND osh.serviceName IS NOT NULL AND osh.serviceName != ''
+            ORDER BY osh.createdAt ASC LIMIT 1
+          ) as serviceName,
+          (
+            SELECT osh.serviceOption FROM orderStatusHistory osh
+            WHERE osh.registrationId = acp.id AND osh.serviceOption IS NOT NULL AND osh.serviceOption != ''
+            ORDER BY osh.createdAt ASC LIMIT 1
+          ) as serviceOption,
+          (
+            SELECT NULLIF(TRIM(osh.pricePaid), '') FROM orderStatusHistory osh
+            WHERE osh.registrationId = acp.id AND osh.pricePaid IS NOT NULL AND TRIM(osh.pricePaid) != ''
+            ORDER BY osh.createdAt ASC, osh.id ASC LIMIT 1
+          ) as productPurchasePrice,
+          (
+            SELECT UNIX_TIMESTAMP(osh.createdAt) * 1000 FROM orderStatusHistory osh
+            WHERE osh.registrationId = acp.id
+            ORDER BY osh.createdAt ASC LIMIT 1
+          ) as submittedAt,
+          COALESCE((
+            SELECT MAX(osh.commissionPaid) FROM orderStatusHistory osh
+            WHERE osh.registrationId = acp.id
+          ), 0) as commissionPaid,
+          COALESCE((
+            SELECT MAX(osh.referralInvalid) FROM orderStatusHistory osh
+            WHERE osh.registrationId = acp.id
+          ), 0) as referralInvalid,
+          (
+            SELECT osh.referralInvalidReason FROM orderStatusHistory osh
+            WHERE osh.registrationId = acp.id AND osh.referralInvalid = 1
+            ORDER BY osh.createdAt DESC LIMIT 1
+          ) as referralInvalidReason,
+          (
+            SELECT osh.orderNumber FROM orderStatusHistory osh
+            WHERE osh.registrationId = acp.id AND osh.orderNumber IS NOT NULL
+            ORDER BY osh.createdAt ASC LIMIT 1
+          ) as orderNumber,
+          (
+            SELECT COUNT(DISTINCT RIGHT(REGEXP_REPLACE(acp2.phone, '[^0-9]', ''), 11))
+            FROM accessCodePhones acp2
+            LEFT JOIN customers c2 ON RIGHT(REGEXP_REPLACE(c2.phone, '[^0-9]', ''), 11) = RIGHT(REGEXP_REPLACE(acp2.phone, '[^0-9]', ''), 11)
+            WHERE c2.referredBy = c.referredBy
+              AND COALESCE(c2.referredByPhone, '') = COALESCE(c.referredByPhone, '')
+              AND EXISTS (SELECT 1 FROM orderStatusHistory osh3 WHERE osh3.registrationId = acp2.id)
+          ) as totalReferrals,
+          (
+            SELECT cr.profilePhotoUrl FROM customers cr
+            WHERE RIGHT(REGEXP_REPLACE(cr.phone, '[^0-9]', ''), 11) = RIGHT(REGEXP_REPLACE(c.referredByPhone, '[^0-9]', ''), 11)
+            LIMIT 1
+          ) as referrerPhotoUrl,
+          (
+            SELECT cr.customerNumber FROM customers cr
+            WHERE RIGHT(REGEXP_REPLACE(cr.phone, '[^0-9]', ''), 11) = RIGHT(REGEXP_REPLACE(c.referredByPhone, '[^0-9]', ''), 11)
+            LIMIT 1
+          ) as referrerCustomerNumber
+        FROM accessCodePhones acp
+        LEFT JOIN customers c ON RIGHT(REGEXP_REPLACE(c.phone, '[^0-9]', ''), 11) = RIGHT(REGEXP_REPLACE(acp.phone, '[^0-9]', ''), 11)
+        LEFT JOIN referralCommissionAttributions rca ON rca.registrationId = acp.id
+        LEFT JOIN referralCommissionBatchItems bi ON bi.registrationId = acp.id
+        LEFT JOIN referralCommissionBatches b ON b.id = bi.batchId
+        WHERE c.referredByPhone IS NOT NULL
+          AND TRIM(c.referredByPhone) != ''
+          AND EXISTS (SELECT 1 FROM orderStatusHistory osh WHERE osh.registrationId = acp.id)
+          -- Primeiro REGISTRO QUE TEM PEDIDO. Sessoes antigas sem pedido nao podem esconder a indicacao.
+          AND acp.id = (
+            SELECT MIN(acp2.id) FROM accessCodePhones acp2
+            WHERE RIGHT(REGEXP_REPLACE(acp2.phone, '[^0-9]', ''), 11) = RIGHT(REGEXP_REPLACE(acp.phone, '[^0-9]', ''), 11)
+              AND EXISTS (SELECT 1 FROM orderStatusHistory firstOrder WHERE firstOrder.registrationId = acp2.id)
+          )
+        ORDER BY c.referredBy, acp.id DESC
+      `);
+
+      const manualOverrides = await getCommissionManualOverrides(db,
+        (rows[0] as unknown as any[]).map(r => Number(r.registrationId)));
+
+      return (rows[0] as unknown as any[]).map((r: any) => {
+        const legacyResolution = r.frozenCommissionStatus
+          ? null
+          : resolveLegacyCommissionValue({
+              serviceName: r.serviceName,
+              serviceOption: r.serviceOption,
+              candidates: commissionCandidates,
+            });
+        const commissionValue = r.frozenCommissionStatus
+          ? Number(r.frozenCommissionValue ?? 0)
+          : Number(legacyResolution?.value ?? 0);
+        const currentState = resolveReferralCommissionState({
+          frozenStatus: r.frozenCommissionStatus,
+          paid: r.frozenCommissionStatus ? r.frozenCommissionStatus === "paga" : Number(r.commissionPaid) === 1,
+          invalid: r.frozenCommissionStatus ? ["nao_elegivel","cancelada"].includes(String(r.frozenCommissionStatus)) : Number(r.referralInvalid || 0) === 1,
+          appointmentStatus: r.appointmentStatus,
+          appointmentConfirmedAt: r.appointmentConfirmedAt,
+          latestOrderStatus: r.latestStatus,
+          latestOrderStatusLabel: r.latestStatusLabel,
+        });
+        const promotionNoCommission = r.frozenCommissionRule === 'promotion_no_commission';
+        const manualResult = promotionNoCommission ? {
+          commissionValue: 0, paymentState: 'nao_elegivel', paymentLabel: '🏷️ PROMOÇÃO — SEM COMISSÃO', paymentReady: false, manualStatus: null
+        } : applyManualCommissionOverride({
+          commissionValue, paymentState: currentState.state,
+          paymentLabel: currentState.label, paymentReady: currentState.paymentReady,
+        }, manualOverrides.get(Number(r.registrationId)));
+        return {
+          promotionNoCommission,
+          frozenCommissionRule: r.frozenCommissionRule ? String(r.frozenCommissionRule) : null,
+          paymentReady: manualResult.paymentReady,
+          paymentState: manualResult.paymentState,
+          paymentLabel: manualResult.paymentLabel,
+          manualStatus: manualResult.manualStatus,
+          appointmentStatus: r.appointmentStatus ?? null,
+          registrationId: Number(r.registrationId),
+          cartCouponCode: String(r.cartCouponCode || '').trim() ? 'present' : null,
+          frozenReferrerPhone: r.frozenReferrerPhone ? String(r.frozenReferrerPhone) : null,
+          batchId: r.batchId ? Number(r.batchId) : null,
+          batchTotal: r.batchTotal ? Number(r.batchTotal) : null,
+          batchCount: r.batchCount ? Number(r.batchCount) : null,
+          batchStatus: r.batchStatus ? String(r.batchStatus) : null,
+          consolidationBlocked: Number(r.commissionPaid || 0) === 1 || Number(r.referralInvalid || 0) === 1,
+          phone: r.phone as string,
+          customerName: r.customerName as string | null,
+          customerNumber: r.customerNumber ? Number(r.customerNumber) : null,
+          referredBy: r.referredBy as string,
+          referredByPhone: r.referredByPhone as string | null,
+          latestStatus: r.latestStatus as string | null,
+          serviceName: (r.frozenServiceName || r.serviceName) as string | null,
+          serviceOption: (r.frozenServiceOption || r.serviceOption) as string | null,
+          productPurchasePrice: r.productPurchasePrice ? String(r.productPurchasePrice) : null,
+          submittedAt: r.frozenCreatedAt ? new Date(r.frozenCreatedAt).getTime() : (r.submittedAt ? Number(r.submittedAt) : null),
+          commissionPaid: r.frozenCommissionStatus ? (r.frozenCommissionStatus === 'paga' ? 1 : 0) : Number(r.commissionPaid),
+          referralInvalid: promotionNoCommission || (r.frozenCommissionStatus ? (r.frozenCommissionStatus === 'nao_elegivel' || r.frozenCommissionStatus === 'cancelada') : Number(r.referralInvalid || 0) === 1),
+          referralInvalidReason: r.frozenCommissionStatus ? (r.frozenCommissionInvalidReason ? String(r.frozenCommissionInvalidReason) : null) : (r.referralInvalidReason ? String(r.referralInvalidReason) : null),
+          commissionValue: manualResult.commissionValue,
+          commissionStatus: r.frozenCommissionStatus ? String(r.frozenCommissionStatus) : (Number(r.referralInvalid || 0) === 1 ? 'nao_elegivel' : (Number(r.commissionPaid) === 1 ? 'paga' : 'legado')),
+          commissionResolution: r.frozenCommissionStatus ? 'frozen' : (legacyResolution?.reason || 'not_found'),
+          orderNumber: r.frozenOrderNumber ? Number(r.frozenOrderNumber) : (r.orderNumber ? Number(r.orderNumber) : null),
+          totalReferrals: Number(r.totalReferrals ?? 0),
+          referrerPhotoUrl: r.referrerPhotoUrl as string | null,
+          referrerCustomerNumber: r.referrerCustomerNumber ? Number(r.referrerCustomerNumber) : null,
+        };
+      });
+}
 
 export const appRouter = router({
   siteSecurity: siteSecurityRouter,
@@ -6450,6 +6644,12 @@ export const appRouter = router({
       .mutation(async ({ input }) => {
         const db = await (await import('./db')).getDb();
         if (!db) throw new TRPCError({ code: 'INTERNAL_SERVER_ERROR', message: 'Banco indisponível ao atualizar a comissão.' });
+        return withCommissionWriteLock(db, async () => {
+          try {
+            await assertCommissionNotInBatch(db, input.registrationId);
+          } catch (error) {
+            throw new TRPCError({ code: "CONFLICT", message: "Indicação vinculada a lote ou bloqueio indisponível. Utilize o registro consolidado." });
+          }
         await ensureCommissionReferralStatusColumns(db);
         const { getReferralCommissionAttributionByRegistration, updateReferralCommissionAttributionStatus } = await import('./db');
         let frozenAttribution = await getReferralCommissionAttributionByRegistration(input.registrationId);
@@ -6717,6 +6917,7 @@ export const appRouter = router({
         }
 
         return { success: true, commissionValue: resolvedCommissionValue };
+        });
       }),
     // Admin: definir previsão de entrega do pedido
     updateDeliveryEstimate: adminProcedure
@@ -6771,193 +6972,58 @@ export const appRouter = router({
       .mutation(async ({ input, ctx }) => {
         const db = await (await import("./db")).getDb();
         if (!db) throw new TRPCError({ code: "INTERNAL_SERVER_ERROR", message: "Banco indisponivel." });
+        return withCommissionWriteLock(db, async () => {
+          try {
+            await assertCommissionNotInBatch(db, input.registrationId);
+          } catch (error) {
+            throw new TRPCError({ code: "CONFLICT", message: "Indicação vinculada a lote ou bloqueio indisponível. Utilize o registro consolidado." });
+          }
         const { setCommissionManualOverride } = await import("./referralCommissionManual");
         try {
           return await setCommissionManualOverride(db, input, String((ctx as any).user?.name || (ctx as any).user?.email || "admin"));
         } catch (err) {
           throw new TRPCError({ code: "BAD_REQUEST", message: err instanceof Error ? err.message : "Falha ao salvar a comissao." });
         }
+        });
       }),
 
     // Admin: relatorio de comissoes (pedidos com indicador)
     listCommissions: adminProcedure.query(async () => {
       const db = await (await import('./db')).getDb();
-      if (!db) return [];
-      await ensureCommissionReferralStatusColumns(db);
-      const commissionCandidates = await loadCommissionCandidates(db);
-      const { getCommissionManualOverrides, applyManualCommissionOverride } = await import('./referralCommissionManual');
-      const rows = await db.execute(`
-        SELECT
-          acp.id as registrationId,
-          acp.phone,
-          c.name as customerName,
-          c.customerNumber as customerNumber,
-          COALESCE(
-            NULLIF(TRIM(c.referredBy), ''),
-            (
-              SELECT NULLIF(TRIM(cr.name), '') FROM customers cr
-              WHERE RIGHT(REGEXP_REPLACE(cr.phone, '[^0-9]', ''), 11) = RIGHT(REGEXP_REPLACE(c.referredByPhone, '[^0-9]', ''), 11)
-              LIMIT 1
-            ),
-            c.referredByPhone
-          ) as referredBy,
-          c.referredByPhone,
-          rca.status as frozenCommissionStatus,
-          rca.commissionRule as frozenCommissionRule,
-          rca.commissionValue as frozenCommissionValue,
-          rca.invalidReason as frozenCommissionInvalidReason,
-          rca.orderNumber as frozenOrderNumber,
-          rca.serviceName as frozenServiceName,
-          rca.serviceOption as frozenServiceOption,
-          rca.createdAt as frozenCreatedAt,
-          (SELECT sa.status FROM scheduleAppointments sa
-             WHERE sa.registrationId=acp.id AND sa.subOrderIndex=0
-             ORDER BY sa.id DESC LIMIT 1) AS appointmentStatus,
-          (SELECT sa.confirmedAt FROM scheduleAppointments sa
-             WHERE sa.registrationId=acp.id AND sa.subOrderIndex=0
-             ORDER BY sa.id DESC LIMIT 1) AS appointmentConfirmedAt,
-          (SELECT st2.label FROM orderStatusHistory osh2
-             LEFT JOIN orderStatusTypes st2 ON st2.\`key\`=osh2.status
-             WHERE osh2.registrationId=acp.id
-             ORDER BY osh2.createdAt DESC,osh2.id DESC LIMIT 1) AS latestStatusLabel,
-          (
-            SELECT osh.status FROM orderStatusHistory osh
-            WHERE osh.registrationId = acp.id
-            ORDER BY osh.createdAt DESC LIMIT 1
-          ) as latestStatus,
-          (
-            SELECT osh.serviceName FROM orderStatusHistory osh
-            WHERE osh.registrationId = acp.id AND osh.serviceName IS NOT NULL AND osh.serviceName != ''
-            ORDER BY osh.createdAt ASC LIMIT 1
-          ) as serviceName,
-          (
-            SELECT osh.serviceOption FROM orderStatusHistory osh
-            WHERE osh.registrationId = acp.id AND osh.serviceOption IS NOT NULL AND osh.serviceOption != ''
-            ORDER BY osh.createdAt ASC LIMIT 1
-          ) as serviceOption,
-          (
-            SELECT NULLIF(TRIM(osh.pricePaid), '') FROM orderStatusHistory osh
-            WHERE osh.registrationId = acp.id AND osh.pricePaid IS NOT NULL AND TRIM(osh.pricePaid) != ''
-            ORDER BY osh.createdAt ASC, osh.id ASC LIMIT 1
-          ) as productPurchasePrice,
-          (
-            SELECT UNIX_TIMESTAMP(osh.createdAt) * 1000 FROM orderStatusHistory osh
-            WHERE osh.registrationId = acp.id
-            ORDER BY osh.createdAt ASC LIMIT 1
-          ) as submittedAt,
-          COALESCE((
-            SELECT MAX(osh.commissionPaid) FROM orderStatusHistory osh
-            WHERE osh.registrationId = acp.id
-          ), 0) as commissionPaid,
-          COALESCE((
-            SELECT MAX(osh.referralInvalid) FROM orderStatusHistory osh
-            WHERE osh.registrationId = acp.id
-          ), 0) as referralInvalid,
-          (
-            SELECT osh.referralInvalidReason FROM orderStatusHistory osh
-            WHERE osh.registrationId = acp.id AND osh.referralInvalid = 1
-            ORDER BY osh.createdAt DESC LIMIT 1
-          ) as referralInvalidReason,
-          (
-            SELECT osh.orderNumber FROM orderStatusHistory osh
-            WHERE osh.registrationId = acp.id AND osh.orderNumber IS NOT NULL
-            ORDER BY osh.createdAt ASC LIMIT 1
-          ) as orderNumber,
-          (
-            SELECT COUNT(DISTINCT RIGHT(REGEXP_REPLACE(acp2.phone, '[^0-9]', ''), 11))
-            FROM accessCodePhones acp2
-            LEFT JOIN customers c2 ON RIGHT(REGEXP_REPLACE(c2.phone, '[^0-9]', ''), 11) = RIGHT(REGEXP_REPLACE(acp2.phone, '[^0-9]', ''), 11)
-            WHERE c2.referredBy = c.referredBy
-              AND COALESCE(c2.referredByPhone, '') = COALESCE(c.referredByPhone, '')
-              AND EXISTS (SELECT 1 FROM orderStatusHistory osh3 WHERE osh3.registrationId = acp2.id)
-          ) as totalReferrals,
-          (
-            SELECT cr.profilePhotoUrl FROM customers cr
-            WHERE RIGHT(REGEXP_REPLACE(cr.phone, '[^0-9]', ''), 11) = RIGHT(REGEXP_REPLACE(c.referredByPhone, '[^0-9]', ''), 11)
-            LIMIT 1
-          ) as referrerPhotoUrl,
-          (
-            SELECT cr.customerNumber FROM customers cr
-            WHERE RIGHT(REGEXP_REPLACE(cr.phone, '[^0-9]', ''), 11) = RIGHT(REGEXP_REPLACE(c.referredByPhone, '[^0-9]', ''), 11)
-            LIMIT 1
-          ) as referrerCustomerNumber
-        FROM accessCodePhones acp
-        LEFT JOIN customers c ON RIGHT(REGEXP_REPLACE(c.phone, '[^0-9]', ''), 11) = RIGHT(REGEXP_REPLACE(acp.phone, '[^0-9]', ''), 11)
-        LEFT JOIN referralCommissionAttributions rca ON rca.registrationId = acp.id
-        WHERE c.referredByPhone IS NOT NULL
-          AND TRIM(c.referredByPhone) != ''
-          AND EXISTS (SELECT 1 FROM orderStatusHistory osh WHERE osh.registrationId = acp.id)
-          -- Primeiro REGISTRO QUE TEM PEDIDO. Sessoes antigas sem pedido nao podem esconder a indicacao.
-          AND acp.id = (
-            SELECT MIN(acp2.id) FROM accessCodePhones acp2
-            WHERE RIGHT(REGEXP_REPLACE(acp2.phone, '[^0-9]', ''), 11) = RIGHT(REGEXP_REPLACE(acp.phone, '[^0-9]', ''), 11)
-              AND EXISTS (SELECT 1 FROM orderStatusHistory firstOrder WHERE firstOrder.registrationId = acp2.id)
-          )
-        ORDER BY c.referredBy, acp.id DESC
-      `);
-
-      const manualOverrides = await getCommissionManualOverrides(db,
-        (rows[0] as unknown as any[]).map(r => Number(r.registrationId)));
-
-      return (rows[0] as unknown as any[]).map((r: any) => {
-        const legacyResolution = r.frozenCommissionStatus
-          ? null
-          : resolveLegacyCommissionValue({
-              serviceName: r.serviceName,
-              serviceOption: r.serviceOption,
-              candidates: commissionCandidates,
-            });
-        const commissionValue = r.frozenCommissionStatus
-          ? Number(r.frozenCommissionValue ?? 0)
-          : Number(legacyResolution?.value ?? 0);
-        const currentState = resolveReferralCommissionState({
-          frozenStatus: r.frozenCommissionStatus,
-          paid: r.frozenCommissionStatus ? r.frozenCommissionStatus === "paga" : Number(r.commissionPaid) === 1,
-          invalid: r.frozenCommissionStatus ? ["nao_elegivel","cancelada"].includes(String(r.frozenCommissionStatus)) : Number(r.referralInvalid || 0) === 1,
-          appointmentStatus: r.appointmentStatus,
-          appointmentConfirmedAt: r.appointmentConfirmedAt,
-          latestOrderStatus: r.latestStatus,
-          latestOrderStatusLabel: r.latestStatusLabel,
-        });
-        const promotionNoCommission = r.frozenCommissionRule === 'promotion_no_commission';
-        const manualResult = promotionNoCommission ? {
-          commissionValue: 0, paymentState: 'nao_elegivel', paymentLabel: '🏷️ PROMOÇÃO — SEM COMISSÃO', paymentReady: false, manualStatus: null
-        } : applyManualCommissionOverride({
-          commissionValue, paymentState: currentState.state,
-          paymentLabel: currentState.label, paymentReady: currentState.paymentReady,
-        }, manualOverrides.get(Number(r.registrationId)));
-        return {
-          promotionNoCommission,
-          frozenCommissionRule: r.frozenCommissionRule ? String(r.frozenCommissionRule) : null,
-          paymentReady: manualResult.paymentReady,
-          paymentState: manualResult.paymentState,
-          paymentLabel: manualResult.paymentLabel,
-          manualStatus: manualResult.manualStatus,
-          appointmentStatus: r.appointmentStatus ?? null,
-          registrationId: r.registrationId as number,
-          phone: r.phone as string,
-          customerName: r.customerName as string | null,
-          customerNumber: r.customerNumber ? Number(r.customerNumber) : null,
-          referredBy: r.referredBy as string,
-          referredByPhone: r.referredByPhone as string | null,
-          latestStatus: r.latestStatus as string | null,
-          serviceName: (r.frozenServiceName || r.serviceName) as string | null,
-          serviceOption: (r.frozenServiceOption || r.serviceOption) as string | null,
-          productPurchasePrice: r.productPurchasePrice ? String(r.productPurchasePrice) : null,
-          submittedAt: r.frozenCreatedAt ? new Date(r.frozenCreatedAt).getTime() : (r.submittedAt ? Number(r.submittedAt) : null),
-          commissionPaid: r.frozenCommissionStatus ? (r.frozenCommissionStatus === 'paga' ? 1 : 0) : Number(r.commissionPaid),
-          referralInvalid: promotionNoCommission || (r.frozenCommissionStatus ? (r.frozenCommissionStatus === 'nao_elegivel' || r.frozenCommissionStatus === 'cancelada') : Number(r.referralInvalid || 0) === 1),
-          referralInvalidReason: r.frozenCommissionStatus ? (r.frozenCommissionInvalidReason ? String(r.frozenCommissionInvalidReason) : null) : (r.referralInvalidReason ? String(r.referralInvalidReason) : null),
-          commissionValue: manualResult.commissionValue,
-          commissionStatus: r.frozenCommissionStatus ? String(r.frozenCommissionStatus) : (Number(r.referralInvalid || 0) === 1 ? 'nao_elegivel' : (Number(r.commissionPaid) === 1 ? 'paga' : 'legado')),
-          commissionResolution: r.frozenCommissionStatus ? 'frozen' : (legacyResolution?.reason || 'not_found'),
-          orderNumber: r.frozenOrderNumber ? Number(r.frozenOrderNumber) : (r.orderNumber ? Number(r.orderNumber) : null),
-          totalReferrals: Number(r.totalReferrals ?? 0),
-          referrerPhotoUrl: r.referrerPhotoUrl as string | null,
-          referrerCustomerNumber: r.referrerCustomerNumber ? Number(r.referrerCustomerNumber) : null,
-        };
-      });
+      return db ? listAdminReferralCommissions(db) : [];
     }),
+    releaseCommissionBatch: adminProcedure
+      .input(z.object({
+        referrerPhone: z.string().min(10).max(32),
+        registrationIds: z.array(z.number().int().positive()).min(1).max(500),
+        total: z.number().int().positive().max(50_000_000_000),
+      }))
+      .mutation(async ({ input, ctx }) => {
+        const db = await (await import('./db')).getDb();
+        if (!db) throw new TRPCError({ code: "INTERNAL_SERVER_ERROR", message: "Banco indisponível." });
+        await ensureCommissionReferralStatusColumns(db);
+        try {
+          return await releaseCommissionBatch(db, listAdminReferralCommissions, input,
+            String((ctx as any).user?.name || (ctx as any).user?.email || "admin"));
+        } catch (error) {
+          console.error("[commission-batch] release rejected:", error instanceof Error ? error.message : "unknown");
+          throw new TRPCError({ code: "CONFLICT", message: "Não foi possível liberar o lote. Atualize a lista e confira os valores e a elegibilidade." });
+        }
+      }),
+    confirmCommissionBatchPayment: adminProcedure
+      .input(z.object({ batchId: z.number().int().positive(), paymentReference: z.string().trim().min(8).max(128), confirmed: z.literal(true) }))
+      .mutation(async ({ input, ctx }) => {
+        const db = await (await import('./db')).getDb();
+        if (!db) throw new TRPCError({ code: "INTERNAL_SERVER_ERROR", message: "Banco indisponível." });
+        await ensureCommissionReferralStatusColumns(db);
+        try {
+          return await confirmCommissionBatchPayment(db, listAdminReferralCommissions, input,
+            String((ctx as any).user?.name || (ctx as any).user?.email || "admin"));
+        } catch (error) {
+          console.error("[commission-batch] confirmation rejected:", error instanceof Error ? error.message : "unknown");
+          throw new TRPCError({ code: "CONFLICT", message: "Não foi possível confirmar o lote. Confira a composição, o comprovante e se já foi confirmado." });
+        }
+      }),
     // Admin: invalidar ou revalidar indicação sem apagar o pedido, cliente ou histórico
     setCommissionReferralValidity: adminProcedure
       .input(z.object({
@@ -6968,6 +7034,12 @@ export const appRouter = router({
       .mutation(async ({ input }) => {
         const db = await (await import('./db')).getDb();
         if (!db) throw new TRPCError({ code: 'INTERNAL_SERVER_ERROR', message: 'Banco indisponível ao atualizar a indicação.' });
+        return withCommissionWriteLock(db, async () => {
+          try {
+            await assertCommissionNotInBatch(db, input.registrationId);
+          } catch (error) {
+            throw new TRPCError({ code: "CONFLICT", message: "Indicação vinculada a lote ou bloqueio indisponível. Utilize o registro consolidado." });
+          }
         await ensureCommissionReferralStatusColumns(db);
         if (input.invalid && !input.reason) {
           throw new TRPCError({ code: 'BAD_REQUEST', message: 'Informe o motivo da indicação não válida.' });
@@ -7000,6 +7072,7 @@ export const appRouter = router({
         const affected = Number((result[0] as unknown as { affectedRows?: number })?.affectedRows || 0);
         if (!affected) throw new TRPCError({ code: 'NOT_FOUND', message: 'Indicação não encontrada.' });
         return { success: true, invalid: input.invalid };
+        });
       }),
 
     // Admin: deletar indicação (remove referredBy do cliente e o histórico de pedido)
@@ -7008,6 +7081,12 @@ export const appRouter = router({
       .mutation(async ({ input }) => {
         const db = await (await import('./db')).getDb();
         if (!db) return { success: false };
+        return withCommissionWriteLock(db, async () => {
+          try {
+            await assertCommissionNotInBatch(db, input.registrationId);
+          } catch (error) {
+            throw new TRPCError({ code: "CONFLICT", message: "Indicação vinculada a lote ou bloqueio indisponível. Utilize o registro consolidado." });
+          }
         const { getReferralCommissionAttributionByRegistration, updateReferralCommissionAttributionStatus } = await import('./db');
         const frozenAttribution = await getReferralCommissionAttributionByRegistration(input.registrationId);
         if (frozenAttribution) {
@@ -7029,6 +7108,7 @@ export const appRouter = router({
           `);
         }
         return { success: true, legacy: true };
+        });
       }),
 
     resendReferralEmail: adminProcedure

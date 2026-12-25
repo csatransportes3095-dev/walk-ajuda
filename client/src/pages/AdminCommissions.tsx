@@ -1,3 +1,4 @@
+import { commissionReferrerKey, planCommissionConsolidation } from "@shared/commissionConsolidation";
 import { useRef, useState } from "react";
 import { trpc } from "@/lib/trpc";
 import { useAdminAuth } from "@/hooks/useAdminAuth";
@@ -65,6 +66,27 @@ export default function AdminCommissions() {
   });
 
   const commissionsQuery = trpc.orderStatus.listCommissions.useQuery();
+  const [releaseConfirm, setReleaseConfirm] = useState<{key: string; registrationIds: number[]; total: number} | null>(null);
+  const [consolidatedPayment, setConsolidatedPayment] = useState<{batchId: number; total: number; count: number} | null>(null);
+  const [receiptReference, setReceiptReference] = useState("");
+  const releaseBatchMutation = trpc.orderStatus.releaseCommissionBatch.useMutation({
+    onSuccess: (data) => {
+      setReleaseConfirm(null);
+      setFilterPaid("liberado");
+      void utils.orderStatus.listCommissions.invalidate();
+      toast.success(`Lote #${data.batchId}: ${data.count} indicação(ões) liberada(s) — ${formatMoney(data.total)}. Nenhum Pix executado.`);
+    },
+    onError: error => { setReleaseConfirm(null); void commissionsQuery.refetch(); toast.error(error.message); },
+  });
+  const confirmConsolidatedPaymentMutation = trpc.orderStatus.confirmCommissionBatchPayment.useMutation({
+    onSuccess: data => {
+      setConsolidatedPayment(null);
+      setReceiptReference("");
+      void utils.orderStatus.listCommissions.invalidate();
+      toast.success(`Pagamento do lote #${data.batchId} registrado: ${formatMoney(data.total)}.`);
+    },
+    onError: error => { setConsolidatedPayment(null); setReceiptReference(""); void commissionsQuery.refetch(); toast.error(error.message); },
+  });
   const customersQuery = trpc.customers.list.useQuery(undefined, {
     staleTime: 30_000,
     refetchOnWindowFocus: false,
@@ -202,7 +224,7 @@ export default function AdminCommissions() {
 
   // Agrupar por indicador (nome + telefone)
   const grouped = filtered.reduce<Record<string, typeof filtered>>((acc, c) => {
-    const key = `${c.referredBy}||${c.referredByPhone ?? ""}`;
+    const key = commissionReferrerKey(c.referredByPhone) || `invalid:${c.registrationId}`;
     if (!acc[key]) acc[key] = [];
     acc[key].push(c);
     return acc;
@@ -219,7 +241,7 @@ export default function AdminCommissions() {
   async function confirmBatchPayment(pedidos: typeof all, indicadorNome: string, indicadorPhone: string) {
     if (batchSaving || batchRunningRef.current) return;
     const eligible = pedidos.filter(p =>
-      classifyAdminCommission(p) === "liberado" && Number((p as any).commissionValue) > 0
+      !p.batchId && classifyAdminCommission(p) === "liberado" && Number((p as any).commissionValue) > 0
     );
     if (!batchPayment || eligible.length < 2 ||
         eligible.length !== batchPayment.ids.length ||
@@ -455,7 +477,11 @@ export default function AdminCommissions() {
             const totalIndicacoes = pedidos.length;
             const totalPendenteValor = pedidos.filter(p => classifyAdminCommission(p) === "a_liberar").reduce((s, p) => s + ((p as any).commissionValue ?? 0), 0);
             const totalPagoValor = pedidos.filter(p => classifyAdminCommission(p) === "paid").reduce((s, p) => s + ((p as any).commissionValue ?? 0), 0);
-            const readyForBatch = pedidos.filter(p => classifyAdminCommission(p) === "liberado" && Number((p as any).commissionValue) > 0);
+            const readyForBatch = pedidos.filter(p => !p.batchId && classifyAdminCommission(p) === "liberado" && Number((p as any).commissionValue) > 0);
+            // The release preview uses the complete dataset, not a search-filtered subset.
+            let releasePlan: ReturnType<typeof planCommissionConsolidation> | null = null;
+            try { if (indicadorPhone) releasePlan = planCommissionConsolidation(all, indicadorPhone); } catch { /* inconsistent source: no release action */ }
+            const visibleBatches = Array.from(new Map(pedidos.filter(p => p.batchId).map(p => [p.batchId!, p] as const)).values());
             const batchTotal = readyForBatch.reduce((sum, p) => sum + Number((p as any).commissionValue), 0);
             const isBatchConfirming = batchPayment?.key === key;
 
@@ -516,6 +542,42 @@ export default function AdminCommissions() {
                     </div>
                   </div>
                   <div className="flex items-center gap-1.5 flex-shrink-0 flex-wrap justify-end">
+                    {(filterPaid === "all" || filterPaid === "a_liberar") && releasePlan && releasePlan.items.length > 0 && (
+                      <div className="w-full sm:w-auto rounded-xl border border-cyan-400/40 bg-cyan-500/10 p-2 space-y-2">
+                        <p className="text-xs font-bold text-cyan-200">{releasePlan.items.length} elegível(is) • {formatMoney(releasePlan.total)}</p>
+                        {releaseConfirm?.key === key ? (
+                          <>
+                            <p className="text-xs text-white">Liberar {releaseConfirm.registrationIds.length} indicação(ões) em um registro de {formatMoney(releaseConfirm.total)}? Nenhuma transferência será executada.</p>
+                            <div className="flex flex-wrap gap-2">
+                              <button disabled={releaseBatchMutation.isPending} onClick={() => releaseBatchMutation.mutate({referrerPhone:key, registrationIds:releaseConfirm.registrationIds, total:releaseConfirm.total})} className="rounded-lg bg-emerald-600 px-3 py-2 text-xs font-bold text-white disabled:opacity-50">{releaseBatchMutation.isPending ? "Liberando..." : "CONFIRMAR LIBERAÇÃO"}</button>
+                              <button disabled={releaseBatchMutation.isPending} onClick={() => setReleaseConfirm(null)} className="rounded-lg border border-slate-500 px-3 py-2 text-xs text-white">Cancelar</button>
+                            </div>
+                          </>
+                        ) : (
+                          <button disabled={releaseBatchMutation.isPending} onClick={() => setReleaseConfirm({key, registrationIds:releasePlan!.items.map(p => p.registrationId), total:releasePlan!.total})} className="w-full rounded-lg bg-emerald-600 px-3 py-2 text-xs font-black text-white disabled:opacity-50">LIBERAR PARA PAGAMENTO — {formatMoney(releasePlan.total)}</button>
+                        )}
+                      </div>
+                    )}
+                    {visibleBatches.map(b => (
+                      <div key={b.batchId} className="w-full sm:w-auto rounded-xl border border-emerald-400/40 bg-emerald-500/10 p-2 space-y-2">
+                        <p className="text-xs font-bold text-emerald-300">Lote #{b.batchId} • {b.batchCount} indicação(ões) • {formatMoney(b.batchTotal || 0)}</p>
+                        <p className="text-xs text-slate-200">{b.batchStatus === "paga" ? "Pagamento confirmado" : "Liberado — aguardando pagamento manual"}</p>
+                        {b.batchStatus === "liberado" && (consolidatedPayment?.batchId === b.batchId ? (
+                          <>
+                            <label className="block text-xs text-white">Referência do comprovante do pagamento já realizado
+                              <input value={receiptReference} onChange={e => setReceiptReference(e.target.value)} maxLength={128} className="mt-1 w-full rounded-lg border border-slate-500 bg-slate-900 px-2 py-2 text-xs text-white" />
+                            </label>
+                            <p className="text-xs text-amber-300">Confirme apenas se o pagamento externo de {formatMoney(consolidatedPayment.total)} já foi efetivamente realizado. Esta ação apenas registra sua confirmação.</p>
+                            <div className="flex flex-wrap gap-2">
+                              <button disabled={confirmConsolidatedPaymentMutation.isPending || receiptReference.trim().length < 8} onClick={() => confirmConsolidatedPaymentMutation.mutate({batchId:consolidatedPayment.batchId,paymentReference:receiptReference.trim(),confirmed:true})} className="rounded-lg bg-emerald-600 px-3 py-2 text-xs font-bold text-white disabled:opacity-50">REGISTRAR PAGAMENTO REALIZADO</button>
+                              <button disabled={confirmConsolidatedPaymentMutation.isPending} onClick={() => {setConsolidatedPayment(null);setReceiptReference("");}} className="rounded-lg border border-slate-500 px-3 py-2 text-xs text-white">Cancelar</button>
+                            </div>
+                          </>
+                        ) : (
+                          <button disabled={confirmConsolidatedPaymentMutation.isPending} onClick={() => {setReceiptReference("");setConsolidatedPayment({batchId:b.batchId!,total:b.batchTotal || 0,count:b.batchCount || 0});}} className="rounded-lg bg-emerald-600 px-3 py-2 text-xs font-bold text-white disabled:opacity-50">CONFIRMAR PAGAMENTO JÁ REALIZADO</button>
+                        ))}
+                      </div>
+                    ))}
                     {readyForBatch.length >= 2 && (
                       <div className="w-full sm:w-auto rounded-xl border border-emerald-400/40 bg-emerald-500/10 p-2">
                         <div className="text-xs font-bold text-emerald-300">
@@ -664,7 +726,7 @@ export default function AdminCommissions() {
                         </div>
 
                         {/* Controle por indicação: o estado liberado não é pagamento */}
-                        {!isInvalid && !isPaid && (
+                        {!c.batchId && !isInvalid && !isPaid && (
                           <div className="min-w-[180px] rounded-xl border border-cyan-400/30 bg-slate-950/90 p-3 space-y-2 shadow-[0_0_18px_rgba(34,211,238,.12)]">
                             {manualEdit === c.registrationId ? (
                               <>
@@ -711,9 +773,10 @@ export default function AdminCommissions() {
                         )}
                         {/* Botões de ação */}
                         <div className="w-full xl:w-auto flex-shrink-0 flex flex-row flex-wrap xl:flex-col items-start xl:items-stretch gap-2 pt-0.5">
+                          {c.batchId ? <span className="rounded-lg border border-emerald-500/40 px-3 py-2 text-xs font-bold text-emerald-300">Vinculada ao lote #{c.batchId}</span> : <>
                           {confirmPayment === c.registrationId ? (
                             <div className="w-full min-w-[220px] rounded-lg border border-emerald-500/50 bg-emerald-500/10 p-2 space-y-2 shadow-[0_0_18px_rgba(34,197,94,0.12)]">
-                              <p className="text-[10px] font-semibold text-emerald-300">Autorizar pagamento da comissão?</p>
+                              <p className="text-[10px] font-semibold text-emerald-300">Confirmar pagamento da comissão já realizado?</p>
                               {(c as any).commissionValue > 0 ? (
                                 <p className="text-xs font-black text-white">{formatMoney((c as any).commissionValue)}</p>
                               ) : (
@@ -747,7 +810,7 @@ export default function AdminCommissions() {
                                   }
                                   className="flex-1 rounded-md bg-emerald-600 px-2 py-1 text-[10px] font-bold text-white disabled:opacity-50"
                                 >
-                                  {toggleCommissionPaidMutation.isPending ? 'Salvando...' : 'AUTORIZAR'}
+                                  {toggleCommissionPaidMutation.isPending ? 'Salvando...' : 'CONFIRMAR PAGAMENTO'}
                                 </button>
                                 <button
                                   onClick={() => { setConfirmPayment(null); setManualCommissionValue(""); }}
@@ -779,6 +842,7 @@ export default function AdminCommissions() {
                           ) : (
                             <button onClick={() => setReferralAction({ registrationId: c.registrationId, mode: isInvalid ? 'revalidate' : 'invalidate' })} className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold border ${isInvalid ? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-300' : 'border-zinc-500/40 bg-zinc-500/10 text-zinc-300 hover:bg-amber-500/10 hover:border-amber-500/40 hover:text-amber-300'}`} title={isInvalid ? 'Revalidar indicação' : 'Marcar como indicação não válida'}>{isInvalid ? '↺ Revalidar' : '⛔ Não válida'}</button>
                           )}
+                          </>}
                           {/* Botão WhatsApp para o indicador */}
                           {indicadorPhone && (() => {
                             const waPhone = `55${indicadorPhone.replace(/\D/g, '')}`;
@@ -811,7 +875,7 @@ export default function AdminCommissions() {
                             );
                           })()}
                           {/* Botão WhatsApp solicitar PIX */}
-                          {indicadorPhone && (() => {
+                          {!c.batchId && indicadorPhone && (() => {
                             const waPhone = `55${indicadorPhone.replace(/\D/g, '')}`;
                             const commVal = (c as any).commissionValue;
                             const valueLine = commVal > 0 ? `💰 *Valor da comissão:* R$ ${(commVal / 100).toFixed(2).replace('.', ',')}` : '';
@@ -859,7 +923,7 @@ export default function AdminCommissions() {
                               {resendingEmail === c.registrationId ? "Enviando..." : "Reenviar E-mail"}
                             </button>
                           )}
-                          {confirmDelete === c.registrationId ? (
+                          {!c.batchId && (confirmDelete === c.registrationId ? (
                             <div className="flex items-center gap-1">
                               <button
                                 onClick={() => deleteCommissionMutation.mutate({ registrationId: c.registrationId })}
@@ -884,7 +948,7 @@ export default function AdminCommissions() {
                               <Trash2 className="w-3 h-3" />
                               Deletar
                             </button>
-                          )}
+                          ))}
                         </div>
                       </div>
                     );
