@@ -1,4 +1,5 @@
 import { commissionReferrerKey, planCommissionConsolidation } from "@shared/commissionConsolidation";
+import { buildBatchPixRequestLink } from "@shared/commissionBatchPixRequest";
 import { useRef, useState } from "react";
 import { trpc } from "@/lib/trpc";
 import { useAdminAuth } from "@/hooks/useAdminAuth";
@@ -558,10 +559,22 @@ export default function AdminCommissions() {
                         )}
                       </div>
                     )}
-                    {visibleBatches.map(b => (
+                    {visibleBatches.map(b => {
+                      const batchPixLink = buildBatchPixRequestLink(b, indicadorPhone, indicadorNome);
+                      return (
                       <div key={b.batchId} className="w-full sm:w-auto rounded-xl border border-emerald-400/40 bg-emerald-500/10 p-2 space-y-2">
                         <p className="text-xs font-bold text-emerald-300">Lote #{b.batchId} • {b.batchCount} indicação(ões) • {formatMoney(b.batchTotal || 0)}</p>
                         <p className="text-xs text-slate-200">{b.batchStatus === "paga" ? "Pagamento confirmado" : "Liberado — aguardando pagamento manual"}</p>
+                        {batchPixLink && (
+                          <a href={batchPixLink} target="_blank" rel="noopener noreferrer"
+                            title="Solicitar chave Pix do titular pelo WhatsApp, sem executar pagamento"
+                            className="flex w-full items-center justify-center gap-1.5 rounded-lg border border-amber-500/40 bg-amber-600/20 px-3 py-2 text-xs font-black text-amber-300 hover:bg-amber-600/30 transition-colors">
+                            <MessageCircle className="w-4 h-4" /> PEDIR PIX — {formatMoney(b.batchTotal || 0)}
+                          </a>
+                        )}
+                        {b.batchStatus === "liberado" && !batchPixLink && (
+                          <p className="text-xs text-amber-300">Confira o titular e os dados do lote antes de solicitar a chave Pix.</p>
+                        )}
                         {b.batchStatus === "liberado" && (consolidatedPayment?.batchId === b.batchId ? (
                           <>
                             <label className="block text-xs text-white">Referência do comprovante do pagamento já realizado
@@ -577,7 +590,8 @@ export default function AdminCommissions() {
                           <button disabled={confirmConsolidatedPaymentMutation.isPending} onClick={() => {setReceiptReference("");setConsolidatedPayment({batchId:b.batchId!,total:b.batchTotal || 0,count:b.batchCount || 0});}} className="rounded-lg bg-emerald-600 px-3 py-2 text-xs font-bold text-white disabled:opacity-50">CONFIRMAR PAGAMENTO JÁ REALIZADO</button>
                         ))}
                       </div>
-                    ))}
+                      );
+                    })}
                     {readyForBatch.length >= 2 && (
                       <div className="w-full sm:w-auto rounded-xl border border-emerald-400/40 bg-emerald-500/10 p-2">
                         <div className="text-xs font-bold text-emerald-300">
