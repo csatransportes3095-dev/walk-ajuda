@@ -54,7 +54,7 @@ describe("administrative exception purchase threshold",()=>{
   ] as const)("parses recorded amount %s exactly", (value,expected)=>{
     expect(parseCommissionOrderPriceCents(value)).toBe(expected);
   });
-  const invalid:CommissionExceptionRow={...pending(1,0,{referralInvalid:true,commissionStatus:"nao_elegivel",promotionNoCommission:true}),productPurchasePrice:"650,00"};
+  const invalid:CommissionExceptionRow={...pending(1,0,{referralInvalid:true,commissionStatus:"nao_elegivel",promotionNoCommission:true}),productPurchasePrice:"650,00",exceptionMetadataReady:true};
   it("allows only strictly greater than R$ 450 for invalid/promotional referrals",()=>{
     expect(canAuthorizeCommissionException(invalid)).toBe(true);
     expect(canAuthorizeCommissionException({...invalid,productPurchasePrice:"450,01"})).toBe(true);
@@ -63,7 +63,7 @@ describe("administrative exception purchase threshold",()=>{
   });
   it("does not bypass payment, cancelled, coupon, identity or existing batch protections",()=>{
     for(const patch of [
-      {hasRecordedPayment:true},{commissionPaid:1},{commissionStatus:"paga"},{commissionStatus:"cancelada"},
+      {exceptionMetadataReady:false},{hasRecordedPayment:true},{commissionPaid:1},{commissionStatus:"paga"},{commissionStatus:"cancelada"},
       {cartCouponCode:"PRESENT"},{referralInvalidReason:"Cupom de desconto utilizado"},{batchId:1},
       {frozenReferrerPhone:"11911112222"},{referredByPhone:""}
     ])expect(canAuthorizeCommissionException({...invalid,...patch})).toBe(false);
