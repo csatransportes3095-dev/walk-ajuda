@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
-import { createPool, type Pool } from "mysql2/promise";
+import { createPool } from "mysql2/promise";
 import { drizzle } from "drizzle-orm/mysql2";
 import { sql } from "drizzle-orm";
 import { assertCommissionNotInBatch, confirmCommissionBatchPayment, ensureCommissionBatchSchema, releaseCommissionBatch, withCommissionWriteLock } from "./referralCommissionBatch";
@@ -7,7 +7,7 @@ import { assertCommissionNotInBatch, confirmCommissionBatchPayment, ensureCommis
 const fixtureUrl = process.env.COMMISSION_BATCH_TEST_DB;
 const phone = "11987654321";
 type Db = Parameters<typeof releaseCommissionBatch>[0];
-let pool: Pool;
+let closeDb: (() => Promise<void>) | undefined;
 let db: Db;
 
 // Do not permit these fixtures to run against any production or remote DB.
@@ -45,10 +45,13 @@ const release = (ids: number[], total = ids.length * 5000, owner = phone) =>
 const confirm = (batchId: number, reference = "fixture-reference-001") =>
   confirmCommissionBatchPayment(db,loadRows,{batchId,paymentReference:reference,confirmed:true},"fixture-admin");
 
-describe.skipIf(!fixtureUrl)("isolated MySQL commission batch transactions", () => {
+describe.skipIf(!fixtureUrl)("isolated MySQL commission batch transactions using production URL constructor", () => {
   beforeAll(async () => {
-    pool = createPool(fixtureUrl!);
-    db = drizzle(pool) as Db;
+    // Match getDb() in production, which constructs drizzle from a URL.
+    db = drizzle(fixtureUrl!) as Db;
+    const client = (db as any).$client;
+    closeDb = () => (typeof client.promise === "function" ? client.promise() : client).end();
+    expect(typeof client.promise).toBe("function");
     await db.execute(sql`CREATE TABLE IF NOT EXISTS accessCodePhones (id BIGINT PRIMARY KEY,ownerPhone VARCHAR(32),amount BIGINT)`);
     await db.execute(sql`CREATE TABLE IF NOT EXISTS orderStatusHistory (id BIGINT PRIMARY KEY,registrationId BIGINT,commissionPaid INT,referralInvalid INT,INDEX(registrationId))`);
     await db.execute(sql`CREATE TABLE IF NOT EXISTS referralCommissionAttributions (
@@ -63,7 +66,14 @@ describe.skipIf(!fixtureUrl)("isolated MySQL commission batch transactions", () 
       "referralCommissionManualOverrides","referralCommissionAttributions","orderStatusHistory","accessCodePhones"])
       await db.execute(sql`DELETE FROM ${sql.identifier(table)}`);
   });
-  afterAll(async () => { if (pool) await pool.end(); });
+  afterAll(async () => { if (closeDb) await closeDb(); });
+  it("also supports a PromisePool supplied explicitly to drizzle", async () => {
+    const pool = createPool(fixtureUrl!);
+    try {
+      const promisedDb = drizzle(pool) as Db;
+      await expect(withCommissionWriteLock(promisedDb,async () => "acquired")).resolves.toBe("acquired");
+    } finally { await pool.end(); }
+  });
   it.each([1,2,10])("creates exactly one record for %i indications, no paid flags", async n => {
     for (let i=1;i<=n;i++) await seed(i);
     const result = await release(Array.from({length:n},(_,i)=>i+1));
