@@ -1,4 +1,4 @@
-import { ensureCommissionBatchSchema, releaseCommissionBatch, confirmCommissionBatchPayment, withCommissionWriteLock, assertCommissionNotInBatch, undoCommissionBatchRelease, confirmLegacyCommissionPayment, undoLegacyCommissionRelease } from "./referralCommissionBatch";
+import { ensureCommissionBatchSchema, releaseCommissionBatch, confirmCommissionBatchPayment, withCommissionWriteLock, assertCommissionNotInBatch, undoCommissionBatchRelease, confirmLegacyCommissionPayment, undoLegacyCommissionRelease, attachCommissionPixRequestMarks, markCommissionPixRequested } from "./referralCommissionBatch";
 import { videoSharePreviewRouter } from "./videoSharePreview";
 import { validateShareImageUpload } from "./shareImageUpload";
 import { getH2BrowserIdentity, publishH2BrowserIcon, restoreH2BrowserIcon } from "./h2BrowserIdentity";
@@ -507,6 +507,7 @@ async function listAdminReferralCommissions(db: NonNullable<Awaited<ReturnType<t
           b.itemCount as batchCount,
           b.status as batchStatus,
           b.referrerPhone as batchReferrerPhone,
+          (SELECT CAST(MAX(a.id) AS CHAR) FROM referralCommissionManualAudit a WHERE a.registrationId=acp.id) AS manualAuditRevision,
           (SELECT MAX(reversed.batchId) FROM referralCommissionBatchReversedItems reversed WHERE reversed.registrationId=acp.id) as lastReversedBatchId,
           acp.phone,
           c.name as customerName,
@@ -620,7 +621,7 @@ async function listAdminReferralCommissions(db: NonNullable<Awaited<ReturnType<t
       const manualOverrides = await getCommissionManualOverrides(db,
         (rows[0] as unknown as any[]).map(r => Number(r.registrationId)));
 
-      return (rows[0] as unknown as any[]).map((r: any) => {
+      const mappedRows = (rows[0] as unknown as any[]).map((r: any) => {
         const legacyResolution = r.frozenCommissionStatus
           ? null
           : resolveLegacyCommissionValue({
@@ -664,6 +665,7 @@ async function listAdminReferralCommissions(db: NonNullable<Awaited<ReturnType<t
           batchStatus: r.batchStatus ? String(r.batchStatus) : null,
           batchReferrerPhone: r.batchReferrerPhone ? String(r.batchReferrerPhone) : null,
           lastReversedBatchId: r.lastReversedBatchId ? Number(r.lastReversedBatchId) : null,
+          manualAuditRevision: r.manualAuditRevision ? String(r.manualAuditRevision) : null,
           consolidationBlocked: Number(r.commissionPaid || 0) === 1 || Number(r.referralInvalid || 0) === 1,
           phone: r.phone as string,
           customerName: r.customerName as string | null,
@@ -687,6 +689,7 @@ async function listAdminReferralCommissions(db: NonNullable<Awaited<ReturnType<t
           referrerCustomerNumber: r.referrerCustomerNumber ? Number(r.referrerCustomerNumber) : null,
         };
       });
+      return attachCommissionPixRequestMarks(db,mappedRows);
 }
 
 export const appRouter = router({
@@ -7026,6 +7029,24 @@ export const appRouter = router({
         } catch (error) {
           console.error("[commission-batch] confirmation rejected:", error instanceof Error ? error.message : "unknown");
           throw new TRPCError({ code: "CONFLICT", message: "Não foi possível confirmar o lote. Confira a composição, o comprovante e se já foi confirmado." });
+        }
+      }),
+    markCommissionPixRequested: adminProcedure
+      .input(z.object({
+        requestKey:z.string().regex(/^[0-9a-f]{64}$/),
+        registrationIds:z.array(z.number().int().positive()).min(1).max(500),
+        confirmedSent:z.literal(true),
+      }))
+      .mutation(async ({input,ctx})=>{
+        const db=await (await import("./db")).getDb();
+        if(!db)throw new TRPCError({code:"INTERNAL_SERVER_ERROR",message:"Banco indisponível."});
+        await ensureCommissionReferralStatusColumns(db);
+        try {
+          return await markCommissionPixRequested(db,listAdminReferralCommissions,input,
+            String((ctx as any).user?.name || (ctx as any).user?.email || "admin"));
+        } catch(error) {
+          console.error("[commission-batch] Pix request mark rejected:",error instanceof Error?error.message:"unknown");
+          throw new TRPCError({code:"CONFLICT",message:"Não foi possível registrar o envio. Atualize a lista e confira se a liberação continua ativa."});
         }
       }),
     undoCommissionBatchRelease: adminProcedure
