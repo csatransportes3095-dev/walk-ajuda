@@ -2,7 +2,7 @@ import { sql } from "drizzle-orm";
 import { createHash } from "node:crypto";
 import { ensureCommissionManualSchema } from "./referralCommissionManual";
 import { classifyAdminCommission } from "../shared/adminCommissionFilters";
-import { commissionReferrerKey, planCommissionConsolidation, validateCommissionConsolidation, canAuthorizeCommissionException, type CommissionExceptionRow } from "../shared/commissionConsolidation";
+import { commissionReferrerKey, planCommissionConsolidation, validateCommissionConsolidation, canAuthorizeCommissionException, parseCommissionOrderPriceCents, COMMISSION_EXCEPTION_MIN_ORDER_CENTS, type CommissionExceptionRow } from "../shared/commissionConsolidation";
 
 type Db = NonNullable<Awaited<ReturnType<typeof import("./db").getDb>>>;
 type BatchRow = CommissionExceptionRow & { batchStatus?: string | null; batchTotal?: number | null; batchCount?: number | null; batchReferrerPhone?: string | null; manualAuditRevision?: string | null };
@@ -473,17 +473,26 @@ export async function authorizeCommissionException(db:Db,loadRows:LoadRows,input
     const row=matches[0];
     if(matches.length!==1 || !row || commissionReferrerKey(row.referredByPhone)!==owner ||
       !canAuthorizeCommissionException(row))
-      throw new Error("Indicação não elegível para exceção. Confira o titular, cupom, cancelamento e pagamento.");
+      throw new Error("Indicação não elegível para exceção. Confira o valor do pedido (acima de R$ 450), titular, cupom, cancelamento e pagamento.");
     const links:any=await tx.execute(sql`SELECT batchId FROM referralCommissionBatchItems WHERE registrationId=${id} FOR UPDATE`);
     if(links[0]?.length)throw new Error("Indicação já vinculada a um lote.");
     const order:any=await tx.execute(sql`SELECT cartCouponCode FROM accessCodePhones WHERE id=${id} FOR UPDATE`);
     if(String(order[0]?.[0]?.cartCouponCode||"").trim())throw new Error("Pedido com cupom não permite esta exceção.");
+    // Read the recorded purchase price from the locked history, never from input.
+    const priceResult:any=await tx.execute(sql`SELECT pricePaid FROM orderStatusHistory
+      WHERE registrationId=${id} AND pricePaid IS NOT NULL AND TRIM(pricePaid)!=''
+      ORDER BY createdAt ASC,id ASC LIMIT 1 FOR UPDATE`);
+    const purchasePrice=priceResult[0]?.[0]?.pricePaid;
+    const purchaseCents=parseCommissionOrderPriceCents(purchasePrice);
+    if(purchaseCents===null || purchaseCents<=COMMISSION_EXCEPTION_MIN_ORDER_CENTS ||
+      purchaseCents!==parseCommissionOrderPriceCents(row.productPurchasePrice))
+      throw new Error("O valor registrado do pedido precisa ser superior a R$ 450,00.");
     const attributionResult:any=await tx.execute(sql`SELECT id,referrerPhone,commissionRule,commissionValue,status,
-      invalidReason,invalidatedAt,eligibleAt FROM referralCommissionAttributions WHERE registrationId=${id} FOR UPDATE`);
+      invalidReason,invalidatedAt,eligibleAt,paidBy FROM referralCommissionAttributions WHERE registrationId=${id} FOR UPDATE`);
     const attributions=attributionResult[0]||[];
     if(attributions.length>1)throw new Error("Indicação com atribuições duplicadas.");
     const attribution=attributions[0];
-    if(attribution && (["paga","cancelada"].includes(String(attribution.status)) ||
+    if(attribution && (["paga","cancelada"].includes(String(attribution.status)) || String(attribution.paidBy||"").trim() ||
       commissionReferrerKey(attribution.referrerPhone)!==owner ||
       /cupom/i.test(String(attribution.invalidReason||""))))
       throw new Error("Atribuição original bloqueada.");
@@ -496,6 +505,7 @@ export async function authorizeCommissionException(db:Db,loadRows:LoadRows,input
       FROM referralCommissionManualOverrides WHERE registrationId=${id} FOR UPDATE`);
     const prior=priorResult[0]?.[0]??null;
     const snapshot=JSON.stringify({attribution:attribution??null,history,manualOverride:prior,
+      productPurchasePrice:purchasePrice,productPurchaseCents:purchaseCents,minimumExclusiveCents:COMMISSION_EXCEPTION_MIN_ORDER_CENTS,
       originalCommissionValue:Number(row.commissionValue??0),originalReason:row.referralInvalidReason??null,
       originalStatus:row.commissionStatus??null,originalRule:row.frozenCommissionRule??null});
     const changedBy=actorName(actor);
