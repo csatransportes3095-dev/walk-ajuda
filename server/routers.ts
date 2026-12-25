@@ -1,4 +1,4 @@
-import { ensureCommissionBatchSchema, releaseCommissionBatch, confirmCommissionBatchPayment, withCommissionWriteLock, assertCommissionNotInBatch } from "./referralCommissionBatch";
+import { ensureCommissionBatchSchema, releaseCommissionBatch, confirmCommissionBatchPayment, withCommissionWriteLock, assertCommissionNotInBatch, undoCommissionBatchRelease, confirmLegacyCommissionPayment, undoLegacyCommissionRelease } from "./referralCommissionBatch";
 import { videoSharePreviewRouter } from "./videoSharePreview";
 import { validateShareImageUpload } from "./shareImageUpload";
 import { getH2BrowserIdentity, publishH2BrowserIcon, restoreH2BrowserIcon } from "./h2BrowserIdentity";
@@ -507,6 +507,7 @@ async function listAdminReferralCommissions(db: NonNullable<Awaited<ReturnType<t
           b.itemCount as batchCount,
           b.status as batchStatus,
           b.referrerPhone as batchReferrerPhone,
+          (SELECT MAX(reversed.batchId) FROM referralCommissionBatchReversedItems reversed WHERE reversed.registrationId=acp.id) as lastReversedBatchId,
           acp.phone,
           c.name as customerName,
           c.customerNumber as customerNumber,
@@ -662,6 +663,7 @@ async function listAdminReferralCommissions(db: NonNullable<Awaited<ReturnType<t
           batchCount: r.batchCount ? Number(r.batchCount) : null,
           batchStatus: r.batchStatus ? String(r.batchStatus) : null,
           batchReferrerPhone: r.batchReferrerPhone ? String(r.batchReferrerPhone) : null,
+          lastReversedBatchId: r.lastReversedBatchId ? Number(r.lastReversedBatchId) : null,
           consolidationBlocked: Number(r.commissionPaid || 0) === 1 || Number(r.referralInvalid || 0) === 1,
           phone: r.phone as string,
           customerName: r.customerName as string | null,
@@ -7024,6 +7026,58 @@ export const appRouter = router({
         } catch (error) {
           console.error("[commission-batch] confirmation rejected:", error instanceof Error ? error.message : "unknown");
           throw new TRPCError({ code: "CONFLICT", message: "Não foi possível confirmar o lote. Confira a composição, o comprovante e se já foi confirmado." });
+        }
+      }),
+    undoCommissionBatchRelease: adminProcedure
+      .input(z.object({ batchId:z.number().int().positive(), total:z.number().int().positive().max(50_000_000_000), count:z.number().int().min(1).max(500), confirmedUnpaid:z.literal(true) }))
+      .mutation(async ({input,ctx}) => {
+        const db = await (await import('./db')).getDb();
+        if (!db) throw new TRPCError({code:"INTERNAL_SERVER_ERROR",message:"Banco indisponível."});
+        await ensureCommissionReferralStatusColumns(db);
+        try {
+          return await undoCommissionBatchRelease(db,listAdminReferralCommissions,input,
+            String((ctx as any).user?.name || (ctx as any).user?.email || "admin"));
+        } catch (error) {
+          console.error("[commission-batch] undo rejected:",error instanceof Error ? error.message : "unknown");
+          throw new TRPCError({code:"CONFLICT",message:"Não foi possível desfazer a liberação. Confira se o lote está íntegro e ainda não foi pago."});
+        }
+      }),
+    confirmLegacyCommissionPayment: adminProcedure
+      .input(z.object({
+        referrerPhone: z.string().min(10).max(32),
+        registrationIds: z.array(z.number().int().positive()).min(1).max(500),
+        total: z.number().int().positive().max(50_000_000_000),
+        paymentReference:z.string().trim().min(8).max(128), confirmed:z.literal(true),
+      }))
+      .mutation(async ({input,ctx}) => {
+        const db = await (await import('./db')).getDb();
+        if (!db) throw new TRPCError({code:"INTERNAL_SERVER_ERROR",message:"Banco indisponível."});
+        await ensureCommissionReferralStatusColumns(db);
+        try {
+          return await confirmLegacyCommissionPayment(db,listAdminReferralCommissions,input,
+            String((ctx as any).user?.name || (ctx as any).user?.email || "admin"));
+        } catch (error) {
+          console.error("[commission-batch] legacy confirmation rejected:",error instanceof Error ? error.message : "unknown");
+          throw new TRPCError({code:"CONFLICT",message:"Não foi possível registrar o pagamento. Confira as indicações e a referência do comprovante."});
+        }
+      }),
+    undoLegacyCommissionRelease: adminProcedure
+      .input(z.object({
+        referrerPhone: z.string().min(10).max(32),
+        registrationIds: z.array(z.number().int().positive()).min(1).max(500),
+        total: z.number().int().positive().max(50_000_000_000),
+        confirmedUnpaid:z.literal(true),
+      }))
+      .mutation(async ({input,ctx}) => {
+        const db = await (await import('./db')).getDb();
+        if (!db) throw new TRPCError({code:"INTERNAL_SERVER_ERROR",message:"Banco indisponível."});
+        await ensureCommissionReferralStatusColumns(db);
+        try {
+          return await undoLegacyCommissionRelease(db,listAdminReferralCommissions,input,
+            String((ctx as any).user?.name || (ctx as any).user?.email || "admin"));
+        } catch (error) {
+          console.error("[commission-batch] legacy undo rejected:",error instanceof Error ? error.message : "unknown");
+          throw new TRPCError({code:"CONFLICT",message:"Não foi possível desfazer a liberação. Confira se as indicações continuam liberadas e não pagas."});
         }
       }),
     // Admin: invalidar ou revalidar indicação sem apagar o pedido, cliente ou histórico
