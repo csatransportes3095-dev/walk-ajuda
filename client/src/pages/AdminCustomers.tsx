@@ -3,7 +3,7 @@ import { createCustomerSaveGate, reconcileConfirmedProfilePhoto, replaceConfirme
 import { ProfilePhotoRecovery } from "@/components/ProfilePhotoRecovery";
 import CustomerLoginHistory from "@/components/CustomerLoginHistory";
 import AdminReferrerContact from "@/components/AdminReferrerContact";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { trpc } from "@/lib/trpc";
 import { toast } from "sonner";
 import { Pencil, Trash2, Download, Search, X, Users, Gift, Camera, KeyRound, RefreshCw, Eye, EyeOff, ShieldCheck, ShieldOff, Lock, Unlock, Clock, FileText, FolderOpen, CheckSquare, Square, ListChecks, ExternalLink, Link2, Copy, Plus, DollarSign, BadgePercent, FileCheck, File, FileArchive, FileCode, FileJson, Music, Video, Upload, Crown, Image as ImageIcon } from "lucide-react";
@@ -353,6 +353,8 @@ export default function AdminCustomers() {
   const [cpfDraft, setCpfDraft] = useState("");
   const [cpfSearch, setCpfSearch] = useState("");
   const [editingId, setEditingId] = useState<number | null>(null);
+  const editingIdRef = useRef(editingId);
+  editingIdRef.current = editingId;
   const [editName, setEditName] = useState("");
   const [editPhone, setEditPhone] = useState("");
   const [editCep, setEditCep] = useState("");
@@ -520,15 +522,45 @@ export default function AdminCustomers() {
     onError: (error) => toast.error(error.message || "Erro ao atualizar cliente"),
     onSettled: () => { customerSaveGate.finish(); },
   });
-  const generateCustomerNumberMut = trpc.customerUpdate.generateCustomerNumber.useMutation({
-    onSuccess: (data) => {
+  async function applyOfficialCustomerNumber(data:{customerId:number;customerNumber:number;previousNumber:number|null;unchanged:boolean}) {
+    await profilePhotoUtils.customers.list.cancel();
+    profilePhotoUtils.customers.list.setData(undefined, previous=>previous?.map(row=>
+      Number(row.id)===data.customerId?{...row,customerNumber:data.customerNumber}:row));
+    if(editingIdRef.current===data.customerId){
       setEditCustomerNumber(String(data.customerNumber));
-      setEditOriginal(prev => prev ? { ...prev, customerNumber: String(data.customerNumber) } : prev);
-      customersQuery.refetch();
-      toast.success(`Número de cadastro *${data.customerNumber} gerado pela sequência oficial.`);
-    },
-    onError: (error) => toast.error(error.message || "Erro ao gerar número de cadastro"),
+      setEditOriginal(previous=>previous?{...previous,customerNumber:String(data.customerNumber)}:previous);
+    }
+    toast.success(data.unchanged?`Número oficial *${data.customerNumber} confirmado.`:
+      data.previousNumber==null?`Número *${data.customerNumber} gerado pela sequência oficial.`:
+      `Número corrigido: *${data.previousNumber} → *${data.customerNumber}. Cadastro preservado.`);
+    void Promise.allSettled([
+      profilePhotoUtils.customers.invalidate(),
+      profilePhotoUtils.orderStatus.invalidate(),
+      profilePhotoUtils.referrals.invalidate(),
+    ]);
+  }
+  function numberChangeError(error:{message:string}) {
+    toast.error(error.message||"Erro ao alterar o número de cadastro.");
+    void customersQuery.refetch();
+  }
+  const generateCustomerNumberMut=trpc.customerUpdate.generateCustomerNumber.useMutation({
+    onSuccess:applyOfficialCustomerNumber,onError:numberChangeError,onSettled:()=>customerSaveGate.finish(),
   });
+  const regenerateCustomerNumberMut=trpc.customerUpdate.regenerateCustomerNumber.useMutation({
+    onSuccess:applyOfficialCustomerNumber,onError:numberChangeError,onSettled:()=>customerSaveGate.finish(),
+  });
+  const numberChangeBusy=generateCustomerNumberMut.isPending||regenerateCustomerNumberMut.isPending;
+  function changeCustomerNumber(customer:Customer) {
+    if(editingId!==customer.id||numberChangeBusy||customerSaveGate.isBusy())return;
+    const current=customer.customerNumber??null;
+    if(String(current??"")!==editCustomerNumber){
+      toast.error("O número mudou. Feche e abra a edição para conferir o cadastro atual.");return;
+    }
+    if(current!==null&&!window.confirm(`Refazer o número de cadastro *${current} de ${customer.name}? O próximo número livre da sequência oficial será salvo imediatamente. O ID, pedidos e indicações serão preservados; o número anterior ficará no histórico.`))return;
+    if(!customerSaveGate.tryStart())return;
+    if(current===null)generateCustomerNumberMut.mutate({customerId:customer.id});
+    else regenerateCustomerNumberMut.mutate({customerId:customer.id,expectedNumber:current,confirmed:true});
+  }
   const [deleteConfirmModal, setDeleteConfirmModal] = useState<{ id: number; name: string } | null>(null);
   const [deleteWithOrdersLoading, setDeleteWithOrdersLoading] = useState(false);
   const [deletingWithoutCpf, setDeletingWithoutCpf] = useState(false);
@@ -928,11 +960,6 @@ export default function AdminCustomers() {
       toast.error("Telefone inválido. Informe DDD + número.");
       return;
     }
-    const parsedCustomerNumber = editCustomerNumber ? parseInt(editCustomerNumber, 10) : null;
-    if (editCustomerNumber && (isNaN(parsedCustomerNumber!) || parsedCustomerNumber! <= 0)) {
-      toast.error("Número de cadastro inválido");
-      return;
-    }
 
     // Não reenviar CPF, e-mail, número de cadastro ou outros campos se o ADM só
     // alterou o telefone. Isso impede que uma regra antiga de outro campo bloqueie
@@ -953,7 +980,6 @@ export default function AdminCustomers() {
     const referredBy = editReferredBy.trim();
     const referredByPhone = editReferredByPhone.replace(/\D/g, '');
     const cpf = editCpf.replace(/\D/g, '');
-    const customerNumber = parsedCustomerNumber ? String(parsedCustomerNumber) : '';
 
     if (changed('name', name)) payload.name = name;
     if (changed('phone', phoneDigits)) payload.phone = phoneDigits;
@@ -969,7 +995,6 @@ export default function AdminCustomers() {
     if (changed('referredBy', referredBy)) payload.referredBy = referredBy;
     if (changed('referredByPhone', referredByPhone)) payload.referredByPhone = referredByPhone;
     if (changed('cpf', cpf)) payload.cpf = cpf;
-    if (changed('customerNumber', customerNumber)) payload.customerNumber = parsedCustomerNumber;
 
     if (Object.keys(payload).length === 1) {
       toast.info('Nenhuma alteração para salvar.');
@@ -1739,7 +1764,7 @@ export default function AdminCustomers() {
                 </div>}
                 </div>
               ) : (
-                <fieldset disabled={updateMut.isPending} className="min-w-0 px-4 pb-4 space-y-2 border-t border-border/50 pt-3">
+                <fieldset disabled={updateMut.isPending || numberChangeBusy} className="min-w-0 px-4 pb-4 space-y-2 border-t border-border/50 pt-3">
                   <div>
                     <label className="text-xs text-muted-foreground">Nome</label>
                     <input type="text" value={editName} onChange={(e) => setEditName(e.target.value)} className="w-full px-2 py-1.5 bg-background border border-border rounded-lg text-sm text-foreground mt-0.5 focus:outline-none focus:ring-1 focus:ring-primary/50" />
@@ -1757,20 +1782,18 @@ export default function AdminCustomers() {
                         placeholder="Sem número"
                         title="Número controlado pela sequência oficial do sistema"
                       />
-                      {!editCustomerNumber && editingId && (
-                        <button
-                          type="button"
-                          onClick={() => generateCustomerNumberMut.mutate({ customerId: editingId })}
-                          disabled={generateCustomerNumberMut.isPending}
-                          className="shrink-0 rounded-lg border border-emerald-500/50 bg-emerald-500/15 px-3 py-1.5 text-xs font-black text-emerald-300 hover:bg-emerald-500/25 disabled:cursor-wait disabled:opacity-60"
-                          title="Gerar o próximo número oficial da sequência do sistema"
-                        >
-                          {generateCustomerNumberMut.isPending ? "Gerando..." : "Gerar número"}
+                      {editingId===c.id && (
+                        <button type="button" onClick={()=>changeCustomerNumber(c)} disabled={numberChangeBusy || updateMut.isPending}
+                          className={`shrink-0 rounded-lg border px-3 py-2 text-xs font-black disabled:cursor-wait disabled:opacity-60 ${editCustomerNumber?"border-amber-400/50 bg-amber-500/15 text-amber-200 hover:bg-amber-500/25":"border-emerald-500/50 bg-emerald-500/15 text-emerald-300 hover:bg-emerald-500/25"}`}
+                          title={editCustomerNumber?"Substituir somente o número atual pela sequência oficial, com confirmação":"Gerar o próximo número oficial"}>
+                          <RefreshCw className="mr-1 inline h-3.5 w-3.5" />
+                          {numberChangeBusy?"Gerando...":editCustomerNumber?"Refazer número":"Gerar número"}
                         </button>
                       )}
                     </div>
                     <p className="text-xs text-emerald-300/80 mt-1">
                       Sequência oficial automática do sistema. Cadastros do cliente e do ADM usam o mesmo gerador.
+                      {editCustomerNumber && <span className="mt-1 block text-amber-300/90">Se o número estiver fora do padrão, use Refazer número. Somente esse cadastro será alterado; o número anterior ficará no histórico.</span>}
                     </p>
                   </div>
                   <div>
