@@ -13,6 +13,9 @@ on:
       - 'client/src/pages/AdminCommissions.tsx'
       - '.github/workflows/commission-batch-isolated.yml'
       - 'scripts/check-commission-type-regressions.mjs'
+      - 'Dockerfile'
+      - 'scripts/patch-*.mjs'
+      - 'scripts/fix-*.mjs'
 permissions:
   contents: read
 jobs:
@@ -53,3 +56,15 @@ jobs:
         run: node scripts/check-commission-type-regressions.mjs
       - name: Build browser and server bundles
         run: pnpm run build
+
+  render-docker-build:
+    # The ordinary pnpm build does not execute Render's legacy source patches.
+    # Build the same Dockerfile here, with no production secrets or DB access.
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Build actual Render production image
+        run: docker build --progress=plain --tag walk-ajuda-render-ci:${{ github.sha }} .
