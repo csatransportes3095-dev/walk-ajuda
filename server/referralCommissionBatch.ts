@@ -44,11 +44,12 @@ export async function withCommissionWriteLock<T>(db: Db, operation: () => Promis
   if (!pool || typeof pool.getConnection !== "function") throw new Error("Bloqueio financeiro indisponível.");
   const conn = await pool.getConnection();
   let acquired = false;
-  let reusable = true;
+  let reusable = false;
   const key = "CONCAT('h2-commission:', LEFT(SHA2(DATABASE(),256),40))";
   try {
     const [rows] = await conn.query("SELECT GET_LOCK(" + key + ", 5) AS acquired");
     acquired = Number(rows?.[0]?.acquired) === 1;
+    reusable = true;
     if (!acquired) throw new Error("Outra alteração de comissões está em andamento. Tente novamente.");
     return await operation();
   } finally {
@@ -145,6 +146,8 @@ export async function confirmCommissionBatchPayment(db: Db, loadRows: LoadRows, 
       throw new Error("Composição do lote inconsistente. Nenhum pagamento registrado.");
     await lockRegistrations(tx, items.map(item => Number(item.registrationId)));
     const rows = await loadRows(tx as unknown as Db);
+    const priorReference: any = await tx.execute(sql`SELECT id FROM referralCommissionAttributions WHERE paymentReference=${reference} LIMIT 1 FOR UPDATE`);
+    if (priorReference[0]?.length) throw new Error("Comprovante já utilizado.");
     const changedBy = actorName(actor);
     for (const item of items) {
       const id = Number(item.registrationId);
