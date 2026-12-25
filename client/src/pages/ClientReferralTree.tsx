@@ -52,12 +52,12 @@ function CustomerCard({node,role,selected,onExplore,onHistory,commissions}:{node
     <div className="flex flex-wrap gap-2 text-[11px]"><span className="rounded-full bg-purple-500/15 px-2 py-1 text-purple-200">{node.totalReferred} indicações</span>
       <span className="rounded-full bg-cyan-500/15 px-2 py-1 text-cyan-200">{node.identityReady?node.orderCount+" pedidos":"Pedidos indisponíveis"}</span></div>
     {node.referralSource==="legacy-name"&&<p className="text-[10px] text-amber-300">Vínculo antigo por nome único</p>}
-    {latest?<OrderSummary order={latest}/>:<p className="rounded-lg border border-slate-700 p-2 text-xs text-slate-300">{node.identityReady?"Nenhum pedido ativo registrado":"Identidade telefônica ambígua ou inválida; pedidos não associados."}</p>}
+    {latest?<OrderSummary order={latest}/>:<p className="rounded-lg border border-slate-700 p-2 text-xs text-slate-300">{node.identityReady?"Nenhum pedido fora da lixeira":"Identidade telefônica ambígua ou inválida; pedidos não associados."}</p>}
     {commissions!==null&&commissions.length>0&&<div className="space-y-1 rounded-lg bg-emerald-950/40 p-2 text-xs">
       {commissions.map(c=><div key={c.registrationId} className="text-emerald-200">Comissão da indicação: {money(c.commissionValue||0)} • {ADMIN_COMMISSION_FILTER_LABELS[classifyAdminCommission(c)]}{c.pixRequestedAt&&classifyAdminCommission(c)==="liberado"?" • PIX solicitado":""}</div>)}
     </div>}
     <Button type="button" onClick={onHistory} className="w-full bg-purple-600 text-white hover:bg-purple-700"><History className="mr-2 h-4 w-4"/> Histórico completo</Button>
-    {latest&&!latest.archived&&!latest.deleted&&<a className="flex items-center justify-center gap-1 rounded-md border border-cyan-500/30 px-2 py-2 text-xs font-bold text-cyan-200 hover:bg-cyan-500/10" href={"/admin/orders?search="+encodeURIComponent(latest.orderNumber?"#"+latest.orderNumber:node.phone)}><ShoppingBag className="h-4 w-4"/> Ver pedido <ExternalLink className="h-3 w-3"/></a>}
+    {latest&&!latest.archived&&!latest.deleted&&<a className="flex items-center justify-center gap-1 rounded-md border border-cyan-500/30 px-2 py-2 text-xs font-bold text-cyan-200 hover:bg-cyan-500/10" href={"/admin/orders?search="+encodeURIComponent(latest.orderNumber?"#"+latest.orderNumber:node.phone)}><ShoppingBag className="h-4 w-4"/> {latest.orderNumber?"Ver pedido":"Ver pedidos do cliente"} <ExternalLink className="h-3 w-3"/></a>}
     {!selected&&<Button type="button" variant="outline" disabled={!node.identityReady} className="w-full border-purple-400/30 bg-transparent text-purple-200 hover:bg-purple-900/50" onClick={onExplore}><Network className="mr-2 h-4 w-4"/> Ver indicações</Button>}
   </Card>;
 }
@@ -75,7 +75,7 @@ export default function ClientReferralTree(){
   useEffect(()=>{setDraft(selectedPhone);setHistoryId(null);setFilter("all");setLimit(24);setSearchError("");},[selectedPhone]);
   const query=trpc.referrals.adminTreeDetail.useQuery({phone:selectedPhone},{enabled:!!selectedPhone,staleTime:0,refetchOnWindowFocus:false});
   const commissions=trpc.orderStatus.listCommissions.useQuery(undefined,{enabled:!!selectedPhone&&!!query.data,refetchOnWindowFocus:false,staleTime:0});
-  const data=query.isError?null:query.data;
+  const data=query.isError||!query.data||referralDirectoryPhone(query.data.root.phone)!==selectedPhone?null:query.data;
   const commissionRows=commissions.isError?null:commissions.data??null;
   function explore(phone:string){
     const key=referralDirectoryPhone(phone);
@@ -94,12 +94,13 @@ export default function ClientReferralTree(){
   const children=data?.children??[];
   const paid=commissionRows&&data?children.filter(node=>commissionFor(node,data.root)?.some(c=>classifyAdminCommission(c)==="paid")).length:null;
   const waiting=commissionRows&&data?children.filter(node=>commissionFor(node,data.root)?.some(c=>classifyAdminCommission(c)==="liberado")).length:null;
+  const effectiveFilter=(!commissionRows&&(filter==="paid"||filter==="waiting"))?"all":filter;
   const visible=children.filter(node=>{
-    if(filter==="orders")return node.orderCount>0;
-    if(filter==="delivered")return node.deliveredCount>0;
-    if(filter==="none")return node.identityReady&&node.orderCount===0;
-    if(filter==="paid")return commissionFor(node,data?.root)?.some(c=>classifyAdminCommission(c)==="paid");
-    if(filter==="waiting")return commissionFor(node,data?.root)?.some(c=>classifyAdminCommission(c)==="liberado");
+    if(effectiveFilter==="orders")return node.orderCount>0;
+    if(effectiveFilter==="delivered")return node.deliveredCount>0;
+    if(effectiveFilter==="none")return node.identityReady&&node.orderCount===0;
+    if(effectiveFilter==="paid")return commissionFor(node,data?.root)?.some(c=>classifyAdminCommission(c)==="paid");
+    if(effectiveFilter==="waiting")return commissionFor(node,data?.root)?.some(c=>classifyAdminCommission(c)==="liberado");
     return true;
   });
   const person=data&&[data.root,...(data.parent?[data.parent]:[]),...children].find(node=>node.id===historyId);
@@ -128,11 +129,11 @@ export default function ClientReferralTree(){
       </form>
       {!selectedPhone?<Card className="bg-slate-900/70 p-8 text-center text-slate-200">Informe o telefone de um cliente para consultar sua rede.</Card>:
        query.isError?<Card role="alert" className="space-y-3 border-red-500/40 bg-slate-900 p-5 text-slate-100"><p className="font-bold text-red-300"><AlertCircle className="mr-2 inline h-4 w-4"/> Não foi possível carregar a árvore</p><p className="text-sm">{query.error.message}</p><Button onClick={()=>void query.refetch()} disabled={query.isFetching}>Tentar novamente</Button></Card>:
-       query.isLoading||query.data===undefined?<p role="status" className="py-12 text-center text-purple-200">Consultando vínculos e pedidos...</p>:
+       query.isLoading||query.data===undefined||(query.data!==null&&data===null)?<p role="status" className="py-12 text-center text-purple-200">Consultando vínculos e pedidos...</p>:
        !data?<Card className="bg-slate-900 p-6 text-center text-slate-200">Cadastro ativo não encontrado.</Card>:<>
         <div className="grid grid-cols-2 gap-2 md:grid-cols-3 xl:grid-cols-6">
-          {filters.map(item=><button key={item.key} type="button" disabled={item.count===null} aria-pressed={filter===item.key} onClick={()=>{setFilter(item.key);setLimit(24);}}
-            className={`rounded-xl border p-3 text-left disabled:opacity-60 ${filter===item.key?"border-purple-400 bg-purple-800/40":"border-slate-700 bg-slate-900/70"}`}>
+          {filters.map(item=><button key={item.key} type="button" disabled={item.count===null} aria-pressed={effectiveFilter===item.key} onClick={()=>{setFilter(item.key);setLimit(24);}}
+            className={`rounded-xl border p-3 text-left disabled:opacity-60 ${effectiveFilter===item.key?"border-purple-400 bg-purple-800/40":"border-slate-700 bg-slate-900/70"}`}>
             <p className="text-2xl font-black text-purple-200">{item.count??"—"}</p><p className="text-xs text-slate-300">{item.label}</p>
           </button>)}
         </div>
@@ -156,9 +157,9 @@ export default function ClientReferralTree(){
             {visible.slice(0,limit).map(node=>view==="tree"?card(node,"Cliente indicado",false,data.root):
               <div key={node.id} className="grid gap-3 rounded-xl border border-slate-700 bg-slate-900/60 p-3 md:grid-cols-[minmax(0,1fr)_minmax(0,1fr)]">
                 <div className="flex justify-center md:justify-start">{card(node,"Cliente indicado",false,data.root)}</div>
-                <div className="space-y-2"><p className="text-xs font-bold uppercase text-cyan-200">Pedidos registrados ({activeOrders(node).length})</p>
+                <div className="space-y-2"><p className="text-xs font-bold uppercase text-cyan-200">Pedidos fora da lixeira ({activeOrders(node).length})</p>
                   {activeOrders(node).map(order=><OrderSummary key={order.registrationId+"_"+order.subOrderIndex} order={order}/>)}
-                  {!activeOrders(node).length&&<p className="text-xs text-slate-300">Nenhum pedido ativo disponível.</p>}
+                  {!activeOrders(node).length&&<p className="text-xs text-slate-300">Nenhum pedido fora da lixeira disponível.</p>}
                 </div>
               </div>)}
           </div>}
