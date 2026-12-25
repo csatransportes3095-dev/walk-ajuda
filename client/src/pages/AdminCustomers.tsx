@@ -526,8 +526,12 @@ export default function AdminCustomers() {
   });
   async function applyOfficialCustomerNumber(data:{customerId:number;customerNumber:number;previousNumber:number|null;unchanged:boolean}) {
     await profilePhotoUtils.customers.list.cancel();
-    profilePhotoUtils.customers.list.setData(undefined, previous=>previous?.map(row=>
-      Number(row.id)===data.customerId?{...row,customerNumber:data.customerNumber}:row));
+    profilePhotoUtils.customers.list.setData(undefined, previous=>previous?.map(row=>{
+      // The existing list contract infers computed fields but omits the spread
+      // customer identity in its type. Narrow the actual row before matching.
+      if(!row || typeof row!=="object" || !("id" in row) || Number(row.id)!==data.customerId)return row;
+      return {...row,customerNumber:data.customerNumber};
+    }));
     if(editingIdRef.current===data.customerId){
       setEditCustomerNumber(String(data.customerNumber));
       setEditOriginal(previous=>previous?{...previous,customerNumber:String(data.customerNumber)}:previous);
