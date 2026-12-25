@@ -53,12 +53,35 @@ export function validateCommissionConsolidation(plan: ReturnType<typeof planComm
 export type CommissionExceptionRow = ConsolidationRow & {
   hasRecordedPayment?: boolean;
   referralInvalidReason?: string | null;
+  productPurchasePrice?: string | null;
 };
+
+export const COMMISSION_EXCEPTION_MIN_ORDER_CENTS = 45_000;
+
+/** Parse the recorded purchase price without rounding or guessing separators.
+ * Accept plain reais, decimal comma/dot and grouped values with an explicit
+ * decimal part. Reject missing, negative, ambiguous or malformed prices.
+ */
+export function parseCommissionOrderPriceCents(value: unknown): number | null {
+  if(typeof value!=="string")return null;
+  const raw=value.trim().replace(/^R\$\s*/i,"");
+  let whole:string, fraction:string;
+  if(/^\d+(?:[.,]\d{1,2})?$/.test(raw)) {
+    [whole,fraction=""]=raw.split(/[.,]/);
+  } else if(/^\d{1,3}(?:\.\d{3})+,\d{2}$/.test(raw)) {
+    [whole,fraction]=raw.split(",");whole=whole.replace(/\./g,"");
+  } else if(/^\d{1,3}(?:,\d{3})+\.\d{2}$/.test(raw)) {
+    [whole,fraction]=raw.split(".");whole=whole.replace(/,/g,"");
+  } else return null;
+  const cents=Number(whole)*100+Number(fraction.padEnd(2,"0"));
+  return Number.isSafeInteger(cents) && cents>=0 ? cents:null;
+}
 
 /** Explicit administrative exception, never a blanket relaxation of eligibility. */
 export function canAuthorizeCommissionException(row: CommissionExceptionRow): boolean {
   const owner=commissionReferrerKey(row.referredByPhone);
-  return Boolean(owner) && Number.isSafeInteger(row.registrationId) && row.registrationId>0 &&
+  const orderCents=parseCommissionOrderPriceCents(row.productPurchasePrice);
+  return orderCents!==null && orderCents>COMMISSION_EXCEPTION_MIN_ORDER_CENTS && Boolean(owner) && Number.isSafeInteger(row.registrationId) && row.registrationId>0 &&
     !row.batchId && !row.hasRecordedPayment && !row.commissionPaid &&
     !["paga","cancelada"].includes(String(row.commissionStatus||"")) &&
     !String(row.cartCouponCode||"").trim() &&
