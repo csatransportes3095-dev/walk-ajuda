@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { buildBatchPixRequestLink, type BatchPixRequest } from "../shared/commissionBatchPixRequest";
+import { buildBatchPixRequestLink, buildLegacyPixRequestLink, type BatchPixRequest } from "../shared/commissionBatchPixRequest";
 
 const phone = "11987654321";
 const batch: BatchPixRequest = {
@@ -42,5 +42,16 @@ describe("request Pix key for a released commission batch", () => {
       {batchId:null},{batchId:0},{batchTotal:null},{batchTotal:0},{batchTotal:-1},
       {batchTotal:50.5},{batchCount:null},{batchCount:0},{batchCount:2.5}
     ]) expect(buildBatchPixRequestLink({...batch,...changes},phone,"Teste")).toBeNull();
+  });
+  it("uses the same Pix request for a single previous release without inventing a batch ID",()=>{
+    const href=buildLegacyPixRequestLink(phone,"+55 (11) 98765-4321","Teste",5000,1);
+    expect(href).not.toBeNull();
+    const url=new URL(href!);
+    expect(url.pathname).toBe("/5511987654321");
+    const message=url.searchParams.get("text")!;
+    expect(message).toContain("1 indicação");
+    expect(message).toContain("R$ 50,00");
+    expect(message).not.toContain("Lote #");
+    expect(buildLegacyPixRequestLink(phone,"11911112222","Outro",5000,1)).toBeNull();
   });
 });
