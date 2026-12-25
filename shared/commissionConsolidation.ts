@@ -49,3 +49,20 @@ export function validateCommissionConsolidation(plan: ReturnType<typeof planComm
       ids.length !== plan.items.length || ids.some((id,i) => id !== plan.items[i].registrationId))
     throw new Error("Comissões alteradas ou já liberadas. Atualize o painel e confirme novamente.");
 }
+
+export type CommissionExceptionRow = ConsolidationRow & {
+  hasRecordedPayment?: boolean;
+  referralInvalidReason?: string | null;
+};
+
+/** Explicit administrative exception, never a blanket relaxation of eligibility. */
+export function canAuthorizeCommissionException(row: CommissionExceptionRow): boolean {
+  const owner=commissionReferrerKey(row.referredByPhone);
+  return Boolean(owner) && Number.isSafeInteger(row.registrationId) && row.registrationId>0 &&
+    !row.batchId && !row.hasRecordedPayment && !row.commissionPaid &&
+    !["paga","cancelada"].includes(String(row.commissionStatus||"")) &&
+    !String(row.cartCouponCode||"").trim() &&
+    !/cupom/i.test(String(row.referralInvalidReason||"")) &&
+    (!row.frozenReferrerPhone || commissionReferrerKey(row.frozenReferrerPhone)===owner) &&
+    classifyAdminCommission(row)==="invalid";
+}
