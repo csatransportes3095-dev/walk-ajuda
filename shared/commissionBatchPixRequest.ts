@@ -19,6 +19,19 @@ export function buildBatchPixRequestLink(batch: BatchPixRequest, currentReferrer
       batchTotal === null || !Number.isSafeInteger(batchTotal) || batchTotal <= 0 ||
       batchCount === null || !Number.isSafeInteger(batchCount) || batchCount <= 0) return null;
 
+  return buildReleasedPixRequestLink(phone,currentPhone,referrerName,batchTotal,batchCount,"Lote #" + batchId);
+}
+
+/** For an existing legacy release, no fictitious batch number is added. */
+export function buildLegacyPixRequestLink(referrerPhone: unknown,currentReferrerPhone: unknown,referrerName: string,total: number,count: number): string | null {
+  return buildReleasedPixRequestLink(referrerPhone,currentReferrerPhone,referrerName,total,count,"Comissão liberada");
+}
+
+function buildReleasedPixRequestLink(referrerPhone: unknown,currentReferrerPhone: unknown,referrerName: string,batchTotal: number,batchCount: number,label: string): string | null {
+  const phone = commissionReferrerKey(referrerPhone);
+  if (!phone || phone !== commissionReferrerKey(currentReferrerPhone) ||
+      !Number.isSafeInteger(batchTotal) || batchTotal <= 0 ||
+      !Number.isSafeInteger(batchCount) || batchCount <= 0) return null;
   const amount = (batchTotal / 100).toLocaleString("pt-BR", {
     style: "currency", currency: "BRL", minimumFractionDigits: 2, maximumFractionDigits: 2,
   }).replace(/\u00a0/g, " ");
@@ -29,7 +42,7 @@ export function buildBatchPixRequestLink(batch: BatchPixRequest, currentReferrer
     name && name !== "—" ? "Olá, " + name + "!" : "Olá!",
     "",
     "Sua comissão está liberada para pagamento.",
-    "Lote #" + batchId + " — " + batchCount + (batchCount === 1 ? " indicação" : " indicações"),
+    label + " — " + batchCount + (batchCount === 1 ? " indicação" : " indicações"),
     WHATSAPP_ICON.money + " *Valor total da comissão:* " + amount,
     "",
     "Por favor, envie sua *chave Pix* para que possamos realizar o pagamento.",
