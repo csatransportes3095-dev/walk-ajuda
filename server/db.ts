@@ -14,7 +14,7 @@ import {
 import { eq, asc, desc, sql, and, gte, inArray, gt, like, or } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/mysql2";
 import { isValidCPF, normalizeCpf } from "@shared/cpf";
-import { generateNextCustomerNumber } from "./customerNumberSequence";
+import { generateNextCustomerNumber, withCustomerNumberAllocation } from "./customerNumberSequence";
 import { getRaffleEntryReleaseBlockReason, hasStartedRaffleAutomaticPayment } from "./rafflePaymentPolicy";
 
 import {
@@ -1220,8 +1220,8 @@ export async function createCustomer(data: MainCustomerProfileInput): Promise<Cu
   const required = validateMainCustomerProfile(data);
   if (await emailBelongsToAnotherCustomer(db, required.email)) throw new Error(CUSTOMER_EMAIL_IN_USE_MESSAGE);
   // Mesma fonte oficial usada pelo ADM e por qualquer cadastro novo.
-  const nextNum = await generateNextCustomerNumber(db);
-  return db.transaction(async tx => {
+  return withCustomerNumberAllocation(db,async tx => {
+  const nextNum = await generateNextCustomerNumber(tx);
   const [created] = await tx.insert(customers).values({
     customerNumber: nextNum,
     name: data.name ? normalizeCustomerText(data.name) : data.name,
@@ -1279,7 +1279,12 @@ export async function updateCustomer(id: number, data: { name?: string; phone?: 
     if (value !== undefined) updateSet[key] = value ? normalizeCustomerText(String(value)) : value;
   }
   if (data.profilePhotoUrl !== undefined) updateSet.profilePhotoUrl = data.profilePhotoUrl;
-  if (data.customerNumber !== undefined) updateSet.customerNumber = data.customerNumber;
+  if (data.customerNumber !== undefined) {
+    // Generic profile editing must not overwrite an allocated number (including
+    // stale forms). Keep accepting unchanged legacy payloads, without writing it.
+    const [current]=await db.select({customerNumber:customers.customerNumber}).from(customers).where(eq(customers.id,id)).limit(1);
+    if(!current || current.customerNumber!==data.customerNumber) throw new TRPCError({code:"CONFLICT",message:"Use Gerar número ou Refazer número de cadastro para alterar a sequência oficial."});
+  }
   if (data.adminNotes !== undefined) updateSet.adminNotes = data.adminNotes;
   if ((data as any).isReseller !== undefined) updateSet.isReseller = (data as any).isReseller;
   if ((data as any).resellerDiscountType !== undefined) updateSet.resellerDiscountType = (data as any).resellerDiscountType;
