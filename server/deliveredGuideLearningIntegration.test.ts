@@ -9,7 +9,8 @@ describe("Orientações: integração isolada",()=>{
   it("revalida sessão e proprietário antes de gravar progresso",()=>{
     const start=router.indexOf("async function authorizedLearningGuide");
     const auth=router.indexOf("await requireCustomerSession(input.customerSessionToken)",start);
-    const owner=router.indexOf("sameDeliveredGuideCustomerPhone(session.phone, record.customerPhone)",auth);
+    const owner=router.indexOf("resolveGuideOrderOwner(stored,session.phone)",auth);
+    expect(router.indexOf("if (!stored || !owner)",owner)).toBeGreaterThan(owner);
     expect(start).toBeGreaterThan(0);
     expect(auth).toBeGreaterThan(start);
     expect(owner).toBeGreaterThan(auth);
