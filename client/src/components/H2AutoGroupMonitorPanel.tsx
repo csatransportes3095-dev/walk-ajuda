@@ -2,6 +2,7 @@ import { useState } from "react";
 import { AlertTriangle, Clock, MessageSquare, Phone, ShieldCheck, Smartphone, Users } from "lucide-react";
 import { trpc } from "@/lib/trpc";
 import H2AutoGroupMonitorLinkReview from "./H2AutoGroupMonitorLinkReview";
+import { monitorReferenceStatus } from "@/lib/h2MonitorReviewPresentation";
 
 type Props = { deviceId?: string; deviceLabel?: string; paired: boolean; loading: boolean };
 const periods = [{ days: 1, label: "Hoje" }, { days: 7, label: "7 dias" }, { days: 30, label: "30 dias" }] as const;
@@ -123,7 +124,7 @@ export default function H2AutoGroupMonitorPanel({ deviceId, deviceLabel, paired,
             <button type="button" onClick={()=>setCodeSearch("")} className="rounded-lg border border-slate-600 px-3 py-2 text-xs font-semibold text-slate-200">Limpar</button>
           </div>
           {codeFilter&&<p className="text-xs text-slate-400">{visibleParticipants.length} registros visíveis neste período. Para ampliar a consulta do relatório, selecione 30 dias.</p>}
-          {archivedCount>0&&<button type="button" aria-pressed={showArchived} onClick={()=>setShowArchived(v=>!v)} className="rounded-lg border border-amber-400/40 px-3 py-2 text-xs font-bold text-amber-200">{showArchived?"Ocultar":"Mostrar"} referências arquivadas ({archivedCount})</button>}
+          {archivedCount>0&&<button type="button" aria-expanded={showArchived} onClick={()=>setShowArchived(v=>!v)} className="rounded-lg border border-slate-600 px-3 py-2 text-xs font-bold text-slate-200">Histórico arquivado ({archivedCount}) · {showArchived?"Ocultar":"Mostrar"}</button>}
           {archivedCount>0&&<p className="text-xs text-slate-400">O arquivo é apenas um filtro visual. Os totais e o histórico original permanecem intactos.</p>}
         </div>}
         {summary && visibleParticipants.length ? <ul className="space-y-3">
@@ -132,6 +133,7 @@ export default function H2AutoGroupMonitorPanel({ deviceId, deviceLabel, paired,
             const customer = row.customer;
             const feedbackKey=deviceId+":"+summary.groupId+":"+row.id+":"+row.label;
             const label = customer?.name || row.label;
+            const referenceStatus = monitorReferenceStatus(row);
             return <li key={row.id} className="rounded-2xl border border-emerald-400/20 bg-[#102535] p-4">
               <div className="flex flex-wrap items-start gap-3">
                 {(!namesOnly || customer) && <CustomerAvatar key={row.id + ":" + (customer?.photoUrl ?? "")} label={label} photoUrl={customer?.photoUrl ?? null} />}
@@ -141,22 +143,18 @@ export default function H2AutoGroupMonitorPanel({ deviceId, deviceLabel, paired,
                   {customer && row.label !== label && <p className="break-words text-xs text-slate-400">WhatsApp: {row.label}</p>}
                   {!namesOnly && <><p className="flex flex-wrap items-center gap-1 text-sm font-medium text-slate-200"><Phone className="h-4 w-4 shrink-0 text-cyan-300" />{row.phone ? displayPhone(row.phone) : "Telefone não informado"}</p>
                   <p className="text-xs text-slate-400">{lookupLabels[row.customerStatus]}</p></>}
-                  {namesOnly && row.referenceReviewed && <p className="text-xs font-bold text-emerald-300">REFERÊNCIA ATUAL · REVISÃO ADM CONCLUÍDA</p>}
-                  {namesOnly && row.referenceReviewed && !customer && row.referenceRegistryCheck==="matched" && <p className="text-xs font-bold text-emerald-300">CÓDIGO E PRIMEIRO NOME CONFEREM COM O CADASTRO</p>}
-                  {namesOnly && row.referenceReviewed && !customer && row.referenceRegistryCheck && row.referenceRegistryCheck!=="matched" && <p className="text-xs text-amber-200">Pesquisa cadastral: {row.referenceRegistryCheck==="duplicate_registry"?"código duplicado no cadastro":row.referenceRegistryCheck==="name_mismatch"?"primeiro nome divergente":row.referenceRegistryCheck==="not_found"?"cadastro não encontrado":row.referenceRegistryCheck==="blocked"?"cadastro bloqueado":"consulta indisponível"}.</p>}
-                  {namesOnly && row.referenceArchived && <p className="text-xs font-bold text-amber-200">Referência anterior arquivada</p>}
-                  {namesOnly && !customer && !row.referenceReviewed && !row.referenceArchived && row.customerStatus==="ambiguous" && <p className="text-xs text-amber-200">Há referências com o mesmo código. Revise o histórico.</p>}
-                  {namesOnly && !customer && !row.referenceReviewed && !row.referenceArchived && row.customerStatus!=="ambiguous" && <p className="text-xs text-slate-400">Atividade registrada por nome. Consulta cadastral opcional.</p>}
-                  {namesOnly && row.referenceReviewed && !customer && <p className="text-xs text-slate-400">Nome e código observados · atividade disponível sem login do cliente.</p>}
-                  {namesOnly && !customer && row.referenceLinkEligible && row.referenceRegistryCheck==="matched" && <button type="button"
-                    disabled={mutation.isPending||query.isFetching} onClick={()=>void changeLink(row,"confirm")}
-                    className="rounded-lg border border-cyan-400/40 bg-cyan-400/10 px-3 py-2 text-xs font-bold text-cyan-200 disabled:opacity-40">CONFIRMAR VÍNCULO CADASTRAL</button>}
+                  {namesOnly && referenceStatus==="reviewed" && <p className="inline-flex items-center gap-1 rounded-lg border border-emerald-400/30 bg-emerald-400/10 px-2 py-1 text-xs font-bold text-emerald-200"><ShieldCheck className="h-3.5 w-3.5"/> Revisão concluída · referência atual</p>}
+                  {namesOnly && referenceStatus==="archived" && <p className="text-xs font-bold text-slate-300">Histórico arquivado</p>}
+                  {namesOnly && referenceStatus==="pending" && <p className="inline-flex items-center gap-1 rounded-lg border border-amber-400/30 bg-amber-400/10 px-2 py-1 text-xs font-bold text-amber-200"><AlertTriangle className="h-3.5 w-3.5"/> Precisa revisar · mesmo código</p>}
+                  {namesOnly && !customer && referenceStatus==="observed" && <p className="text-xs text-slate-400">Atividade registrada por nome.</p>}
+                  {namesOnly && !customer && referenceStatus==="no-code" && <p className="text-xs text-slate-400">Sem código cadastral identificado.</p>}
                   {namesOnly && customer && <button type="button" disabled={mutation.isPending||query.isFetching} onClick={()=>void changeLink(row,"revoke")} className="rounded-lg border border-cyan-400/30 px-2 py-1 text-xs font-bold text-cyan-200 disabled:opacity-40">REVOGAR VÍNCULO</button>}
-                  {namesOnly && !customer && row.customerStatus !== "code_missing" && <details className="text-xs text-slate-400">
-                    <summary className="cursor-pointer">Consulta cadastral adicional (opcional)</summary>
-                    <p className="mt-1">{row.referenceReviewed?"Dados adicionais não associados.":lookupLabels[row.customerStatus]} A consulta adicional não é necessária para acompanhar a atividade.</p>
+                  {namesOnly && !customer && row.customerStatus !== "code_missing" && <details className="rounded-lg border border-slate-700 p-2 text-xs text-slate-300">
+                    <summary className="cursor-pointer font-semibold">Vínculo cadastral (opcional)</summary>
+                    <p className="mt-2">{row.referenceReviewed?"Revisão de referências não é autorização de vínculo.":lookupLabels[row.customerStatus]} A atividade pode ser consultada sem vínculo cadastral.</p>
+                    {row.referenceReviewed && row.referenceRegistryCheck && <p className="mt-1 text-slate-400">Comparação: {row.referenceRegistryCheck==="matched"?"código e primeiro nome conferem; identidade não comprovada":row.referenceRegistryCheck==="duplicate_registry"?"código duplicado no cadastro":row.referenceRegistryCheck==="name_mismatch"?"primeiro nome divergente":row.referenceRegistryCheck==="not_found"?"cadastro não encontrado":row.referenceRegistryCheck==="blocked"?"cadastro bloqueado":"consulta indisponível"}.</p>}
                     <div className="mt-2 flex flex-wrap items-center gap-2">
-                      {!row.referenceArchived && !row.referenceReviewed && row.customerStatus!=="ambiguous" && <button type="button" disabled={mutation.isPending||query.isFetching} onClick={()=>void changeLink(row,"confirm")} className="rounded-lg border border-cyan-400/30 px-2 py-1 font-bold text-cyan-200 disabled:opacity-40">CONFIRMAR VÍNCULO CADASTRAL</button>}
+                      {((!row.referenceArchived && !row.referenceReviewed && row.customerStatus!=="ambiguous") || (!row.referenceArchived && row.referenceReviewed && row.referenceLinkEligible && row.referenceRegistryCheck==="matched")) && <button type="button" disabled={mutation.isPending||query.isFetching} onClick={()=>void changeLink(row,"confirm")} className="rounded-lg border border-cyan-400/30 px-2 py-1 font-bold text-cyan-200 disabled:opacity-40">CONFIRMAR VÍNCULO CADASTRAL</button>}
                       <button type="button" disabled={mutation.isPending} onClick={()=>void changeLink(row,"revoke")} className="text-slate-300 underline">Revogar vínculo anterior</button>
                     </div>
                   </details>}
