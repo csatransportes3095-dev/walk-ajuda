@@ -155,7 +155,7 @@ export async function confirmCommissionBatchPayment(db: Db, loadRows: LoadRows, 
           Number(row.commissionValue) !== Number(item.commissionValue) ||
           commissionReferrerKey(row.referredByPhone) !== batch.referrerPhone ||
           (row.frozenReferrerPhone && commissionReferrerKey(row.frozenReferrerPhone) !== batch.referrerPhone) ||
-          String(row.cartCouponCode ?? "").trim())
+          row.consolidationBlocked || String(row.cartCouponCode ?? "").trim())
         throw new Error("Indicação alterada ou inválida. Nenhum pagamento registrado.");
       await tx.execute(sql`UPDATE orderStatusHistory SET commissionPaid=1 WHERE registrationId=${id}`);
       await tx.execute(sql`UPDATE referralCommissionAttributions
