@@ -1,10 +1,11 @@
 import { sql } from "drizzle-orm";
+import { createHash } from "node:crypto";
 import { ensureCommissionManualSchema } from "./referralCommissionManual";
 import { classifyAdminCommission } from "../shared/adminCommissionFilters";
 import { commissionReferrerKey, planCommissionConsolidation, validateCommissionConsolidation, type ConsolidationRow } from "../shared/commissionConsolidation";
 
 type Db = NonNullable<Awaited<ReturnType<typeof import("./db").getDb>>>;
-type BatchRow = ConsolidationRow & { batchStatus?: string | null };
+type BatchRow = ConsolidationRow & { batchStatus?: string | null; batchTotal?: number | null; batchCount?: number | null; batchReferrerPhone?: string | null; manualAuditRevision?: string | null };
 type LoadRows = (db: Db) => Promise<BatchRow[]>;
 
 let schemaReady: Promise<void> | null = null;
@@ -41,6 +42,16 @@ export async function ensureCommissionBatchSchema(db: Db) {
       PRIMARY KEY (batchId,registrationId),
       KEY idx_commission_reversed_registration (registrationId),
       CONSTRAINT fk_commission_reversed_batch FOREIGN KEY (batchId) REFERENCES referralCommissionBatches(id)
+    ) ENGINE=InnoDB`);
+    await db.execute(sql`CREATE TABLE IF NOT EXISTS referralCommissionPixRequests (
+      requestKey CHAR(64) NOT NULL PRIMARY KEY,
+      batchId BIGINT NULL,
+      totalCents BIGINT NOT NULL,
+      itemCount INT NOT NULL,
+      selectionJson TEXT NOT NULL,
+      requestedBy VARCHAR(100) NOT NULL,
+      requestedAt TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      KEY idx_commission_pix_request_batch (batchId)
     ) ENGINE=InnoDB`);
   })().catch(error => { schemaReady = null; throw error; });
   await schemaReady;
@@ -314,5 +325,110 @@ export async function undoLegacyCommissionRelease(db: Db, loadRows: LoadRows,
     validateCommissionConsolidation(plan,input);
     for (const item of plan.items) await returnCommissionToPending(tx,item.registrationId,item.commissionValue,actor);
     return {total:plan.total,count:plan.items.length};
+  }));
+}
+
+
+type PixRequestScope = {
+  requestKey: string; batchId: number | null; registrationIds: number[];
+  total: number; selectionJson: string;
+};
+
+function pixScope(batchId: number | null, owner: string, items: readonly {registrationId:number;commissionValue:number;revision:string}[]): PixRequestScope {
+  const ordered=[...items].sort((a,b)=>a.registrationId-b.registrationId);
+  const selectionJson=JSON.stringify({batchId,owner,items:ordered});
+  return {requestKey:createHash("sha256").update(selectionJson).digest("hex"),batchId,
+    registrationIds:ordered.map(item=>item.registrationId),total:ordered.reduce((sum,item)=>sum+item.commissionValue,0),selectionJson};
+}
+
+/** The marker is scoped to the exact active release, not the customer's phone
+ * alone. A different composition, amount, or manual re-release gets a new key.
+ * There is no implicit financial migration of older individual releases.
+ */
+export function buildCommissionPixRequestScopes(rows: readonly BatchRow[]): PixRequestScope[] {
+  const batches=new Map<number,BatchRow[]>();
+  const legacy=new Map<string,BatchRow[]>();
+  for(const row of rows) {
+    const id=Number(row.batchId||0);
+    if(id>0) {
+      const group=batches.get(id)||[]; group.push(row); batches.set(id,group);
+    } else {
+      const key=commissionReferrerKey(row.referredByPhone);
+      if(key){const group=legacy.get(key)||[];group.push(row);legacy.set(key,group);}
+    }
+  }
+  const scopes:PixRequestScope[]=[];
+  for(const [id,group] of batches) {
+    const first=group[0];
+    const owner=commissionReferrerKey(first.batchReferrerPhone);
+    if(!owner || !Number.isSafeInteger(id) || !group.length || group.length>500 ||
+       group.length!==Number(first.batchCount)) continue;
+    if(group.some(row=>row.batchStatus!=="liberado" || classifyAdminCommission(row)!=="liberado" ||
+      row.consolidationBlocked || String(row.cartCouponCode||"").trim() ||
+      commissionReferrerKey(row.batchReferrerPhone)!==owner || commissionReferrerKey(row.referredByPhone)!==owner ||
+      (row.frozenReferrerPhone && commissionReferrerKey(row.frozenReferrerPhone)!==owner) ||
+      Number(row.batchCount)!==group.length || Number(row.batchTotal)!==Number(first.batchTotal) ||
+      !Number.isSafeInteger(row.registrationId) || row.registrationId<=0 ||
+      !Number.isSafeInteger(row.commissionValue) || Number(row.commissionValue)<=0)) continue;
+    if(new Set(group.map(row=>row.registrationId)).size!==group.length) continue;
+    const scope=pixScope(id,owner,group.map(row=>({registrationId:row.registrationId,commissionValue:Number(row.commissionValue),revision:"batch"})));
+    if(Number.isSafeInteger(scope.total) && scope.total===Number(first.batchTotal))scopes.push(scope);
+  }
+  for(const [owner,group] of legacy) {
+    try {
+      const plan=planCommissionConsolidation(group,owner,"liberado");
+      if(!plan.items.length)continue;
+      const byId=new Map(group.map(row=>[row.registrationId,row]));
+      scopes.push(pixScope(null,owner,plan.items.map(item=>({...item,revision:String(byId.get(item.registrationId)?.manualAuditRevision||"0")}))));
+    } catch { /* ambiguous/invalid data cannot be marked */ }
+  }
+  return scopes;
+}
+
+/** Read-only enrichment; no WhatsApp message or payment is sent from this code. */
+export async function attachCommissionPixRequestMarks<T extends BatchRow>(db:Db, rows:T[]) {
+  const scopes=buildCommissionPixRequestScopes(rows);
+  const byId=new Map<number,PixRequestScope>();
+  const marks=new Map<string,{pixRequestedAt:number;pixRequestedBy:string}>();
+  for(const scope of scopes) for(const id of scope.registrationIds) byId.set(id,scope);
+  for(let start=0;start<scopes.length;start+=500) {
+    const keys=scopes.slice(start,start+500).map(scope=>sql`${scope.requestKey}`);
+    const result:any=await db.execute(sql`SELECT requestKey, UNIX_TIMESTAMP(requestedAt)*1000 AS requestedAt, requestedBy
+      FROM referralCommissionPixRequests WHERE requestKey IN (${sql.join(keys,sql`,`)})`);
+    for(const mark of result[0]||[]) marks.set(String(mark.requestKey),{pixRequestedAt:Number(mark.requestedAt),pixRequestedBy:String(mark.requestedBy)});
+  }
+  return rows.map(row=>{
+    const scope=byId.get(row.registrationId);
+    const mark=scope?marks.get(scope.requestKey):undefined;
+    return {...row,pixRequestKey:scope?.requestKey??null,pixRequestedAt:mark?.pixRequestedAt??null,pixRequestedBy:mark?.pixRequestedBy??null};
+  });
+}
+
+/** Stores an administrator's confirmation that they sent the request in
+ * WhatsApp. It never changes the release, paid flags, balance or Pix gateway. */
+export async function markCommissionPixRequested(db:Db,loadRows:LoadRows,input:{
+  requestKey:string;registrationIds:number[];confirmedSent:true;
+},actor:string) {
+  if(input.confirmedSent!==true || !/^[0-9a-f]{64}$/.test(input.requestKey) ||
+      !input.registrationIds.length || input.registrationIds.length>500)
+    throw new Error("Confirme o envio da solicitação Pix.");
+  await ensureCommissionBatchSchema(db);
+  return withCommissionWriteLock(db,()=>db.transaction(async tx=>{
+    await lockRegistrations(tx,input.registrationIds);
+    await assertNoRecordedPayment(tx,input.registrationIds);
+    const scopes=buildCommissionPixRequestScopes(await loadRows(tx as unknown as Db));
+    const scope=scopes.find(item=>item.requestKey===input.requestKey);
+    const ids=[...input.registrationIds].sort((a,b)=>a-b);
+    if(!scope || ids.length!==scope.registrationIds.length || ids.some((id,i)=>id!==scope.registrationIds[i]))
+      throw new Error("A liberação mudou. Atualize o painel antes de registrar a solicitação.");
+    await tx.execute(sql`INSERT INTO referralCommissionPixRequests
+      (requestKey,batchId,totalCents,itemCount,selectionJson,requestedBy)
+      VALUES (${scope.requestKey},${scope.batchId},${scope.total},${ids.length},${scope.selectionJson},${actorName(actor)})
+      ON DUPLICATE KEY UPDATE requestKey=VALUES(requestKey)`);
+    const result:any=await tx.execute(sql`SELECT UNIX_TIMESTAMP(requestedAt)*1000 AS requestedAt,requestedBy
+      FROM referralCommissionPixRequests WHERE requestKey=${scope.requestKey}`);
+    const mark=result[0]?.[0];
+    if(!mark)throw new Error("Falha ao registrar solicitação.");
+    return {requestKey:scope.requestKey,pixRequestedAt:Number(mark.requestedAt),pixRequestedBy:String(mark.requestedBy)};
   }));
 }
