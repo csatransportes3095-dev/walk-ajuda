@@ -14,7 +14,11 @@ function replaceRequired(before, after, label) {
 
 replaceRequired(
   `  const customers: Customer[] = (customersQuery.data || []) as unknown as Customer[];\n\n  const sortedCustomers`,
-  `  const customers: Customer[] = (customersQuery.data || []) as unknown as Customer[];\n\n  // Referencia visual local: liga cada cliente ao cadastro do indicador sem nova consulta ao servidor.\n  const normalizeReferrerName = (value: unknown) => String(value ?? '')\n    .normalize('NFD')\n    .replace(/[\\u0300-\\u036f]/g, '')\n    .trim()\n    .replace(/\\s+/g, ' ')\n    .toUpperCase();\n\n  const referrerCustomerIndex = useMemo(() => {\n    const byPhone = new Map<string, Customer>();\n    const byName = new Map<string, Customer>();\n    for (const customer of customers) {\n      const phone = normalizeLoanCardPhone(customer.phone);\n      const name = normalizeReferrerName(customer.name);\n      if (phone) byPhone.set(phone, customer);\n      if (name) byName.set(name, customer);\n    }\n    return { byPhone, byName };\n  }, [customers]);\n\n  const getReferrerCustomer = (customer: Customer) => {\n    const phone = normalizeLoanCardPhone(customer.referredByPhone);\n    if (phone) {\n      const byPhone = referrerCustomerIndex.byPhone.get(phone);\n      if (byPhone) return byPhone;\n    }\n    const name = normalizeReferrerName(customer.referredBy || (customer as any).resolvedReferrerName || '');\n    return name ? referrerCustomerIndex.byName.get(name) : undefined;\n  };\n\n  const sortedCustomers`,
+  `  const customers: Customer[] = (customersQuery.data || []) as unknown as Customer[];\n\n  // Mesma fonte e regra de identidade da Central de Indicações.
+  const referrerCustomerIndex = useMemo(() => buildReferralDirectory(customers), [customers]);
+  const getReferrerCustomer = (customer: Customer) => referrerCustomerIndex.resolve(customer)?.customer;
+
+  const sortedCustomers`,
   'indice local do indicador'
 );
 
@@ -28,5 +32,7 @@ replaceRequired(
   'foto do indicador no resumo de todo card'
 );
 
+const directoryImport = 'import { buildReferralDirectory } from "@shared/adminReferralDirectory";\n';
+if (!source.includes(directoryImport)) source = directoryImport + source;
 fs.writeFileSync(file, source);
 console.log('[admin-customers-referrer-photo] OK: foto do indicador visivel em todo card com referencia.');

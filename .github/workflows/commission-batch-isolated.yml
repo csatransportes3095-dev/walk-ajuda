@@ -4,6 +4,9 @@ on:
     branches: [fix/h2ads-proxy-failover-20261213]
     paths:
       - 'server/referralCommissionBatch*'
+      - 'server/adminReferralTree*'
+      - 'shared/adminReferralDirectory.ts'
+      - 'client/src/pages/ClientReferralTree.tsx'
       - 'server/commissionConsolidation.test.ts'
       - 'server/referralCommissionManual.ts'
       - 'server/routers.ts'
@@ -68,3 +71,34 @@ jobs:
           persist-credentials: false
       - name: Build actual Render production image
         run: docker build --progress=plain --tag walk-ajuda-render-ci:${{ github.sha }} .
+
+  referral-tree-readonly:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    services:
+      mysql:
+        image: mysql:8.0
+        env:
+          MYSQL_ROOT_PASSWORD: fixture_only
+          MYSQL_DATABASE: referral_tree_test
+        ports:
+          - 3306:3306
+        options: >-
+          --health-cmd="mysqladmin ping -h localhost -pfixture_only"
+          --health-interval=10s
+          --health-timeout=5s
+          --health-retries=12
+    env:
+      ADMIN_REFERRAL_TREE_TEST_DB: mysql://root:fixture_only@127.0.0.1:3306/referral_tree_test
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - name: Verify current links and order history in a read-only database session
+        run: pnpm exec vitest run server/adminReferralTree.test.ts server/adminReferralTree.integration.test.ts

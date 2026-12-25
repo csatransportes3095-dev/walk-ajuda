@@ -10803,6 +10803,21 @@ export const appRouter = router({
 
   // Rastreamento de Indicacoes
   referrals: router({
+    adminTreeDetail: adminProcedure
+      .input(z.object({phone:z.string().trim().min(10).max(32)}))
+      .query(async ({input})=>{
+        const db=await (await import("./db")).getDb();
+        if(!db)throw new TRPCError({code:"INTERNAL_SERVER_ERROR",message:"Banco indisponível ao consultar a árvore."});
+        const {getAdminReferralTree}=await import("./adminReferralTree");
+        try { return await getAdminReferralTree(db,input.phone); }
+        catch(error) {
+          if(error instanceof TRPCError)throw error;
+          const e=error as {code?:unknown;cause?:{code?:unknown}}|null;
+          console.error("[admin-referral-tree] read failed",String(e?.cause?.code??e?.code??"unknown").replace(/[^a-zA-Z0-9_-]/g,"").slice(0,80));
+          throw new TRPCError({code:"INTERNAL_SERVER_ERROR",message:"Não foi possível consultar os vínculos e pedidos. Tente novamente."});
+        }
+      }),
+
     // Comissão manual para indicado sem pedido. Independente do registro de pedidos.
     listManualCommissions: adminProcedure
       .input(z.object({ referrerPhone: z.string() }))
