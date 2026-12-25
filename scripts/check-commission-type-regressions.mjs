@@ -32,11 +32,11 @@ function run(directory, label) {
     const match = line.match(/^(.*?)\(\d+,\d+\): error (TS\d+): (.*)$/);
     if (match) {
       const filename = path.isAbsolute(match[1]) ? path.relative(directory, match[1]) : match[1];
-      diagnostics.push(filename + ": " + match[2] + ": " + match[3]);
+      diagnostics.push(filename + ": " + match[2] + ": " + match[3].replaceAll(directory, "<repo>"));
     } else if (/^error TS\d+:/.test(line)) {
       diagnostics.push(line);
     } else if (/^\s/.test(line) && diagnostics.length) {
-      diagnostics[diagnostics.length - 1] += "\n" + line;
+      diagnostics[diagnostics.length - 1] += "\n" + line.replaceAll(directory, "<repo>");
     } else {
       throw new Error("Unrecognized compiler output: " + line);
     }
