@@ -1,0 +1,49 @@
+name: Commission batch - isolated financial regression
+on:
+  pull_request:
+    branches: [fix/h2ads-proxy-failover-20261213]
+    paths:
+      - 'server/referralCommissionBatch*'
+      - 'server/commissionConsolidation.test.ts'
+      - 'server/referralCommissionManual.ts'
+      - 'server/routers.ts'
+      - 'shared/commissionConsolidation.ts'
+      - 'client/src/pages/AdminCommissions.tsx'
+      - '.github/workflows/commission-batch-isolated.yml'
+permissions:
+  contents: read
+jobs:
+  isolated:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    services:
+      mysql:
+        image: mysql:8.0
+        env:
+          MYSQL_ROOT_PASSWORD: fixture_only
+          MYSQL_DATABASE: commission_batch_test
+        ports:
+          - 3306:3306
+        options: >-
+          --health-cmd="mysqladmin ping -h localhost -proot"
+          --health-interval=10s
+          --health-timeout=5s
+          --health-retries=12
+    env:
+      COMMISSION_BATCH_TEST_DB: mysql://root:fixture_only@127.0.0.1:3306/commission_batch_test
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - name: Run unit and real transaction tests against isolated MySQL
+        run: pnpm exec vitest run server/commissionConsolidation.test.ts server/referralCommissionBatch.integration.test.ts
+      - name: Check TypeScript
+        run: pnpm run check
+      - name: Build browser and server bundles
+        run: pnpm run build
