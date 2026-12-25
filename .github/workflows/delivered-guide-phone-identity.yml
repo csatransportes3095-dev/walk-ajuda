@@ -26,7 +26,7 @@ jobs:
           set -euo pipefail
           git diff --name-only "$BASE_SHA" HEAD | while IFS= read -r file; do
             case "$file" in
-              server/deliveredOrderGuideOwner.ts|server/deliveredOrderGuideOwner.test.ts|server/routers/deliveredOrderGuide.ts|client/src/components/OrderDeliveredGuide.tsx|.github/workflows/delivered-guide-phone-identity.yml) ;;
+              server/deliveredOrderGuideOwner.ts|server/deliveredOrderGuideOwner.test.ts|server/deliveredGuideLearningIntegration.test.ts|server/deliveredOrderGuideLogin.test.ts|server/routers/deliveredOrderGuide.ts|client/src/components/OrderDeliveredGuide.tsx|.github/workflows/delivered-guide-phone-identity.yml) ;;
               *) echo "Unexpected file: $file"; exit 1 ;;
             esac
           done
