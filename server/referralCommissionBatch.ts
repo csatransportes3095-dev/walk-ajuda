@@ -40,16 +40,26 @@ export async function ensureCommissionBatchSchema(db: Db) {
 // MySQL lock. Hold it until all writes/transactions have completed. Never use a
 // pooled db.execute for GET_LOCK/RELEASE_LOCK (they could use different sessions).
 export async function withCommissionWriteLock<T>(db: Db, operation: () => Promise<T>): Promise<T> {
-  const pool = (db as any).$client;
+  // drizzle(connectionString) exposes mysql2's callback-based Pool as $client,
+  // while drizzle(mysql2/promise.createPool(...)) exposes a PromisePool.
+  // Calling raw getConnection() without a callback returns undefined AND emits
+  // an uncaught exception later. Normalize before ever acquiring a connection.
+  const rawPool = (db as any).$client;
+  const pool = typeof rawPool?.promise === "function" ? rawPool.promise() : rawPool;
   if (!pool || typeof pool.getConnection !== "function") throw new Error("Bloqueio financeiro indisponível.");
   const conn = await pool.getConnection();
+  if (!conn || typeof conn.query !== "function" || typeof conn.release !== "function" || typeof conn.destroy !== "function") {
+    if (typeof conn?.destroy === "function") conn.destroy();
+    throw new Error("Conexão de bloqueio financeiro indisponível.");
+  }
   let acquired = false;
   let reusable = false;
   const key = "CONCAT('h2-commission:', LEFT(SHA2(DATABASE(),256),40))";
   try {
     const [rows] = await conn.query("SELECT GET_LOCK(" + key + ", 5) AS acquired");
-    acquired = Number(rows?.[0]?.acquired) === 1;
-    reusable = true;
+    const lockResult = rows?.[0]?.acquired;
+    acquired = Number(lockResult) === 1;
+    reusable = acquired || lockResult === 0 || lockResult === "0";
     if (!acquired) throw new Error("Outra alteração de comissões está em andamento. Tente novamente.");
     return await operation();
   } finally {
