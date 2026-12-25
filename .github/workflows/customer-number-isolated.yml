@@ -1,0 +1,65 @@
+name: Cadastro global - sequência oficial
+on:
+  pull_request:
+    branches: [fix/h2ads-proxy-failover-20261213]
+    paths:
+      - 'server/customerNumberSequence*'
+      - 'server/db.ts'
+      - 'server/routers/customerUpdate.ts'
+      - 'client/src/pages/AdminCustomers.tsx'
+      - '.github/workflows/customer-number-isolated.yml'
+      - 'scripts/check-commission-type-regressions.mjs'
+      - 'Dockerfile'
+      - 'scripts/patch-admin-customers-*.mjs'
+permissions:
+  contents: read
+jobs:
+
+  customer-number-isolated:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    services:
+      mysql:
+        image: mysql:8.0
+        env:
+          MYSQL_ROOT_PASSWORD: fixture_only
+          MYSQL_DATABASE: customer_number_test
+        ports:
+          - 3306:3306
+        options: >-
+          --health-cmd="mysqladmin ping -h localhost -pfixture_only"
+          --health-interval=10s
+          --health-timeout=5s
+          --health-retries=12
+    env:
+      CUSTOMER_NUMBER_TEST_DB: mysql://root:fixture_only@127.0.0.1:3306/customer_number_test
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - name: Review all official number issuers and number-field writes
+        run: |
+          git grep -n -E 'generateNextCustomerNumber|withCustomerNumberAllocation|SET customerNumber[[:space:]]*=' -- server
+      - name: Test official sequence and atomic number changes on isolated MySQL
+        run: pnpm exec vitest run server/customerNumberSequence.test.ts server/customerNumberSequence.integration.test.ts
+      - name: Check TypeScript against exact baseline
+        env:
+          COMMISSION_TYPECHECK_BASE: ${{ github.event.pull_request.base.sha }}
+        run: node scripts/check-commission-type-regressions.mjs
+
+  render-docker-build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Build actual Render production image
+        run: docker build --progress=plain --tag walk-ajuda-number-ci:${{ github.sha }} .
