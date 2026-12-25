@@ -53,6 +53,15 @@ export async function ensureCommissionBatchSchema(db: Db) {
       requestedAt TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
       KEY idx_commission_pix_request_batch (batchId)
     ) ENGINE=InnoDB`);
+
+  })().catch(error => { schemaReady = null; throw error; });
+  await schemaReady;
+}
+
+// Exception metadata must never take down the existing commission ledger.
+let exceptionSchemaReady: Promise<void> | null = null;
+export async function ensureCommissionExceptionSchema(db: Db) {
+  if (!exceptionSchemaReady) exceptionSchemaReady = (async () => {
     await db.execute(sql`CREATE TABLE IF NOT EXISTS referralCommissionExceptionAudit (
       id BIGINT NOT NULL AUTO_INCREMENT PRIMARY KEY,
       registrationId BIGINT NOT NULL,
@@ -66,8 +75,55 @@ export async function ensureCommissionBatchSchema(db: Db) {
       authorizedAt TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
       KEY idx_commission_exception_registration (registrationId,id)
     ) ENGINE=InnoDB`);
-  })().catch(error => { schemaReady = null; throw error; });
-  await schemaReady;
+  })().catch(error=>{exceptionSchemaReady=null;throw error;});
+  await exceptionSchemaReady;
+}
+
+// Log diagnostic identifiers only: query bodies and parameters may contain PII.
+export function logCommissionReadFailure(stage: string,error:unknown) {
+  const e=error as {code?:unknown;errno?:unknown;cause?:{code?:unknown;errno?:unknown}} | null;
+  const code=String(e?.cause?.code??e?.code??"unknown").replace(/[^a-zA-Z0-9_-]/g,"").slice(0,80);
+  const errno=Number(e?.cause?.errno??e?.errno??0);
+  console.error("[commission-read]",stage,"code="+code,"errno="+(Number.isSafeInteger(errno)?errno:0));
+}
+
+/** Read optional metadata separately from the known-working main SELECT.
+ * No DDL here: this function is also called inside financial transactions.
+ * A missing table/column or unsupported query disables exception authorization,
+ * never turns an otherwise valid ledger into an empty one.
+ */
+export async function attachCommissionExceptionMetadata<T extends CommissionExceptionRow>(db:Db, rows:T[]) {
+  const metadata=new Map<number,{reason:string|null;at:number|null;paid:boolean}>();
+  try {
+    const ids=[...new Set(rows.map(row=>row.registrationId))];
+    for(let i=0;i<ids.length;i+=500) {
+      const values=sql.join(ids.slice(i,i+500).map(id=>sql`${id}`),sql`,`);
+      const audits:any=await db.execute(sql`SELECT registrationId,reason,UNIX_TIMESTAMP(authorizedAt)*1000 AS authorizedAt
+        FROM referralCommissionExceptionAudit WHERE registrationId IN (${values}) ORDER BY id DESC`);
+      for(const item of audits[0]||[]) {
+        const id=Number(item.registrationId);
+        if(!metadata.has(id))metadata.set(id,{reason:String(item.reason),at:Number(item.authorizedAt),paid:false});
+      }
+      const payments:any=await db.execute(sql`SELECT registrationId,status,paidAt,paidBy,paymentReference
+        FROM referralCommissionAttributions WHERE registrationId IN (${values})`);
+      for(const item of payments[0]||[]) {
+        const id=Number(item.registrationId);
+        const prior=metadata.get(id)||{reason:null,at:null,paid:false};
+        prior.paid=prior.paid||item.status==="paga"||item.paidAt!=null||
+          Boolean(String(item.paidBy||"").trim())||Boolean(String(item.paymentReference||"").trim());
+        metadata.set(id,prior);
+      }
+    }
+    return rows.map(row=>{
+      const item=metadata.get(row.registrationId);
+      return {...row,exceptionMetadataReady:true,hasRecordedPayment:Boolean(row.hasRecordedPayment||item?.paid),
+        lastExceptionReason:item?.reason??null,lastExceptionAt:item?.at??null};
+    });
+  } catch(error) {
+    logCommissionReadFailure("exception-metadata",error);
+    return rows.map(row=>({...row,exceptionMetadataReady:false,hasRecordedPayment:Boolean(row.hasRecordedPayment),
+      lastExceptionReason:null,lastExceptionAt:null}));
+  }
 }
 
 // The legacy ADM mutations and the new batch mutations share a connection-scoped
@@ -465,6 +521,7 @@ export async function authorizeCommissionException(db:Db,loadRows:LoadRows,input
       !String(actor||"").trim())
     throw new Error("Informe o valor, motivo e confirme a exceção administrativa.");
   await ensureCommissionBatchSchema(db);
+  await ensureCommissionExceptionSchema(db);
   return withCommissionWriteLock(db,()=>db.transaction(async tx=>{
     await lockRegistrations(tx,[id]);
     await assertNoRecordedPayment(tx,[id]);

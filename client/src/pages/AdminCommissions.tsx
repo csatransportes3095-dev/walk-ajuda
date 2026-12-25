@@ -250,7 +250,24 @@ export default function AdminCommissions() {
     onError: () => { setResendingEmail(null); toast.error("Erro ao reenviar e-mail"); },
   });
 
-  const all = commissionsQuery.data ?? [];
+  // A failed/unavailable query is not a successful empty financial ledger.
+  // Do not show totals, export CSV or allow mutations from stale data on errors.
+  if (commissionsQuery.isError || commissionsQuery.isLoading || !commissionsQuery.data) {
+    const failed=commissionsQuery.isError;
+    return (
+      <div className="min-h-screen bg-background text-foreground">
+        <AdminHeader title="Comissões / Indicações" backTo="/admin/orders" />
+        <div className="max-w-6xl mx-auto px-3 sm:px-5 py-5">
+          <div role={failed?"alert":"status"} className="rounded-2xl border border-amber-400/40 bg-amber-500/10 p-5 space-y-3">
+            <p className="flex items-center gap-2 font-bold text-amber-200"><AlertCircle className="w-5 h-5" /> {failed?"Não foi possível carregar as comissões":"Carregando comissões..."}</p>
+            <p className="text-sm text-slate-200">{failed?"Os totais estão indisponíveis. Isso não significa que não existam indicações. Nenhuma ação financeira pode ser feita nesta tela até uma consulta bem-sucedida.":"Consultando os registros financeiros. Os totais serão exibidos após a conclusão."}</p>
+            {failed && <button type="button" disabled={commissionsQuery.isFetching} onClick={()=>void commissionsQuery.refetch()} className="rounded-lg bg-amber-600 px-4 py-2 text-xs font-bold text-white disabled:opacity-50">{commissionsQuery.isFetching?"Tentando novamente...":"Tentar novamente"}</button>}
+          </div>
+        </div>
+      </div>
+    );
+  }
+  const all = commissionsQuery.data;
   const mainCustomers = (customersQuery.data ?? []) as unknown as Array<{ phone: string; name?: string | null; customerNumber?: number | null; profilePhotoUrl?: string | null }>;
   const normalizePhoneKey = (phone?: string | null) => String(phone || "").replace(/\D/g, "");
   const profilePhotoByPhone = new Map(
@@ -367,6 +384,11 @@ export default function AdminCommissions() {
           <h2 className="mt-2 text-xl sm:text-2xl font-black tracking-tight text-white">⚡ INDICAÇÕES & CONTROLE FINANCEIRO</h2>
           <p className="mt-1 text-xs text-slate-300">Configure o valor de cada indicação. Escolha A LIBERAR ou LIBERADO sem marcar o pagamento.</p>
         </div>
+        {all.some(row=>row.exceptionMetadataReady!==true) && (
+          <div role="alert" className="rounded-lg border border-amber-400/40 bg-amber-500/10 p-3 text-xs text-amber-200">
+            A consulta de exceções administrativas está indisponível. A lista de comissões permanece disponível, mas novas ativações excepcionais estão bloqueadas até normalização.
+          </div>
+        )}
         {/* Resumo em cards */}
         <div className="grid grid-cols-2 md:grid-cols-5 gap-3">
           <div className="rounded-2xl border border-cyan-400/30 bg-gradient-to-br from-cyan-500/15 to-slate-950 p-4 text-center shadow-[0_0_18px_rgba(6,182,212,.10)]">
@@ -787,7 +809,7 @@ export default function AdminCommissions() {
 
                         {isInvalid && !c.batchId && !canAuthorizeException && (
                           <div className="w-full xl:w-auto max-w-[240px] rounded-lg border border-slate-600 bg-slate-800/40 p-2 text-[11px] text-slate-300">
-                            {purchaseCents===null?"Valor do pedido ausente ou inválido.":purchaseCents<=COMMISSION_EXCEPTION_MIN_ORDER_CENTS?"Ativação indisponível: pedido precisa ser superior a R$ 450,00.":"Ativação indisponível: confira os bloqueios de pagamento, cancelamento, cupom ou titular."}
+                            {purchaseCents===null?"Valor do pedido ausente ou inválido.":purchaseCents<=COMMISSION_EXCEPTION_MIN_ORDER_CENTS?"Ativação indisponível: pedido precisa ser superior a R$ 450,00.":"Ativação indisponível: confira os bloqueios de pagamento, cancelamento, cupom, titular ou disponibilidade da auditoria."}
                           </div>
                         )}
                         {canAuthorizeException && (

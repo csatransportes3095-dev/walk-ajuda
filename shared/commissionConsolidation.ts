@@ -52,6 +52,7 @@ export function validateCommissionConsolidation(plan: ReturnType<typeof planComm
 
 export type CommissionExceptionRow = ConsolidationRow & {
   hasRecordedPayment?: boolean;
+  exceptionMetadataReady?: boolean;
   referralInvalidReason?: string | null;
   productPurchasePrice?: string | null;
 };
@@ -81,7 +82,7 @@ export function parseCommissionOrderPriceCents(value: unknown): number | null {
 export function canAuthorizeCommissionException(row: CommissionExceptionRow): boolean {
   const owner=commissionReferrerKey(row.referredByPhone);
   const orderCents=parseCommissionOrderPriceCents(row.productPurchasePrice);
-  return orderCents!==null && orderCents>COMMISSION_EXCEPTION_MIN_ORDER_CENTS && Boolean(owner) && Number.isSafeInteger(row.registrationId) && row.registrationId>0 &&
+  return row.exceptionMetadataReady===true && orderCents!==null && orderCents>COMMISSION_EXCEPTION_MIN_ORDER_CENTS && Boolean(owner) && Number.isSafeInteger(row.registrationId) && row.registrationId>0 &&
     !row.batchId && !row.hasRecordedPayment && !row.commissionPaid &&
     !["paga","cancelada"].includes(String(row.commissionStatus||"")) &&
     !String(row.cartCouponCode||"").trim() &&
