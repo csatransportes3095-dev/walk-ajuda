@@ -552,7 +552,7 @@ export default function AdminCustomers() {
   const numberChangeBusy=generateCustomerNumberMut.isPending||regenerateCustomerNumberMut.isPending;
   function changeCustomerNumber(customer:Customer) {
     if(editingId!==customer.id||numberChangeBusy||customerSaveGate.isBusy())return;
-    const current=customer.customerNumber??null;
+    const current=customer.customerNumber==null?null:Number(customer.customerNumber);
     if(String(current??"")!==editCustomerNumber){
       toast.error("O número mudou. Feche e abra a edição para conferir o cadastro atual.");return;
     }
@@ -906,7 +906,7 @@ export default function AdminCustomers() {
       referredBy: String(c.referredBy || '').trim(),
       referredByPhone: String(c.referredByPhone || '').replace(/\D/g, ''),
       cpf: String((c as any).cpf || '').replace(/\D/g, ''),
-      customerNumber: (c as any).customerNumber ? String((c as any).customerNumber) : '',
+      customerNumber: c.customerNumber == null ? '' : String(c.customerNumber),
     });
     setEditingId(c.id);
     setEditName(c.name);
@@ -923,7 +923,7 @@ export default function AdminCustomers() {
     setEditReferredBy(c.referredBy || "");
     setEditReferredByPhone(c.referredByPhone || "");
     setEditCpf((c as any).cpf || "");
-    setEditCustomerNumber((c as any).customerNumber ? String((c as any).customerNumber) : "");
+    setEditCustomerNumber(c.customerNumber == null ? "" : String(c.customerNumber));
     setEditIsReseller(!!(c as any).isReseller);
     setEditResellerDiscountType(((c as any).resellerDiscountType as 'percent' | 'fixed') || 'percent');
     setEditResellerDiscountValue(String((c as any).resellerDiscountValue ?? '0'));
@@ -1530,7 +1530,7 @@ export default function AdminCustomers() {
                   <div className="flex-1 min-w-0">
                     {/* Nome + badges */}
                     <p className="text-sm font-bold text-foreground leading-tight flex items-center gap-1.5 flex-wrap">
-                      {c.customerNumber && (
+                      {c.customerNumber != null && (
                         <span className="flex-shrink-0 text-[11px] font-mono font-bold text-cyan-400/80 bg-cyan-500/10 border border-cyan-500/20 rounded px-1.5 py-0.5 leading-none" title="Número de cadastro">*{c.customerNumber}</span>
                       )}
                       <span className="truncate">{c.name}</span>
@@ -1771,14 +1771,14 @@ export default function AdminCustomers() {
                   </div>
                   <div>
                     <label className="text-xs text-muted-foreground">Número de Cadastro</label>
-                    <div className="flex items-center gap-2">
+                    <div className="flex flex-wrap items-center gap-2">
                       <span className="text-sm text-muted-foreground font-bold">*</span>
                       <input
                         type="number"
                         min="1"
                         value={editCustomerNumber}
                         readOnly
-                        className="flex-1 px-2 py-1.5 bg-muted/40 border border-border rounded-lg text-sm text-foreground cursor-default"
+                        className="min-w-0 flex-1 px-2 py-1.5 bg-muted/40 border border-border rounded-lg text-sm text-foreground cursor-default"
                         placeholder="Sem número"
                         title="Número controlado pela sequência oficial do sistema"
                       />
