@@ -79,6 +79,7 @@ export default function AdminCommissions() {
   const [consolidatedPayment, setConsolidatedPayment] = useState<WaitingSelection | null>(null);
   const [undoConfirm, setUndoConfirm] = useState<WaitingSelection | null>(null);
   const [receiptReference, setReceiptReference] = useState("");
+  const [pixRequestPending, setPixRequestPending] = useState<Record<string,boolean>>({});
   const releaseBatchMutation = trpc.orderStatus.releaseCommissionBatch.useMutation({
     onSuccess: (data) => {
       setReleaseConfirm(null);
@@ -119,8 +120,18 @@ export default function AdminCommissions() {
     onSuccess:onUndoSuccess,
     onError:error => {setUndoConfirm(null);void commissionsQuery.refetch();toast.error(error.message);},
   });
+  const markPixRequestedMutation = trpc.orderStatus.markCommissionPixRequested.useMutation({
+    onSuccess: data => {
+      utils.orderStatus.listCommissions.setData(undefined, current => current?.map(row => row.pixRequestKey===data.requestKey
+        ? {...row,pixRequestedAt:data.pixRequestedAt,pixRequestedBy:data.pixRequestedBy}:row));
+      setPixRequestPending(previous=>({...previous,[data.requestKey]:false}));
+      void utils.orderStatus.listCommissions.invalidate();
+      toast.success("PIX solicitado — envio registrado.");
+    },
+    onError: error => {void commissionsQuery.refetch();toast.error(error.message);},
+  });
   const waitingMutationBusy = confirmConsolidatedPaymentMutation.isPending || confirmLegacyPaymentMutation.isPending ||
-    undoBatchMutation.isPending || undoLegacyMutation.isPending;
+    undoBatchMutation.isPending || undoLegacyMutation.isPending || markPixRequestedMutation.isPending;
 
   function confirmWaitingPayment(selection:WaitingSelection) {
     const paymentReference=receiptReference.trim();
@@ -471,18 +482,23 @@ export default function AdminCommissions() {
             let legacyPlan: ReturnType<typeof planCommissionConsolidation> | null = null;
             try { if (indicadorPhone) legacyPlan = planCommissionConsolidation(all, indicadorPhone,"liberado"); } catch { /* inconsistent source: no payment action */ }
             const legacyIds = new Set(legacyPlan?.items.map(item=>item.registrationId) || []);
-            const waitingCards: Array<{selection:WaitingSelection;title:string;status:string|null;pixLink:string|null}> =
+            const waitingCards: Array<{selection:WaitingSelection;title:string;status:string|null;pixLink:string|null;pixRequestKey:string|null;pixRequestedAt:number|null;pixRequestedBy:string|null;registrationIds:number[]}> =
               visibleBatches.map(b=>({
                 selection:{kind:"batch",batchId:b.batchId!,total:b.batchTotal||0,count:b.batchCount||0},
                 title:`Lote #${b.batchId}`,status:b.batchStatus,
                 pixLink:buildBatchPixRequestLink(b,indicadorPhone,indicadorNome),
+                pixRequestKey:b.pixRequestKey,pixRequestedAt:b.pixRequestedAt,pixRequestedBy:b.pixRequestedBy,
+                registrationIds:all.filter(row=>row.batchId===b.batchId).map(row=>row.registrationId),
               }));
             if (legacyPlan && legacyPlan.items.length>0 && pedidos.some(p=>legacyIds.has(p.registrationId))) {
+              const legacyRow=all.find(row=>legacyIds.has(row.registrationId));
               waitingCards.push({
                 selection:{kind:"legacy",key:legacyPlan.referrerKey,registrationIds:legacyPlan.items.map(item=>item.registrationId),total:legacyPlan.total,count:legacyPlan.items.length},
                 title:legacyPlan.items.length===1?"Comissão individual":"Comissões liberadas anteriormente",
                 status:"liberado",
                 pixLink:buildLegacyPixRequestLink(legacyPlan.referrerKey,indicadorPhone,indicadorNome,legacyPlan.total,legacyPlan.items.length),
+                pixRequestKey:legacyRow?.pixRequestKey??null,pixRequestedAt:legacyRow?.pixRequestedAt??null,pixRequestedBy:legacyRow?.pixRequestedBy??null,
+                registrationIds:legacyPlan.items.map(item=>item.registrationId),
               });
             }
 
@@ -568,14 +584,36 @@ export default function AdminCommissions() {
                         <div key={cardKey} className="w-full sm:w-auto rounded-xl border border-emerald-400/40 bg-emerald-500/10 p-2 space-y-2">
                           <p className="text-xs font-bold text-emerald-300">{card.title} • {selection.count} {selection.count===1?"indicação":"indicações"} • {formatMoney(selection.total)}</p>
                           <p className="text-xs text-slate-200">{card.status==="paga"?"Pagamento confirmado":card.status==="liberado"?"Liberado — aguardando pagamento manual":"Confira o status da liberação"}</p>
-                          {card.pixLink && (
-                            <a href={card.pixLink} target="_blank" rel="noopener noreferrer"
-                              title="Solicitar chave Pix do titular pelo WhatsApp, sem executar pagamento"
-                              className="flex w-full items-center justify-center gap-1.5 rounded-lg border border-amber-500/40 bg-amber-600/20 px-3 py-2 text-xs font-black text-amber-300 hover:bg-amber-600/30 transition-colors">
-                              <MessageCircle className="w-4 h-4" /> PEDIR PIX — {formatMoney(selection.total)}
-                            </a>
+                          {card.status==="liberado" && card.pixLink && card.pixRequestKey && (
+                            card.pixRequestedAt ? (
+                              <div className="space-y-1 rounded-lg border border-sky-500/40 bg-sky-500/10 p-2 text-center">
+                                <p className="flex items-center justify-center gap-1.5 text-xs font-black text-sky-200"><CheckCircle className="w-4 h-4" /> PIX solicitado</p>
+                                <p className="text-[10px] text-slate-300">{formatDate(card.pixRequestedAt)}{card.pixRequestedBy ? " • "+card.pixRequestedBy : ""}</p>
+                                <a href={card.pixLink} target="_blank" rel="noopener noreferrer" className="text-[10px] font-semibold text-sky-300 underline" title="Abrir novo rascunho; não envia automaticamente">Reenviar pedido PIX</a>
+                              </div>
+                            ) : (
+                              <>
+                                <a href={card.pixLink} target="_blank" rel="noopener noreferrer"
+                                  onClick={()=>setPixRequestPending(previous=>({...previous,[card.pixRequestKey!]:true}))}
+                                  title="Abrir solicitação de chave Pix no WhatsApp, sem executar pagamento"
+                                  className="flex w-full items-center justify-center gap-1.5 rounded-lg border border-amber-500/40 bg-amber-600/20 px-3 py-2 text-xs font-black text-amber-300 hover:bg-amber-600/30 transition-colors">
+                                  <MessageCircle className="w-4 h-4" /> PEDIR PIX — {formatMoney(selection.total)}
+                                </a>
+                                {pixRequestPending[card.pixRequestKey] && (
+                                  <div className="space-y-2 rounded-lg border border-sky-500/40 bg-sky-500/10 p-2">
+                                    <p className="text-xs text-slate-200">Já enviou a mensagem de solicitação pelo WhatsApp?</p>
+                                    <div className="flex flex-wrap gap-2">
+                                      <button type="button" disabled={waitingMutationBusy} onClick={()=>markPixRequestedMutation.mutate({requestKey:card.pixRequestKey!,registrationIds:card.registrationIds,confirmedSent:true})}
+                                        className="rounded-lg bg-sky-600 px-3 py-2 text-xs font-bold text-white disabled:opacity-50">SIM, JÁ ENVIEI</button>
+                                      <button type="button" disabled={markPixRequestedMutation.isPending} onClick={()=>setPixRequestPending(previous=>({...previous,[card.pixRequestKey!]:false}))}
+                                        className="rounded-lg border border-slate-500 px-3 py-2 text-xs text-white">Cancelar</button>
+                                    </div>
+                                  </div>
+                                )}
+                              </>
+                            )
                           )}
-                          {card.status==="liberado" && !card.pixLink && <p className="text-xs text-amber-300">Confira o titular e os dados antes de solicitar a chave Pix.</p>}
+                          {card.status==="liberado" && (!card.pixLink || !card.pixRequestKey) && <p className="text-xs text-amber-300">Confira o titular e os dados antes de solicitar a chave Pix.</p>}
                           {card.status==="liberado" && (isUndoing && undoConfirm ? (
                             <>
                               <p className="text-xs text-amber-300">Desfazer a liberação de {undoConfirm.count} indicação(ões), total {formatMoney(undoConfirm.total)}? Elas voltarão para A liberar. Confirme somente se nenhum pagamento externo foi realizado. O histórico será preservado.</p>
