@@ -2,10 +2,10 @@ import { sql } from "drizzle-orm";
 import { createHash } from "node:crypto";
 import { ensureCommissionManualSchema } from "./referralCommissionManual";
 import { classifyAdminCommission } from "../shared/adminCommissionFilters";
-import { commissionReferrerKey, planCommissionConsolidation, validateCommissionConsolidation, type ConsolidationRow } from "../shared/commissionConsolidation";
+import { commissionReferrerKey, planCommissionConsolidation, validateCommissionConsolidation, canAuthorizeCommissionException, type CommissionExceptionRow } from "../shared/commissionConsolidation";
 
 type Db = NonNullable<Awaited<ReturnType<typeof import("./db").getDb>>>;
-type BatchRow = ConsolidationRow & { batchStatus?: string | null; batchTotal?: number | null; batchCount?: number | null; batchReferrerPhone?: string | null; manualAuditRevision?: string | null };
+type BatchRow = CommissionExceptionRow & { batchStatus?: string | null; batchTotal?: number | null; batchCount?: number | null; batchReferrerPhone?: string | null; manualAuditRevision?: string | null };
 type LoadRows = (db: Db) => Promise<BatchRow[]>;
 
 let schemaReady: Promise<void> | null = null;
@@ -52,6 +52,19 @@ export async function ensureCommissionBatchSchema(db: Db) {
       requestedBy VARCHAR(100) NOT NULL,
       requestedAt TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
       KEY idx_commission_pix_request_batch (batchId)
+    ) ENGINE=InnoDB`);
+    await db.execute(sql`CREATE TABLE IF NOT EXISTS referralCommissionExceptionAudit (
+      id BIGINT NOT NULL AUTO_INCREMENT PRIMARY KEY,
+      registrationId BIGINT NOT NULL,
+      referrerPhone VARCHAR(11) NOT NULL,
+      commissionValue BIGINT NOT NULL,
+      releaseStatus VARCHAR(20) NOT NULL,
+      reason VARCHAR(512) NOT NULL,
+      originalSnapshot LONGTEXT NOT NULL,
+      batchId BIGINT NULL,
+      authorizedBy VARCHAR(100) NOT NULL,
+      authorizedAt TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      KEY idx_commission_exception_registration (registrationId,id)
     ) ENGINE=InnoDB`);
   })().catch(error => { schemaReady = null; throw error; });
   await schemaReady;
@@ -430,5 +443,89 @@ export async function markCommissionPixRequested(db:Db,loadRows:LoadRows,input:{
     const mark=result[0]?.[0];
     if(!mark)throw new Error("Falha ao registrar solicitação.");
     return {requestKey:scope.requestKey,pixRequestedAt:Number(mark.requestedAt),pixRequestedBy:String(mark.requestedBy)};
+  }));
+}
+
+
+/** ADM authorization of a selected invalid/promotional referral only.
+ * The original classification and value are preserved in an immutable audit
+ * snapshot. This never initiates a payment or changes a product's policy.
+ * Coupon exclusions, cancelled attributions and previous payments stay blocked.
+ */
+export async function authorizeCommissionException(db:Db,loadRows:LoadRows,input:{
+  registrationId:number;referrerPhone:string;commissionValue:number;
+  releaseStatus:"a_liberar"|"liberado";reason:string;confirmed:true;
+},actor:string) {
+  const reason=String(input.reason||"").trim();
+  const owner=commissionReferrerKey(input.referrerPhone);
+  const id=input.registrationId;
+  if(input.confirmed!==true || !owner || !Number.isSafeInteger(id) || id<=0 ||
+      !Number.isSafeInteger(input.commissionValue) || input.commissionValue<=0 || input.commissionValue>100_000_000 ||
+      !["a_liberar","liberado"].includes(input.releaseStatus) || reason.length<5 || reason.length>512 ||
+      !String(actor||"").trim())
+    throw new Error("Informe o valor, motivo e confirme a exceção administrativa.");
+  await ensureCommissionBatchSchema(db);
+  return withCommissionWriteLock(db,()=>db.transaction(async tx=>{
+    await lockRegistrations(tx,[id]);
+    await assertNoRecordedPayment(tx,[id]);
+    const rows=await loadRows(tx as unknown as Db);
+    const matches=rows.filter(row=>row.registrationId===id);
+    const row=matches[0];
+    if(matches.length!==1 || !row || commissionReferrerKey(row.referredByPhone)!==owner ||
+      !canAuthorizeCommissionException(row))
+      throw new Error("Indicação não elegível para exceção. Confira o titular, cupom, cancelamento e pagamento.");
+    const links:any=await tx.execute(sql`SELECT batchId FROM referralCommissionBatchItems WHERE registrationId=${id} FOR UPDATE`);
+    if(links[0]?.length)throw new Error("Indicação já vinculada a um lote.");
+    const order:any=await tx.execute(sql`SELECT cartCouponCode FROM accessCodePhones WHERE id=${id} FOR UPDATE`);
+    if(String(order[0]?.[0]?.cartCouponCode||"").trim())throw new Error("Pedido com cupom não permite esta exceção.");
+    const attributionResult:any=await tx.execute(sql`SELECT id,referrerPhone,commissionRule,commissionValue,status,
+      invalidReason,invalidatedAt,eligibleAt FROM referralCommissionAttributions WHERE registrationId=${id} FOR UPDATE`);
+    const attributions=attributionResult[0]||[];
+    if(attributions.length>1)throw new Error("Indicação com atribuições duplicadas.");
+    const attribution=attributions[0];
+    if(attribution && (["paga","cancelada"].includes(String(attribution.status)) ||
+      commissionReferrerKey(attribution.referrerPhone)!==owner ||
+      /cupom/i.test(String(attribution.invalidReason||""))))
+      throw new Error("Atribuição original bloqueada.");
+    const historyResult:any=await tx.execute(sql`SELECT id,referralInvalid,referralInvalidReason,referralInvalidAt
+      FROM orderStatusHistory WHERE registrationId=${id} ORDER BY id FOR UPDATE`);
+    const history=historyResult[0]||[];
+    if(!history.length || history.some((h:any)=>/cupom/i.test(String(h.referralInvalidReason||""))))
+      throw new Error("Histórico original indisponível ou bloqueado por cupom.");
+    const priorResult:any=await tx.execute(sql`SELECT commissionValue,releaseStatus,updatedBy,updatedAt
+      FROM referralCommissionManualOverrides WHERE registrationId=${id} FOR UPDATE`);
+    const prior=priorResult[0]?.[0]??null;
+    const snapshot=JSON.stringify({attribution:attribution??null,history,manualOverride:prior,
+      originalCommissionValue:Number(row.commissionValue??0),originalReason:row.referralInvalidReason??null,
+      originalStatus:row.commissionStatus??null,originalRule:row.frozenCommissionRule??null});
+    const changedBy=actorName(actor);
+    if(attribution) {
+      // Change only this frozen attribution, retaining the original in the audit.
+      await tx.execute(sql`UPDATE referralCommissionAttributions SET
+        commissionRule='manual_admin',commissionValue=${input.commissionValue},status='elegivel',
+        invalidReason=NULL,invalidatedAt=NULL,eligibleAt=NOW(),updatedAt=NOW()
+        WHERE id=${Number(attribution.id)} AND registrationId=${id}`);
+    }
+    await tx.execute(sql`UPDATE orderStatusHistory SET referralInvalid=0,
+      referralInvalidReason=NULL,referralInvalidAt=NULL WHERE registrationId=${id} AND referralInvalid=1`);
+    await tx.execute(sql`INSERT INTO referralCommissionManualOverrides
+      (registrationId,commissionValue,releaseStatus,updatedBy)
+      VALUES (${id},${input.commissionValue},'a_liberar',${changedBy})
+      ON DUPLICATE KEY UPDATE commissionValue=VALUES(commissionValue),
+      releaseStatus=VALUES(releaseStatus),updatedBy=VALUES(updatedBy),updatedAt=NOW()`);
+    await tx.execute(sql`INSERT INTO referralCommissionManualAudit
+      (registrationId,oldValue,oldStatus,newValue,newStatus,changedBy)
+      VALUES (${id},${prior?.commissionValue??Number(row.commissionValue??0)},
+        ${prior?.releaseStatus??"nao_elegivel"},${input.commissionValue},'a_liberar',${changedBy})`);
+    const refreshed=(await loadRows(tx as unknown as Db)).filter(candidate=>candidate.registrationId===id);
+    const plan=planCommissionConsolidation(refreshed,owner);
+    validateCommissionConsolidation(plan,{registrationIds:[id],total:input.commissionValue});
+    // An explicit release covers only the authorized indication, not all other
+    // pending commissions of this beneficiary.
+    const batch=input.releaseStatus==="liberado"?await insertCommissionBatch(tx,plan,actor):null;
+    await tx.execute(sql`INSERT INTO referralCommissionExceptionAudit
+      (registrationId,referrerPhone,commissionValue,releaseStatus,reason,originalSnapshot,batchId,authorizedBy)
+      VALUES (${id},${owner},${input.commissionValue},${input.releaseStatus},${reason},${snapshot},${batch?.batchId??null},${changedBy})`);
+    return {registrationId:id,total:input.commissionValue,releaseStatus:input.releaseStatus,batchId:batch?.batchId??null};
   }));
 }
