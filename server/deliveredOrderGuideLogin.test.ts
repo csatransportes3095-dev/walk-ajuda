@@ -15,9 +15,12 @@ describe("Pedido Entregue: exigir login e retornar ao link correto", () => {
     expect(accessGate).toContain('window.location.replace(returnTo)');
   });
   it("valida login e identidade no servidor antes de devolver orientacoes", () => {
-    const check = router.indexOf('const session = await requireCustomerSession(input.customerSessionToken)');
+    const start = router.indexOf('getPublic: publicProcedure');
+    const check = router.indexOf('const session = await requireCustomerSession(input.customerSessionToken)', start);
     const find = router.indexOf('const record = await getByToken(input.token)', check);
-    const owner = router.indexOf('sameDeliveredGuideCustomerPhone(session.phone, record.customerPhone)', find);
+    const owner = router.indexOf('resolveGuideOrderOwner(record,session.phone)', find);
+    expect(start).toBeGreaterThan(0);
+    expect(router.indexOf('if (!owner)',owner)).toBeGreaterThan(owner);
     expect(check).toBeGreaterThan(0);
     expect(find).toBeGreaterThan(check);
     expect(owner).toBeGreaterThan(find);

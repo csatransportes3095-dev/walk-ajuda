@@ -71,7 +71,7 @@ export default function OrderDeliveredGuide({ registrationId, subOrderIndex, cus
     onError: e => toast.error(e.message),
   });
   const createLink = trpc.deliveredOrderGuide.createLinkForOrder.useMutation({
-    onSuccess: async () => { toast.success("Link individual deste pedido gerado."); await refresh(); },
+    onSuccess: async () => { toast.success("Link individual sincronizado com o cadastro atual do pedido."); await refresh(); },
     onError: e => toast.error(e.message),
   });
   const unpublish = trpc.deliveredOrderGuide.unpublishGlobal.useMutation({
@@ -218,7 +218,7 @@ export default function OrderDeliveredGuide({ registrationId, subOrderIndex, cus
               <button type="button" disabled={dirty || publish.isPending || unpublish.isPending} onClick={() => published ? unpublish.mutate() : publish.mutate()} className="min-h-10 w-full rounded-lg border border-emerald-400/40 bg-emerald-400/15 px-3 text-sm font-bold text-emerald-200 disabled:opacity-40">
                 {published ? "DESATIVAR LINK" : "PUBLICAR ORIENTAÇÕES"}
               </button>
-              {published && !link && <button type="button" disabled={dirty || createLink.isPending} onClick={() => createLink.mutate({ ...orderKey, customerPhone: customerPhone || "", customerName: customerName || null, orderNumber: orderNumber || null })} className="min-h-10 w-full rounded-lg border border-cyan-400/40 bg-cyan-400/15 px-3 text-sm font-bold text-cyan-200 disabled:opacity-40">{createLink.isPending ? "GERANDO..." : "GERAR LINK INDIVIDUAL DESTE PEDIDO"}</button>}
+              {published && <button type="button" disabled={dirty || createLink.isPending} onClick={() => createLink.mutate({ ...orderKey, customerPhone: customerPhone || "", customerName: customerName || null, orderNumber: orderNumber || null })} className="min-h-10 w-full rounded-lg border border-cyan-400/40 bg-cyan-400/15 px-3 text-sm font-bold text-cyan-200 disabled:opacity-40">{createLink.isPending ? "SINCRONIZANDO..." : link ? "SINCRONIZAR LINK COM TELEFONE ATUAL" : "GERAR LINK INDIVIDUAL DESTE PEDIDO"}</button>}
               {link && <div className="grid grid-cols-3 gap-2">
                 <button type="button" disabled={dirty} onClick={() => void copyLink()} className="rounded-lg border border-cyan-400/30 p-2 text-xs font-bold text-cyan-200 disabled:opacity-40"><ClipboardCopy className="mx-auto mb-1 h-4 w-4"/>COPIAR</button>
                 <button type="button" disabled={dirty || waMessageDirty || waMessageQuery.isLoading || !customerPhone} onClick={openWhatsapp} className="rounded-lg border border-emerald-400/30 p-2 text-xs font-bold text-emerald-200 disabled:opacity-40"><MessageCircle className="mx-auto mb-1 h-4 w-4"/>WHATSAPP</button>

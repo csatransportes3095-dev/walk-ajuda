@@ -5,7 +5,7 @@ import { z } from "zod";
 import { TRPCError } from "@trpc/server";
 import { getDb, getSetting, upsertSetting, getCurrentSubOrderStatusSnapshot } from "../db";
 import { requireCustomerSession } from "../customerSession";
-import { sameDeliveredGuideCustomerPhone } from "../deliveredOrderGuidePhone";
+import { normalizeGuideOrderPhone, resolveGuideOrderOwner, resolveGuideOrderIdentityForAdmin, guideWithCurrentOwner } from "../deliveredOrderGuideOwner";
 import { resolveDeliveredGuideVideo } from "../../client/src/lib/deliveredGuideVideo";
 import { adminProcedure, publicProcedure, router } from "../_core/trpc";
 import { readGuideLearning, saveGuideLearning } from "../deliveredGuideLearning";
@@ -218,7 +218,7 @@ async function currentCredentialOrder(registrationId: number, customerPhone: str
   if (!current || !current.orderNumber || !Number.isSafeInteger(current.orderNumber) ||
     current.orderNumber <= 0 ||
     !["entregue", "pedido_entregue"].includes(current.status) ||
-    current.customerPhone.replace(/\D/g, "") !== customerPhone.replace(/\D/g, "")) return null;
+    !normalizeGuideOrderPhone(customerPhone) || normalizeGuideOrderPhone(current.customerPhone) !== normalizeGuideOrderPhone(customerPhone)) return null;
   return current.orderNumber;
 }
 
@@ -229,10 +229,11 @@ async function readTrackingGuide(registrationId: number, orderNumber: number, cu
   const result = await db.execute(sql`SELECT * FROM deliveredOrderGuides WHERE registrationId=${registrationId} AND orderNumber=${orderNumber} AND status='published' LIMIT 2`);
   const rows = (Array.isArray(result) ? result[0] : []) || [];
   if (rows.length !== 1) return {found:false as const};
-  const record = normalizeRow(rows[0]);
-  if (!record || !sameDeliveredGuideCustomerPhone(customerPhone,record.customerPhone)) return {found:false as const};
-  const hidden = await db.execute(sql`SELECT 1 FROM hiddenSubOrders WHERE registrationId=${registrationId} AND subOrderIndex=${record.subOrderIndex} LIMIT 1`);
-  if ((hidden[0] || []).length) return {found:false as const};
+  const stored = normalizeRow(rows[0]);
+  if (!stored) return {found:false as const};
+  const owner = await resolveGuideOrderOwner(stored,customerPhone);
+  if (!owner) return {found:false as const};
+  const record = guideWithCurrentOwner(stored,owner);
   const global = await getGlobalGuide(true);
   if (global && global.status !== "published") return {found:false as const};
   // Refuse malformed legacy content instead of silently dropping obligations.
@@ -257,11 +258,14 @@ export async function readGuideCompletionNotice(key:GuideCompletionIdentity,conf
   if(!db)throw new Error("Database unavailable");
   const [[row]]=await db.execute(sql`SELECT * FROM deliveredOrderGuides
     WHERE id=${key.guideId} AND registrationId=${key.registrationId} AND orderNumber=${key.orderNumber} AND status='published' LIMIT 1`);
-  const record=normalizeRow(row);
-  if(!record)return null;
-  const result=await readTrackingGuide(key.registrationId,key.orderNumber,record.customerPhone);
+  const stored=normalizeRow(row);
+  if(!stored)return null;
+  const owner=await resolveGuideOrderOwner(stored);
+  if(!owner)return null;
+  const record=guideWithCurrentOwner(stored,owner);
+  const result=await readTrackingGuide(key.registrationId,key.orderNumber,owner.phone);
   if(!result.found||result.token!==record.token||!result.completionVerified)return null;
-  const phone=normalizeProfilePhotoPhone(record.customerPhone);
+  const phone=normalizeProfilePhotoPhone(owner.phone);
   if(!phone)return null;
   // Only the existing active profile with this exact phone identity. Never
   // guess which profile photo belongs to an ambiguous/removed customer.
@@ -319,11 +323,13 @@ const learningSample = z.object({
 });
 async function authorizedLearningGuide(input:z.infer<typeof learningToken>) {
   const session = await requireCustomerSession(input.customerSessionToken);
-  const record = await getByToken(input.token);
-  if (!record || !sameDeliveredGuideCustomerPhone(session.phone, record.customerPhone)) {
+  const stored = await getByToken(input.token);
+  const owner = stored && await resolveGuideOrderOwner(stored,session.phone);
+  if (!stored || !owner) {
     throw new TRPCError({code:"FORBIDDEN",message:"Orientação indisponível para esta sessão."});
   }
-  const global = await getGlobalGuide();
+  const record=guideWithCurrentOwner(stored,owner);
+  const global = await getGlobalGuide(true);
   if (global && global.status !== "published") throw new TRPCError({code:"NOT_FOUND",message:"Orientações desativadas."});
   return {record,blocks:effectiveLearningBlocks(record,global)};
 }
@@ -376,9 +382,11 @@ export const deliveredOrderGuideRouter = router({
 
 
   learningForOrder: adminProcedure.input(orderKeySchema).query(async ({input}) => {
-    const record = await getByOrder(input.registrationId,input.subOrderIndex);
-    if (!record || record.status !== "published") return {total:0,completed:0,percent:0,items:[] as Awaited<ReturnType<typeof readGuideLearning>>};
-    const global = await getGlobalGuide();
+    const stored = await getByOrder(input.registrationId,input.subOrderIndex);
+    const owner=stored&&await resolveGuideOrderOwner(stored);
+    if (!stored || !owner || stored.status !== "published") return {total:0,completed:0,percent:0,items:[] as Awaited<ReturnType<typeof readGuideLearning>>};
+    const record=guideWithCurrentOwner(stored,owner);
+    const global = await getGlobalGuide(true);
     const items = await readGuideLearning(record,effectiveLearningBlocks(record,global));
     return {...guideSummary(items),items};
   }),
@@ -418,14 +426,19 @@ export const deliveredOrderGuideRouter = router({
       await ensureInfrastructure();
       const db = await getDb() as any;
       const existing = await getByOrder(input.registrationId, input.subOrderIndex);
+      const owner=await resolveGuideOrderIdentityForAdmin({registrationId:input.registrationId,subOrderIndex:input.subOrderIndex,orderNumber:input.orderNumber??null});
+      if(!owner)throw new TRPCError({code:"CONFLICT",message:"Não foi possível confirmar o telefone atual e o número deste pedido. Atualize o card antes de gerar o link."});
+      if(existing&&existing.orderNumber!==null&&existing.orderNumber!==owner.orderNumber)
+        throw new TRPCError({code:"CONFLICT",message:"O link existente está vinculado a outro número de pedido. Solicite conferência antes de reutilizá-lo."});
+      const ownerPhone=existing?guideWithCurrentOwner(existing,owner).customerPhone:owner.phone;
       if (existing) {
         // Preserva o endereço já compartilhado para este mesmo pedido.
         await db.execute(sql`
           UPDATE deliveredOrderGuides
           SET status='published',
-              customerPhone=${input.customerPhone},
+              customerPhone=${ownerPhone},
               customerName=${input.customerName ?? null},
-              orderNumber=${input.orderNumber ?? null}
+              orderNumber=${owner.orderNumber}
           WHERE id=${existing.id}
         `);
       } else {
@@ -434,8 +447,8 @@ export const deliveredOrderGuideRouter = router({
           INSERT INTO deliveredOrderGuides
             (token,registrationId,subOrderIndex,customerPhone,customerName,orderNumber,title,intro,blocks,status)
           VALUES
-            (${token},${input.registrationId},${input.subOrderIndex},${input.customerPhone},
-             ${input.customerName ?? null},${input.orderNumber ?? null},${"PEDIDO ENTREGUE"},
+            (${token},${input.registrationId},${input.subOrderIndex},${ownerPhone},
+             ${input.customerName ?? null},${owner.orderNumber},${"PEDIDO ENTREGUE"},
              ${""},${"[]"},'published')
         `);
       }
@@ -448,12 +461,17 @@ export const deliveredOrderGuideRouter = router({
       await ensureInfrastructure();
       const db = await getDb() as any;
       const existing = await getByOrder(input.registrationId, input.subOrderIndex);
+      const owner=await resolveGuideOrderIdentityForAdmin({registrationId:input.registrationId,subOrderIndex:input.subOrderIndex,orderNumber:input.orderNumber??null});
+      if(!owner)throw new TRPCError({code:"CONFLICT",message:"Não foi possível confirmar o telefone atual e o número deste pedido. Atualize o card antes de gerar o link."});
+      if(existing&&existing.orderNumber!==null&&existing.orderNumber!==owner.orderNumber)
+        throw new TRPCError({code:"CONFLICT",message:"O link existente está vinculado a outro número de pedido. Solicite conferência antes de reutilizá-lo."});
+      const ownerPhone=existing?guideWithCurrentOwner(existing,owner).customerPhone:owner.phone;
       if (existing) {
         await db.execute(sql`
           UPDATE deliveredOrderGuides
-          SET customerPhone=${input.customerPhone},
+          SET customerPhone=${ownerPhone},
               customerName=${input.customerName ?? null},
-              orderNumber=${input.orderNumber ?? null},
+              orderNumber=${owner.orderNumber},
               title=${input.title}, intro=${input.intro},
               blocks=${JSON.stringify(input.blocks)}
           WHERE id=${existing.id}
@@ -464,7 +482,7 @@ export const deliveredOrderGuideRouter = router({
           INSERT INTO deliveredOrderGuides
           (token,registrationId,subOrderIndex,customerPhone,customerName,orderNumber,title,intro,blocks,status)
           VALUES (${token},${input.registrationId},${input.subOrderIndex},
-            ${input.customerPhone},${input.customerName ?? null},${input.orderNumber ?? null},
+            ${ownerPhone},${input.customerName ?? null},${owner.orderNumber},
             ${input.title},${input.intro},${JSON.stringify(input.blocks)},'draft')
         `);
       }
@@ -505,14 +523,16 @@ export const deliveredOrderGuideRouter = router({
       const session = await requireCustomerSession(input.customerSessionToken);
       const record = await getByToken(input.token);
       if (!record) return { found: false as const };
-      if (!sameDeliveredGuideCustomerPhone(session.phone, record.customerPhone)) {
+      const owner=await resolveGuideOrderOwner(record,session.phone);
+      if (!owner) {
         throw new TRPCError({
           code: "FORBIDDEN",
-          message: "Este link pertence ao telefone cadastrado no pedido. Entre na conta correta.",
+          message: "Este link pertence ao telefone atual do pedido. Entre na conta correta ou solicite conferência ao ADM.",
         });
       }
+      const effectiveRecord=guideWithCurrentOwner(record,owner);
       // O token identifica um pedido e o formulario de orientacoes e global.
-      const global = await getGlobalGuide();
+      const global = await getGlobalGuide(true);
       if (global && global.status !== "published") return { found: false as const };
       const db = await getDb() as any;
       if (!record.openedAt) {
@@ -521,7 +541,7 @@ export const deliveredOrderGuideRouter = router({
       // A temporary telemetry outage must not hide the existing instructional content.
       let learning: Awaited<ReturnType<typeof readGuideLearning>> = [];
       let learningAvailable = true;
-      try { learning = await readGuideLearning(record, effectiveLearningBlocks(record,global)); }
+      try { learning = await readGuideLearning(effectiveRecord, effectiveLearningBlocks(effectiveRecord,global)); }
       catch { learningAvailable = false; }
       if (global) {
         return { ...publicGlobalGuide(global), customerName: record.customerName, orderNumber: record.orderNumber, learning, learningAvailable };
