@@ -7087,7 +7087,7 @@ export const appRouter = router({
           return await authorizeCommissionException(db,listAdminReferralCommissions,input,actor);
         } catch(error) {
           console.error("[commission-batch] exception rejected:",error instanceof Error?error.message:"unknown");
-          throw new TRPCError({code:"CONFLICT",message:"Não foi possível ativar esta comissão. Confira se a indicação continua não válida, o titular e os bloqueios de cupom, pagamento ou cancelamento."});
+          throw new TRPCError({code:"CONFLICT",message:"Não foi possível ativar esta comissão. Confira se o pedido é superior a R$ 450,00, se continua não válido e se não há bloqueio de cupom, pagamento ou cancelamento."});
         }
       }),
     undoCommissionBatchRelease: adminProcedure
@@ -7161,6 +7161,14 @@ export const appRouter = router({
         await ensureCommissionReferralStatusColumns(db);
         if (input.invalid && !input.reason) {
           throw new TRPCError({ code: 'BAD_REQUEST', message: 'Informe o motivo da indicação não válida.' });
+        }
+        if (!input.invalid) {
+          // Old revalidation API must not bypass the audited exception and
+          // minimum purchase price. Ordinary approvals remain unchanged.
+          const { classifyAdminCommission } = await import("../shared/adminCommissionFilters");
+          const matches=(await listAdminReferralCommissions(db)).filter(row=>row.registrationId===input.registrationId);
+          if(matches.length!==1 || classifyAdminCommission(matches[0])==="invalid")
+            throw new TRPCError({code:"CONFLICT",message:"Para uma indicação não válida, utilize Ativar comissão (pedido acima de R$ 450,00) com justificativa."});
         }
         const { getReferralCommissionAttributionByRegistration: getFrozenAttribution, updateReferralCommissionAttributionStatus: updateFrozenAttribution } = await import('./db');
         const frozenAttribution = await getFrozenAttribution(input.registrationId);
