@@ -32,6 +32,16 @@ export async function ensureCommissionBatchSchema(db: Db) {
       KEY idx_commission_batch_items (batchId),
       CONSTRAINT fk_commission_batch_items FOREIGN KEY (batchId) REFERENCES referralCommissionBatches(id)
     ) ENGINE=InnoDB`);
+    await db.execute(sql`CREATE TABLE IF NOT EXISTS referralCommissionBatchReversedItems (
+      batchId BIGINT NOT NULL,
+      registrationId BIGINT NOT NULL,
+      commissionValue BIGINT NOT NULL,
+      reversedBy VARCHAR(100) NOT NULL,
+      reversedAt TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      PRIMARY KEY (batchId,registrationId),
+      KEY idx_commission_reversed_registration (registrationId),
+      CONSTRAINT fk_commission_reversed_batch FOREIGN KEY (batchId) REFERENCES referralCommissionBatches(id)
+    ) ENGINE=InnoDB`);
   })().catch(error => { schemaReady = null; throw error; });
   await schemaReady;
 }
@@ -95,15 +105,10 @@ async function lockRegistrations(tx: any, ids: number[]) {
 
 function actorName(actor: string) { return String(actor || "admin").slice(0,100); }
 
-/** Creates a payable ledger entry only. No Pix, gateway, or payment side effects. */
-export async function releaseCommissionBatch(db: Db, loadRows: LoadRows, input: {
-  referrerPhone: string; registrationIds: number[]; total: number;
-}, actor: string) {
-  await ensureCommissionBatchSchema(db);
-  return withCommissionWriteLock(db, () => db.transaction(async tx => {
-    await lockRegistrations(tx, input.registrationIds);
-    const plan = planCommissionConsolidation(await loadRows(tx as unknown as Db), input.referrerPhone);
-    validateCommissionConsolidation(plan, input);
+type Transaction = Parameters<Parameters<Db["transaction"]>[0]>[0];
+type CommissionPlan = ReturnType<typeof planCommissionConsolidation>;
+
+async function insertCommissionBatch(tx: Transaction, plan: CommissionPlan, actor: string) {
     const changedBy = actorName(actor);
     const result: any = await tx.execute(sql`INSERT INTO referralCommissionBatches
       (referrerPhone,totalCents,itemCount,status,releasedBy)
@@ -130,6 +135,18 @@ export async function releaseCommissionBatch(db: Db, loadRows: LoadRows, input: 
           ${commissionValue},'liberado',${changedBy})`);
     }
     return { batchId, total: plan.total, count: plan.items.length };
+}
+
+/** Creates a payable ledger entry only. No Pix, gateway, or payment side effects. */
+export async function releaseCommissionBatch(db: Db, loadRows: LoadRows, input: {
+  referrerPhone: string; registrationIds: number[]; total: number;
+}, actor: string) {
+  await ensureCommissionBatchSchema(db);
+  return withCommissionWriteLock(db, () => db.transaction(async tx => {
+    await lockRegistrations(tx, input.registrationIds);
+    const plan = planCommissionConsolidation(await loadRows(tx as unknown as Db), input.referrerPhone);
+    validateCommissionConsolidation(plan, input);
+    return insertCommissionBatch(tx, plan, actor);
   }));
 }
 
@@ -144,17 +161,24 @@ export async function confirmCommissionBatchPayment(db: Db, loadRows: LoadRows, 
   if (!input.confirmed || reference.length < 8 || reference.length > 128)
     throw new Error("Informe a referência do comprovante e confirme que o pagamento já ocorreu.");
   return withCommissionWriteLock(db, () => db.transaction(async tx => {
+    return confirmBatchInTransaction(tx, loadRows, input.batchId, reference, actor);
+  }));
+}
+
+
+async function confirmBatchInTransaction(tx: Transaction, loadRows: LoadRows, batchId: number, reference: string, actor: string) {
     const result: any = await tx.execute(sql`SELECT id,referrerPhone,totalCents,itemCount,status
-      FROM referralCommissionBatches WHERE id=${input.batchId} FOR UPDATE`);
+      FROM referralCommissionBatches WHERE id=${batchId} FOR UPDATE`);
     const batch = result[0]?.[0];
-    if (!batch || batch.status !== "liberado") throw new Error("Lote inexistente ou já confirmado.");
+    if (!batch || batch.status !== "liberado") throw new Error("Lote inexistente, desfeito ou já confirmado.");
     const itemsResult: any = await tx.execute(sql`SELECT registrationId,commissionValue
-      FROM referralCommissionBatchItems WHERE batchId=${input.batchId} ORDER BY registrationId FOR UPDATE`);
+      FROM referralCommissionBatchItems WHERE batchId=${batchId} ORDER BY registrationId FOR UPDATE`);
     const items = (itemsResult[0] || []) as Array<{registrationId: number; commissionValue: number}>;
     if (!items.length || items.length !== Number(batch.itemCount) ||
         items.reduce((sum,item) => sum + Number(item.commissionValue),0) !== Number(batch.totalCents))
       throw new Error("Composição do lote inconsistente. Nenhum pagamento registrado.");
     await lockRegistrations(tx, items.map(item => Number(item.registrationId)));
+    await assertNoRecordedPayment(tx, items.map(item => Number(item.registrationId)));
     const rows = await loadRows(tx as unknown as Db);
     const priorReference: any = await tx.execute(sql`SELECT id FROM referralCommissionAttributions WHERE paymentReference=${reference} LIMIT 1 FOR UPDATE`);
     if (priorReference[0]?.length) throw new Error("Comprovante já utilizado.");
@@ -163,7 +187,7 @@ export async function confirmCommissionBatchPayment(db: Db, loadRows: LoadRows, 
       const id = Number(item.registrationId);
       const candidates = rows.filter(row => Number(row.registrationId) === id);
       const row = candidates[0];
-      if (candidates.length !== 1 || !row || Number(row.batchId) !== input.batchId ||
+      if (candidates.length !== 1 || !row || Number(row.batchId) !== batchId ||
           row.batchStatus !== "liberado" || classifyAdminCommission(row) !== "liberado" ||
           Number(row.commissionValue) !== Number(item.commissionValue) ||
           commissionReferrerKey(row.referredByPhone) !== batch.referrerPhone ||
@@ -178,7 +202,117 @@ export async function confirmCommissionBatchPayment(db: Db, loadRows: LoadRows, 
         WHERE registrationId=${id}`);
     }
     await tx.execute(sql`UPDATE referralCommissionBatches SET status='paga',paidAt=NOW(),
-      paidBy=${changedBy},paymentReference=${reference} WHERE id=${input.batchId}`);
-    return { batchId: input.batchId, total: Number(batch.totalCents), count: items.length };
+      paidBy=${changedBy},paymentReference=${reference} WHERE id=${batchId}`);
+    return { batchId: batchId, total: Number(batch.totalCents), count: items.length };
+}
+
+/** Checks raw historical flags even if a display projection masks an old payment.
+ * Does not consult a bank; admin must attest that no external payment took place.
+ */
+async function assertNoRecordedPayment(tx: Transaction, ids: number[]) {
+  const values = sql.join(ids.map(id => sql`${id}`), sql`,`);
+  const history: any = await tx.execute(sql`SELECT id FROM orderStatusHistory
+    WHERE registrationId IN (${values}) AND commissionPaid=1 LIMIT 1 FOR UPDATE`);
+  const attributions: any = await tx.execute(sql`SELECT id FROM referralCommissionAttributions
+    WHERE registrationId IN (${values}) AND
+    (status='paga' OR paidAt IS NOT NULL OR NULLIF(TRIM(paymentReference),'') IS NOT NULL)
+    LIMIT 1 FOR UPDATE`);
+  if (history[0]?.length || attributions[0]?.length)
+    throw new Error("Existe registro de pagamento. Operação bloqueada.");
+}
+
+async function returnCommissionToPending(tx: Transaction, registrationId: number, commissionValue: number, actor: string) {
+  const result: any = await tx.execute(sql`SELECT commissionValue,releaseStatus
+    FROM referralCommissionManualOverrides WHERE registrationId=${registrationId} FOR UPDATE`);
+  const prior = result[0]?.[0];
+  const changedBy = actorName(actor);
+  await tx.execute(sql`INSERT INTO referralCommissionManualOverrides
+    (registrationId,commissionValue,releaseStatus,updatedBy)
+    VALUES (${registrationId},${commissionValue},'a_liberar',${changedBy})
+    ON DUPLICATE KEY UPDATE commissionValue=VALUES(commissionValue),
+      releaseStatus=VALUES(releaseStatus),updatedBy=VALUES(updatedBy),updatedAt=NOW()`);
+  await tx.execute(sql`INSERT INTO referralCommissionManualAudit
+    (registrationId,oldValue,oldStatus,newValue,newStatus,changedBy)
+    VALUES (${registrationId},${prior?.commissionValue ?? commissionValue},
+      ${prior?.releaseStatus ?? 'liberado'},${commissionValue},'a_liberar',${changedBy})`);
+}
+
+/** Reverses administrative release only, not an external payment. Archive
+ * membership permanently before freeing the unique active-link slot. */
+export async function undoCommissionBatchRelease(db: Db, loadRows: LoadRows, input: {
+  batchId: number; total: number; count: number; confirmedUnpaid: true;
+}, actor: string) {
+  if (input.confirmedUnpaid !== true) throw new Error("Confirme que nenhum pagamento foi realizado.");
+  await ensureCommissionBatchSchema(db);
+  return withCommissionWriteLock(db, () => db.transaction(async tx => {
+    const result: any = await tx.execute(sql`SELECT id,referrerPhone,totalCents,itemCount,status,paidAt,paymentReference
+      FROM referralCommissionBatches WHERE id=${input.batchId} FOR UPDATE`);
+    const batch = result[0]?.[0];
+    if (!batch || batch.status !== "liberado" || batch.paidAt || batch.paymentReference ||
+        Number(batch.totalCents) !== input.total || Number(batch.itemCount) !== input.count)
+      throw new Error("Lote alterado, já desfeito ou pago.");
+    const itemsResult: any = await tx.execute(sql`SELECT registrationId,commissionValue
+      FROM referralCommissionBatchItems WHERE batchId=${input.batchId} ORDER BY registrationId FOR UPDATE`);
+    const items = (itemsResult[0] || []) as Array<{ registrationId: number; commissionValue: number }>;
+    if (!items.length || items.length !== input.count ||
+        items.reduce((sum,item) => sum + Number(item.commissionValue),0) !== input.total)
+      throw new Error("Composição do lote inconsistente.");
+    const ids = items.map(item => Number(item.registrationId));
+    await lockRegistrations(tx, ids);
+    await assertNoRecordedPayment(tx, ids);
+    const rows = await loadRows(tx as unknown as Db);
+    for (const item of items) {
+      const id = Number(item.registrationId);
+      const candidates = rows.filter(row => Number(row.registrationId) === id);
+      const row = candidates[0];
+      if (candidates.length !== 1 || !row || Number(row.batchId) !== input.batchId ||
+          row.batchStatus !== "liberado" || classifyAdminCommission(row) !== "liberado" ||
+          Number(row.commissionValue) !== Number(item.commissionValue) || row.consolidationBlocked ||
+          commissionReferrerKey(row.referredByPhone) !== batch.referrerPhone ||
+          (row.frozenReferrerPhone && commissionReferrerKey(row.frozenReferrerPhone) !== batch.referrerPhone))
+        throw new Error("Indicação alterada ou inválida. Nenhuma liberação desfeita.");
+      await tx.execute(sql`INSERT INTO referralCommissionBatchReversedItems
+        (batchId,registrationId,commissionValue,reversedBy)
+        VALUES (${input.batchId},${id},${Number(item.commissionValue)},${actorName(actor)})`);
+      await returnCommissionToPending(tx,id,Number(item.commissionValue),actor);
+    }
+    await tx.execute(sql`DELETE FROM referralCommissionBatchItems WHERE batchId=${input.batchId}`);
+    await tx.execute(sql`UPDATE referralCommissionBatches SET status='desfeita' WHERE id=${input.batchId}`);
+    return {batchId:input.batchId,total:input.total,count:input.count};
+  }));
+}
+
+type LegacySelection = { referrerPhone: string; registrationIds: number[]; total: number };
+
+/** Old individual releases are not silently migrated by a read. Only an explicit
+ * administrator confirmation creates their consolidated ledger and records payment
+ * atomically. A single old release works exactly like multiple old releases. */
+export async function confirmLegacyCommissionPayment(db: Db, loadRows: LoadRows,
+  input: LegacySelection & {paymentReference:string;confirmed:true}, actor: string) {
+  const reference = input.paymentReference.trim();
+  if (input.confirmed !== true || reference.length < 8 || reference.length > 128)
+    throw new Error("Informe o comprovante e confirme o pagamento já realizado.");
+  await ensureCommissionBatchSchema(db);
+  return withCommissionWriteLock(db, () => db.transaction(async tx => {
+    await lockRegistrations(tx,input.registrationIds);
+    await assertNoRecordedPayment(tx,input.registrationIds);
+    const plan = planCommissionConsolidation(await loadRows(tx as unknown as Db),input.referrerPhone,"liberado");
+    validateCommissionConsolidation(plan,input);
+    const batch = await insertCommissionBatch(tx,plan,actor);
+    return confirmBatchInTransaction(tx,loadRows,batch.batchId,reference,actor);
+  }));
+}
+
+export async function undoLegacyCommissionRelease(db: Db, loadRows: LoadRows,
+  input: LegacySelection & {confirmedUnpaid:true}, actor: string) {
+  if (input.confirmedUnpaid !== true) throw new Error("Confirme que nenhum pagamento foi realizado.");
+  await ensureCommissionBatchSchema(db);
+  return withCommissionWriteLock(db, () => db.transaction(async tx => {
+    await lockRegistrations(tx,input.registrationIds);
+    await assertNoRecordedPayment(tx,input.registrationIds);
+    const plan = planCommissionConsolidation(await loadRows(tx as unknown as Db),input.referrerPhone,"liberado");
+    validateCommissionConsolidation(plan,input);
+    for (const item of plan.items) await returnCommissionToPending(tx,item.registrationId,item.commissionValue,actor);
+    return {total:plan.total,count:plan.items.length};
   }));
 }
