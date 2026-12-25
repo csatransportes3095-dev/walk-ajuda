@@ -1,0 +1,41 @@
+name: Delivered order guide - phone identity regression
+on:
+  pull_request:
+    branches: [fix/h2ads-proxy-failover-20261213]
+    paths:
+      - 'server/deliveredOrderGuide*.ts'
+      - 'server/routers/deliveredOrderGuide.ts'
+      - 'server/deliveredGuideLearning*.ts'
+      - 'client/src/components/OrderDeliveredGuide.tsx'
+      - '.github/workflows/delivered-guide-phone-identity.yml'
+permissions:
+  contents: read
+jobs:
+  guide-identity:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Restrict changes to the guide fix
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          set -euo pipefail
+          git diff --name-only "$BASE_SHA" HEAD | while IFS= read -r file; do
+            case "$file" in
+              server/deliveredOrderGuideOwner.ts|server/deliveredOrderGuideOwner.test.ts|server/routers/deliveredOrderGuide.ts|client/src/components/OrderDeliveredGuide.tsx|.github/workflows/delivered-guide-phone-identity.yml) ;;
+              *) echo "Unexpected file: $file"; exit 1 ;;
+            esac
+          done
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - name: Changed phone, authenticated ownership, learning and access regression
+        run: pnpm exec vitest run server/deliveredOrderGuideOwner.test.ts server/deliveredOrderGuide.test.ts server/deliveredGuideLearning.test.ts server/customerSession.test.ts
+      - run: pnpm build
