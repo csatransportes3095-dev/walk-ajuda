@@ -1,0 +1,46 @@
+import { classifyAdminCommission, type AdminCommissionRow } from "./adminCommissionFilters";
+
+/** Use the same identity for the screen and the server. Never group by name. */
+export function commissionReferrerKey(phone: unknown): string {
+  const digits = String(phone ?? "").replace(/\D/g, "");
+  return /^(?:55)?\d{10,11}$/.test(digits) ? digits.replace(/^55(?=\d{10,11}$)/, "") : "";
+}
+
+export type ConsolidationRow = AdminCommissionRow & {
+  registrationId: number;
+  referredByPhone: string | null;
+  frozenReferrerPhone?: string | null;
+  cartCouponCode?: string | null;
+  batchId?: number | null;
+};
+
+export function isPendingConsolidation(row: ConsolidationRow): boolean {
+  const key = commissionReferrerKey(row.referredByPhone);
+  return Boolean(key) && !row.batchId && !String(row.cartCouponCode ?? "").trim() &&
+    (!row.frozenReferrerPhone || commissionReferrerKey(row.frozenReferrerPhone) === key) &&
+    classifyAdminCommission(row) === "a_liberar" &&
+    Number.isSafeInteger(row.commissionValue) && Number(row.commissionValue) > 0 &&
+    Number(row.commissionValue) <= 100_000_000 &&
+    Number.isSafeInteger(Number(row.registrationId)) && Number(row.registrationId) > 0;
+}
+
+export function planCommissionConsolidation(rows: readonly ConsolidationRow[], phone: string) {
+  const key = commissionReferrerKey(phone);
+  if (!key) throw new Error("Telefone do indicador inválido.");
+  const eligible = rows.filter(row => commissionReferrerKey(row.referredByPhone) === key && isPendingConsolidation(row));
+  const items = eligible.map(row => ({ registrationId: Number(row.registrationId), commissionValue: Number(row.commissionValue) }))
+    .sort((a,b) => a.registrationId - b.registrationId);
+  if (new Set(items.map(item => item.registrationId)).size !== items.length)
+    throw new Error("Indicações duplicadas na origem. Revise o cadastro.");
+  const total = items.reduce((sum,item) => sum + item.commissionValue, 0);
+  if (!Number.isSafeInteger(total) || items.length > 500) throw new Error("Lote excede o limite permitido.");
+  return { referrerKey: key, items, total };
+}
+
+export function validateCommissionConsolidation(plan: ReturnType<typeof planCommissionConsolidation>,
+  expected: { registrationIds: number[]; total: number }) {
+  const ids = [...expected.registrationIds].sort((a,b) => a-b);
+  if (!plan.items.length || plan.total !== expected.total ||
+      ids.length !== plan.items.length || ids.some((id,i) => id !== plan.items[i].registrationId))
+    throw new Error("Comissões alteradas ou já liberadas. Atualize o painel e confirme novamente.");
+}
