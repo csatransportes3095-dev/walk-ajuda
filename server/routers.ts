@@ -1,4 +1,4 @@
-import { ensureCommissionBatchSchema, releaseCommissionBatch, confirmCommissionBatchPayment, withCommissionWriteLock, assertCommissionNotInBatch, undoCommissionBatchRelease, confirmLegacyCommissionPayment, undoLegacyCommissionRelease, attachCommissionPixRequestMarks, markCommissionPixRequested } from "./referralCommissionBatch";
+import { ensureCommissionBatchSchema, releaseCommissionBatch, confirmCommissionBatchPayment, withCommissionWriteLock, assertCommissionNotInBatch, undoCommissionBatchRelease, confirmLegacyCommissionPayment, undoLegacyCommissionRelease, attachCommissionPixRequestMarks, markCommissionPixRequested, authorizeCommissionException } from "./referralCommissionBatch";
 import { videoSharePreviewRouter } from "./videoSharePreview";
 import { validateShareImageUpload } from "./shareImageUpload";
 import { getH2BrowserIdentity, publishH2BrowserIcon, restoreH2BrowserIcon } from "./h2BrowserIdentity";
@@ -502,6 +502,7 @@ async function listAdminReferralCommissions(db: NonNullable<Awaited<ReturnType<t
           acp.id as registrationId,
           acp.cartCouponCode as cartCouponCode,
           rca.referrerPhone as frozenReferrerPhone,
+          CASE WHEN rca.paidAt IS NOT NULL OR NULLIF(TRIM(rca.paymentReference),'') IS NOT NULL OR NULLIF(TRIM(rca.paidBy),'') IS NOT NULL OR rca.status='paga' THEN 1 ELSE 0 END AS frozenRecordedPayment,
           bi.batchId as batchId,
           b.totalCents as batchTotal,
           b.itemCount as batchCount,
@@ -509,6 +510,8 @@ async function listAdminReferralCommissions(db: NonNullable<Awaited<ReturnType<t
           b.referrerPhone as batchReferrerPhone,
           (SELECT CAST(MAX(a.id) AS CHAR) FROM referralCommissionManualAudit a WHERE a.registrationId=acp.id) AS manualAuditRevision,
           (SELECT MAX(reversed.batchId) FROM referralCommissionBatchReversedItems reversed WHERE reversed.registrationId=acp.id) as lastReversedBatchId,
+          exceptionAudit.reason AS lastExceptionReason,
+          UNIX_TIMESTAMP(exceptionAudit.authorizedAt)*1000 AS lastExceptionAt,
           acp.phone,
           c.name as customerName,
           c.customerNumber as customerNumber,
@@ -606,6 +609,9 @@ async function listAdminReferralCommissions(db: NonNullable<Awaited<ReturnType<t
         LEFT JOIN referralCommissionAttributions rca ON rca.registrationId = acp.id
         LEFT JOIN referralCommissionBatchItems bi ON bi.registrationId = acp.id
         LEFT JOIN referralCommissionBatches b ON b.id = bi.batchId
+        LEFT JOIN referralCommissionExceptionAudit exceptionAudit ON exceptionAudit.id = (
+          SELECT MAX(ex.id) FROM referralCommissionExceptionAudit ex WHERE ex.registrationId=acp.id
+        )
         WHERE c.referredByPhone IS NOT NULL
           AND TRIM(c.referredByPhone) != ''
           AND EXISTS (SELECT 1 FROM orderStatusHistory osh WHERE osh.registrationId = acp.id)
@@ -665,6 +671,9 @@ async function listAdminReferralCommissions(db: NonNullable<Awaited<ReturnType<t
           batchStatus: r.batchStatus ? String(r.batchStatus) : null,
           batchReferrerPhone: r.batchReferrerPhone ? String(r.batchReferrerPhone) : null,
           lastReversedBatchId: r.lastReversedBatchId ? Number(r.lastReversedBatchId) : null,
+          lastExceptionReason: r.lastExceptionReason ? String(r.lastExceptionReason) : null,
+          lastExceptionAt: r.lastExceptionAt ? Number(r.lastExceptionAt) : null,
+          hasRecordedPayment: Number(r.frozenRecordedPayment||0)===1 || Number(r.commissionPaid||0)===1,
           manualAuditRevision: r.manualAuditRevision ? String(r.manualAuditRevision) : null,
           consolidationBlocked: Number(r.commissionPaid || 0) === 1 || Number(r.referralInvalid || 0) === 1,
           phone: r.phone as string,
@@ -7049,6 +7058,38 @@ export const appRouter = router({
           throw new TRPCError({code:"CONFLICT",message:"Não foi possível registrar o envio. Atualize a lista e confira se a liberação continua ativa."});
         }
       }),
+    authorizeCommissionException: adminProcedure
+      .input(z.object({
+        registrationId:z.number().int().positive(),
+        referrerPhone:z.string().min(10).max(32),
+        commissionValue:z.number().int().positive().max(100_000_000),
+        releaseStatus:z.enum(["a_liberar","liberado"]),
+        reason:z.string().trim().min(5).max(512),
+        confirmed:z.literal(true),
+      }))
+      .mutation(async ({input,ctx})=>{
+        // Use the verified ADM identity, not an arbitrary name supplied by the client.
+        const token=parseCookieHeader(ctx.req.headers.cookie||"").admin_token;
+        const secret=getAdminJwtSecret();
+        if(!token||!secret)throw new TRPCError({code:"FORBIDDEN"});
+        let actor:string;
+        try {
+          const payload=jwt.verify(token,secret) as {sub?:string;role?:string};
+          if(payload.role!=="admin" || typeof payload.sub!=="string" || !payload.sub.trim())throw new Error("admin required");
+          actor=payload.sub;
+        } catch {
+          throw new TRPCError({code:"FORBIDDEN",message:"Sessão administrativa inválida."});
+        }
+        const db=await (await import("./db")).getDb();
+        if(!db)throw new TRPCError({code:"INTERNAL_SERVER_ERROR",message:"Banco indisponível."});
+        await ensureCommissionReferralStatusColumns(db);
+        try {
+          return await authorizeCommissionException(db,listAdminReferralCommissions,input,actor);
+        } catch(error) {
+          console.error("[commission-batch] exception rejected:",error instanceof Error?error.message:"unknown");
+          throw new TRPCError({code:"CONFLICT",message:"Não foi possível ativar esta comissão. Confira se o pedido é superior a R$ 450,00, se continua não válido e se não há bloqueio de cupom, pagamento ou cancelamento."});
+        }
+      }),
     undoCommissionBatchRelease: adminProcedure
       .input(z.object({ batchId:z.number().int().positive(), total:z.number().int().positive().max(50_000_000_000), count:z.number().int().min(1).max(500), confirmedUnpaid:z.literal(true) }))
       .mutation(async ({input,ctx}) => {
@@ -7120,6 +7161,14 @@ export const appRouter = router({
         await ensureCommissionReferralStatusColumns(db);
         if (input.invalid && !input.reason) {
           throw new TRPCError({ code: 'BAD_REQUEST', message: 'Informe o motivo da indicação não válida.' });
+        }
+        if (!input.invalid) {
+          // Old revalidation API must not bypass the audited exception and
+          // minimum purchase price. Ordinary approvals remain unchanged.
+          const { classifyAdminCommission } = await import("../shared/adminCommissionFilters");
+          const matches=(await listAdminReferralCommissions(db)).filter(row=>row.registrationId===input.registrationId);
+          if(matches.length!==1 || classifyAdminCommission(matches[0])==="invalid")
+            throw new TRPCError({code:"CONFLICT",message:"Para uma indicação não válida, utilize Ativar comissão (pedido acima de R$ 450,00) com justificativa."});
         }
         const { getReferralCommissionAttributionByRegistration: getFrozenAttribution, updateReferralCommissionAttributionStatus: updateFrozenAttribution } = await import('./db');
         const frozenAttribution = await getFrozenAttribution(input.registrationId);

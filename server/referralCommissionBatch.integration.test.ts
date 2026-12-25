@@ -2,7 +2,7 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { createPool } from "mysql2/promise";
 import { drizzle } from "drizzle-orm/mysql2";
 import { sql } from "drizzle-orm";
-import { assertCommissionNotInBatch, confirmCommissionBatchPayment, ensureCommissionBatchSchema, releaseCommissionBatch, withCommissionWriteLock, undoCommissionBatchRelease, confirmLegacyCommissionPayment, undoLegacyCommissionRelease, attachCommissionPixRequestMarks, markCommissionPixRequested, buildCommissionPixRequestScopes } from "./referralCommissionBatch";
+import { assertCommissionNotInBatch, confirmCommissionBatchPayment, ensureCommissionBatchSchema, releaseCommissionBatch, withCommissionWriteLock, undoCommissionBatchRelease, confirmLegacyCommissionPayment, undoLegacyCommissionRelease, attachCommissionPixRequestMarks, markCommissionPixRequested, buildCommissionPixRequestScopes, authorizeCommissionException } from "./referralCommissionBatch";
 
 const fixtureUrl = process.env.COMMISSION_BATCH_TEST_DB;
 const phone = "11987654321";
@@ -20,13 +20,16 @@ if (fixtureUrl) {
 async function seed(id: number, amount = 5000, owner = phone) {
   await db.execute(sql`INSERT INTO accessCodePhones(id,ownerPhone,amount) VALUES (${id},${owner},${amount})`);
   await db.execute(sql`INSERT INTO orderStatusHistory(id,registrationId,commissionPaid,referralInvalid) VALUES (${id},${id},0,0)`);
-  await db.execute(sql`INSERT INTO referralCommissionAttributions(id,registrationId,commissionValue,status) VALUES (${id},${id},${amount},'em_analise')`);
+  await db.execute(sql`INSERT INTO referralCommissionAttributions(id,registrationId,commissionValue,status,referrerPhone,commissionRule) VALUES (${id},${id},${amount},'em_analise',${owner},'fixed_option')`);
 }
 async function loadRows(connection: Db) {
   const result: any = await connection.execute(sql`SELECT a.id AS registrationId,a.ownerPhone AS referredByPhone,
     COALESCE(o.commissionValue,a.amount) AS commissionValue,o.releaseStatus AS manualStatus,
     h.commissionPaid,h.referralInvalid,r.status AS commissionStatus,
     i.batchId,b.status AS batchStatus,b.totalCents AS batchTotal,b.itemCount AS batchCount,b.referrerPhone AS batchReferrerPhone,
+    h.pricePaid AS productPurchasePrice,r.commissionRule AS frozenCommissionRule,r.referrerPhone AS frozenReferrerPhone,
+    COALESCE(r.invalidReason,h.referralInvalidReason) AS referralInvalidReason,a.cartCouponCode,
+    (r.paidAt IS NOT NULL OR r.paymentReference IS NOT NULL OR r.paidBy IS NOT NULL OR h.commissionPaid=1) AS recordedPayment,
     (SELECT CAST(MAX(audit.id) AS CHAR) FROM referralCommissionManualAudit audit WHERE audit.registrationId=a.id) AS manualAuditRevision
     FROM accessCodePhones a
     JOIN orderStatusHistory h ON h.registrationId=a.id
@@ -36,9 +39,10 @@ async function loadRows(connection: Db) {
     LEFT JOIN referralCommissionBatches b ON b.id=i.batchId`);
   return (result[0] as any[]).map(row => ({...row, registrationId:Number(row.registrationId),
     commissionValue:Number(row.commissionValue), batchId:row.batchId ? Number(row.batchId) : null,
+    promotionNoCommission:row.frozenCommissionRule==='promotion_no_commission',hasRecordedPayment:Boolean(row.recordedPayment),
     consolidationBlocked:Number(row.commissionPaid) === 1 || Number(row.referralInvalid) === 1}));
 }
-async function count(table: "referralCommissionPixRequests" | "referralCommissionBatches" | "referralCommissionBatchReversedItems" | "referralCommissionBatchItems" | "referralCommissionManualAudit" | "referralCommissionManualOverrides") {
+async function count(table: "referralCommissionExceptionAudit" | "referralCommissionPixRequests" | "referralCommissionBatches" | "referralCommissionBatchReversedItems" | "referralCommissionBatchItems" | "referralCommissionManualAudit" | "referralCommissionManualOverrides") {
   const result: any = await db.execute(sql`SELECT COUNT(*) AS n FROM ${sql.identifier(table)}`);
   return Number(result[0][0].n);
 }
@@ -54,17 +58,20 @@ describe.skipIf(!fixtureUrl)("isolated MySQL commission batch transactions using
     const client = (db as any).$client;
     closeDb = () => (typeof client.promise === "function" ? client.promise() : client).end();
     expect(typeof client.promise).toBe("function");
-    await db.execute(sql`CREATE TABLE IF NOT EXISTS accessCodePhones (id BIGINT PRIMARY KEY,ownerPhone VARCHAR(32),amount BIGINT)`);
-    await db.execute(sql`CREATE TABLE IF NOT EXISTS orderStatusHistory (id BIGINT PRIMARY KEY,registrationId BIGINT,commissionPaid INT,referralInvalid INT,INDEX(registrationId))`);
+    await db.execute(sql`CREATE TABLE IF NOT EXISTS accessCodePhones (id BIGINT PRIMARY KEY,ownerPhone VARCHAR(32),amount BIGINT,cartCouponCode VARCHAR(100) NULL)`);
+    await db.execute(sql`CREATE TABLE IF NOT EXISTS orderStatusHistory (id BIGINT PRIMARY KEY,registrationId BIGINT,commissionPaid INT,referralInvalid INT,referralInvalidReason VARCHAR(512) NULL,referralInvalidAt TIMESTAMP NULL,
+      pricePaid VARCHAR(100) NULL,createdAt TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,INDEX(registrationId))`);
     await db.execute(sql`CREATE TABLE IF NOT EXISTS referralCommissionAttributions (
       id BIGINT PRIMARY KEY,registrationId BIGINT,commissionValue BIGINT,status VARCHAR(20),eligibleAt TIMESTAMP NULL,
+      referrerPhone VARCHAR(32) NULL,commissionRule VARCHAR(32) NULL,invalidReason VARCHAR(512) NULL,invalidatedAt TIMESTAMP NULL,
       paidAt TIMESTAMP NULL,paidBy VARCHAR(100),paymentReference VARCHAR(128),updatedAt TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
       INDEX(registrationId))`);
     await ensureCommissionBatchSchema(db);
   }, 30000);
   beforeEach(async () => {
     await db.execute(sql`DROP TRIGGER IF EXISTS fail_commission_fixture_audit`);
-    for (const table of ["referralCommissionPixRequests","referralCommissionBatchReversedItems","referralCommissionBatchItems","referralCommissionBatches","referralCommissionManualAudit",
+    await db.execute(sql`DROP TRIGGER IF EXISTS fail_commission_exception_fixture`);
+    for (const table of ["referralCommissionExceptionAudit","referralCommissionPixRequests","referralCommissionBatchReversedItems","referralCommissionBatchItems","referralCommissionBatches","referralCommissionManualAudit",
       "referralCommissionManualOverrides","referralCommissionAttributions","orderStatusHistory","accessCodePhones"])
       await db.execute(sql`DELETE FROM ${sql.identifier(table)}`);
   });
@@ -275,5 +282,80 @@ describe.skipIf(!fixtureUrl)("isolated MySQL commission batch transactions using
     await expect(markPix([1],scope.requestKey)).rejects.toThrow();
     expect(await count("referralCommissionPixRequests")).toBe(0);
     expect((await attachCommissionPixRequestMarks(db,await loadRows(db)))[0].pixRequestKey).toBeNull();
+  });
+  async function seedInvalidException(id:number,price:string|null,owner=phone) {
+    await seed(id,0,owner);
+    await db.execute(sql`UPDATE orderStatusHistory SET pricePaid=${price},referralInvalid=1,
+      referralInvalidReason='Produto em promoção: sem comissão de indicação.',referralInvalidAt=NOW() WHERE registrationId=${id}`);
+    await db.execute(sql`UPDATE referralCommissionAttributions SET commissionRule='promotion_no_commission',
+      status='nao_elegivel',invalidReason='Produto em promoção: sem comissão de indicação.',invalidatedAt=NOW()
+      WHERE registrationId=${id}`);
+  }
+  const exception=(id:number,releaseStatus:"a_liberar"|"liberado"="liberado",overrides:Partial<Parameters<typeof authorizeCommissionException>[2]>={})=>
+    authorizeCommissionException(db,loadRows,{registrationId:id,referrerPhone:phone,commissionValue:5000,
+      releaseStatus,reason:"Exceção comercial autorizada",confirmed:true,...overrides},"fixture-admin");
+
+  it.each(["449,99","450,00","R$ 450.00",null,"inválido","450,001"])("blocks exception at/below minimum or invalid purchase price %s",async price=>{
+    await seedInvalidException(1,price);
+    await expect(exception(1)).rejects.toThrow();
+    expect(await count("referralCommissionExceptionAudit")).toBe(0);
+    expect(await count("referralCommissionBatches")).toBe(0);
+    expect((await loadRows(db))[0]).toMatchObject({commissionPaid:0,referralInvalid:1,commissionStatus:"nao_elegivel"});
+  });
+
+  it.each(["450,01","R$ 650,00","900.00"])("releases only the chosen eligible invalid referral for purchase %s",async price=>{
+    await seedInvalidException(1,price);
+    await seedInvalidException(2,"R$ 700,00");
+    await seed(3);
+    const result=await exception(1);
+    expect(result).toMatchObject({registrationId:1,total:5000,releaseStatus:"liberado"});
+    expect(result.batchId).toBeGreaterThan(0);
+    expect(await count("referralCommissionBatches")).toBe(1);
+    expect(await count("referralCommissionBatchItems")).toBe(1);
+    const rows=await loadRows(db);
+    expect(rows.find(row=>row.registrationId===1)).toMatchObject({commissionValue:5000,commissionPaid:0,
+      referralInvalid:0,commissionStatus:"elegivel",manualStatus:"liberado",batchId:result.batchId});
+    expect(rows.find(row=>row.registrationId===2)).toMatchObject({referralInvalid:1,commissionStatus:"nao_elegivel",batchId:null});
+    expect(rows.find(row=>row.registrationId===3)).toMatchObject({commissionPaid:0,batchId:null});
+    const audit:any=await db.execute(sql`SELECT * FROM referralCommissionExceptionAudit WHERE registrationId=1`);
+    expect(audit[0]).toHaveLength(1);
+    expect(audit[0][0]).toMatchObject({reason:"Exceção comercial autorizada",authorizedBy:"fixture-admin"});
+    expect(JSON.parse(audit[0][0].originalSnapshot)).toMatchObject({originalRule:"promotion_no_commission",originalStatus:"nao_elegivel",minimumExclusiveCents:45000,productPurchasePrice:price});
+    await expect(exception(1)).rejects.toThrow();
+    expect(await count("referralCommissionExceptionAudit")).toBe(1);
+    await confirm(result.batchId!);
+    expect((await loadRows(db)).find(row=>row.registrationId===1)).toMatchObject({commissionPaid:1,batchStatus:"paga"});
+  });
+  it("activates without releasing, then uses the existing consolidated release flow",async()=>{
+    await seedInvalidException(1,"650,00");
+    const result=await exception(1,"a_liberar");
+    expect(result).toMatchObject({batchId:null,total:5000,releaseStatus:"a_liberar"});
+    expect(await count("referralCommissionBatches")).toBe(0);
+    expect((await loadRows(db))[0]).toMatchObject({commissionPaid:0,manualStatus:"a_liberar",referralInvalid:0});
+    const batch=await release([1]);
+    expect(batch.total).toBe(5000);
+  });
+  it("blocks coupon, cancellation, existing payment, wrong beneficiary and missing reason",async()=>{
+    await seedInvalidException(1,"650,00");
+    await expect(exception(1,"liberado",{reason:""})).rejects.toThrow();
+    await expect(exception(1,"liberado",{referrerPhone:"11911112222"})).rejects.toThrow();
+    await db.execute(sql`UPDATE accessCodePhones SET cartCouponCode='FIXTURE' WHERE id=1`);
+    await expect(exception(1)).rejects.toThrow();
+    await db.execute(sql`UPDATE accessCodePhones SET cartCouponCode=NULL WHERE id=1`);
+    await db.execute(sql`UPDATE referralCommissionAttributions SET status='cancelada' WHERE registrationId=1`);
+    await expect(exception(1)).rejects.toThrow();
+    await db.execute(sql`UPDATE referralCommissionAttributions SET status='nao_elegivel',paymentReference='existing-payment' WHERE registrationId=1`);
+    await expect(exception(1)).rejects.toThrow();
+    expect(await count("referralCommissionExceptionAudit")).toBe(0);
+    expect(await count("referralCommissionBatches")).toBe(0);
+  });
+  it("rolls back the entire exception if the audit write fails",async()=>{
+    await seedInvalidException(1,"650,00");
+    await db.execute(sql.raw("CREATE TRIGGER fail_commission_exception_fixture BEFORE INSERT ON referralCommissionExceptionAudit FOR EACH ROW SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'fixture rollback'"));
+    await expect(exception(1)).rejects.toThrow();
+    expect(await count("referralCommissionExceptionAudit")).toBe(0);
+    expect(await count("referralCommissionBatches")).toBe(0);
+    expect(await count("referralCommissionManualOverrides")).toBe(0);
+    expect((await loadRows(db))[0]).toMatchObject({commissionPaid:0,referralInvalid:1,commissionStatus:"nao_elegivel",frozenCommissionRule:"promotion_no_commission"});
   });
 });
