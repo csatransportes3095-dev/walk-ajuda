@@ -1,4 +1,4 @@
-import { commissionReferrerKey, planCommissionConsolidation } from "@shared/commissionConsolidation";
+import { commissionReferrerKey, planCommissionConsolidation, canAuthorizeCommissionException } from "@shared/commissionConsolidation";
 import { buildBatchPixRequestLink, buildLegacyPixRequestLink } from "@shared/commissionBatchPixRequest";
 import { useState } from "react";
 import { trpc } from "@/lib/trpc";
@@ -79,6 +79,7 @@ export default function AdminCommissions() {
   const [consolidatedPayment, setConsolidatedPayment] = useState<WaitingSelection | null>(null);
   const [undoConfirm, setUndoConfirm] = useState<WaitingSelection | null>(null);
   const [receiptReference, setReceiptReference] = useState("");
+  const [exceptionEdit,setExceptionEdit]=useState<{registrationId:number;value:string;reason:string;status:"a_liberar"|"liberado"}|null>(null);
   const [pixRequestPending, setPixRequestPending] = useState<Record<string,boolean>>({});
   const releaseBatchMutation = trpc.orderStatus.releaseCommissionBatch.useMutation({
     onSuccess: (data) => {
@@ -88,6 +89,17 @@ export default function AdminCommissions() {
       toast.success(`Lote #${data.batchId}: ${data.count} indicação(ões) liberada(s) — ${formatMoney(data.total)}. Nenhum Pix executado.`);
     },
     onError: error => { setReleaseConfirm(null); void commissionsQuery.refetch(); toast.error(error.message); },
+  });
+  const authorizeExceptionMutation = trpc.orderStatus.authorizeCommissionException.useMutation({
+    onSuccess:data=>{
+      setExceptionEdit(null);
+      setFilterPaid(data.releaseStatus==="liberado"?"liberado":"a_liberar");
+      void utils.orderStatus.listCommissions.invalidate();
+      toast.success(data.batchId
+        ? `Comissão ativada e liberada no lote #${data.batchId} — ${formatMoney(data.total)}. Nenhum Pix executado.`
+        : `Comissão ativada — ${formatMoney(data.total)}. Aguardando liberação.`);
+    },
+    onError:error=>{void commissionsQuery.refetch();toast.error(error.message);},
   });
   const confirmConsolidatedPaymentMutation = trpc.orderStatus.confirmCommissionBatchPayment.useMutation({
     onSuccess: data => {
@@ -668,6 +680,7 @@ export default function AdminCommissions() {
                     const isPaid = classifyAdminCommission(c) === "paid";
                     const isInvalid = classifyAdminCommission(c) === "invalid";
                     const isPromotion = Boolean((c as any).promotionNoCommission);
+                    const canAuthorizeException=canAuthorizeCommissionException(c);
                     const isEligible = classifyAdminCommission(c) === "liberado";
                     const isUnderReview = classifyAdminCommission(c) === "a_liberar";
                     const isLegacyWaiting = legacyIds.has(c.registrationId);
@@ -762,12 +775,53 @@ export default function AdminCommissions() {
                                     ? <>🔎 Comissão em análise · {formatMoney((c as any).commissionValue)}</>
                                     : <>💰 {(c as any).paymentLabel || 'Aguardando confirmação'} · {(c as any).commissionValue > 0 ? formatMoney((c as any).commissionValue) : 'Valor não definido'}</>}
                             </span>
+                            {c.lastExceptionReason && (
+                              <span className="text-[10px] text-cyan-300">Exceção autorizada pelo ADM{c.lastExceptionAt ? " em "+formatDate(c.lastExceptionAt) : ""}: {c.lastExceptionReason}</span>
+                            )}
                             {isInvalid && (c as any).referralInvalidReason && (
                               <span className="text-[10px] text-zinc-400">Motivo: {(c as any).referralInvalidReason}</span>
                             )}
                           </div>
                         </div>
 
+                        {canAuthorizeException && (
+                          <div className="w-full xl:w-auto min-w-[200px] rounded-xl border border-amber-400/40 bg-amber-500/10 p-3 space-y-2">
+                            {exceptionEdit?.registrationId===c.registrationId ? (
+                              <>
+                                <p className="text-xs font-black text-amber-200">ATIVAR COMISSÃO — EXCEÇÃO ADM</p>
+                                <p className="text-[11px] text-slate-300">Somente esta indicação. A classificação anterior ficará no histórico.</p>
+                                <label className="block text-xs text-white">Valor da comissão (R$)
+                                  <input value={exceptionEdit.value} inputMode="decimal" placeholder="50,00"
+                                    onChange={e=>setExceptionEdit(previous=>previous?{...previous,value:e.target.value.replace(/[^0-9.,]/g,"")}:previous)}
+                                    className="mt-1 w-full rounded-lg border border-amber-400/40 bg-slate-900 px-3 py-2 text-sm text-white" />
+                                </label>
+                                <label className="block text-xs text-white">Motivo da autorização (obrigatório)
+                                  <textarea value={exceptionEdit.reason} maxLength={512} rows={2}
+                                    onChange={e=>setExceptionEdit(previous=>previous?{...previous,reason:e.target.value}:previous)}
+                                    className="mt-1 w-full rounded-lg border border-slate-500 bg-slate-900 px-3 py-2 text-xs text-white" placeholder="Justificativa da exceção" />
+                                </label>
+                                <div className="grid grid-cols-2 gap-2">
+                                  <button type="button" onClick={()=>setExceptionEdit(previous=>previous?{...previous,status:"a_liberar"}:previous)}
+                                    className={`rounded-lg border px-2 py-2 text-xs font-bold ${exceptionEdit.status==="a_liberar"?"border-amber-400 bg-amber-500/20 text-amber-200":"border-slate-600 text-slate-400"}`}>A LIBERAR</button>
+                                  <button type="button" onClick={()=>setExceptionEdit(previous=>previous?{...previous,status:"liberado"}:previous)}
+                                    className={`rounded-lg border px-2 py-2 text-xs font-bold ${exceptionEdit.status==="liberado"?"border-emerald-400 bg-emerald-500/20 text-emerald-200":"border-slate-600 text-slate-400"}`}>LIBERAR</button>
+                                </div>
+                                <p className="text-[10px] text-amber-200">{exceptionEdit.status==="liberado"?"Cria um lote de pagamento manual apenas desta indicação.":"Deixa a comissão pendente de liberação."} Nenhuma transferência será realizada.</p>
+                                <div className="flex flex-wrap gap-2">
+                                  <button type="button" disabled={authorizeExceptionMutation.isPending || exceptionEdit.reason.trim().length<5 || parseCommissionReaisToCents(exceptionEdit.value)<=0 || parseCommissionReaisToCents(exceptionEdit.value)>100_000_000}
+                                    onClick={()=>authorizeExceptionMutation.mutate({registrationId:c.registrationId,referrerPhone:c.referredByPhone||"",commissionValue:parseCommissionReaisToCents(exceptionEdit.value),releaseStatus:exceptionEdit.status,reason:exceptionEdit.reason.trim(),confirmed:true})}
+                                    className="rounded-lg bg-amber-500 px-3 py-2 text-xs font-black text-slate-950 disabled:opacity-40">CONFIRMAR ATIVAÇÃO</button>
+                                  <button type="button" disabled={authorizeExceptionMutation.isPending} onClick={()=>setExceptionEdit(null)}
+                                    className="rounded-lg border border-slate-600 px-3 py-2 text-xs text-slate-200">Cancelar</button>
+                                </div>
+                              </>
+                            ) : (
+                              <button type="button" disabled={authorizeExceptionMutation.isPending}
+                                onClick={()=>{setReferralAction(null);setExceptionEdit({registrationId:c.registrationId,value:c.commissionValue>0?(c.commissionValue/100).toFixed(2).replace(".",","):"",reason:"",status:"a_liberar"});}}
+                                className="w-full rounded-lg border border-amber-400/50 bg-amber-500/20 px-3 py-2 text-xs font-black text-amber-200 hover:bg-amber-500/30 disabled:opacity-40">ATIVAR COMISSÃO</button>
+                            )}
+                          </div>
+                        )}
                         {/* Controle por indicação: o estado liberado não é pagamento */}
                         {!c.batchId && !isLegacyWaiting && !isInvalid && !isPaid && (
                           <div className="min-w-[180px] rounded-xl border border-cyan-400/30 bg-slate-950/90 p-3 space-y-2 shadow-[0_0_18px_rgba(34,211,238,.12)]">
@@ -869,7 +923,7 @@ export default function AdminCommissions() {
                           ) : !isInvalid && isEligible ? (
                             <button onClick={() => { setManualCommissionValue(""); setConfirmPayment(c.registrationId); }} disabled={toggleCommissionPaidMutation.isPending} className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold border bg-red-500/20 border-red-500/40 text-red-400 hover:bg-green-500/10 hover:border-green-500/30 hover:text-green-400 disabled:opacity-50" title="Marcar como paga"><Clock className="w-3.5 h-3.5" /> Pagar</button>
                           ) : null}
-                          {!isPromotion && isReferralAction ? (
+                          {!isInvalid && !isPromotion && isReferralAction ? (
                             <div className="w-full rounded-lg border border-amber-500/40 bg-amber-500/10 p-2 space-y-1.5">
                               {referralAction?.mode === 'invalidate' ? <input value={invalidReason} onChange={e => setInvalidReason(e.target.value)} placeholder="Motivo obrigatório" className="w-full rounded-md border border-amber-500/30 bg-background px-2 py-1 text-[10px] text-foreground" autoFocus /> : <p className="text-[10px] font-semibold text-emerald-300">Revalidar esta indicação?</p>}
                               <div className="flex gap-1.5">
@@ -877,7 +931,7 @@ export default function AdminCommissions() {
                                 <button onClick={() => { setReferralAction(null); setInvalidReason(''); }} className="rounded-md border border-border px-2 py-1 text-[10px] text-muted-foreground">Cancelar</button>
                               </div>
                             </div>
-                          ) : isPromotion ? null : isUnderReview ? (
+                          ) : isInvalid || isPromotion ? null : isUnderReview ? (
                             <div className="flex flex-wrap gap-2">
                               <button onClick={() => setReferralAction({ registrationId: c.registrationId, mode: 'revalidate' })} className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold border border-emerald-500/40 bg-emerald-500/10 text-emerald-300 hover:bg-emerald-500/20" title="Aprovar comissão"><CheckCircle className="w-3.5 h-3.5" /> Aprovar</button>
                               <button onClick={() => { setInvalidReason("Produto em promoção: sem comissão de indicação."); setReferralAction({ registrationId: c.registrationId, mode: 'invalidate' }); }} className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold border border-red-500/40 bg-red-500/10 text-red-300 hover:bg-red-500/20" title="Classificar promoção ou indicação inválida">⛔ Invalidar / Promoção</button>
@@ -918,7 +972,7 @@ export default function AdminCommissions() {
                             );
                           })()}
                           {/* Botão WhatsApp solicitar PIX */}
-                          {!c.batchId && !isLegacyWaiting && indicadorPhone && (() => {
+                          {!c.batchId && !isLegacyWaiting && !isInvalid && !isPaid && indicadorPhone && (() => {
                             const waPhone = `55${indicadorPhone.replace(/\D/g, '')}`;
                             const commVal = (c as any).commissionValue;
                             const valueLine = commVal > 0 ? `💰 *Valor da comissão:* R$ ${(commVal / 100).toFixed(2).replace('.', ',')}` : '';
