@@ -10803,6 +10803,15 @@ export const appRouter = router({
 
   // Rastreamento de Indicacoes
   referrals: router({
+    adminTreeDetail: adminProcedure
+      .input(z.object({phone:z.string().trim().min(10).max(32)}))
+      .query(async ({input})=>{
+        const db=await (await import("./db")).getDb();
+        if(!db)throw new TRPCError({code:"INTERNAL_SERVER_ERROR",message:"Banco indisponível ao consultar a árvore."});
+        const {getAdminReferralTree}=await import("./adminReferralTree");
+        return getAdminReferralTree(db,input.phone);
+      }),
+
     // Comissão manual para indicado sem pedido. Independente do registro de pedidos.
     listManualCommissions: adminProcedure
       .input(z.object({ referrerPhone: z.string() }))
