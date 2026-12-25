@@ -255,7 +255,7 @@ export default function AdminCommissions() {
   if (commissionsQuery.isError || commissionsQuery.isLoading || !commissionsQuery.data) {
     const failed=commissionsQuery.isError;
     return (
-      <div className="min-h-screen bg-background text-foreground">
+      <div className="min-h-screen bg-background text-foreground" data-commission-query-state={failed ? "error" : "loading"}>
         <AdminHeader title="Comissões / Indicações" backTo="/admin/orders" />
         <div className="max-w-6xl mx-auto px-3 sm:px-5 py-5">
           <div role={failed?"alert":"status"} className="rounded-2xl border border-amber-400/40 bg-amber-500/10 p-5 space-y-3">
