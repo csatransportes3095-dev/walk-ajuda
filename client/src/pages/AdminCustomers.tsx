@@ -3,7 +3,9 @@ import { createCustomerSaveGate, reconcileConfirmedProfilePhoto, replaceConfirme
 import { ProfilePhotoRecovery } from "@/components/ProfilePhotoRecovery";
 import CustomerLoginHistory from "@/components/CustomerLoginHistory";
 import AdminReferrerContact from "@/components/AdminReferrerContact";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
+// Preserve the existing import anchor used by the Render mobile-card patch.
+import { useRef } from "react";
 import { trpc } from "@/lib/trpc";
 import { toast } from "sonner";
 import { Pencil, Trash2, Download, Search, X, Users, Gift, Camera, KeyRound, RefreshCw, Eye, EyeOff, ShieldCheck, ShieldOff, Lock, Unlock, Clock, FileText, FolderOpen, CheckSquare, Square, ListChecks, ExternalLink, Link2, Copy, Plus, DollarSign, BadgePercent, FileCheck, File, FileArchive, FileCode, FileJson, Music, Video, Upload, Crown, Image as ImageIcon } from "lucide-react";
