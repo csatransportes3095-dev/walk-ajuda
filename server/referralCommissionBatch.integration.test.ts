@@ -2,7 +2,7 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { createPool } from "mysql2/promise";
 import { drizzle } from "drizzle-orm/mysql2";
 import { sql } from "drizzle-orm";
-import { assertCommissionNotInBatch, confirmCommissionBatchPayment, ensureCommissionBatchSchema, releaseCommissionBatch, withCommissionWriteLock, undoCommissionBatchRelease, confirmLegacyCommissionPayment, undoLegacyCommissionRelease, attachCommissionPixRequestMarks, markCommissionPixRequested, buildCommissionPixRequestScopes, authorizeCommissionException } from "./referralCommissionBatch";
+import { assertCommissionNotInBatch, confirmCommissionBatchPayment, ensureCommissionBatchSchema, releaseCommissionBatch, withCommissionWriteLock, undoCommissionBatchRelease, confirmLegacyCommissionPayment, undoLegacyCommissionRelease, attachCommissionPixRequestMarks, markCommissionPixRequested, buildCommissionPixRequestScopes, authorizeCommissionException, ensureCommissionExceptionSchema, attachCommissionExceptionMetadata } from "./referralCommissionBatch";
 
 const fixtureUrl = process.env.COMMISSION_BATCH_TEST_DB;
 const phone = "11987654321";
@@ -29,7 +29,7 @@ async function loadRows(connection: Db) {
     i.batchId,b.status AS batchStatus,b.totalCents AS batchTotal,b.itemCount AS batchCount,b.referrerPhone AS batchReferrerPhone,
     h.pricePaid AS productPurchasePrice,r.commissionRule AS frozenCommissionRule,r.referrerPhone AS frozenReferrerPhone,
     COALESCE(r.invalidReason,h.referralInvalidReason) AS referralInvalidReason,a.cartCouponCode,
-    (r.paidAt IS NOT NULL OR r.paymentReference IS NOT NULL OR r.paidBy IS NOT NULL OR h.commissionPaid=1) AS recordedPayment,
+    (h.commissionPaid=1 OR r.status='paga') AS recordedPayment,
     (SELECT CAST(MAX(audit.id) AS CHAR) FROM referralCommissionManualAudit audit WHERE audit.registrationId=a.id) AS manualAuditRevision
     FROM accessCodePhones a
     JOIN orderStatusHistory h ON h.registrationId=a.id
@@ -37,10 +37,11 @@ async function loadRows(connection: Db) {
     LEFT JOIN referralCommissionManualOverrides o ON o.registrationId=a.id
     LEFT JOIN referralCommissionBatchItems i ON i.registrationId=a.id
     LEFT JOIN referralCommissionBatches b ON b.id=i.batchId`);
-  return (result[0] as any[]).map(row => ({...row, registrationId:Number(row.registrationId),
+  const rows=(result[0] as any[]).map(row => ({...row, registrationId:Number(row.registrationId),
     commissionValue:Number(row.commissionValue), batchId:row.batchId ? Number(row.batchId) : null,
     promotionNoCommission:row.frozenCommissionRule==='promotion_no_commission',hasRecordedPayment:Boolean(row.recordedPayment),
     consolidationBlocked:Number(row.commissionPaid) === 1 || Number(row.referralInvalid) === 1}));
+  return attachCommissionExceptionMetadata(connection,rows);
 }
 async function count(table: "referralCommissionExceptionAudit" | "referralCommissionPixRequests" | "referralCommissionBatches" | "referralCommissionBatchReversedItems" | "referralCommissionBatchItems" | "referralCommissionManualAudit" | "referralCommissionManualOverrides") {
   const result: any = await db.execute(sql`SELECT COUNT(*) AS n FROM ${sql.identifier(table)}`);
@@ -67,6 +68,7 @@ describe.skipIf(!fixtureUrl)("isolated MySQL commission batch transactions using
       paidAt TIMESTAMP NULL,paidBy VARCHAR(100),paymentReference VARCHAR(128),updatedAt TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
       INDEX(registrationId))`);
     await ensureCommissionBatchSchema(db);
+    await ensureCommissionExceptionSchema(db);
   }, 30000);
   beforeEach(async () => {
     await db.execute(sql`DROP TRIGGER IF EXISTS fail_commission_fixture_audit`);
@@ -357,5 +359,34 @@ describe.skipIf(!fixtureUrl)("isolated MySQL commission batch transactions using
     expect(await count("referralCommissionBatches")).toBe(0);
     expect(await count("referralCommissionManualOverrides")).toBe(0);
     expect((await loadRows(db))[0]).toMatchObject({commissionPaid:0,referralInvalid:1,commissionStatus:"nao_elegivel",frozenCommissionRule:"promotion_no_commission"});
+  });
+  it("keeps existing financial records and releases available when exception audit table is unavailable",async()=>{
+    await seed(1);
+    await seedInvalidException(2,"650,00");
+    await db.execute(sql`RENAME TABLE referralCommissionExceptionAudit TO referralCommissionExceptionAudit_fixture_unavailable`);
+    try {
+      const rows=await loadRows(db);
+      expect(rows).toHaveLength(2);
+      expect(rows.every(row=>row.exceptionMetadataReady===false)).toBe(true);
+      await expect(exception(2)).rejects.toThrow();
+      const batch=await release([1]);
+      expect(batch.total).toBe(5000);
+      expect((await loadRows(db)).find(row=>row.registrationId===1)).toMatchObject({batchId:batch.batchId,commissionPaid:0});
+      expect((await loadRows(db)).find(row=>row.registrationId===2)).toMatchObject({referralInvalid:1,commissionStatus:"nao_elegivel"});
+    } finally {
+      await db.execute(sql`RENAME TABLE referralCommissionExceptionAudit_fixture_unavailable TO referralCommissionExceptionAudit`);
+    }
+    expect((await loadRows(db)).every(row=>row.exceptionMetadataReady===true)).toBe(true);
+    expect(await count("referralCommissionExceptionAudit")).toBe(0);
+  });
+  it("reads latest exception history and independently detects existing payment evidence",async()=>{
+    await seedInvalidException(1,"650,00");
+    await exception(1,"a_liberar");
+    let row=(await loadRows(db))[0];
+    expect(row).toMatchObject({exceptionMetadataReady:true,lastExceptionReason:"Exceção comercial autorizada",hasRecordedPayment:false});
+    expect(row.lastExceptionAt).toBeGreaterThan(0);
+    await db.execute(sql`UPDATE referralCommissionAttributions SET paymentReference='fixture-existing' WHERE registrationId=1`);
+    row=(await loadRows(db))[0];
+    expect(row.hasRecordedPayment).toBe(true);
   });
 });
