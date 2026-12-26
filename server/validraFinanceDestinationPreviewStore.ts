@@ -5,7 +5,7 @@ import { getAdminJwtSecret } from "./adminJwt";
 import { isSystemRestoreLocked } from "./backupRestoreService";
 import { openDestination } from "./validraFinanceDestination";
 import { ensureDestinationStorage } from "./validraFinanceDestinationStore";
-import { previewCredentials,requestDestinationPreview,unavailable,isPreviewAmount,type PreviewAttempt } from "./validraFinanceDestinationPreview";
+import { previewCredentials,requestDestinationPreview,unavailable,isPreviewAmount,type PreviewAttempt,type OfficialOrderPreview } from "./validraFinanceDestinationPreview";
 import type { FinanceDestinationPreviewResult } from "../shared/validraFinanceDestinationPreview";
 
 type DB=NonNullable<Awaited<ReturnType<typeof getDb>>>;
@@ -21,7 +21,7 @@ export async function ensurePreviewGate(db:DB){
   await db.execute(sql`INSERT IGNORE INTO validra_finance_destination_preview_gate(id) VALUES(1)`);
 }
 // No recipient details or provider preview ID are stored. Only rate control.
-export async function validateFinanceDestination(revision:string,deps={transport:fetch,now},amountCents=500):Promise<FinanceDestinationPreviewResult>{
+export async function validateFinanceDestination(revision:string,deps={transport:fetch,now},amountCents=500,onReady?:(data:OfficialOrderPreview&{credentialTag:string})=>void):Promise<FinanceDestinationPreviewResult>{
   if(!isPreviewAmount(amountCents))return unavailable("invalid_request");
   if(isSystemRestoreLocked())return unavailable("unavailable");
   const credentials=previewCredentials(),secret=getAdminJwtSecret();
@@ -56,8 +56,9 @@ export async function validateFinanceDestination(revision:string,deps={transport
   });
   if("error" in acquired)return acquired.error!;
   let attempt:PreviewAttempt;
+  let captured:OfficialOrderPreview|undefined;
   if(isSystemRestoreLocked())return unavailable("unavailable");
-  try{attempt=await requestDestinationPreview({revision,key:acquired.key,idem:acquired.operationId,credentials,amountCents},deps.transport,deps.now);}
+  try{attempt=await requestDestinationPreview({revision,key:acquired.key,idem:acquired.operationId,credentials,amountCents},deps.transport,deps.now,onReady?value=>{captured=value;}:undefined);}
   catch{attempt={result:unavailable("unavailable"),retrySame:true,notBeforeMs:deps.now()+300000};}
   return db.transaction(async tx=>{
     if(isSystemRestoreLocked())return unavailable("unavailable");
@@ -68,6 +69,7 @@ export async function validateFinanceDestination(revision:string,deps={transport
     if(!gate||gate.attempt_id!==acquired.attemptId)return unavailable("destination_changed");
     await tx.execute(sql`UPDATE validra_finance_destination_preview_gate SET next_ms=${Math.max(Number(gate.next_ms),attempt.notBeforeMs)},retry_same=${attempt.retrySame?1:0} WHERE id=1`);
     if(!candidate||candidate.revision!==revision||!candidate.sealed_candidate)return unavailable("destination_changed");
+    if(attempt.result.status==="ready"&&captured&&onReady)onReady({...captured,credentialTag:credentials.tag});
     return attempt.result;
   });
 }

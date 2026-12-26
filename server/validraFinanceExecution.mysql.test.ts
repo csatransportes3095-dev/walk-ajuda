@@ -1,0 +1,75 @@
+import {afterAll,beforeAll,beforeEach,describe,expect,it,vi} from "vitest";
+import {createPool,type Pool} from "mysql2/promise";
+import {drizzle} from "drizzle-orm/mysql2";
+vi.mock("./db",()=>({getDb:vi.fn()}));
+vi.mock("./backupRestoreService",()=>({isSystemRestoreLocked:()=>false,isBackupRestoreEnabled:()=>false}));
+vi.mock("./validraFinanceReadRoute",()=>({readValidraFinanceSnapshot:vi.fn()}));
+import {getDb} from "./db";
+import {changeFinanceDestination} from "./validraFinanceDestinationStore";
+import {previewCredentials} from "./validraFinanceDestinationPreview";
+import {changeFinanceExecution,ensureFinanceExecutionStorage,getFinanceExecutionView,tickFinanceExecution} from "./validraFinanceExecutionStore";
+import type {FinanceSnapshot} from "../shared/validraFinanceView";
+import type {FinanceDestinationPreview} from "../shared/validraFinanceDestinationPreview";
+import type {Observation} from "./validraFinanceExecution";
+const url="mysql://root:destination_fixture_only@127.0.0.1:3306/h2_validra_destination_test";
+describe.skipIf(!process.env.VALIDRA_DESTINATION_TEST_DATABASE_URL)("real execution journal in disposable MySQL with fixture transport",()=>{
+ let pool:Pool,revision:string,time:number;
+ const snapshot=():FinanceSnapshot=>({mode:"read_only",autoEnabled:false,autoRequested:false,signingSecretConfigured:true,keyFormat:"bearer_key",diagnostics:[],thresholdCents:10000,checkedAt:new Date(time).toISOString(),role:"holder",permissions:{balance:true,payoutRead:true,payoutWrite:true},balance:{kind:"account_balance",availableCents:12000,blockedCents:0,reportedAt:new Date(time).toISOString()},balanceIssue:null,history:[],historyIssue:null,moreHistory:false,thresholdReached:true});
+ let seq=0;
+ function deps(){
+  const preview=vi.fn(async(rev:string,_deps:unknown,amount=500,capture?:(data:{providerPreviewId:string;ispb:string;maxSendableCents:number|null;credentialTag:string})=>void)=>{
+    const p:FinanceDestinationPreview={revision:rev,recipient:{name:"FIXTURE",documentMasked:"***.123.456-**",institutionName:"BANCO FIXTURE"},ownership:"own",amountCents:amount,feeCents:50,totalCents:amount+50,withinLimits:true,balanceCoversFee:true,expiresAt:new Date(time+300000).toISOString(),payoutEnabled:false};
+    capture?.({providerPreviewId:"pvw_"+(++seq).toString(16).padStart(32,"0"),ispb:"12345678",maxSendableCents:10000,credentialTag:previewCredentials()!.tag});
+    return {status:"ready" as const,preview:p};
+  });
+  const submit=vi.fn(async():Promise<Observation>=>({state:"processing",providerId:"pay_"+"b".repeat(32),endToEndId:null,observedMs:time,createdMs:time,reason:null,retryAfterMs:60000}));
+  const observe=vi.fn(async():Promise<Observation>=>({state:"settled",providerId:"pay_"+"b".repeat(32),endToEndId:"E"+"1".repeat(31),observedMs:time,createdMs:time-61000,reason:null,retryAfterMs:60000}));
+  return {preview,snapshot:vi.fn(async()=>snapshot()),submit,observe,now:()=>time};
+ }
+ beforeAll(async()=>{
+  if(process.env.NODE_ENV!=="test"||process.env.VALIDRA_DESTINATION_TEST_DATABASE_URL!==url)throw Error("fixture required");
+  pool=createPool(url);const db=drizzle(pool);vi.mocked(getDb).mockResolvedValue(db);await ensureFinanceExecutionStorage(db);
+ });
+ beforeEach(async()=>{
+  vi.stubEnv("JWT_SECRET","execution-fixture-only-not-production-secret");vi.stubEnv("VALIDRA_FINANCE_API_KEY","vpk_live_"+"A".repeat(26)+"_"+"B".repeat(52));vi.stubEnv("VALIDRA_FINANCE_SIGNING_SECRET","vps_"+"C".repeat(52));vi.stubEnv("VALIDRA_FINANCE_EXECUTION_ENABLED","true");
+  time=Date.parse("2026-12-26T12:00:00Z");seq=0;
+  await pool.execute("DELETE FROM validra_finance_execution_orders");await pool.execute("UPDATE validra_finance_execution_policy SET mode='off',boot=NULL,generation=NULL,armed=0,message=NULL WHERE id=1");
+  await pool.execute("UPDATE validra_finance_destination_candidate SET revision=NULL,sealed_candidate=NULL,saved_at=NULL WHERE id=1");
+  revision=(await changeFinanceDestination({action:"save",expectedRevision:null,kind:"email",key:"fixture@example.test"})).revision!;
+ });
+ afterAll(async()=>{vi.unstubAllEnvs();if(pool)await pool.end();});
+ it("requires confirmation, reserves before submission, prevents concurrent duplicate, and reconciles only by GET dependency",async()=>{
+  const d=deps();
+  const prepared=await changeFinanceExecution({action:"prepare",revision,amountCents:500},d);const o=prepared.order!;
+  expect(o.state).toBe("prepared");expect(d.submit).not.toHaveBeenCalled();
+  await expect(changeFinanceExecution({action:"confirm",id:o.id,confirmationHash:"a".repeat(64),totalCents:o.totalCents,confirmed:true},d)).rejects.toThrow("confirmation_mismatch");
+  const confirm={action:"confirm" as const,id:o.id,confirmationHash:o.confirmationHash,totalCents:o.totalCents,confirmed:true as const};
+  const both=await Promise.allSettled([changeFinanceExecution(confirm,d),changeFinanceExecution(confirm,d)]);
+  expect(both.filter(r=>r.status==="fulfilled")).toHaveLength(1);expect(d.submit).toHaveBeenCalledTimes(1);
+  expect((await getFinanceExecutionView(d)).order?.state).toBe("processing");
+  time+=61000;await tickFinanceExecution(d);
+  const status=await getFinanceExecutionView(d);expect(status.order).toBeNull();expect(status.orders[0].state).toBe("settled");expect(d.observe).toHaveBeenCalledTimes(1);expect(d.submit).toHaveBeenCalledTimes(1);
+ });
+ it("unknown result fences new orders across connections",async()=>{
+  const d=deps();d.submit.mockRejectedValueOnce(Error("timeout"));
+  const o=(await changeFinanceExecution({action:"prepare",revision,amountCents:500},d)).order!;
+  await changeFinanceExecution({action:"confirm",id:o.id,confirmationHash:o.confirmationHash,totalCents:o.totalCents,confirmed:true},d);
+  const other=createPool(url);
+  try{vi.mocked(getDb).mockResolvedValue(drizzle(other));expect((await getFinanceExecutionView(d)).order?.state).toBe("review");await expect(changeFinanceExecution({action:"prepare",revision,amountCents:500},d)).rejects.toThrow("busy");expect(d.submit).toHaveBeenCalledTimes(1);}
+  finally{vi.mocked(getDb).mockResolvedValue(drizzle(pool));await other.end();}
+ });
+ it("automates preparation once at the threshold without creating a Pix, and pause stops new preparation",async()=>{
+  const d=deps(),o=(await changeFinanceExecution({action:"prepare",revision,amountCents:500},d)).order!;
+  await changeFinanceExecution({action:"configure",id:o.id,confirmationHash:o.confirmationHash,totalCents:o.totalCents,confirmed:true,mode:"prepare",dailyCapCents:10000},d);
+  await tickFinanceExecution(d);await tickFinanceExecution(d);
+  const prepared=await getFinanceExecutionView(d);expect(prepared.order?.state).toBe("prepared");expect(prepared.armed).toBe(false);expect(d.submit).not.toHaveBeenCalled();
+  await changeFinanceExecution({action:"pause"},d);await changeFinanceExecution({action:"cancel",id:prepared.order!.id},d);await tickFinanceExecution(d);
+  expect((await getFinanceExecutionView(d)).order).toBeNull();expect(d.preview).toHaveBeenCalledTimes(2);expect(d.submit).not.toHaveBeenCalled();
+ });
+ it("automates only the explicitly authorized own-holder order with durable one-shot threshold",async()=>{
+  const d=deps(),o=(await changeFinanceExecution({action:"prepare",revision,amountCents:500},d)).order!;
+  await changeFinanceExecution({action:"configure",id:o.id,confirmationHash:o.confirmationHash,totalCents:o.totalCents,confirmed:true,mode:"auto",dailyCapCents:10000},d);
+  await Promise.all([tickFinanceExecution(d),tickFinanceExecution(d)]);
+  expect((await getFinanceExecutionView(d)).order?.state).toBe("processing");expect(d.submit).toHaveBeenCalledTimes(1);
+ });
+});

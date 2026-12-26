@@ -79,7 +79,7 @@ export function ValidraFinanceReadPanel() {
   if (data?.balanceIssue) alerts.push(data.balanceIssue==="invalid_key" ? keyFormatLabel[data.keyFormat] : issues[data.balanceIssue]);
   if (data?.historyIssue && data.historyIssue!==data.balanceIssue) alerts.push("Histórico: "+issues[data.historyIssue]);
   if (data?.autoRequested) alerts.push("Variável de automação solicitada, porém este módulo não permite envios.");
-  if (data?.thresholdReached) alerts.push("Meta de "+brl(threshold)+" atingida na leitura consultada. Nenhum Pix será iniciado nesta etapa.");
+  if (data?.thresholdReached) alerts.push("Meta de "+brl(threshold)+" atingida na leitura consultada. Consulte o controle de execução.");
   if (data?.history?.some(p=>p.status==="pending_approval")) alerts.push("Há Pix aguardando aprovação do titular.");
   if (data?.history?.some(p=>["failed","rejected","cancelled","unknown"].includes(p.status))) alerts.push("Há movimentações recentes que precisam de conferência no histórico.");
   return <section aria-label="Central financeira ValidraPay" className="space-y-4 pb-6">
@@ -102,8 +102,8 @@ export function ValidraFinanceReadPanel() {
           <div className="mt-2 flex flex-wrap justify-between gap-2 text-xs text-gray-300"><span>Gatilho proposto: {brl(threshold)}</span><span>{balance?(data?.thresholdReached?"Meta atingida":"Faltam "+brl(Math.max(0,threshold-balance.availableCents))):"Aguardando leitura"}</span></div>
         </div>
         <div className="space-y-3 rounded-xl border border-gray-700 bg-gray-950/60 p-4">
-          <div className="flex items-center gap-2 text-amber-300"><LockKeyhole className="h-5 w-5"/><strong>Envios automáticos bloqueados</strong></div>
-          <p className="text-sm text-gray-300">Nenhuma ordem de Pix pode ser criada por este módulo, mesmo com a variável de ativação ligada.</p>
+          <div className="flex items-center gap-2 text-amber-300"><LockKeyhole className="h-5 w-5"/><strong>Consulta financeira · somente leitura</strong></div>
+          <p className="text-sm text-gray-300">A consulta não cria ordens. O controle de execução separado exige confirmação e as verificações bancárias.</p>
           {data&&<p className="text-xs text-gray-400">Formato da API: {keyFormatLabel[data.keyFormat]} Nenhum valor secreto é exibido.</p>}
           <p className="text-xs text-gray-400">Perfil: {data?.role==="representative"?"Representante":data?.role==="holder"?"Titular":"Não confirmado"} · Reserva planejada: R$ 0,00</p>
           <div className="rounded-lg border border-gray-700 p-2 text-xs text-gray-300" aria-label="Permissões oficiais do perfil">

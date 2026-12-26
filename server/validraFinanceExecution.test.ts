@@ -1,0 +1,60 @@
+import {afterEach,describe,expect,it,vi} from "vitest";
+import {authorizeOrder,classifyExecution,executionEnabled,recipientDigest,submitExecution,observeExecution} from "./validraFinanceExecution";
+import {previewCredentials} from "./validraFinanceDestinationPreview";
+import type {FinanceSnapshot} from "../shared/validraFinanceView";
+import type {FinanceDestinationPreview} from "../shared/validraFinanceDestinationPreview";
+const now=Date.parse("2026-12-26T12:00:00Z"),stamp=new Date(now).toISOString();
+const p:FinanceDestinationPreview={revision:"12345678-1234-4234-9234-123456789abc",recipient:{name:"FIXTURE",documentMasked:"***.123.456-**",institutionName:"BANCO FIXTURE"},ownership:"own",amountCents:9700,feeCents:300,totalCents:10000,withinLimits:true,balanceCoversFee:true,expiresAt:new Date(now+300000).toISOString(),payoutEnabled:false};
+const s:FinanceSnapshot={mode:"read_only",autoEnabled:false,autoRequested:false,signingSecretConfigured:true,keyFormat:"bearer_key",diagnostics:[],thresholdCents:10000,checkedAt:stamp,role:"holder",permissions:{balance:true,payoutRead:true,payoutWrite:true},balance:{kind:"account_balance",availableCents:12000,blockedCents:0,reportedAt:stamp},balanceIssue:null,history:[],historyIssue:null,moreHistory:false,thresholdReached:true};
+const id="pay_"+"b".repeat(32),providerPreviewId="pvw_"+"a".repeat(32);
+const e={recipientHash:recipientDigest(p.recipient,p.ownership),amountCents:9700,feeCents:300,ownership:"own" as const,submittedMs:now,lastObservedMs:null,providerId:null};
+const raw={id,status:"processing",amount:"97.00",fee:"3.00",ownership:"own",recipient:{name:"FIXTURE",document_masked:"***.123.456-**",institution_name:"BANCO FIXTURE"},end_to_end_id:null,created_at:stamp,updated_at:stamp};
+const json=(value:unknown,status:number,headers:Record<string,string>={})=>new Response(JSON.stringify(value),{status,headers});
+const credentials=previewCredentials({VALIDRA_FINANCE_API_KEY:"vpk_live_"+"A".repeat(26)+"_"+"B".repeat(52),VALIDRA_FINANCE_SIGNING_SECRET:"vps_"+"C".repeat(52)})!;
+afterEach(()=>vi.unstubAllEnvs());
+describe("H2 real execution contract with fixture transport only",()=>{
+ it("defaults off; no POST without a separate feature gate",async()=>{
+  vi.stubEnv("VALIDRA_FINANCE_EXECUTION_ENABLED","false");
+  const mock=vi.fn<typeof fetch>();expect(executionEnabled()).toBe(false);
+  await expect(submitExecution({id:"fixture-order",providerPreviewId,expected:e,credentials},mock,()=>now)).rejects.toThrow();expect(mock).not.toHaveBeenCalled();
+ });
+ it("uses fresh official total, current scopes and strict holder-only standing policy",()=>{
+  expect(()=>authorizeOrder(s,p,9700,now,true)).not.toThrow();
+  const r:FinanceSnapshot={...s,role:"representative",balance:{kind:"representative_allowance",availableCents:12000,salesCents:12000,sentCents:0,returnedCents:0,since:"2026-01-01",reportedAt:stamp}};
+  const third={...p,ownership:"third_party" as const,balanceCoversFee:null};
+  expect(()=>authorizeOrder(r,third,null,now,false)).not.toThrow();
+  expect(()=>authorizeOrder(r,third,null,now,true)).toThrow("automatic_authority");
+  expect(()=>authorizeOrder(s,{...p,ownership:"third_party"},9700,now,true)).toThrow("automatic_authority");
+  expect(()=>authorizeOrder(s,{...p,balanceCoversFee:null},9700,now,false)).toThrow("institution_balance");
+  expect(()=>authorizeOrder({...s,history:[{id,status:"pending_approval",amountCents:500,feeCents:50,updatedAt:stamp}]},p,9700,now,false)).toThrow("history_pending");
+  expect(()=>authorizeOrder(s,p,9700,now+121000,false)).toThrow("permissions_or_balance");
+ });
+ it("sends only the exact official preview body once and never treats 202 as paid",async()=>{
+  vi.stubEnv("VALIDRA_FINANCE_EXECUTION_ENABLED","true");
+  const mock=vi.fn<typeof fetch>().mockResolvedValue(json(raw,202,{Location:"/v1/payouts/"+id}));
+  const r=await submitExecution({id:"fixture-order",providerPreviewId,expected:e,credentials},mock,()=>now);
+  expect(r).toMatchObject({state:"processing",providerId:id,endToEndId:null});
+  expect(mock).toHaveBeenCalledTimes(1);const [url,init]=mock.mock.calls[0];
+  expect(url).toBe("https://app.validrapay.com/v1/payouts");
+  expect(init).toMatchObject({method:"POST",body:JSON.stringify({preview_id:providerPreviewId,amount:"97.00"}),redirect:"error"});
+  expect(new Headers(init?.headers).get("Idempotency-Key")).toBe("h2-pay-fixture-order");
+  expect(new Headers(init?.headers).get("Validra-Request-Signature")).toMatch(/^t=\d+,v1=[a-f0-9]{64}$/);
+ });
+ it("fences timeout, HTTP refusal and a mismatched acknowledgment without retry",async()=>{
+  vi.stubEnv("VALIDRA_FINANCE_EXECUTION_ENABLED","true");
+  for(const response of [json(raw,503),json({...raw,fee:"3.01"},202,{Location:"/v1/payouts/"+id}),json(raw,202,{Location:"/wrong"})]){
+    const mock=vi.fn<typeof fetch>().mockResolvedValue(response);expect((await submitExecution({id:"fixture-order",providerPreviewId,expected:e,credentials},mock,()=>now)).state).toBe("review");expect(mock).toHaveBeenCalledTimes(1);
+  }
+  const mock=vi.fn<typeof fetch>().mockRejectedValue(Error("timeout"));expect((await submitExecution({id:"fixture-order",providerPreviewId,expected:e,credentials},mock,()=>now)).state).toBe("review");expect(mock).toHaveBeenCalledTimes(1);
+ });
+ it("recognizes pending approval and only authenticated matching E2E settlement",async()=>{
+  expect(classifyExecution({...raw,status:"pending_approval"},e,now,true,"/v1/payouts/"+id).state).toBe("pending_approval");
+  const settled={...raw,status:"settled",end_to_end_id:"E"+"1".repeat(31)};
+  expect(classifyExecution(settled,e,now,true,"/v1/payouts/"+id).state).toBe("review");
+  const mock=vi.fn<typeof fetch>().mockResolvedValue(json(settled,200));
+  expect(await observeExecution({...e,providerId:id},credentials,mock,()=>now)).toMatchObject({state:"settled",endToEndId:settled.end_to_end_id});
+  expect(mock.mock.calls[0][1]?.method).toBe("GET");
+  expect(classifyExecution({...settled,recipient:{...raw.recipient,name:"OTHER"}},{...e,providerId:id},now,false,null).state).toBe("review");
+  expect(classifyExecution({...settled,end_to_end_id:null},{...e,providerId:id},now,false,null).state).toBe("review");
+ });
+});
