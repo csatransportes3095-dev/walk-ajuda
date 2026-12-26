@@ -109,17 +109,36 @@ function createAdminMock() {
   return state;
 }
 
-async function wallpaperState(container) {
-  const image = container.getByTestId("storefront-card-wallpaper");
-  await image.waitFor();
-  await image.scrollIntoViewIfNeeded();
-  await image.evaluate(element => element.decode());
-  return image.evaluate(element => ({
-    url: element.getAttribute("src"), source: element.getAttribute("data-wallpaper-source"), opacity: getComputedStyle(element).opacity,
-    fit: getComputedStyle(element).objectFit, pointerEvents: getComputedStyle(element).pointerEvents,
-    ariaHidden: element.getAttribute("aria-hidden"), cardOpacity: getComputedStyle(element.closest("article")).opacity,
-    naturalWidth: element.naturalWidth,
-  }));
+async function wallpaperState(container, expectedUrl) {
+  assert.ok(expectedUrl, "The expected wallpaper URL must be explicit");
+  // A query refresh can remount the keyed, lazy-loaded wallpaper while the
+  // previous element is still decoding. Wait for the *expected* image to
+  // complete loading, and decode/snapshot that same connected DOM instance.
+  // A persistent failure must still fail the scenario: do not accept a
+  // fallback image, naturalWidth=0, or a rejected decode on a stable image.
+  const image = container.locator('[data-testid="storefront-card-wallpaper"][src=' + JSON.stringify(expectedUrl) + ']');
+  const deadline = Date.now() + 10000;
+  await image.waitFor({ state: "visible", timeout: 10000 });
+  await image.scrollIntoViewIfNeeded({ timeout: Math.max(1, deadline - Date.now()) });
+  while (Date.now() < deadline) {
+    const state = await container.evaluate(async (root, url) => {
+      const element = root.querySelector('[data-testid="storefront-card-wallpaper"]');
+      if (!(element instanceof HTMLImageElement) || element.getAttribute("src") !== url || !element.isConnected || !element.complete || !element.naturalWidth) return null;
+      const stable = () => element.isConnected && root.querySelector('[data-testid="storefront-card-wallpaper"]') === element && element.getAttribute("src") === url;
+      try { await element.decode(); }
+      catch (error) { if (!stable()) return null; throw error; }
+      if (!stable() || !element.complete || !element.naturalWidth) return null;
+      return {
+        url: element.getAttribute("src"), source: element.getAttribute("data-wallpaper-source"), opacity: getComputedStyle(element).opacity,
+        fit: getComputedStyle(element).objectFit, pointerEvents: getComputedStyle(element).pointerEvents,
+        ariaHidden: element.getAttribute("aria-hidden"), cardOpacity: getComputedStyle(element.closest("article")).opacity,
+        naturalWidth: element.naturalWidth,
+      };
+    }, expectedUrl, { timeout: Math.max(1, deadline - Date.now()) });
+    if (state) return state;
+    await frame(container.page());
+  }
+  assert.fail("Wallpaper did not load and decode within 10s: " + expectedUrl);
 }
 
 async function setTransparency(container, value) {
@@ -201,7 +220,7 @@ export async function runWallpaperScenarios({ browser, origin, artifacts, result
   for (const width of [320, 390]) {
     await run(`wallpaper-${width}`, "wallpaper", width, async (page, shot) => {
       const card = page.getByTestId("storefront-horizontal-card");
-      let bg = await wallpaperState(card);
+      let bg = await wallpaperState(card, productImage);
       assert.equal(bg.url, productImage);
       assert.equal(bg.source, "product");
       assert.equal(bg.opacity, "0.2");
@@ -218,7 +237,7 @@ export async function runWallpaperScenarios({ browser, origin, artifacts, result
       for (const opacity of [0, 55, 100]) {
         await page.evaluate(value => window.storefrontTest.updateBackground("option", { cardBackgroundImageUrl: null, cardBackgroundOpacity: value }), opacity);
         await frame(page);
-        bg = await wallpaperState(card);
+        bg = await wallpaperState(card, productImage);
         assert.equal(Number(bg.opacity), opacity / 100);
         assert.equal(bg.cardOpacity, "1", "Image transparency must not fade content");
         assert.equal(await page.getByRole("checkbox").isChecked(), true, "Visual changes do not invalidate warranty acceptance");
@@ -227,7 +246,7 @@ export async function runWallpaperScenarios({ browser, origin, artifacts, result
       }
       await page.evaluate(url => window.storefrontTest.updateBackground("option", { cardBackgroundImageUrl: url, cardBackgroundOpacity: 35 }), optionImage);
       await frame(page);
-      bg = await wallpaperState(card);
+      bg = await wallpaperState(card, optionImage);
       assert.equal(bg.url, optionImage);
       assert.equal(bg.source, "option");
       assert.equal(bg.opacity, "0.35");
@@ -236,7 +255,7 @@ export async function runWallpaperScenarios({ browser, origin, artifacts, result
       await card.getByTestId("storefront-card-wallpaper").waitFor({ state: "detached" });
       assert.equal(await buy.isEnabled(), true);
       await page.evaluate(() => window.storefrontTest.updateBackground("option", { cardBackgroundImageUrl: null, cardBackgroundOpacity: null }));
-      assert.equal((await wallpaperState(card)).url, productImage);
+      assert.equal((await wallpaperState(card, productImage)).url, productImage);
       await page.evaluate(() => window.storefrontTest.updateBackground("product", { cardBackgroundImageUrl: null, cardBackgroundOpacity: null }));
       await card.getByTestId("storefront-card-wallpaper").waitFor({ state: "detached" });
       assert.deepEqual(await page.evaluate(() => window.storefrontTest.actions), [], "Wallpaper checks never invoke a purchase");
@@ -250,12 +269,12 @@ export async function runWallpaperScenarios({ browser, origin, artifacts, result
     assert.equal(await page.getByRole("button", { name: "COMPRAR AGORA", exact: true }).isEnabled(), true);
     await shot("fallback");
     await page.evaluate(url => window.storefrontTest.updateBackground("product", { cardBackgroundImageUrl: url, cardBackgroundOpacity: 20 }), productImage);
-    assert.equal((await wallpaperState(page.getByTestId("storefront-horizontal-card"))).naturalWidth, 1254);
+    assert.equal((await wallpaperState(page.getByTestId("storefront-horizontal-card"), productImage)).naturalWidth, 1254);
     // A failed URL can recover after selecting another image. The old failure
     // must not remain attached to a later instance of that URL (A -> B -> A).
     const recoveredUrl = `${fixtureOrigin}/missing.png`;
     await page.evaluate(url => window.storefrontTest.updateBackground("product", { cardBackgroundImageUrl: url, cardBackgroundOpacity: 20 }), recoveredUrl);
-    const recovered = await wallpaperState(page.getByTestId("storefront-horizontal-card"));
+    const recovered = await wallpaperState(page.getByTestId("storefront-horizontal-card"), recoveredUrl);
     assert.equal(recovered.url, recoveredUrl);
     assert.equal(recovered.naturalWidth, 1254);
     assert.equal(images.filter(image => image === "/missing.png").length, 2);
@@ -273,7 +292,7 @@ export async function runWallpaperScenarios({ browser, origin, artifacts, result
     await form.getByPlaceholder("Ex: CONTA UBER", { exact: true }).fill("NOVO CARD COM FOTO");
     await editor.getByLabel("Enviar foto de fundo do card", { exact: true }).setInputFiles(fixtureFile);
     await editor.getByTestId("storefront-card-wallpaper").waitFor();
-    assert.equal((await wallpaperState(editor)).url, optionImage);
+    assert.equal((await wallpaperState(editor, optionImage)).url, optionImage);
     await setTransparency(editor, 65);
     await geometry(page);
     await shot("editor", editor);
@@ -286,13 +305,13 @@ export async function runWallpaperScenarios({ browser, origin, artifacts, result
     assert.equal(Object.hasOwn(mock.mutations[0].input, "iconUrl"), false);
     const reopened = await openProductEdit(page, "NOVO CARD COM FOTO");
     assert.equal(await reopened.getByRole("slider", { name: "Transparência da foto" }).inputValue(), "65");
-    assert.equal((await wallpaperState(reopened.getByTestId("storefront-wallpaper-editor"))).url, optionImage);
+    assert.equal((await wallpaperState(reopened.getByTestId("storefront-wallpaper-editor"), optionImage)).url, optionImage);
   }, true);
 
   await run("admin-wallpaper-edit-product", "admin-wallpaper", 390, async (page, shot, mock) => {
     let form = await openProductEdit(page);
     let editor = form.getByTestId("storefront-wallpaper-editor");
-    assert.equal((await wallpaperState(editor)).url, productImage);
+    assert.equal((await wallpaperState(editor, productImage)).url, productImage);
     await setTransparency(editor, 100);
     await saveAndRefresh(page, form.getByRole("button", { name: "Salvar Card", exact: true }), "products.update");
     assert.equal(mock.products[0].cardBackgroundOpacity, 0);
@@ -322,7 +341,7 @@ export async function runWallpaperScenarios({ browser, origin, artifacts, result
     await openProductOptions(page);
     const form = page.getByTestId("storefront-option-create-form");
     const editor = form.getByTestId("storefront-wallpaper-editor");
-    assert.equal((await wallpaperState(editor)).source, "product");
+    assert.equal((await wallpaperState(editor, productImage)).source, "product");
     await form.getByPlaceholder("Ex: Nome Aleatório", { exact: true }).fill("OPÇÃO NOVA SEM FOTO");
     await form.getByPlaceholder("Ex: 300,00", { exact: true }).fill("299,00");
     await editor.getByRole("button", { name: "Sem imagem nesta opção", exact: true }).click();
@@ -340,7 +359,7 @@ export async function runWallpaperScenarios({ browser, origin, artifacts, result
     await openProductOptions(page);
     const form = await openOptionEdit(page);
     const editor = form.getByTestId("storefront-wallpaper-editor");
-    assert.equal((await wallpaperState(editor)).url, productImage);
+    assert.equal((await wallpaperState(editor, productImage)).url, productImage);
     await editor.getByLabel("Enviar foto de fundo do card", { exact: true }).setInputFiles(fixtureFile);
     await page.waitForFunction(url => document.querySelector('[data-testid="storefront-option-edit-form"] [data-testid="storefront-card-wallpaper"]')?.getAttribute("src") === url, optionImage);
     await setTransparency(editor, 70);
@@ -354,7 +373,7 @@ export async function runWallpaperScenarios({ browser, origin, artifacts, result
     await saveAndRefresh(page, form.getByRole("button", { name: "SALVAR ALTERAÇÕES", exact: true }), "productOptions.update");
     assert.equal(mock.products[0].options[0].cardBackgroundImageUrl, null);
     assert.equal(mock.products[0].options[0].cardBackgroundOpacity, null);
-    assert.equal((await wallpaperState(editor)).source, "product");
+    assert.equal((await wallpaperState(editor, productImage)).source, "product");
   }, true);
 
   await run("admin-wallpaper-upload-failure-and-cancel", "admin-wallpaper", 390, async (page, _shot, mock) => {
@@ -364,7 +383,7 @@ export async function runWallpaperScenarios({ browser, origin, artifacts, result
     await editor.getByLabel("Enviar foto de fundo do card", { exact: true }).setInputFiles(fixtureFile);
     await editor.getByRole("alert").waitFor();
     assert.match(await editor.getByRole("alert").textContent(), /Falha de upload simulada/);
-    assert.equal((await wallpaperState(editor)).url, productImage);
+    assert.equal((await wallpaperState(editor, productImage)).url, productImage);
     assert.equal(mock.mutations.length, 0);
     mock.uploadMode = "hold";
     await editor.getByLabel("Enviar foto de fundo do card", { exact: true }).setInputFiles(fixtureFile);
@@ -375,7 +394,7 @@ export async function runWallpaperScenarios({ browser, origin, artifacts, result
     editor = form.getByTestId("storefront-wallpaper-editor");
     await mock.releaseUploads();
     await frame(page);
-    assert.equal((await wallpaperState(editor)).url, productImage, "A late upload response must not change the reopened draft");
+    assert.equal((await wallpaperState(editor, productImage)).url, productImage, "A late upload response must not change the reopened draft");
     assert.equal(await form.getByRole("button", { name: "Salvar Card", exact: true }).isEnabled(), true);
     assert.equal(mock.mutations.length, 0);
     assert.equal(mock.products[0].cardBackgroundImageUrl, productImage);
