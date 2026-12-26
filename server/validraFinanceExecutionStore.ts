@@ -3,10 +3,10 @@ import {sql} from "drizzle-orm";
 import {getDb} from "./db";
 import {isBackupRestoreEnabled,isSystemRestoreLocked} from "./backupRestoreService";
 import {ensureDestinationStorage} from "./validraFinanceDestinationStore";
-import {validateFinanceDestination} from "./validraFinanceDestinationPreviewStore";
+import {ensurePreviewGate,validateFinanceDestination} from "./validraFinanceDestinationPreviewStore";
 import {previewCredentials,type OfficialOrderPreview} from "./validraFinanceDestinationPreview";
 import {readValidraFinanceSnapshot} from "./validraFinanceReadRoute";
-import {approvalDigest,authorizeOrder,currentAvailability,dailyHardCap,executionEnabled,observeExecution,recipientDigest,submitExecution,threshold,type Observation} from "./validraFinanceExecution";
+import {approvalDigest,authorizeExecutionSnapshot,authorizeOrder,currentAvailability,dailyHardCap,executionEnabled,observeExecution,recipientDigest,submitExecution,threshold,type Observation} from "./validraFinanceExecution";
 import type {FinanceDestinationPreview} from "../shared/validraFinanceDestinationPreview";
 import type {ExecutionAction,ExecutionMode,ExecutionOrder,ExecutionRecipient,ExecutionState,ExecutionView} from "../shared/validraFinanceExecution";
 type DB=NonNullable<Awaited<ReturnType<typeof getDb>>>;
@@ -20,10 +20,11 @@ const num=(v:unknown)=>Number(v);
 const cents=(v:unknown)=>Number.isSafeInteger(v)&&Number(v)>=0;
 const iso=(n:number)=>new Date(Number(n)).toISOString();
 const rows=<T>(raw:unknown)=>raw as T[];
-const empty=(message:string|null=null):ExecutionView=>({available:false,mode:"off",restartRequired:false,amountCents:null,dailyCapCents:null,armed:false,order:null,orders:[],message});
+const empty=(message:string|null=null):ExecutionView=>({available:false,mode:"off",restartRequired:false,amountCents:null,dailyCapCents:null,armed:false,nextPrepareAt:null,order:null,orders:[],message});
 async function database(){const db=await getDb();if(!db)throw Error("unavailable");await ensureFinanceExecutionStorage(db);return db;}
 export async function ensureFinanceExecutionStorage(db:DB){
   await ensureDestinationStorage(db);
+  await ensurePreviewGate(db);
   await db.execute(sql`CREATE TABLE IF NOT EXISTS validra_finance_execution_policy (
     id INT PRIMARY KEY, mode VARCHAR(12) NOT NULL DEFAULT 'off', boot CHAR(36),revision CHAR(36),credential_tag CHAR(64),recipient_hash CHAR(64),ispb CHAR(8),
     amount_cents BIGINT NOT NULL DEFAULT 0,fee_cap BIGINT NOT NULL DEFAULT 0,daily_cap BIGINT NOT NULL DEFAULT 0,
@@ -77,10 +78,15 @@ export async function getFinanceExecutionView(deps:Deps=defaultDeps):Promise<Exe
   if(!executionEnabled())return empty("disabled");
   if(!safe())return empty("unavailable");
   const db=await database();return db.transaction(async tx=>{
-    const {policy}=await lock(tx);await expire(tx,deps.now());
+    const {policy}=await lock(tx);const now=deps.now();await expire(tx,now);
     const active=await unresolved(tx);
+    const [gates]=await tx.execute(sql`SELECT next_ms FROM validra_finance_destination_preview_gate WHERE id=1`);
+    const [refusals]=await tx.execute(sql`SELECT COALESCE(MAX(next_ms),0) AS next_ms FROM validra_finance_execution_orders WHERE state='refused'`);
+    const gateMs=num(rows<{next_ms:unknown}>(gates)[0]?.next_ms),refusalMs=num(rows<{next_ms:unknown}>(refusals)[0]?.next_ms);
+    if(!cents(gateMs)||!cents(refusalMs))throw Error("unavailable");
+    const next=Math.max(gateMs,refusalMs);
     const [r]=await tx.execute(sql`SELECT * FROM validra_finance_execution_orders ORDER BY created_ms DESC,id DESC LIMIT 15`);
-    return {available:true,mode:policy.boot===boot?policy.mode:"off",restartRequired:policy.mode!=="off"&&policy.boot!==boot,amountCents:num(policy.amount_cents)||null,dailyCapCents:num(policy.daily_cap)||null,armed:policy.boot===boot&&Boolean(policy.armed),order:active?view(active):null,orders:rows<Row>(r).map(view),message:policy.message};
+    return {available:true,mode:policy.boot===boot?policy.mode:"off",restartRequired:policy.mode!=="off"&&policy.boot!==boot,amountCents:num(policy.amount_cents)||null,dailyCapCents:num(policy.daily_cap)||null,armed:policy.boot===boot&&Boolean(policy.armed),nextPrepareAt:next>now?iso(next):null,order:active?view(active):null,orders:rows<Row>(r).map(view),message:policy.message};
   });
 }
 async function prepare(revision:string,amountCents:number,deps:Deps,automaticPolicy:Policy|null=null){
@@ -93,8 +99,9 @@ async function prepare(revision:string,amountCents:number,deps:Deps,automaticPol
     if(automaticPolicy&&(policy.generation!==automaticPolicy.generation||policy.boot!==boot||!policy.armed||policy.mode==="off"))throw Error("policy_changed");
   });
   const snapshot=await deps.snapshot();
-  const available=currentAvailability(snapshot,deps.now());
-  if(available===null||available<amountCents||automaticPolicy&&available<threshold)throw Error("permissions_or_balance");
+  // Check existing prerequisites before consuming the shared preview cooldown.
+  const available=authorizeExecutionSnapshot(snapshot,deps.now());
+  if(available<amountCents||automaticPolicy&&available<threshold)throw Error("insufficient_or_limit");
   const capture:{value?:OfficialOrderPreview&{credentialTag:string}}={};
   const result=await deps.preview(revision,undefined,amountCents,value=>{capture.value=value;});
   if(result.status!=="ready"||!capture.value)throw Error(result.status==="unavailable"&&(result.code==="wait"||result.code==="preview_pending"||result.code==="rate_limited")?"preview_wait":"invalid_preview");

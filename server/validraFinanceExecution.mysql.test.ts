@@ -33,6 +33,7 @@ describe.skipIf(!process.env.VALIDRA_DESTINATION_TEST_DATABASE_URL)("real execut
  beforeEach(async()=>{
   vi.stubEnv("JWT_SECRET","execution-fixture-only-not-production-secret");vi.stubEnv("VALIDRA_FINANCE_API_KEY","vpk_live_"+"A".repeat(26)+"_"+"B".repeat(52));vi.stubEnv("VALIDRA_FINANCE_SIGNING_SECRET","vps_"+"C".repeat(52));vi.stubEnv("VALIDRA_FINANCE_EXECUTION_ENABLED","true");
   time=Date.parse("2026-12-26T12:00:00Z");seq=0;
+  await pool.execute("UPDATE validra_finance_destination_preview_gate SET next_ms=0 WHERE id=1");
   await pool.execute("DELETE FROM validra_finance_execution_orders");await pool.execute("UPDATE validra_finance_execution_policy SET mode='off',boot=NULL,generation=NULL,armed=0,message=NULL WHERE id=1");
   await pool.execute("UPDATE validra_finance_destination_candidate SET revision=NULL,sealed_candidate=NULL,saved_at=NULL WHERE id=1");
   revision=(await changeFinanceDestination({action:"save",expectedRevision:null,kind:"email",key:"fixture@example.test"})).revision!;
@@ -49,6 +50,22 @@ describe.skipIf(!process.env.VALIDRA_DESTINATION_TEST_DATABASE_URL)("real execut
   expect((await getFinanceExecutionView(d)).order?.state).toBe("processing");
   time+=61000;await tickFinanceExecution(d);
   const status=await getFinanceExecutionView(d);expect(status.order).toBeNull();expect(status.orders[0].state).toBe("settled");expect(d.observe).toHaveBeenCalledTimes(1);expect(d.submit).toHaveBeenCalledTimes(1);
+ });
+ it("exposes the existing shared preview wait without calling the institution or submitting",async()=>{
+  const d=deps();const next=time+300000;
+  await pool.execute("UPDATE validra_finance_destination_preview_gate SET next_ms=? WHERE id=1",[next]);
+  expect((await getFinanceExecutionView(d)).nextPrepareAt).toBe(new Date(next).toISOString());
+  expect(d.preview).not.toHaveBeenCalled();expect(d.submit).not.toHaveBeenCalled();
+  time=next;
+  expect((await getFinanceExecutionView(d)).nextPrepareAt).toBeNull();
+ });
+ it("does not consume a new preview when current scopes or history cannot authorize preparation",async()=>{
+  const d=deps();
+  d.snapshot.mockResolvedValueOnce({...snapshot(),history:null,historyIssue:"unavailable"});
+  await expect(changeFinanceExecution({action:"prepare",revision,amountCents:500},d)).rejects.toThrow("history_pending");
+  d.snapshot.mockResolvedValueOnce({...snapshot(),permissions:{balance:true,payoutRead:true,payoutWrite:false}});
+  await expect(changeFinanceExecution({action:"prepare",revision,amountCents:500},d)).rejects.toThrow("permissions_or_balance");
+  expect(d.preview).not.toHaveBeenCalled();expect(d.submit).not.toHaveBeenCalled();
  });
  it("unknown result fences new orders across connections",async()=>{
   const d=deps();d.submit.mockRejectedValueOnce(Error("timeout"));
