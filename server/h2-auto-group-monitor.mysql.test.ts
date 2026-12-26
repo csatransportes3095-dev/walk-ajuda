@@ -642,6 +642,8 @@ describe.skipIf(!url)("H2 AUTO MONITOR HTTP + isolated MySQL", () => {
     expect(await post(n,t,{...state,snapshotAt:cutoff+1})).toMatchObject({status:200});
     expect(await stored()).not.toContain(old.label);
     const first=cutoff+100,last=cutoff+200;
+    // Let the real clock reach the fixture events, including at midnight.
+    await new Promise(resolve=>setTimeout(resolve,Math.max(0,last+5-Date.now())));
     const fresh=(at:number,count:number)=>{
       const sameDay=monitorDay(oldAt)===monitorDay(at);
       return {...old,label:"640 Nome corrigido",days:sameDay?[{day:monitorDay(oldAt),first:oldAt,last:at,count:1+count}]:
@@ -665,6 +667,33 @@ describe.skipIf(!url)("H2 AUTO MONITOR HTTP + isolated MySQL", () => {
     expect((await getGroupMonitor(n,30)).summary).toMatchObject({activeMembers:1,observedMessages:1});
     expect(await stored()).not.toContain(newer.label);
     expect((await getGroupMonitor(otherDevice,30)).summary?.observedMessages).toBe(2);
+  },30000);
+
+  it("removes only the selected display authorization and preserves the other customer, links and registry",async()=>{
+    const n=device(),t=token(),g=opaque(),now=Date.now(),at=now-1000;
+    await pool.execute("INSERT INTO h2_auto_devices (id,token_hash) VALUES (?,?)",[n,hash(t)]);
+    await pool.execute("INSERT INTO customers (phone,customerNumber,name) VALUES (?,?,?),(?,?,?)",
+      ["11000008911",8911,"Cliente Um Ficticio","11000008912",8912,"Cliente Dois Ficticio"]);
+    const make=(label:string)=>({id:opaque(),label,observedSince:at,days:[{day:monitorDay(at),first:at,last:at,count:1}]});
+    const one=make("8911 Cliente Um"),two=make("8912 Cliente Dois");
+    const state={version:2,active:true,mode:"names_only",snapshotAt:now,group:{id:g,title:"Grupo autorizado",enabledAt:now-60000,noticeAt:now-50000},members:[one,two]};
+    expect(await post(n,t,state)).toMatchObject({status:200});
+    for(const row of [one,two])expect(await changeGroupMonitorCodeLink({id:n,groupId:g,memberId:row.id,label:row.label,action:"confirm",attested:true})).toEqual({status:"matched"});
+    const [before]=await pool.execute("SELECT * FROM customers WHERE customerNumber IN (8911,8912) ORDER BY id");
+    const result=await resetGroupMonitorMemberHistory({id:n,groupId:g,memberId:one.id,label:one.label,expectedLast:at,confirmed:true});
+    expect(result.status).toBe("cleared");
+    expect((await getGroupMonitor(n,30)).summary?.participants).toMatchObject([{id:two.id,customer:{customerNumber:8912},count:1}]);
+    const [links]=await pool.execute<any[]>("SELECT member_id FROM h2_auto_group_monitor_code_links WHERE device_id=?",[n]);
+    expect(links).toEqual([{member_id:two.id}]);
+    const [after]=await pool.execute("SELECT * FROM customers WHERE customerNumber IN (8911,8912) ORDER BY id");
+    expect(after).toEqual(before);
+    // Reset cannot transfer old consent to future activity on the same id.
+    if(result.status!=="cleared")throw Error("reset failed");
+    const freshAt=result.resetAt+5;
+    await new Promise(resolve=>setTimeout(resolve,Math.max(0,freshAt+5-Date.now())));
+    const fresh={...one,days:[...one.days.filter(d=>d.day!==monitorDay(freshAt)),{day:monitorDay(freshAt),first:freshAt,last:freshAt,count:1}]};
+    expect(await post(n,t,{...state,snapshotAt:freshAt+1,members:[fresh,two]})).toMatchObject({status:200});
+    expect((await getGroupMonitor(n,30)).summary?.participants.find(p=>p.id===one.id)).toMatchObject({customer:null,count:1});
   },30000);
 
 });
