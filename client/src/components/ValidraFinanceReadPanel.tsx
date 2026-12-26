@@ -64,6 +64,8 @@ export function ValidraFinanceReadPanel() {
     refetchIntervalInBackground:false,retry:false,gcTime:0,staleTime:0,refetchOnWindowFocus:true});
   const data = query.isError ? undefined : query.data;
   const balance = data?.balance;
+  const identityAge=Date.now()-Date.parse(data?.principalPermissions?.observedAt??"");
+  const principal=Number.isFinite(identityAge)&&identityAge>=-5000&&identityAge<=120000?data?.principalPermissions:null;
   const threshold = data?.thresholdCents ?? VALIDRA_FINANCE_THRESHOLD_CENTS;
   const progress = balance ? Math.min(100,balance.availableCents/threshold*100) : 0;
   const representative = balance?.kind === "representative_allowance";
@@ -104,6 +106,11 @@ export function ValidraFinanceReadPanel() {
           <p className="text-sm text-gray-300">Nenhuma ordem de Pix pode ser criada por este módulo, mesmo com a variável de ativação ligada.</p>
           {data&&<p className="text-xs text-gray-400">Formato da API: {keyFormatLabel[data.keyFormat]} Nenhum valor secreto é exibido.</p>}
           <p className="text-xs text-gray-400">Perfil: {data?.role==="representative"?"Representante":data?.role==="holder"?"Titular":"Não confirmado"} · Reserva planejada: R$ 0,00</p>
+          <div className="rounded-lg border border-gray-700 p-2 text-xs text-gray-300" aria-label="Permissões oficiais do perfil">
+            <p className="font-medium text-white">Permissões do perfil · consulta oficial</p>
+            <p>{principal?.kind==="holder"?"A API informou perfil de titular.":principal?.kind==="reported"?(principal.names.length?"Permissões ativas informadas: "+principal.names.join(", "):"Nenhuma permissão de representante retornada."):"Permissões do perfil indisponíveis ou leitura expirada."}</p>
+            <p className="mt-1 text-gray-400">A lista não identifica por si só o mandato de envio; nenhum código é interpretado como liberação automática.</p>
+          </div>
           <p className="text-xs text-gray-400">Consulta de saldo: {data?.permissions?.balance?"Autorizada":data?.permissions?"Não autorizada":"A verificar"} · Consulta de Pix: {data?.permissions?.payoutRead?"Autorizada":data?.permissions?"Não autorizada":"A verificar"}</p>
           <p className="text-xs text-gray-400">Escopo de envio: {data?.permissions?.payoutWrite?"Presente (não prova mandato)":data?.permissions?"Ausente":"A verificar"} · Segredo de assinatura: {data?.signingSecretConfigured?"Formato configurado":"A conferir"}</p>
           <p className="text-xs text-gray-400">Atualização a cada 60 segundos com o painel aberto; {data?"última consulta: "+date(data.checkedAt):"aguardando primeira consulta"}.</p>

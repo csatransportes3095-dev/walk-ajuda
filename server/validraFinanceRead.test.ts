@@ -163,3 +163,31 @@ describe("financial authentication diagnostics",()=>{
     expect(JSON.stringify(result)).not.toContain("private content");
   });
 });
+
+describe("Official principal permission diagnostics",()=>{
+  it("reports only valid permission identifiers, separately from API scopes",async()=>{
+    const {read,mock}=fixture({"/v1/me":{...me,principal:{role:"representative",permissions:["view_own_sales","create_charges","view_own_sales"],private_note:"do-not-expose"}}});
+    const s=await read();expect(s.principalPermissions).toEqual({kind:"reported",names:["create_charges","view_own_sales"],observedAt:iso});expect(s.autoEnabled).toBe(false);
+    expect(JSON.stringify(s)).not.toContain("do-not-expose");expect(mock).toHaveBeenCalledTimes(3);
+    expect(mock.mock.calls.every(([,init])=>init?.method==="GET")).toBe(true);
+  });
+  it("reports missing or invalid permission lists without inventing mandate or exposing values",async()=>{
+    for(const permissions of [undefined,null,["view_own_sales","vpk_live_secret"],["private@example.test"],["x".repeat(52)],["view_own_sales",42],Array(33).fill("view_own_sales")]){
+      const s=await fixture({"/v1/me":{...me,principal:{role:"representative",permissions}}}).read();
+      expect(s.principalPermissions).toEqual({kind:"unavailable",observedAt:iso});expect(s.balance?.kind).toBe("representative_allowance");expect(s.autoEnabled).toBe(false);
+      expect(JSON.stringify(s)).not.toContain("private@example.test");expect(JSON.stringify(s)).not.toContain("vpk_live_secret");
+    }
+    const s=await fixture({"/v1/me":{...me,principal:{role:"representative",permissions:[]}}}).read();expect(s.principalPermissions).toMatchObject({kind:"reported",names:[]});
+  });
+  it("distinguishes the documented holder shape",async()=>{
+    const s=await fixture({"/v1/me":{...me,principal:{role:"holder",permissions:null}},"/v1/balance":{kind:"account_balance",status:"ready",available:"100.00",blocked:"0.00",read_at:iso,source:"institution"}}).read();
+    expect(s.principalPermissions).toEqual({kind:"holder",observedAt:iso});expect(s.autoEnabled).toBe(false);
+  });
+  it("does not keep principal permissions current during an extended provider wait",async()=>{
+    let ms=now;
+    const transport=vi.fn<typeof fetch>().mockImplementation(async url=>String(url).endsWith("/me")?json({...me,principal:{role:"representative",permissions:["view_own_sales"]}}):String(url).endsWith("/balance")?json(allowance):json({},429,{"Retry-After":"300"}));
+    const read=createValidraFinanceReader({...env},transport,()=>ms);
+    expect((await read()).principalPermissions).toMatchObject({kind:"reported"});
+    ms+=121000;expect((await read()).principalPermissions).toBeNull();expect(transport).toHaveBeenCalledTimes(3);
+  });
+});
