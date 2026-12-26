@@ -8,6 +8,7 @@ on:
       - 'server/h2-auto-remote.ts'
       - 'server/routers.ts'
       - 'client/src/components/H2AutoGroupMonitor*.tsx'
+      - 'client/src/components/H2MonitorContactNameCorrection.tsx'
       - 'client/src/lib/h2MonitorReviewPresentation*.ts'
       - 'client/src/pages/H2MonitorConsent.tsx'
       - 'client/src/App.tsx'
