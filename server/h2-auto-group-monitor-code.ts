@@ -434,8 +434,11 @@ export async function attachGroupMonitorCodeCards(db:any, summary:Summary, snaps
   const validCorrections=corrections.filter(c=>correctionMemberMatches(c,snapshot,reviewed.targets));
   const correctedByMember=new Map(validCorrections.filter(c=>c.approved_at!==null).map(c=>[c.member_id,c]));
   const pendingContacts=new Set(validCorrections.filter(c=>c.approved_at===null&&c.owner_hash!==null).map(c=>c.member_id));
-  for(const participant of participants)if(pendingContacts.has(participant.id)&&participant.customerStatus==="code_missing")
-    participant.contactLinkPending=true;
+  const approvedContacts=new Set(corrections.filter(c=>c.approved_at!==null&&c.owner_hash!==null).map(c=>c.member_id));
+  for(const participant of participants)if(participant.customerStatus==="code_missing"){
+    if(pendingContacts.has(participant.id))participant.contactLinkPending=true;
+    if(approvedContacts.has(participant.id))participant.contactLinkNeedsReview=true;
+  }
   // A pre-conflict ADM link cannot be reused. Only a fresh, separately
   // attested confirmation of this exact review version or the existing
   // independently authenticated correction can qualify the reference.
@@ -492,10 +495,10 @@ export async function attachGroupMonitorCodeCards(db:any, summary:Summary, snaps
   }
   return {...summary,participants:participants.map((p):EnrichedParticipant=>{
     const c=matched.get(p.id);
-    if(!c) return statuses.has(p.id)?{...p,customerStatus:statuses.get(p.id)!}:p;
+    if(!c) return p.contactLinkNeedsReview?p:statuses.has(p.id)?{...p,customerStatus:statuses.get(p.id)!}:p;
     const phone=storedBrazilPhone(c.phone);
-    if(correctedByMember.has(p.id)&&!unambiguous.has(phone))return {...p,customerStatus:"confirmation_required",customer:null};
-    return {...p,customerStatus:"matched",customer:{customerNumber:Number(c.customerNumber),
+    if(correctedByMember.has(p.id)&&!unambiguous.has(phone))return {...p,customerStatus:p.contactLinkNeedsReview?"code_missing":"confirmation_required",customer:null};
+    return {...p,contactLinkNeedsReview:false,customerStatus:"matched",customer:{customerNumber:Number(c.customerNumber),
       name:String(c.name).trim().slice(0,128),photoUrl:photoUrl(c.profilePhotoUrl),
       hasOrder:orders&&unambiguous.has(phone)?orders.has(phone):null}};
   })};
