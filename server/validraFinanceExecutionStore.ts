@@ -11,7 +11,7 @@ import type {FinanceDestinationPreview} from "../shared/validraFinanceDestinatio
 import type {ExecutionAction,ExecutionMode,ExecutionOrder,ExecutionRecipient,ExecutionState,ExecutionView} from "../shared/validraFinanceExecution";
 type DB=NonNullable<Awaited<ReturnType<typeof getDb>>>;
 type Policy={mode:ExecutionMode;boot:string|null;revision:string|null;credential_tag:string|null;recipient_hash:string|null;ispb:string|null;amount_cents:number;fee_cap:number;daily_cap:number;armed:number;message:string|null;generation:string|null};
-type Row={id:string;state:ExecutionState;revision:string;credential_tag:string;preview_id:string;ispb:string;recipient_json:string;recipient_hash:string;confirmation_hash:string;ownership:"own"|"third_party";amount_cents:number;fee_cents:number;total_cents:number;within_limits:number;bank_balance:number|null;max_sendable:number|null;expires_ms:number;created_ms:number;submitted_ms:number|null;source:"manual"|"auto";provider_id:string|null;end_to_end_id:string|null;observed_ms:number|null;provider_created_ms:number|null;reason:string|null;next_ms:number;claim:string|null};
+type Row={id:string;state:ExecutionState;revision:string;credential_tag:string;preview_id:string;ispb:string;recipient_json:string;recipient_hash:string;confirmation_hash:string;ownership:"own"|"third_party";new_destination:number;amount_cents:number;fee_cents:number;total_cents:number;within_limits:number;bank_balance:number|null;max_sendable:number|null;expires_ms:number;created_ms:number;submitted_ms:number|null;source:"manual"|"auto";provider_id:string|null;end_to_end_id:string|null;observed_ms:number|null;provider_created_ms:number|null;reason:string|null;next_ms:number;claim:string|null};
 const boot=randomUUID();
 const safe=()=>executionEnabled()&&!isSystemRestoreLocked()&&!isBackupRestoreEnabled();
 const defaultDeps={snapshot:readValidraFinanceSnapshot,preview:validateFinanceDestination,submit:submitExecution,observe:observeExecution,now:Date.now};
@@ -33,7 +33,7 @@ export async function ensureFinanceExecutionStorage(db:DB){
   await db.execute(sql`CREATE TABLE IF NOT EXISTS validra_finance_execution_orders (
     id CHAR(36) PRIMARY KEY,state VARCHAR(24) NOT NULL,revision CHAR(36) NOT NULL,credential_tag CHAR(64) NOT NULL,
     preview_id VARCHAR(36) NOT NULL UNIQUE,ispb CHAR(8) NOT NULL,recipient_json TEXT NOT NULL,recipient_hash CHAR(64) NOT NULL,confirmation_hash CHAR(64) NOT NULL,
-    ownership VARCHAR(16) NOT NULL,amount_cents BIGINT NOT NULL,fee_cents BIGINT NOT NULL,total_cents BIGINT NOT NULL,within_limits TINYINT NOT NULL,bank_balance TINYINT NULL,max_sendable BIGINT NULL,
+    ownership VARCHAR(16) NOT NULL,new_destination TINYINT NOT NULL,amount_cents BIGINT NOT NULL,fee_cents BIGINT NOT NULL,total_cents BIGINT NOT NULL,within_limits TINYINT NOT NULL,bank_balance TINYINT NULL,max_sendable BIGINT NULL,
     expires_ms BIGINT NOT NULL,created_ms BIGINT NOT NULL,submitted_ms BIGINT NULL,source VARCHAR(8) NOT NULL,
     provider_id VARCHAR(36) UNIQUE,end_to_end_id VARCHAR(32) UNIQUE,observed_ms BIGINT NULL,provider_created_ms BIGINT NULL,
     reason VARCHAR(80),next_ms BIGINT NOT NULL DEFAULT 0,claim CHAR(36),KEY state_created(state,created_ms),KEY submitted(submitted_ms)
@@ -55,6 +55,10 @@ async function expire(tx:Tx,now:number){
 async function unresolved(tx:Tx){
   const [r]=await tx.execute(sql`SELECT * FROM validra_finance_execution_orders WHERE state IN ('prepared','submitting','processing','pending_approval','review') ORDER BY created_ms LIMIT 1 FOR UPDATE`);return rows<Row>(r)[0];
 }
+async function enforceRefusalWait(tx:Tx,now:number){
+  const [r]=await tx.execute(sql`SELECT id FROM validra_finance_execution_orders WHERE state='refused' AND next_ms>${now} LIMIT 1`);
+  if(rows<{id:string}>(r).length)throw Error("preview_wait");
+}
 async function dayUsed(tx:Tx,now:number){
   const day=Math.floor((now-3*3600000)/86400000)*86400000+3*3600000;
   const [r]=await tx.execute(sql`SELECT COALESCE(SUM(total_cents),0) AS used FROM validra_finance_execution_orders WHERE submitted_ms>=${day} AND submitted_ms<${day+86400000}`);
@@ -64,7 +68,7 @@ function toPreview(r:Row):FinanceDestinationPreview{
   return {revision:r.revision,recipient:JSON.parse(r.recipient_json) as ExecutionRecipient,ownership:r.ownership,amountCents:num(r.amount_cents),feeCents:num(r.fee_cents),totalCents:num(r.total_cents),withinLimits:Boolean(r.within_limits),balanceCoversFee:r.bank_balance===null?null:Boolean(r.bank_balance),expiresAt:iso(r.expires_ms),payoutEnabled:false};
 }
 function view(r:Row):ExecutionOrder{
-  const p=toPreview(r);return {id:r.id,state:r.state,recipient:p.recipient,ownership:r.ownership,amountCents:p.amountCents,feeCents:p.feeCents,totalCents:p.totalCents,expiresAt:p.expiresAt,createdAt:iso(r.created_ms),confirmationHash:r.confirmation_hash,bankBalanceConfirmed:p.balanceCoversFee===true,source:r.source,reason:r.reason,endToEndId:r.end_to_end_id};
+  const p=toPreview(r);return {id:r.id,state:r.state,recipient:p.recipient,ownership:r.ownership,newDestination:Boolean(r.new_destination),amountCents:p.amountCents,feeCents:p.feeCents,totalCents:p.totalCents,expiresAt:p.expiresAt,createdAt:iso(r.created_ms),confirmationHash:r.confirmation_hash,bankBalanceConfirmed:p.balanceCoversFee===true,source:r.source,reason:r.reason,endToEndId:r.end_to_end_id};
 }
 function expected(r:Row){return {recipientHash:r.recipient_hash,amountCents:num(r.amount_cents),feeCents:num(r.fee_cents),ownership:r.ownership,submittedMs:num(r.submitted_ms),lastObservedMs:r.observed_ms===null?null:num(r.observed_ms),providerId:r.provider_id};}
 function policyMatches(p:Policy,r:Row){return p.boot===boot&&p.generation!==null&&p.revision===r.revision&&p.credential_tag===r.credential_tag&&p.recipient_hash===r.recipient_hash&&p.ispb===r.ispb&&num(p.amount_cents)===num(r.amount_cents)&&num(r.fee_cents)<=num(p.fee_cap);}
@@ -85,7 +89,7 @@ async function prepare(revision:string,amountCents:number,deps:Deps,automaticPol
   const db=await database();
   await db.transaction(async tx=>{const {candidate,policy}=await lock(tx);await expire(tx,deps.now());if(!safe())throw Error("disabled");
     if(candidate.revision!==revision||!candidate.sealed_candidate)throw Error("destination_changed");
-    if(await unresolved(tx))throw Error("busy");
+    if(await unresolved(tx))throw Error("busy");await enforceRefusalWait(tx,deps.now());
     if(automaticPolicy&&(policy.generation!==automaticPolicy.generation||policy.boot!==boot||!policy.armed||policy.mode==="off"))throw Error("policy_changed");
   });
   const snapshot=await deps.snapshot();
@@ -97,11 +101,11 @@ async function prepare(revision:string,amountCents:number,deps:Deps,automaticPol
   const p=result.preview,official=capture.value;
   if(official.credentialTag!==credentials.tag||p.revision!==revision||p.amountCents!==amountCents)throw Error("destination_changed");
   authorizeOrder(snapshot,p,official.maxSendableCents,deps.now(),false);
-  const id=randomUUID(),fingerprint=recipientDigest(p.recipient,p.ownership),confirmation=approvalDigest(revision,credentials.tag,official.providerPreviewId,official.ispb,p,official.maxSendableCents);
+  const id=randomUUID(),fingerprint=recipientDigest(p.recipient,p.ownership),confirmation=approvalDigest(revision,credentials.tag,official.providerPreviewId,official.ispb,p,official.maxSendableCents,official.newDestination);
   return db.transaction(async tx=>{
     const {candidate,policy}=await lock(tx);const now=deps.now();await expire(tx,now);
     if(!safe()||previewCredentials()?.tag!==credentials.tag||candidate.revision!==revision||!candidate.sealed_candidate)throw Error("destination_changed");
-    if(await unresolved(tx))throw Error("busy");
+    if(await unresolved(tx))throw Error("busy");await enforceRefusalWait(tx,now);
     if(Date.parse(p.expiresAt)<=now)throw Error("preview_expired");
     if(automaticPolicy){
       if(policy.generation!==automaticPolicy.generation||policy.boot!==boot||!policy.armed||policy.mode==="off")throw Error("policy_changed");
@@ -111,8 +115,8 @@ async function prepare(revision:string,amountCents:number,deps:Deps,automaticPol
       }
       await tx.execute(sql`UPDATE validra_finance_execution_policy SET armed=0,message=NULL WHERE id=1`);
     }
-    await tx.execute(sql`INSERT INTO validra_finance_execution_orders(id,state,revision,credential_tag,preview_id,ispb,recipient_json,recipient_hash,confirmation_hash,ownership,amount_cents,fee_cents,total_cents,within_limits,bank_balance,max_sendable,expires_ms,created_ms,source)
-    VALUES(${id},'prepared',${revision},${credentials.tag},${official.providerPreviewId},${official.ispb},${JSON.stringify(p.recipient)},${fingerprint},${confirmation},${p.ownership},${p.amountCents},${p.feeCents},${p.totalCents},1,${p.balanceCoversFee===null?null:Number(p.balanceCoversFee)},${official.maxSendableCents},${Date.parse(p.expiresAt)},${now},${automaticPolicy?"auto":"manual"})`);
+    await tx.execute(sql`INSERT INTO validra_finance_execution_orders(id,state,revision,credential_tag,preview_id,ispb,recipient_json,recipient_hash,confirmation_hash,ownership,new_destination,amount_cents,fee_cents,total_cents,within_limits,bank_balance,max_sendable,expires_ms,created_ms,source)
+    VALUES(${id},'prepared',${revision},${credentials.tag},${official.providerPreviewId},${official.ispb},${JSON.stringify(p.recipient)},${fingerprint},${confirmation},${p.ownership},${Number(official.newDestination)},${p.amountCents},${p.feeCents},${p.totalCents},1,${p.balanceCoversFee===null?null:Number(p.balanceCoversFee)},${official.maxSendableCents},${Date.parse(p.expiresAt)},${now},${automaticPolicy?"auto":"manual"})`);
     return {id,confirmationHash:confirmation,totalCents:p.totalCents};
   });
 }
@@ -132,8 +136,8 @@ async function record(db:DB,id:string,claim:string,o:Observation|null,deps:Deps,
       await tx.execute(sql`UPDATE validra_finance_execution_orders SET state='review',reason='duplicate_observation',claim=NULL WHERE id=${id}`);
       await tx.execute(sql`UPDATE validra_finance_execution_policy SET mode='off',armed=0,message='review_required' WHERE id=1`);return;
     }
-    await tx.execute(sql`UPDATE validra_finance_execution_orders SET state=${state},reason=${reason},provider_id=COALESCE(provider_id,${o.providerId}),end_to_end_id=${state==="settled"?o.endToEndId:null},observed_ms=COALESCE(${o.observedMs},observed_ms),provider_created_ms=COALESCE(provider_created_ms,${o.createdMs}),claim=NULL,next_ms=${deps.now()+60000} WHERE id=${id}`);
-    if(state==="review")await tx.execute(sql`UPDATE validra_finance_execution_policy SET mode='off',armed=0,message='review_required' WHERE id=1`);
+    await tx.execute(sql`UPDATE validra_finance_execution_orders SET state=${state},reason=${reason},provider_id=COALESCE(provider_id,${o.providerId}),end_to_end_id=${state==="settled"?o.endToEndId:null},observed_ms=COALESCE(${o.observedMs},observed_ms),provider_created_ms=COALESCE(provider_created_ms,${o.createdMs}),claim=NULL,next_ms=${deps.now()+Math.max(60000,o.retryAfterMs)} WHERE id=${id}`);
+    if(state==="review"||state==="refused")await tx.execute(sql`UPDATE validra_finance_execution_policy SET mode='off',armed=0,message=${state==="review"?"review_required":"provider_refused"} WHERE id=1`);
   });
 }
 async function confirm(action:{id:string;confirmationHash:string;totalCents:number},deps:Deps,generation:string|null=null){
@@ -146,10 +150,11 @@ async function confirm(action:{id:string;confirmationHash:string;totalCents:numb
     if(!safe()||candidate.revision!==r.revision||!candidate.sealed_candidate||r.credential_tag!==credentials.tag||previewCredentials()?.tag!==credentials.tag)throw Error("destination_changed");
     const p=toPreview(r);
     const max=r.max_sendable===null?null:num(r.max_sendable);
-    if(approvalDigest(r.revision,r.credential_tag,r.preview_id,r.ispb,p,max)!==r.confirmation_hash)throw Error("confirmation_mismatch");
+    if(approvalDigest(r.revision,r.credential_tag,r.preview_id,r.ispb,p,max,Boolean(r.new_destination))!==r.confirmation_hash)throw Error("confirmation_mismatch");
     if(generation!==null&&(policy.generation!==generation||policy.mode!=="auto"||!policyMatches(policy,r)||Boolean(policy.armed)||r.source!=="auto"))throw Error("policy_changed");
-    authorizeOrder(snapshot,p,max,now,generation!==null);
-    const limit=generation===null?dailyHardCap:Math.min(dailyHardCap,num(policy.daily_cap));
+    await enforceRefusalWait(tx,now);
+    authorizeOrder(snapshot,p,max,now,generation!==null,Boolean(r.new_destination));
+    const limit=generation!==null||r.source==="auto"&&policyMatches(policy,r)&&policy.mode!=="off"?Math.min(dailyHardCap,num(policy.daily_cap)):dailyHardCap;
     if(!cents(limit)||await dayUsed(tx,now)+p.totalCents>limit)throw Error("daily_cap");
     await tx.execute(sql`UPDATE validra_finance_execution_orders SET state='submitting',submitted_ms=${now},claim=${claim} WHERE id=${r.id}`);
     return {...r,state:"submitting" as const,submitted_ms:now,claim};
@@ -189,9 +194,9 @@ async function configure(action:Extract<ExecutionAction,{action:"configure"}>,de
     if(!r||r.state!=="prepared"||r.id!==action.id||r.confirmation_hash!==action.confirmationHash||num(r.total_cents)!==action.totalCents)throw Error("confirmation_mismatch");
     if(!safe()||candidate.revision!==r.revision||!candidate.sealed_candidate||previewCredentials()?.tag!==r.credential_tag)throw Error("destination_changed");
     const p=toPreview(r),max=r.max_sendable===null?null:num(r.max_sendable);
-    if(approvalDigest(r.revision,r.credential_tag,r.preview_id,r.ispb,p,max)!==r.confirmation_hash)throw Error("confirmation_mismatch");
+    if(approvalDigest(r.revision,r.credential_tag,r.preview_id,r.ispb,p,max,Boolean(r.new_destination))!==r.confirmation_hash)throw Error("confirmation_mismatch");
     authorizeOrder(snapshot,p,max,now,false);
-    if(action.mode==="auto"&&(snapshot.role!=="holder"||r.ownership!=="own"||p.balanceCoversFee!==true))throw Error("automatic_authority");
+    if(action.mode==="auto"&&Boolean(r.new_destination))throw Error("automatic_authority");
     if(!cents(action.dailyCapCents)||action.dailyCapCents<p.totalCents||action.dailyCapCents>dailyHardCap)throw Error("daily_cap");
     await tx.execute(sql`UPDATE validra_finance_execution_policy SET mode=${action.mode},boot=${boot},revision=${r.revision},credential_tag=${r.credential_tag},recipient_hash=${r.recipient_hash},ispb=${r.ispb},amount_cents=${p.amountCents},fee_cap=${p.feeCents},daily_cap=${action.dailyCapCents},armed=1,message=NULL,generation=${randomUUID()} WHERE id=1`);
     await tx.execute(sql`UPDATE validra_finance_execution_orders SET state='cancelled',reason='configured_policy' WHERE id=${r.id}`);

@@ -17,9 +17,9 @@ describe.skipIf(!process.env.VALIDRA_DESTINATION_TEST_DATABASE_URL)("real execut
  const snapshot=():FinanceSnapshot=>({mode:"read_only",autoEnabled:false,autoRequested:false,signingSecretConfigured:true,keyFormat:"bearer_key",diagnostics:[],thresholdCents:10000,checkedAt:new Date(time).toISOString(),role:"holder",permissions:{balance:true,payoutRead:true,payoutWrite:true},balance:{kind:"account_balance",availableCents:12000,blockedCents:0,reportedAt:new Date(time).toISOString()},balanceIssue:null,history:[],historyIssue:null,moreHistory:false,thresholdReached:true});
  let seq=0;
  function deps(){
-  const preview=vi.fn(async(rev:string,_deps:unknown,amount=500,capture?:(data:{providerPreviewId:string;ispb:string;maxSendableCents:number|null;credentialTag:string})=>void)=>{
+  const preview=vi.fn(async(rev:string,_deps:unknown,amount=500,capture?:(data:{providerPreviewId:string;ispb:string;maxSendableCents:number|null;newDestination:boolean;credentialTag:string})=>void)=>{
     const p:FinanceDestinationPreview={revision:rev,recipient:{name:"FIXTURE",documentMasked:"***.123.456-**",institutionName:"BANCO FIXTURE"},ownership:"own",amountCents:amount,feeCents:50,totalCents:amount+50,withinLimits:true,balanceCoversFee:true,expiresAt:new Date(time+300000).toISOString().replace(".000Z","Z"),payoutEnabled:false};
-    capture?.({providerPreviewId:"pvw_"+(++seq).toString(16).padStart(32,"0"),ispb:"12345678",maxSendableCents:10000,credentialTag:previewCredentials()!.tag});
+    capture?.({providerPreviewId:"pvw_"+(++seq).toString(16).padStart(32,"0"),ispb:"12345678",maxSendableCents:10000,newDestination:false,credentialTag:previewCredentials()!.tag});
     return {status:"ready" as const,preview:p};
   });
   const submit=vi.fn(async():Promise<Observation>=>({state:"processing",providerId:"pay_"+"b".repeat(32),endToEndId:null,observedMs:time,createdMs:time,reason:null,retryAfterMs:60000}));
@@ -66,7 +66,7 @@ describe.skipIf(!process.env.VALIDRA_DESTINATION_TEST_DATABASE_URL)("real execut
   await changeFinanceExecution({action:"pause"},d);await changeFinanceExecution({action:"cancel",id:prepared.order!.id},d);await tickFinanceExecution(d);
   expect((await getFinanceExecutionView(d)).order).toBeNull();expect(d.preview).toHaveBeenCalledTimes(2);expect(d.submit).not.toHaveBeenCalled();
  });
- it("automates only the explicitly authorized own-holder order with durable one-shot threshold",async()=>{
+ it("automates only the explicitly authorized known-destination order with durable one-shot threshold",async()=>{
   const d=deps(),o=(await changeFinanceExecution({action:"prepare",revision,amountCents:500},d)).order!;
   await changeFinanceExecution({action:"configure",id:o.id,confirmationHash:o.confirmationHash,totalCents:o.totalCents,confirmed:true,mode:"auto",dailyCapCents:10000},d);
   await Promise.all([tickFinanceExecution(d),tickFinanceExecution(d)]);

@@ -15,15 +15,15 @@ const fresh=(iso:string,now:number)=>{const age=now-Date.parse(iso);return Numbe
 export function recipientDigest(recipient:ExecutionRecipient,ownership:"own"|"third_party"){
   return hash(JSON.stringify([recipient.name,recipient.documentMasked,recipient.institutionName,ownership]));
 }
-export function approvalDigest(revision:string,tag:string,providerPreviewId:string,ispb:string,p:FinanceDestinationPreview,maxSendableCents:number|null){
-  return hash(JSON.stringify([revision,tag,providerPreviewId,ispb,recipientDigest(p.recipient,p.ownership),p.amountCents,p.feeCents,p.totalCents,p.withinLimits,p.balanceCoversFee,maxSendableCents,Date.parse(p.expiresAt)]));
+export function approvalDigest(revision:string,tag:string,providerPreviewId:string,ispb:string,p:FinanceDestinationPreview,maxSendableCents:number|null,newDestination:boolean){
+  return hash(JSON.stringify([revision,tag,providerPreviewId,ispb,recipientDigest(p.recipient,p.ownership),p.amountCents,p.feeCents,p.totalCents,p.withinLimits,p.balanceCoversFee,maxSendableCents,newDestination,Date.parse(p.expiresAt)]));
 }
 export function currentAvailability(s:FinanceSnapshot,now:number){
   if(!s.balance||s.balanceIssue!==null||!fresh(s.checkedAt,now)||!fresh(s.balance.reportedAt,now)||!validCents(s.balance.availableCents))return null;
   if(s.role==="holder"&&s.balance.kind!=="account_balance"||s.role==="representative"&&s.balance.kind!=="representative_allowance"||!s.role)return null;
   return s.balance.availableCents;
 }
-export function authorizeOrder(s:FinanceSnapshot,p:FinanceDestinationPreview,maxSendableCents:number|null,now:number,automatic:boolean){
+export function authorizeOrder(s:FinanceSnapshot,p:FinanceDestinationPreview,maxSendableCents:number|null,now:number,automatic:boolean,newDestination=true){
   const available=currentAvailability(s,now),expiry=Date.parse(p.expiresAt);
   if(available===null||!s.permissions?.balance||!s.permissions.payoutRead||!s.permissions.payoutWrite||!s.signingSecretConfigured)throw Error("permissions_or_balance");
   if(s.historyIssue!==null||!Array.isArray(s.history)||s.history.some(h=>["processing","pending_approval","unknown"].includes(h.status)))throw Error("history_pending");
@@ -31,14 +31,17 @@ export function authorizeOrder(s:FinanceSnapshot,p:FinanceDestinationPreview,max
   if(available<p.totalCents||p.balanceCoversFee===false||maxSendableCents!==null&&(!validCents(maxSendableCents)||maxSendableCents<p.amountCents))throw Error("insufficient_or_limit");
   if(s.role==="holder"&&(p.balanceCoversFee!==true||maxSendableCents===null))throw Error("institution_balance");
   if(s.role==="representative"&&p.balanceCoversFee!==null)throw Error("role_mismatch");
-  if(automatic&&(s.role!=="holder"||p.ownership!=="own"||p.balanceCoversFee!==true||available<threshold))throw Error("automatic_authority");
+  // The institution authorizes requests and independently checks actual balance,
+  // mandate and any individual approval. Never infer mandate from API scope.
+  // Recurring requests require the previously displayed, already-used beneficiary.
+  if(automatic&&(newDestination!==false||available<threshold))throw Error("automatic_authority");
 }
 type Credentials=NonNullable<ReturnType<typeof previewCredentials>>;
 type Expected={recipientHash:string;amountCents:number;feeCents:number;ownership:"own"|"third_party";submittedMs:number;lastObservedMs:number|null;providerId:string|null};
 const text=z.string().min(1).max(200).refine(v=>v.trim().length>0&&!/[\x00-\x1f\x7f\u202a-\u202e\u2066-\u2069]/.test(v));
 const money=z.string().regex(/^\d{1,12}\.\d{2}$/).transform(v=>Number(v.replace(".","")));
 const obs=z.object({id:z.string().regex(/^pay_[0-9a-f]{32}$/),status:z.string().max(80),amount:money,fee:money,ownership:z.enum(["own","third_party"]),recipient:z.object({name:text,document_masked:z.string().min(5).max(32).regex(/^[0-9.*\/-]+$/).refine(v=>(v.match(/\*/g)||[]).length>=4),institution_name:text}),end_to_end_id:z.string().nullable(),created_at:z.string(),updated_at:z.string()});
-export type Observation={state:"processing"|"pending_approval"|"settled"|"review";providerId:string|null;endToEndId:string|null;observedMs:number|null;createdMs:number|null;reason:string|null;retryAfterMs:number};
+export type Observation={state:"processing"|"pending_approval"|"settled"|"refused"|"review";providerId:string|null;endToEndId:string|null;observedMs:number|null;createdMs:number|null;reason:string|null;retryAfterMs:number};
 const review=(reason:string):Observation=>({state:"review",providerId:null,endToEndId:null,observedMs:null,createdMs:null,reason,retryAfterMs:60000});
 export function classifyExecution(raw:unknown,expected:Expected,now:number,accepted:boolean,location:string|null):Observation{
   const parsed=obs.safeParse(raw);if(!parsed.success)return review("invalid_response");
@@ -47,6 +50,7 @@ export function classifyExecution(raw:unknown,expected:Expected,now:number,accep
   const base={providerId:p.id,observedMs:updated,createdMs:created,endToEndId:null,reason:null,retryAfterMs:60000};
   if((p.status==="processing"||p.status==="pending_approval")&&p.end_to_end_id===null)return {...base,state:p.status};
   if(!accepted&&p.status==="settled"&&p.end_to_end_id&&/^E[A-Za-z0-9]{31}$/.test(p.end_to_end_id))return {...base,state:"settled",endToEndId:p.end_to_end_id};
+  if(!accepted&&(p.status==="rejected"||p.status==="cancelled")&&p.end_to_end_id===null)return {...base,state:"refused",reason:p.status};
   return {...base,state:"review",reason:["rejected","failed","cancelled","refunded_by_recipient","partially_refunded_by_recipient"].includes(p.status)?p.status:"unknown_status"};
 }
 const decimal=(c:number)=>Math.floor(c/100)+"."+String(c%100).padStart(2,"0");
@@ -63,7 +67,19 @@ export async function submitExecution(input:{providerPreviewId:string;id:string;
   // One submission only. Uncertain outcome is never interpreted as a refusal.
   try{
     const r=await transport(origin+path,{method:"POST",body,headers:{Authorization:input.credentials.authorization,"Content-Type":"application/json",Accept:"application/json","Idempotency-Key":idem,"Validra-Request-Signature":signature},cache:"no-store",redirect:"error",signal:AbortSignal.timeout(30000)});
-    if(r.status!==202)return review("submission_http_"+r.status);
+    if(r.status!==202){
+      // Documented refusal codes indicate that no order was created. All
+      // unrecognized or ambiguous responses remain fenced, never retried.
+      const refusal=z.object({code:z.string(),retry_after:z.number().int().nonnegative().optional(),until:z.string().optional()}).safeParse(await readJson(r).catch(()=>null));
+      const codes=new Set(["preview_not_found","preview_expired","preview_consumed","preview_not_ready","amount_mismatch","forbidden","unauthorized","signature_invalid","signature_required","signature_expired","cooldown_active","account_not_ready","account_unavailable","account_limited","send_on_hold","payouts_not_enabled","paused","destination_unavailable","insufficient_balance_for_fee","representative_allowance_exceeded","below_minimum","above_maximum","daily_cap_exceeded","new_destination_cap_exceeded","rate_limited"]);
+      // A consumed preview is potentially a previously accepted order, so fence it.
+      if([401,403,404,409,422,429].includes(r.status)&&refusal.success&&codes.has(refusal.data.code)&&refusal.data.code!=="preview_consumed"){
+        const header=r.headers.get("Retry-After"),until=Date.parse(refusal.data.until??"");
+        const retry=Math.max(60000,(refusal.data.retry_after??0)*1000,header&&/^\d{1,10}$/.test(header)?Number(header)*1000:0,Number.isFinite(until)?until-now():0);
+        return {...review(refusal.data.code),state:"refused",retryAfterMs:Math.min(retry,31536000000)};
+      }
+      return review("submission_http_"+r.status);
+    }
     return classifyExecution(await readJson(r),input.expected,now(),true,r.headers.get("Location"));
   }catch{return review("submission_uncertain");}
 }

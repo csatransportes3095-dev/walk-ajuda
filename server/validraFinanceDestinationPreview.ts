@@ -54,7 +54,7 @@ async function readJson(response:Response):Promise<unknown>{
 }
 // Internal-only capture for an explicitly prepared order. The ordinary preview
 // route never receives or serializes this identifier.
-export type OfficialOrderPreview={providerPreviewId:string;ispb:string;maxSendableCents:number|null};
+export type OfficialOrderPreview={providerPreviewId:string;ispb:string;maxSendableCents:number|null;newDestination:boolean};
 export async function requestDestinationPreview(input:{revision:string;key:string;idem:string;credentials:Credentials;amountCents?:number},transport:typeof fetch=fetch,now:()=>number=Date.now,capture?:(data:OfficialOrderPreview)=>void):Promise<PreviewAttempt>{
   const fallback=(code:string,retrySame:boolean,time=now()+300000):PreviewAttempt=>({result:unavailable(code,new Date(time).toISOString()),retrySame,notBeforeMs:time});
   const amountCents=input.amountCents??500;
@@ -79,6 +79,6 @@ export async function requestDestinationPreview(input:{revision:string;key:strin
   const p=parsed.data,expiry=Date.parse(p.expires_at);
   if(p.amount!==amountCents||p.amount+p.fee!==p.total||!Number.isFinite(expiry)||expiry<=time||expiry>time+605000)return fallback("invalid_response",false);
   // Never return the provider preview ID in the public result.
-  capture?.({providerPreviewId:p.id,ispb:p.recipient.ispb,maxSendableCents:p.checks.max_sendable});
+  capture?.({providerPreviewId:p.id,ispb:p.recipient.ispb,maxSendableCents:p.checks.max_sendable,newDestination:p.new_destination});
   return {result:{status:"ready",preview:{revision:input.revision,recipient:{name:p.recipient.name,documentMasked:p.recipient.document_masked,institutionName:p.recipient.institution_name},ownership:p.ownership,amountCents:p.amount,feeCents:p.fee,totalCents:p.total,withinLimits:p.checks.within_limits,balanceCoversFee:p.checks.balance_covers_fee,expiresAt:p.expires_at,payoutEnabled:false}},retrySame:false,notBeforeMs:time+300000};
 }
