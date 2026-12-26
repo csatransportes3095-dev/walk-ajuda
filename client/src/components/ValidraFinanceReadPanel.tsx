@@ -129,7 +129,7 @@ export function ValidraFinanceReadPanel() {
         <p className="mt-2 text-xs text-gray-400">Pix confirmados no mês, antes de tarifas e devoluções. Somente cobranças visíveis à chave de recebimentos{monthData?.coverageFrom?" criadas desde "+calendarDate(monthData.coverageFrom):""}. Não inclui recebimentos fora dessas cobranças. Atualização da apuração até a cada 5 minutos; virada do mês automática.</p>
       </div>
     </div>
-    <ValidraFinanceDestinationPanel />
+    <ValidraFinanceDestinationPanel snapshot={data} />
     <ValidraFinanceMonitorPanel />
     <div className="grid gap-4 lg:grid-cols-2">
       <div className="rounded-xl border border-gray-800 bg-gray-900 p-4">
