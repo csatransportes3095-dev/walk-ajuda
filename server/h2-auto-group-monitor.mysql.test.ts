@@ -614,4 +614,78 @@ describe.skipIf(!url)("H2 AUTO MONITOR HTTP + isolated MySQL", () => {
     expect(await prepareMonitorContactName(db,phone)).toEqual({status:"not_found"});
   });
 
+  it("links an uncoded observed alias only after the exact authenticated customer authorizes it, without a new message",async()=>{
+    const now=Date.now(),n=device(),t=token(),g=opaque();
+    const target="11000008901",other="11000008902";
+    await pool.execute("INSERT INTO h2_auto_devices (id,token_hash) VALUES (?,?)",[n,hash(t)]);
+    await pool.execute("INSERT INTO customers (phone,customerNumber,name) VALUES (?,?,?),(?,?,?)",
+      [target,8901,"Gabriel Ficticio",other,8902,"Outro Ficticio"]);
+    const entry=(label:string)=>({id:opaque(),label,observedSince:now-2000,days:[{day:monitorDay(now-1000),first:now-1000,last:now-1000,count:1}]});
+    const alias=entry("Apelido de teste"),coded=entry("8902 Outro"),malformed=entry("8903"),duplicateA=entry("Mesmo apelido"),duplicateB=entry("MESMO APELIDO");
+    const state={version:2,active:true,mode:"names_only",snapshotAt:now,
+      group:{id:g,title:"Grupo fictício autorizado",enabledAt:now-60000,noticeAt:now-50000},
+      members:[alias,coded,malformed,duplicateA,duplicateB]};
+    const input={id:n,groupId:g,memberId:alias.id,label:alias.label};
+    const request=(changes:Partial<Parameters<typeof reviewGroupMonitorLink>[0]>={})=>reviewGroupMonitorLink({...input,action:"request_contact",
+      confirmedPhone:target,expectedCustomerNumber:8901,attested:true,...changes});
+    const read=async()=>(await getGroupMonitor(n,30)).summary?.participants.find(p=>p.id===alias.id);
+    const decide=(token:string,action:"inspect"|"approve"|"revoke",accepted=true)=>confirmGroupMonitorCorrection({token,cpToken:"fixture-session",action,accepted});
+    expect(await post(n,t,state)).toMatchObject({status:200});
+    const [original]=await pool.execute("SELECT snapshot_json FROM h2_auto_group_monitor WHERE device_id=?",[n]);
+    expect(await read()).toMatchObject({customer:null,customerStatus:"code_missing",count:1});
+    expect(await changeGroupMonitorCodeLink({...input,action:"confirm",attested:true})).toEqual({status:"code_missing"});
+    expect(await request({attested:false})).toEqual({status:"name_invalid"});
+    expect(await request({expectedCustomerNumber:8902})).toEqual({status:"stale"});
+    expect(await request({label:"Outro apelido"})).toEqual({status:"stale"});
+    expect(await request({memberId:coded.id,label:coded.label})).toEqual({status:"stale"});
+    expect(await request({memberId:malformed.id,label:malformed.label})).toEqual({status:"stale"});
+    expect(await request({memberId:duplicateA.id,label:duplicateA.label})).toEqual({status:"stale"});
+    await pool.execute("INSERT INTO customers (phone,customerNumber,name) VALUES (?,?,?)",[target,8903,"Duplicado"]);
+    expect(await request()).toEqual({status:"duplicate_registry"});
+    await pool.execute("DELETE FROM customers WHERE customerNumber=8903");
+    await pool.execute("UPDATE customers SET blocked=1 WHERE customerNumber=8901");
+    expect(await request()).toEqual({status:"blocked"});
+    await pool.execute("UPDATE customers SET blocked=0 WHERE customerNumber=8901");
+    const first=await request();
+    if(first.status!=="requested")throw Error("missing request");
+    expect(await read()).toMatchObject({customer:null,customerStatus:"code_missing",contactLinkPending:true,count:1});
+    vi.mocked(requireCustomerSession).mockResolvedValue({phone:other});
+    expect(await decide(first.token,"approve")).toEqual({status:"unavailable"});
+    vi.mocked(requireCustomerSession).mockResolvedValue({phone:target});
+    expect(await decide(first.token,"inspect")).toMatchObject({status:"ready",label:alias.label});
+    expect(await decide(first.token,"approve",false)).toEqual({status:"unavailable"});
+    expect(await read()).toMatchObject({customer:null});
+    const second=await request();
+    if(second.status!=="requested")throw Error("missing replacement");
+    expect(await decide(first.token,"approve")).toEqual({status:"unavailable"});
+    await pool.execute("UPDATE customers SET phone=? WHERE customerNumber=8901",["11000008909"]);
+    vi.mocked(requireCustomerSession).mockResolvedValue({phone:"11000008909"});
+    expect(await decide(second.token,"approve")).toEqual({status:"unavailable"});
+    await pool.execute("UPDATE customers SET phone=? WHERE customerNumber=8901",[target]);
+    vi.mocked(requireCustomerSession).mockResolvedValue({phone:target});
+    expect(await decide(second.token,"approve")).toMatchObject({status:"approved"});
+    expect(await read()).toMatchObject({label:alias.label,phone:null,count:1,customerStatus:"matched",customer:{customerNumber:8901,name:"Gabriel Ficticio"}});
+    expect(await request()).toEqual({status:"already_linked"});
+    expect((await getGroupMonitor(n,30)).summary).toMatchObject({activeMembers:5,observedMessages:5});
+    const [after]=await pool.execute("SELECT snapshot_json FROM h2_auto_group_monitor WHERE device_id=?",[n]);
+    expect(after).toEqual(original);
+    expect(await decide(second.token,"revoke")).toEqual({status:"revoked"});
+    expect(await read()).toMatchObject({customer:null,count:1});
+    const third=await request();
+    if(third.status!=="requested")throw Error("missing request after revocation");
+    expect(await changeGroupMonitorCodeLink({...input,action:"revoke",attested:true})).toEqual({status:"revoked"});
+    expect(await decide(third.token,"approve")).toEqual({status:"unavailable"});
+    expect(await read()).not.toHaveProperty("contactLinkPending",true);
+    const fourth=await request();
+    if(fourth.status!=="requested")throw Error("missing request after cancellation");
+    await pool.execute("UPDATE h2_auto_group_monitor_code_corrections SET expires_at=? WHERE device_id=?",[now-1,n]);
+    expect(await decide(fourth.token,"approve")).toEqual({status:"unavailable"});
+    const fifth=await request();
+    if(fifth.status!=="requested")throw Error("missing request after expiration");
+    const next={...state,snapshotAt:now+1,members:state.members.map(m=>m.id===alias.id?{...m,label:"Novo apelido"}:m)};
+    expect(await post(n,t,next)).toMatchObject({status:200});
+    expect(await decide(fifth.token,"approve")).toEqual({status:"unavailable"});
+    expect(await read()).toMatchObject({customer:null,count:1});
+  },30000);
+
 });
