@@ -475,6 +475,19 @@ async function writeUnifiedPause(deviceId:string,phone:string,mode:H2PauseMode,m
 }
 
 export const h2AutoAdminRouter = router({
+  prepareContactName: adminProcedure.input(z.object({
+    phone:z.string().trim().min(10).max(32),
+    confirmedContactPhone:z.literal(true),
+  }).strict()).mutation(async ({input})=>{
+    const db=await getDb();
+    if(!db)throw new TRPCError({code:"SERVICE_UNAVAILABLE",message:"Cadastro Global indisponível."});
+    try {
+      const {prepareMonitorContactName}=await import("./h2-auto-group-monitor-contact-name");
+      return await prepareMonitorContactName(db,input.phone);
+    }catch{
+      throw new TRPCError({code:"SERVICE_UNAVAILABLE",message:"Não foi possível consultar o Cadastro Global."});
+    }
+  }),
   groupMonitor: adminProcedure.input(z.object({ id: z.string().regex(/^[a-f0-9]{24}$/), period: groupMonitorPeriod }).strict())
     .query(async ({ input }) => getGroupMonitor(input.id, input.period)),
   groupMonitorCodeLink: adminProcedure.input(z.object({
