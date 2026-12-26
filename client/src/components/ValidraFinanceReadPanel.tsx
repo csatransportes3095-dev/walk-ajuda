@@ -103,7 +103,7 @@ export function ValidraFinanceReadPanel() {
         </div>
         <div className="space-y-3 rounded-xl border border-gray-700 bg-gray-950/60 p-4">
           <div className="flex items-center gap-2 text-amber-300"><LockKeyhole className="h-5 w-5"/><strong>Consulta financeira · somente leitura</strong></div>
-          <p className="text-sm text-gray-300">A consulta não cria ordens. O controle de execução separado exige confirmação e as verificações bancárias.</p>
+          <p className="text-sm text-gray-300">Envios automáticos bloqueados neste módulo de consulta: ele não cria ordens. O controle de execução separado exige autorização explícita e as verificações bancárias.</p>
           {data&&<p className="text-xs text-gray-400">Formato da API: {keyFormatLabel[data.keyFormat]} Nenhum valor secreto é exibido.</p>}
           <p className="text-xs text-gray-400">Perfil: {data?.role==="representative"?"Representante":data?.role==="holder"?"Titular":"Não confirmado"} · Reserva planejada: R$ 0,00</p>
           <div className="rounded-lg border border-gray-700 p-2 text-xs text-gray-300" aria-label="Permissões oficiais do perfil">
