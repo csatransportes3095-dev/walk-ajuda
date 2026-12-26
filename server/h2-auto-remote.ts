@@ -488,6 +488,16 @@ export const h2AutoAdminRouter = router({
       throw new TRPCError({code:"SERVICE_UNAVAILABLE",message:"Não foi possível consultar o Cadastro Global."});
     }
   }),
+  groupMonitorContactLinkRequest: adminProcedure.input(z.object({
+    id:z.string().regex(/^[a-f0-9]{24}$/),groupId:z.string().regex(/^[a-f0-9]{32}$/),
+    memberId:z.string().regex(/^[a-f0-9]{32}$/),label:z.string().min(1).max(64),
+    confirmedPhone:z.string().trim().min(10).max(32),
+    expectedCustomerNumber:z.number().int().positive().max(2147483647),
+    attested:z.literal(true),
+  }).strict()).mutation(async ({input})=>{
+    try{return await reviewGroupMonitorLink({...input,action:"request_contact"});}
+    catch{throw new TRPCError({code:"SERVICE_UNAVAILABLE",message:"Não foi possível iniciar a autorização. Atualize e tente novamente."});}
+  }),
   groupMonitor: adminProcedure.input(z.object({ id: z.string().regex(/^[a-f0-9]{24}$/), period: groupMonitorPeriod }).strict())
     .query(async ({ input }) => getGroupMonitor(input.id, input.period)),
   groupMonitorCodeLink: adminProcedure.input(z.object({
