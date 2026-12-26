@@ -98,7 +98,7 @@ function StorefrontCardWallpaper({ background }: { background: StorefrontCardBac
     data-testid="storefront-card-wallpaper" data-wallpaper-source={background.source}
     loading="lazy" decoding="async" draggable={false}
     onError={() => setFailedUrl(background.imageUrl)}
-    className="pointer-events-none absolute inset-0 -z-10 h-full w-full select-none object-cover object-center"
+    className="pointer-events-none absolute inset-0 -z-10 h-full w-full select-none rounded-[inherit] object-cover object-center"
     style={{ opacity: background.opacity }} />;
 }
 
@@ -352,16 +352,16 @@ function StorefrontProductCardComponent({
 
   return (
     <article data-testid="storefront-horizontal-card" data-storefront-layout="horizontal" data-promo-active={hasActivePromotion || sitePromoActive ? "true" : "false"}
-      className="h2-text-fit storefront-mobile-performance relative isolate min-w-0 flex h-full flex-col overflow-hidden rounded-2xl border border-[#7855bb] bg-[#080d1b] text-white">
+      className="h2-text-fit storefront-mobile-performance relative isolate min-w-0 flex flex-col rounded-2xl border border-[#7855bb] bg-[#080d1b] text-white">
       <StorefrontCardWallpaper key={background.imageUrl || "none"} background={background} />
-      {(hasActivePromotion || sitePromoActive) && <div className="flex flex-wrap items-center justify-center gap-2 bg-[#f4bd46] px-3 py-2 text-center text-sm font-bold text-[#392000]">
+      {(hasActivePromotion || sitePromoActive) && <div className="flex flex-wrap items-center justify-center gap-2 rounded-t-[15px] bg-[#f4bd46] px-3 py-2 text-center text-sm font-bold text-[#392000]">
         <Flame aria-hidden="true" className="h-4 w-4 shrink-0" />
         <span>OFERTA ESPECIAL{bannerDiscount > 0 ? ` · ${bannerDiscount}% OFF` : maxPromotionDiscount > 0 ? ` · ATÉ ${maxPromotionDiscount}% OFF` : ""}</span>
         {promotionCountdown && <span className="inline-flex items-center gap-1 text-xs"><Timer className="h-3.5 w-3.5" />{promotionCountdown}</span>}
       </div>}
       {scheduleCountdownEnd && <GlobalPromotionTimer endsAt={scheduleCountdownEnd} />}
       {automaticGift && !promoOverrides && <div className="bg-emerald-950 border-b border-emerald-400/60 p-2 text-center text-xs font-bold text-emerald-200" data-testid="private-gift-badge">🎁 SEU PRESENTE · {giftDiscount(automaticGift)} no Pix automático</div>}
-      <div className="flex flex-1 flex-col gap-3 p-3 sm:p-4">
+      <div className="storefront-horizontal-body flex flex-1 flex-col gap-3 p-3 sm:p-4">
         <header className="flex min-w-0 items-center gap-3 border-b border-[#30384f] pb-3">
           <div className="grid h-[72px] w-[72px] shrink-0 place-items-center overflow-hidden rounded-xl border border-[#62508a] bg-black">
             {item.product.iconUrl ? <img src={item.product.iconUrl} alt="" loading="lazy" className="h-full w-full object-contain p-1" /> : <Tag className="h-8 w-8 text-violet-300" />}
@@ -413,7 +413,7 @@ function StorefrontProductCardComponent({
           <div className="min-w-0">
             <p className="text-xs font-semibold uppercase tracking-wide text-slate-300">{modelHasVipPrice ? "Valor normal" : "Valor final"}</p>
             {effectiveOriginalPrice && discount > 0 && <p className="mt-1 break-words text-xs text-slate-400 line-through">{asMoney(effectiveOriginalPrice)}</p>}
-            <p className="h2-text-fit__main-price mt-1 break-words text-[clamp(24px,7cqi,32px)] font-black leading-tight text-emerald-300 tabular-nums">{effectivePrice ? asMoney(effectivePrice) : "Valor após a escolha"}</p>
+            <p className="h2-text-fit__main-price mt-1 break-words text-[clamp(24px,6vw,32px)] font-black leading-tight text-emerald-300 tabular-nums">{effectivePrice ? asMoney(effectivePrice) : "Valor após a escolha"}</p>
           </div>
           {discount > 0 && !(selectedPriceModel && modelHasVipPrice) && <span className="text-sm font-bold text-emerald-300">{discount}% OFF</span>}
         </div>

@@ -7,7 +7,9 @@ import { runWallpaperScenarios } from "./wallpaper.browser.mjs";
 
 const require = createRequire(import.meta.url);
 const browserModule = process.env.STOREFRONT_BROWSER || "playwright";
-const { chromium } = require(browserModule);
+const { chromium, webkit } = require(browserModule);
+const engine = process.env.STOREFRONT_ENGINE || "chromium";
+assert.ok(["chromium", "webkit"].includes(engine), "Unsupported browser engine");
 const repo = path.resolve(import.meta.dirname, "../..");
 const dist = path.resolve(process.env.STOREFRONT_DIST || path.join(repo, "tmp/storefront-horizontal-premium-dist"));
 const artifacts = path.resolve(process.env.STOREFRONT_SCREENSHOTS || path.join(repo, "artifacts/storefront-horizontal-premium"));
@@ -25,7 +27,7 @@ const server = createServer(async (req, res) => {
 await new Promise(resolve => server.listen(0, "127.0.0.1", resolve));
 const origin = `http://127.0.0.1:${server.address().port}`;
 const executablePath = process.env.STOREFRONT_CHROMIUM || undefined;
-const browser = await chromium.launch({ headless: true, executablePath });
+const browser = await (engine === "webkit" ? webkit : chromium).launch({ headless: true, executablePath });
 const results = [];
 
 async function geometry(page) {
@@ -59,8 +61,8 @@ async function geometry(page) {
   return report;
 }
 
-async function run(name, params, width, fn) {
-  const context = await browser.newContext({ viewport: { width, height: 900 }, locale: "pt-BR", deviceScaleFactor: 1 });
+async function run(name, params, width, fn, options = {}) {
+  const context = await browser.newContext({ viewport: { width, height: options.height ?? 900 }, locale: "pt-BR", deviceScaleFactor: options.mobile ? 2 : 1, ...(options.mobile ? { isMobile: true, hasTouch: true } : {}) });
   const page = await context.newPage();
   const pageErrors = [];
   const externalRequests = [];
@@ -101,7 +103,65 @@ async function acceptManifest(page) {
   await page.getByRole("dialog", { name: "Manifesto de teste" }).waitFor({ state: "hidden" });
 }
 
+async function mobileVertical(page) {
+  const problems = await page.evaluate(() => {
+    const cards = [...document.querySelectorAll('[data-testid="storefront-horizontal-card"]')];
+    const failures = [];
+    const box = el => el.getBoundingClientRect();
+    let previousBottom = -Infinity;
+    for (const [index, card] of cards.entries()) {
+      const rect = box(card);
+      if (rect.top < previousBottom - 2) failures.push({ index, issue: "overlapping-cards" });
+      previousBottom = rect.bottom;
+      if (card.scrollHeight > card.clientHeight + 2) failures.push({ index, issue: "card-overflow", height: card.clientHeight, content: card.scrollHeight });
+      const body = card.querySelector(".storefront-horizontal-body");
+      if (!body) { failures.push({ index, issue: "missing-body" }); continue; }
+      let bottom = rect.top;
+      for (const child of body.children) {
+        const r = box(child);
+        if (r.top < bottom - 2) failures.push({ index, issue: "overlapping-sections", text: child.textContent?.slice(0, 60) });
+        if (r.bottom > rect.bottom + 2) failures.push({ index, issue: "section-outside-card", text: child.textContent?.slice(0, 60) });
+        bottom = r.bottom;
+      }
+      for (const element of card.querySelectorAll('button, input, [data-testid="storefront-warranty-acceptance"], [data-testid="storefront-final-price"]')) {
+        const r = box(element);
+        if (!r.width || !r.height || r.top < rect.top - 2 || r.bottom > rect.bottom + 2) failures.push({ index, issue: "control-clipped", text: element.textContent?.slice(0, 60) });
+      }
+    }
+    return failures;
+  });
+  assert.deepEqual(problems, [], "Mobile card vertical geometry: " + JSON.stringify(problems));
+}
+
 try {
+  for (const width of [320, 360, 390, 430]) {
+    await run(`${engine}-mobile-vertical-${width}`, { scenario: "grid" }, width, async (page, shot) => {
+      const cards = page.getByTestId("storefront-horizontal-card");
+      assert.equal(await cards.count(), 4);
+      await mobileVertical(page);
+      // Simulate large system/browser text and a short viewport with multiple
+      // independently sized cards. No checkout is submitted in this scenario.
+      await page.evaluate(() => { document.documentElement.style.fontSize = "20px"; });
+      await mobileVertical(page);
+      for (const card of [cards.first(), cards.last()]) {
+        const choices = card.getByTestId("storefront-horizontal-option");
+        await choices.filter({ hasText: "30 corridas" }).click();
+        const check = card.getByRole("checkbox");
+        assert.equal(await check.isChecked(), false);
+        await check.check();
+        assert.equal(await card.getByRole("button", { name: "COMPRAR AGORA", exact: true }).isEnabled(), true);
+        await card.getByRole("button", { name: "Ver detalhes do produto", exact: true }).click();
+        await mobileVertical(page);
+      }
+      await page.setViewportSize({ width: width === 320 ? 390 : 320, height: 520 });
+      await mobileVertical(page);
+      await shot("vertical");
+      // Reset the simulated text zoom before existing horizontal checks; the
+      // vertical checks above intentionally exercise enlarged text.
+      await page.evaluate(() => { document.documentElement.style.fontSize = ""; });
+    }, { mobile: true, height: 568 });
+  }
+  if (engine === "chromium") {
   for (const width of [320, 360, 390, 430]) {
     await run(`fixture-${width}`, { scenario: "dual" }, width, async (page, shot) => {
       assert.equal(await buy(page).isDisabled(), true);
@@ -263,12 +323,13 @@ try {
     await shot("conteudo-longo");
   });
   await runWallpaperScenarios({ browser, origin, artifacts, results, geometry });
+  }
 } finally {
   await browser.close();
   await new Promise(resolve => server.close(resolve));
   await writeFile(path.join(artifacts, "report.json"), JSON.stringify({
     generatedAt: new Date().toISOString(),
-    note: "Actual storefront and ADM components with production CSS rendered in Chromium; isolated catalog fixtures plus an explicitly dated public catalog snapshot. ADM APIs and image uploads are intercepted with in-memory fixtures; no actual checkout or production write. External network is blocked. The real Poppins fonts and public product image are served locally; body sans-serif fallback is retained as in the production HTML.",
+    note: "Actual storefront components with production CSS rendered in Chromium or WebKit; isolated catalog fixtures plus an explicitly dated public catalog snapshot. ADM APIs and image uploads are intercepted with in-memory fixtures; no actual checkout or production write. External network is blocked. The real Poppins fonts and public product image are served locally; body sans-serif fallback is retained as in the production HTML.",
     results,
   }, null, 2) + "\n");
 }

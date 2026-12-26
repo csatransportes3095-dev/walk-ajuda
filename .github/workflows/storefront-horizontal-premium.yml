@@ -46,10 +46,16 @@ jobs:
       - name: Install the isolated browser runner
         run: |
           npm install --prefix "$RUNNER_TEMP/storefront-browser" --ignore-scripts --no-audit --no-fund --save-exact playwright@1.56.1
-          node "$RUNNER_TEMP/storefront-browser/node_modules/playwright/cli.js" install --with-deps chromium
+          node "$RUNNER_TEMP/storefront-browser/node_modules/playwright/cli.js" install --with-deps chromium webkit
       - name: Validate responsive layout and customer interactions
         env:
           STOREFRONT_BROWSER: ${{ runner.temp }}/storefront-browser/node_modules/playwright
+        run: node tests/storefront-horizontal-premium/browser.mjs
+      - name: Validate mobile vertical layout in WebKit
+        env:
+          STOREFRONT_BROWSER: ${{ runner.temp }}/storefront-browser/node_modules/playwright
+          STOREFRONT_ENGINE: webkit
+          STOREFRONT_SCREENSHOTS: ${{ github.workspace }}/artifacts/storefront-horizontal-premium/webkit
         run: node tests/storefront-horizontal-premium/browser.mjs
       - name: Save screenshots and browser results
         if: always()

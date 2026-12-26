@@ -22,3 +22,43 @@
   .storefront-mobile-performance, .storefront-mobile-performance .backdrop-blur-xl, .storefront-mobile-performance .backdrop-blur-2xl { -webkit-backdrop-filter: none !important; backdrop-filter: none !important; }
   .storefront-mobile-performance { contain: layout style; }
 }
+
+
+/* The horizontal card is content-sized, not viewport-sized. Its grid item must
+   grow with wrapped text, all warranty choices, acknowledgments and actions.
+   Avoid percent-height/flex-shrink/containment interactions on mobile WebKit.
+   Only the decorative wallpaper has absolute positioning; never clip the card. */
+article[data-storefront-layout="horizontal"] {
+  container-type: normal;
+  contain: none;
+  height: auto;
+  min-height: auto;
+  max-height: none;
+  overflow: visible;
+  overflow-wrap: anywhere;
+}
+article[data-storefront-layout="horizontal"] > :not([data-testid="storefront-card-wallpaper"]) {
+  flex-shrink: 0;
+}
+article[data-storefront-layout="horizontal"] > .storefront-horizontal-body {
+  flex: 1 0 auto;
+  min-height: auto;
+}
+article[data-storefront-layout="horizontal"] .storefront-horizontal-body > * {
+  flex-shrink: 0;
+}
+article[data-storefront-layout="horizontal"] [data-testid="storefront-horizontal-options"] > button {
+  height: auto;
+  min-height: min-content;
+}
+article[data-storefront-layout="horizontal"] [data-testid="storefront-warranty-acceptance"] label > span {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+article[data-storefront-layout="horizontal"] [data-testid="storefront-card-wallpaper"] {
+  border-radius: inherit;
+}
+article[data-storefront-layout="horizontal"] .h2-text-fit__main-price {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
