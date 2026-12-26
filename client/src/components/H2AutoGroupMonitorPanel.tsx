@@ -50,6 +50,7 @@ export default function H2AutoGroupMonitorPanel({ deviceId, deviceLabel, paired,
   const codeFilter=codeSearch.replace(/^\s*\*?\s*/,"").trim();
   const filteredParticipants=summary?.participants.filter(row=>{
     if(summary.mode!=="names_only"||!codeFilter)return true;
+    if(row.customer?.customerNumber!=null&&/^\d{1,10}$/.test(codeFilter)&&row.customer.customerNumber===Number(codeFilter))return true;
     const match=/^\s*\*?\s*([0-9]{1,10})\s+\p{L}/u.exec(row.label);
     return !!match&&/^\d{1,10}$/.test(codeFilter)&&Number(match[1])===Number(codeFilter);
   })??[];
@@ -148,7 +149,8 @@ export default function H2AutoGroupMonitorPanel({ deviceId, deviceLabel, paired,
                   {namesOnly && referenceStatus==="archived" && <p className="text-xs font-bold text-slate-300">Histórico arquivado</p>}
                   {namesOnly && referenceStatus==="pending" && <p className="inline-flex items-center gap-1 rounded-lg border border-amber-400/30 bg-amber-400/10 px-2 py-1 text-xs font-bold text-amber-200"><AlertTriangle className="h-3.5 w-3.5"/> Precisa revisar · mesmo código</p>}
                   {namesOnly && !customer && referenceStatus==="observed" && <p className="text-xs text-slate-400">Atividade registrada por nome.</p>}
-                  {namesOnly && !customer && referenceStatus==="no-code" && <p className="text-xs text-amber-200">Nome sem código cadastral. Corrija o contato na agenda para usar o padrão oficial.</p>}
+                  {namesOnly && !customer && referenceStatus==="no-code" && <p className="text-xs text-amber-200">{row.contactLinkPending?"Aguardando autorização do titular":"Nome sem código cadastral. Localize pelo telefone conferido para solicitar o vínculo."}</p>}
+                  {namesOnly && !customer && row.contactLinkPending && <button type="button" disabled={mutation.isPending} onClick={()=>void changeLink(row,"revoke")} className="text-xs text-slate-300 underline">Cancelar solicitação</button>}
                   {namesOnly && customer && <button type="button" disabled={mutation.isPending||query.isFetching} onClick={()=>void changeLink(row,"revoke")} className="rounded-lg border border-cyan-400/30 px-2 py-1 text-xs font-bold text-cyan-200 disabled:opacity-40">REVOGAR VÍNCULO</button>}
                   {namesOnly && !customer && row.customerStatus !== "code_missing" && <details className="rounded-lg border border-slate-700 p-2 text-xs text-slate-300">
                     <summary className="cursor-pointer font-semibold">Vínculo cadastral (opcional)</summary>
@@ -159,7 +161,9 @@ export default function H2AutoGroupMonitorPanel({ deviceId, deviceLabel, paired,
                       <button type="button" disabled={mutation.isPending} onClick={()=>void changeLink(row,"revoke")} className="text-slate-300 underline">Revogar vínculo anterior</button>
                     </div>
                   </details>}
-                  {namesOnly && !row.referenceArchived && (!customer || row.referenceRegistryCheck==="name_mismatch") && <H2MonitorContactNameCorrection key={feedbackKey+":contact-name"} label={row.label}/>}
+                  {namesOnly && !row.referenceArchived && (!customer || row.referenceRegistryCheck==="name_mismatch") && <H2MonitorContactNameCorrection key={feedbackKey+":contact-name"} label={row.label} pendingLink={row.contactLinkPending}
+                    linkTarget={deviceId&&referenceStatus==="no-code"&&!/^\s*\*?\s*\d/u.test(row.label)?{id:deviceId,groupId:summary.groupId,memberId:row.id}:undefined}
+                    onRefresh={()=>{void query.refetch();}}/>}
                   {namesOnly && referenceStatus!=="no-code" && (!customer || row.referenceReviewed || row.referenceArchived) && deviceId && <H2AutoGroupMonitorLinkReview
                     key={feedbackKey} deviceId={deviceId} groupId={summary.groupId} row={row}
                     onRefresh={()=>{void query.refetch();}} />}
