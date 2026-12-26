@@ -11,6 +11,7 @@ import { requireCustomerSession } from "./customerSession";
 import { getDb } from "./db";
 import { getGroupMonitor, putGroupMonitor, changeGroupMonitorCodeLink, reviewGroupMonitorLink, confirmGroupMonitorCorrection } from "./h2-auto-group-monitor";
 import { monitorDay, LEASE_MS } from "./h2-auto-group-monitor-policy";
+import { prepareMonitorContactName } from "./h2-auto-group-monitor-contact-name";
 
 const url = process.env.H2_GROUP_MONITOR_TEST_DATABASE_URL;
 const device = () => randomBytes(12).toString("hex");
@@ -582,5 +583,35 @@ describe.skipIf(!url)("H2 AUTO MONITOR HTTP + isolated MySQL", () => {
     expect(await confirm()).toEqual({status:"ambiguous"});
     expect(requireCustomerSession).not.toHaveBeenCalled();
   },30000);
+
+  it("prepares the official saved-contact name by exact confirmed phone without changing monitor identity or the registry",async()=>{
+    const phone="11000007901";
+    await pool.execute("INSERT INTO customers (phone,customerNumber,name) VALUES (?,?,?)",["+55 (11) 00000-7901",7901,"Fernando Exemplo"]);
+    const [before]=await pool.execute("SELECT * FROM customers WHERE customerNumber=7901");
+    const [monitorBefore]=await pool.execute("SELECT device_id,snapshot_json FROM h2_auto_group_monitor ORDER BY device_id");
+    const db=(await getDb())!;
+    expect(await prepareMonitorContactName(db,"+55 (11) 00000-7901")).toEqual({
+      status:"matched",phone,customerNumber:7901,name:"Fernando Exemplo",contactName:"7901 Fernando Exemplo",
+    });
+    expect(await prepareMonitorContactName(db,"Fernando Exemplo")).toEqual({status:"invalid_phone"});
+    expect(await prepareMonitorContactName(db,"11000007999")).toEqual({status:"not_found"});
+    const [after]=await pool.execute("SELECT * FROM customers WHERE customerNumber=7901");
+    const [monitorAfter]=await pool.execute("SELECT device_id,snapshot_json FROM h2_auto_group_monitor ORDER BY device_id");
+    expect(after).toEqual(before);expect(monitorAfter).toEqual(monitorBefore);
+    await pool.execute("INSERT INTO customers (phone,customerNumber,name) VALUES (?,?,?)",[phone,7902,"Outro Nome"]);
+    expect(await prepareMonitorContactName(db,phone)).toEqual({status:"ambiguous_phone"});
+    await pool.execute("DELETE FROM customers WHERE customerNumber=7902");
+    await pool.execute("INSERT INTO customers (phone,customerNumber,name) VALUES (?,?,?)",["11000007903",7901,"Outro Cadastro"]);
+    expect(await prepareMonitorContactName(db,phone)).toEqual({status:"duplicate_code"});
+    await pool.execute("DELETE FROM customers WHERE phone='11000007903'");
+    await pool.execute("UPDATE customers SET blocked=1 WHERE customerNumber=7901");
+    expect(await prepareMonitorContactName(db,phone)).toEqual({status:"blocked"});
+    await pool.execute("UPDATE customers SET blocked=0,name=? WHERE customerNumber=7901",["Fernando "+"Exemplo ".repeat(10)]);
+    expect(await prepareMonitorContactName(db,phone)).toEqual({status:"invalid_name"});
+    await pool.execute("UPDATE customers SET customerNumber=NULL WHERE customerNumber=7901");
+    expect(await prepareMonitorContactName(db,phone)).toEqual({status:"missing_code"});
+    await pool.execute("UPDATE customers SET deletedAt=NOW() WHERE phone='+55 (11) 00000-7901'");
+    expect(await prepareMonitorContactName(db,phone)).toEqual({status:"not_found"});
+  });
 
 });
