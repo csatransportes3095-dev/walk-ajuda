@@ -666,6 +666,10 @@ describe.skipIf(!url)("H2 AUTO MONITOR HTTP + isolated MySQL", () => {
     expect(await decide(second.token,"approve")).toMatchObject({status:"approved"});
     expect(await read()).toMatchObject({label:alias.label,phone:null,count:1,customerStatus:"matched",customer:{customerNumber:8901,name:"Gabriel Ficticio"}});
     expect(await request()).toEqual({status:"already_linked"});
+    await pool.execute("UPDATE customers SET blocked=1 WHERE customerNumber=8901");
+    expect(await read()).toMatchObject({customer:null,customerStatus:"code_missing",contactLinkNeedsReview:true,count:1});
+    await pool.execute("UPDATE customers SET blocked=0 WHERE customerNumber=8901");
+    expect(await read()).toMatchObject({customerStatus:"matched",contactLinkNeedsReview:false});
     expect((await getGroupMonitor(n,30)).summary).toMatchObject({activeMembers:5,observedMessages:5});
     const [after]=await pool.execute("SELECT snapshot_json FROM h2_auto_group_monitor WHERE device_id=?",[n]);
     expect(after).toEqual(original);
