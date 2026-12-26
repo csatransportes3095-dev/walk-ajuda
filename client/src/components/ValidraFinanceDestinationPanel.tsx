@@ -2,7 +2,8 @@ import { useEffect, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { Landmark, LockKeyhole } from "lucide-react";
 import type { FinanceDestinationChange, FinanceDestinationKind, FinanceDestinationView } from "@shared/validraFinanceDestination";
-import type { FinanceDestinationPreview, FinanceDestinationPreviewResult } from "@shared/validraFinanceDestinationPreview";
+import { inspectAutoTransferReadiness, type FinanceDestinationPreview, type FinanceDestinationPreviewResult } from "@shared/validraFinanceDestinationPreview";
+import type { FinanceSnapshot } from "@shared/validraFinanceView";
 const previewPath="/api/admin/validra-finance/destination-preview";
 const PORTAL_SEND="https://app.validrapay.com/painel/enviar";
 function parsePreviewCents(value:string):number|null{
@@ -38,7 +39,7 @@ async function read({signal}:{signal:AbortSignal}):Promise<FinanceDestinationVie
   const response=await fetch(path,{credentials:"same-origin",cache:"no-store",signal});
   if(!response.ok)throw Error("unavailable");return response.json();
 }
-export function ValidraFinanceDestinationPanel(){
+export function ValidraFinanceDestinationPanel({snapshot}:{snapshot?:FinanceSnapshot} = {}){
   const query=useQuery({queryKey:["validra-finance-destination"],queryFn:read,retry:false,gcTime:0,refetchOnWindowFocus:true,refetchInterval:30000});
   const [kind,setKind]=useState<FinanceDestinationKind>("cpf");
   const [key,setKey]=useState("");
@@ -53,11 +54,12 @@ export function ValidraFinanceDestinationPanel(){
   const [clock,setClock]=useState(Date.now);
   useEffect(()=>{setPreview(null);setPreviewMessage("");},[data?.revision]);
   useEffect(()=>{
-    if(!preview)return;
+    if(!preview&&!snapshot)return;
     const timer=window.setInterval(()=>setClock(Date.now()),1000);
     return ()=>window.clearInterval(timer);
-  },[preview]);
+  },[preview,snapshot]);
   const validPreview=preview&&data?.candidate&&preview.revision===data.revision&&preview.amountCents===amountCents&&Date.parse(preview.expiresAt)>clock?preview:null;
+  const readiness=inspectAutoTransferReadiness({snapshot,preview:validPreview,revision:data?.candidate&&!data.storageIssue?data.revision:null,nowMs:clock});
   async function validate(){
     if(busy||!data?.revision||!data.candidate||amountCents===null)return;
     setBusy(true);setPreview(null);setPreviewMessage("");
@@ -122,6 +124,11 @@ export function ValidraFinanceDestinationPanel(){
         {validPreview&&(!validPreview.withinLimits||validPreview.balanceCoversFee===false)&&<p role="alert" className="text-xs text-amber-200">A prévia indicou restrição. Não prossiga com este pagamento sem resolver a recusa no portal.</p>}
         <a href={PORTAL_SEND} target="_blank" rel="noopener noreferrer" className="inline-block rounded-lg border border-emerald-600 px-4 py-2 text-sm font-medium text-emerald-200">Abrir portal ValidraPay — enviar Pix</a>
       </div>
+    </div>
+    <div className="space-y-2 rounded-lg border border-gray-700 bg-gray-950/50 p-3" aria-label="Prontidão da transferência automática">
+      <p className="text-sm font-semibold text-white">Transferência automática · verificação de prontidão</p>
+      <p className="text-xs text-gray-300">Avaliação das leituras já disponíveis. Não cria ordens, não autoriza saques e não faz novas chamadas bancárias. {readiness.remainingCents!==null&&readiness.remainingCents>0?"Faltam "+brl(readiness.remainingCents)+" para a meta.":""}</p>
+      <ul className="space-y-2 text-xs">{readiness.checks.map(check=><li key={check.code} className={check.state==="ok"?"text-emerald-300":check.state==="waiting"?"text-gray-300":"text-amber-200"}><strong>{check.state==="ok"?"Conferido":check.state==="waiting"?"Aguardando":"Bloqueado"}:</strong> {check.detail}</li>)}</ul>
     </div>
     <form className="space-y-3" onSubmit={e=>{e.preventDefault();void change("save");}}>
       <label className="block text-sm text-gray-300" htmlFor="h2-destination-kind">Tipo de chave Pix</label>

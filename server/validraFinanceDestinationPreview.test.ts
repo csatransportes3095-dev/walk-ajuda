@@ -1,3 +1,5 @@
+import {inspectAutoTransferReadiness,type FinanceDestinationPreview} from "../shared/validraFinanceDestinationPreview";
+import type {FinanceSnapshot} from "../shared/validraFinanceView";
 import {afterEach,describe,expect,it,vi} from "vitest";
 import express from "express";
 import jwt from "jsonwebtoken";
@@ -108,4 +110,42 @@ it("requires admin and same-origin POST and accepts only a saved revision",async
   const custom=await fetch(url,{method:"POST",headers,body:JSON.stringify({revision,amountCents:1955})});
   expect(custom.status).toBe(200);
   expect(validate).toHaveBeenLastCalledWith(revision,1955);
+});
+
+
+describe("Automatic transfer readiness — informational only",()=>{
+  const clock=Date.parse("2026-12-26T12:00:00Z");
+  const stamp=new Date(clock).toISOString();
+  const rev="12345678-1234-4234-9234-123456789abc";
+  const snapshot:FinanceSnapshot={mode:"read_only",autoEnabled:false,autoRequested:false,signingSecretConfigured:true,keyFormat:"bearer_key",diagnostics:[],thresholdCents:10000,checkedAt:stamp,role:"representative",permissions:{balance:true,payoutRead:true,payoutWrite:true},balance:{kind:"representative_allowance",availableCents:2014,salesCents:2014,sentCents:0,returnedCents:0,since:"2026-10-21",reportedAt:stamp},balanceIssue:null,history:[],historyIssue:null,moreHistory:false,thresholdReached:false};
+  const preview:FinanceDestinationPreview={revision:rev,recipient:{name:"FIXTURE",documentMasked:"***.123.456-**",institutionName:"BANCO FIXTURE"},ownership:"third_party",amountCents:500,feeCents:50,totalCents:550,withinLimits:true,balanceCoversFee:null,expiresAt:new Date(clock+300000).toISOString(),payoutEnabled:false};
+  const inspect=(s:FinanceSnapshot|undefined=snapshot,p:FinanceDestinationPreview|null=preview,revision:string|null=rev,nowMs=clock)=>inspectAutoTransferReadiness({snapshot:s,preview:p,revision,nowMs});
+  const state=(result:ReturnType<typeof inspect>,code:string)=>result.checks.find(c=>c.code===code)?.state;
+  it("does not turn representative availability or a third-party preview into authority",()=>{
+    const r=inspect();expect(r.payoutEnabled).toBe(false);expect(r.remainingCents).toBe(7986);
+    expect(state(r,"threshold")).toBe("waiting");expect(state(r,"permissions")).toBe("ok");expect(state(r,"funding")).toBe("ok");expect(state(r,"institution")).toBe("blocked");expect(state(r,"authority")).toBe("blocked");expect(state(r,"executor")).toBe("blocked");
+  });
+  it("keeps authorization and execution blocked even with current holder balance and own destination",()=>{
+    const s:FinanceSnapshot={...snapshot,role:"holder",balance:{kind:"account_balance",availableCents:10000,blockedCents:0,reportedAt:stamp},thresholdReached:true,autoRequested:true};
+    const r=inspect(s,{...preview,ownership:"own",amountCents:9708,feeCents:292,totalCents:10000,balanceCoversFee:true});expect(r.payoutEnabled).toBe(false);expect(r.remainingCents).toBe(0);expect(state(r,"threshold")).toBe("ok");expect(state(r,"institution")).toBe("ok");expect(state(r,"authority")).toBe("blocked");expect(state(r,"executor")).toBe("blocked");
+  });
+  it("blocks stale balance, stale preview, changed revision, or inconsistent total",()=>{
+    const stale=inspect(snapshot,preview,rev,clock+301000);expect(stale.remainingCents).toBeNull();expect(state(stale,"preview")).toBe("waiting");expect(state(stale,"permissions")).toBe("blocked");
+    expect(state(inspect(snapshot,preview,"other"),"preview")).toBe("waiting");
+    expect(state(inspect(snapshot,{...preview,totalCents:549}),"preview")).toBe("waiting");
+  });
+  it("uses actual preview fee in funding check and respects a negative limits or balance result",()=>{
+    const r=inspect(snapshot,{...preview,amountCents:2014,feeCents:50,totalCents:2064,withinLimits:false,balanceCoversFee:false});
+    expect(state(r,"funding")).toBe("blocked");expect(state(r,"limits")).toBe("blocked");expect(state(r,"institution")).toBe("blocked");
+  });
+  it("does not mark pending or unknown transfers as reconciled",()=>{
+    for(const status of ["processing","pending_approval","unknown"] as const){
+      const r=inspect({...snapshot,history:[{id:"fixture",status,amountCents:500,feeCents:50,updatedAt:stamp}]});expect(state(r,"history")).toBe("blocked");
+    }
+    expect(state(inspect({...snapshot,history:null,historyIssue:"unavailable"}),"history")).toBe("blocked");
+  });
+  it("fails closed for a mismatched balance role and missing scope",()=>{
+    const r=inspect({...snapshot,role:"holder",permissions:{balance:true,payoutRead:true,payoutWrite:false}});
+    expect(r.remainingCents).toBeNull();expect(state(r,"permissions")).toBe("blocked");expect(state(r,"institution")).toBe("blocked");expect(r.payoutEnabled).toBe(false);
+  });
 });
