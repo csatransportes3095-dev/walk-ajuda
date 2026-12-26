@@ -48,7 +48,9 @@ async function lock(tx:Tx){
 }
 async function expire(tx:Tx,now:number){
   await tx.execute(sql`UPDATE validra_finance_execution_orders SET state='expired' WHERE state='prepared' AND expires_ms<=${now}`);
-  await tx.execute(sql`UPDATE validra_finance_execution_orders SET state='review',reason='submission_uncertain' WHERE state='submitting' AND submitted_ms<${now-120000}`);
+  await tx.execute(sql`UPDATE validra_finance_execution_orders SET state='review',reason='submission_uncertain',claim=NULL WHERE state='submitting' AND submitted_ms<${now-120000}`);
+  const [blocked]=await tx.execute(sql`SELECT id FROM validra_finance_execution_orders WHERE state='review' LIMIT 1`);
+  if(rows<{id:string}>(blocked).length)await tx.execute(sql`UPDATE validra_finance_execution_policy SET mode='off',armed=0,message='review_required' WHERE id=1`);
 }
 async function unresolved(tx:Tx){
   const [r]=await tx.execute(sql`SELECT * FROM validra_finance_execution_orders WHERE state IN ('prepared','submitting','processing','pending_approval','review') ORDER BY created_ms LIMIT 1 FOR UPDATE`);return rows<Row>(r)[0];
@@ -89,10 +91,10 @@ async function prepare(revision:string,amountCents:number,deps:Deps,automaticPol
   const snapshot=await deps.snapshot();
   const available=currentAvailability(snapshot,deps.now());
   if(available===null||available<amountCents||automaticPolicy&&available<threshold)throw Error("permissions_or_balance");
-  let capture:(OfficialOrderPreview&{credentialTag:string})|undefined;
-  const result=await deps.preview(revision,undefined,amountCents,value=>{capture=value;});
-  if(result.status!=="ready"||!capture)throw Error(result.status==="unavailable"&&(result.code==="wait"||result.code==="preview_pending"||result.code==="rate_limited")?"preview_wait":"invalid_preview");
-  const p=result.preview,official=capture;
+  const capture:{value?:OfficialOrderPreview&{credentialTag:string}}={};
+  const result=await deps.preview(revision,undefined,amountCents,value=>{capture.value=value;});
+  if(result.status!=="ready"||!capture.value)throw Error(result.status==="unavailable"&&(result.code==="wait"||result.code==="preview_pending"||result.code==="rate_limited")?"preview_wait":"invalid_preview");
+  const p=result.preview,official=capture.value;
   if(official.credentialTag!==credentials.tag||p.revision!==revision||p.amountCents!==amountCents)throw Error("destination_changed");
   authorizeOrder(snapshot,p,official.maxSendableCents,deps.now(),false);
   const id=randomUUID(),fingerprint=recipientDigest(p.recipient,p.ownership),confirmation=approvalDigest(revision,credentials.tag,official.providerPreviewId,official.ispb,p,official.maxSendableCents);

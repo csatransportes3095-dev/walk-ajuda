@@ -16,7 +16,7 @@ export function recipientDigest(recipient:ExecutionRecipient,ownership:"own"|"th
   return hash(JSON.stringify([recipient.name,recipient.documentMasked,recipient.institutionName,ownership]));
 }
 export function approvalDigest(revision:string,tag:string,providerPreviewId:string,ispb:string,p:FinanceDestinationPreview,maxSendableCents:number|null){
-  return hash(JSON.stringify([revision,tag,providerPreviewId,ispb,recipientDigest(p.recipient,p.ownership),p.amountCents,p.feeCents,p.totalCents,p.withinLimits,p.balanceCoversFee,maxSendableCents,p.expiresAt]));
+  return hash(JSON.stringify([revision,tag,providerPreviewId,ispb,recipientDigest(p.recipient,p.ownership),p.amountCents,p.feeCents,p.totalCents,p.withinLimits,p.balanceCoversFee,maxSendableCents,Date.parse(p.expiresAt)]));
 }
 export function currentAvailability(s:FinanceSnapshot,now:number){
   if(!s.balance||s.balanceIssue!==null||!fresh(s.checkedAt,now)||!fresh(s.balance.reportedAt,now)||!validCents(s.balance.availableCents))return null;

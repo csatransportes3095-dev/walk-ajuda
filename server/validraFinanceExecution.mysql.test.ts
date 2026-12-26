@@ -18,7 +18,7 @@ describe.skipIf(!process.env.VALIDRA_DESTINATION_TEST_DATABASE_URL)("real execut
  let seq=0;
  function deps(){
   const preview=vi.fn(async(rev:string,_deps:unknown,amount=500,capture?:(data:{providerPreviewId:string;ispb:string;maxSendableCents:number|null;credentialTag:string})=>void)=>{
-    const p:FinanceDestinationPreview={revision:rev,recipient:{name:"FIXTURE",documentMasked:"***.123.456-**",institutionName:"BANCO FIXTURE"},ownership:"own",amountCents:amount,feeCents:50,totalCents:amount+50,withinLimits:true,balanceCoversFee:true,expiresAt:new Date(time+300000).toISOString(),payoutEnabled:false};
+    const p:FinanceDestinationPreview={revision:rev,recipient:{name:"FIXTURE",documentMasked:"***.123.456-**",institutionName:"BANCO FIXTURE"},ownership:"own",amountCents:amount,feeCents:50,totalCents:amount+50,withinLimits:true,balanceCoversFee:true,expiresAt:new Date(time+300000).toISOString().replace(".000Z","Z"),payoutEnabled:false};
     capture?.({providerPreviewId:"pvw_"+(++seq).toString(16).padStart(32,"0"),ispb:"12345678",maxSendableCents:10000,credentialTag:previewCredentials()!.tag});
     return {status:"ready" as const,preview:p};
   });
