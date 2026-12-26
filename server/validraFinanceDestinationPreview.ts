@@ -7,6 +7,8 @@ import type { FinanceDestinationPreviewResult } from "../shared/validraFinanceDe
 export const PREVIEW_PATH="/v1/payouts/preview";
 const URL="https://app.validrapay.com"+PREVIEW_PATH;
 export const PREVIEW_AMOUNT="5.00";
+export const isPreviewAmount=(cents:number)=>Number.isSafeInteger(cents)&&cents>=500&&cents<=100000;
+const previewDecimal=(cents:number)=>Math.floor(cents/100)+"."+String(cents%100).padStart(2,"0");
 const money=z.string().regex(/^\d{1,12}\.\d{2}$/).transform(v=>Number(v.replace(".","")));
 const text=z.string().min(1).max(200).refine(v=>v.trim().length>0&&!/[\x00-\x1f\x7f\u202a-\u202e\u2066-\u2069]/.test(v));
 const schema=z.object({
@@ -50,9 +52,11 @@ async function readJson(response:Response):Promise<unknown>{
     return JSON.parse(Buffer.concat(chunks).toString("utf8"));
   }finally{await reader.cancel().catch(()=>undefined);reader.releaseLock();}
 }
-export async function requestDestinationPreview(input:{revision:string;key:string;idem:string;credentials:Credentials},transport:typeof fetch=fetch,now:()=>number=Date.now):Promise<PreviewAttempt>{
-  const body=JSON.stringify({pix_key:input.key,amount:PREVIEW_AMOUNT});
+export async function requestDestinationPreview(input:{revision:string;key:string;idem:string;credentials:Credentials;amountCents?:number},transport:typeof fetch=fetch,now:()=>number=Date.now):Promise<PreviewAttempt>{
   const fallback=(code:string,retrySame:boolean,time=now()+300000):PreviewAttempt=>({result:unavailable(code,new Date(time).toISOString()),retrySame,notBeforeMs:time});
+  const amountCents=input.amountCents??500;
+  if(!isPreviewAmount(amountCents))return fallback("invalid_request",false);
+  const body=JSON.stringify({pix_key:input.key,amount:previewDecimal(amountCents)});
   let response:Response;
   try{
     response=await transport(URL,{method:"POST",headers:{Authorization:input.credentials.authorization,"Content-Type":"application/json",Accept:"application/json","Idempotency-Key":input.idem,"Validra-Request-Signature":signPreview(body,input.idem,input.credentials.secret,Math.floor(now()/1000))},body,redirect:"error",cache:"no-store",signal:AbortSignal.timeout(15000)});
@@ -70,7 +74,7 @@ export async function requestDestinationPreview(input:{revision:string;key:strin
   const parsed=schema.safeParse(raw);
   if(!parsed.success)return fallback("invalid_response",false);
   const p=parsed.data,expiry=Date.parse(p.expires_at);
-  if(p.amount!==500||p.amount+p.fee!==p.total||!Number.isFinite(expiry)||expiry<=time||expiry>time+605000)return fallback("invalid_response",false);
+  if(p.amount!==amountCents||p.amount+p.fee!==p.total||!Number.isFinite(expiry)||expiry<=time||expiry>time+605000)return fallback("invalid_response",false);
   // Never return the provider preview ID: it is usable to construct a later payout.
   return {result:{status:"ready",preview:{revision:input.revision,recipient:{name:p.recipient.name,documentMasked:p.recipient.document_masked,institutionName:p.recipient.institution_name},ownership:p.ownership,amountCents:p.amount,feeCents:p.fee,totalCents:p.total,withinLimits:p.checks.within_limits,balanceCoversFee:p.checks.balance_covers_fee,expiresAt:p.expires_at,payoutEnabled:false}},retrySame:false,notBeforeMs:time+300000};
 }

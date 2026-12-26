@@ -20,3 +20,10 @@ A consulta é manual. A tabela isolada de controle serializa pedidos entre sess�
 A tela mostra nome, documento mascarado, instituição, classificação própria/terceiro relativa à titular da Conta, tarifa, total, verificações e validade de uma resposta oficial bem formada. A prévia é temporária e não constitui confirmação persistente, mandato, prova de saldo nem autorização de saque. Os resultados são mantidos apenas na memória da tela até expiração, recarga ou troca do cadastro. O cadastro original continua protegido; as transferências automáticas permanecem desativadas. A eventual classificação de terceiro deve ser tratada conforme autorização da titular e regras do provedor, sem contornar restrições.
 
 Testes usam respostas sintéticas e MySQL descartável; nenhum request real será disparado por CI. Contrato público: https://app.validrapay.com/docs/api, consultado em 24/12/2026. Testar a operação real somente após revisão, deploy autorizado e clique explícito do ADM. Homologação do saque em sandbox permanece independente.
+
+
+## Envio manual pelo portal autenticado — valor escolhido
+
+A prévia existente permite escolher o valor de R$5,00 a R$1.000,00 em centavos inteiros, mantendo R$5,00 como padrão para clientes antigos. A chave permanece exclusivamente no servidor. O gate existente mantém a espera de cinco minutos e a idempotência por revisão, credencial e valor; o formato antigo de operação representa somente R$5,00. Não há nova tabela nem migração. Respostas com valor divergente são descartadas. Mudar valor ou revisão invalida a prévia exibida.
+
+O link para https://app.validrapay.com/painel/enviar não envia parâmetros, chave, valores, identificadores de prévia ou ordens. A operação real continua sendo iniciada e confirmada exclusivamente no portal autenticado da instituição. A permissão da API, a prévia e o histórico não comprovam mandato do titular; a disponibilidade de representante não é saldo institucional. O H2 não envia Pix diretamente, não contorna o autenticador, não modifica credenciais ou limites, e não ativa transferências automáticas. O contrato de envio direto e a homologação continuam separados, conforme issue #980.
