@@ -83,6 +83,17 @@ describe.skipIf(!process.env.VALIDRA_DESTINATION_TEST_DATABASE_URL)("real execut
   await changeFinanceExecution({action:"pause"},d);await changeFinanceExecution({action:"cancel",id:prepared.order!.id},d);await tickFinanceExecution(d);
   expect((await getFinanceExecutionView(d)).order).toBeNull();expect(d.preview).toHaveBeenCalledTimes(2);expect(d.submit).not.toHaveBeenCalled();
  });
+ it("keeps a configured automatic routine armed during the shared preview wait, then submits once when the wait clears",async()=>{
+  const d=deps(),o=(await changeFinanceExecution({action:"prepare",revision,amountCents:500},d)).order!;
+  await changeFinanceExecution({action:"configure",id:o.id,confirmationHash:o.confirmationHash,totalCents:o.totalCents,confirmed:true,mode:"auto",dailyCapCents:10000},d);
+  const waiting={...d,preview:vi.fn(async()=>({status:"unavailable" as const,code:"wait",retryAt:new Date(time+300000).toISOString(),payoutEnabled:false as const}))};
+  await tickFinanceExecution(waiting);
+  const status=await getFinanceExecutionView(d);
+  expect(status.mode).toBe("auto");expect(status.armed).toBe(true);expect(status.order).toBeNull();expect(d.submit).not.toHaveBeenCalled();
+  time+=300000;
+  await tickFinanceExecution(d);await tickFinanceExecution(d);
+  expect((await getFinanceExecutionView(d)).order?.state).toBe("processing");expect(d.submit).toHaveBeenCalledTimes(1);
+ });
  it("automates only the explicitly authorized known-destination order with durable one-shot threshold",async()=>{
   const d=deps(),o=(await changeFinanceExecution({action:"prepare",revision,amountCents:500},d)).order!;
   await changeFinanceExecution({action:"configure",id:o.id,confirmationHash:o.confirmationHash,totalCents:o.totalCents,confirmed:true,mode:"auto",dailyCapCents:10000},d);

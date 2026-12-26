@@ -42,8 +42,8 @@ export function ValidraFinanceExecutionPanel({query,revision,amountCents,amountC
         <fieldset disabled={mutation.isPending} className="space-y-2">{amountControl}</fieldset>
         {waiting&&<p role="status" className="text-sm text-amber-200">Nova consulta disponível em {countdown} (às {new Date(retryMs).toLocaleTimeString("pt-BR",{timeZone:"America/Sao_Paulo"})}). Aguarde o prazo; não é necessário validar duas vezes.</p>}
         {!revision&&<p className="text-xs text-amber-200">Cadastre ou atualize a chave Pix antes de preparar.</p>}
-        <button type="button" disabled={busy||waiting||!revision||amountCents===null} onClick={()=>revision&&amountCents!==null&&mutation.mutate({action:"prepare",revision,amountCents})} className="w-full rounded-lg bg-sky-700 px-4 py-3 text-sm font-semibold text-white disabled:opacity-50 sm:w-auto">{mutation.isPending?"Consultando a ValidraPay…":waiting?"Aguardando intervalo de segurança":"Preparar Pix"}</button>
-        <p className="text-xs text-gray-400">Uma consulta confirma recebedor, valor e tarifa. Depois você escolhe enviar agora ou configurar saques futuros.</p>
+        <button type="button" disabled={busy||waiting||!revision||amountCents===null} onClick={()=>revision&&amountCents!==null&&mutation.mutate({action:"prepare",revision,amountCents})} className="w-full rounded-lg bg-sky-700 px-4 py-3 text-sm font-semibold text-white disabled:opacity-50 sm:w-auto">{mutation.isPending?"Consultando a ValidraPay…":waiting?"Aguardando intervalo de segurança":"Configurar saque automático"}</button>
+        <p className="text-xs text-gray-400">Confira o destinatário, valor e tarifa uma única vez para configurar a rotina. Nesta etapa, nenhum Pix é enviado.</p>
       </div>}
       <button type="button" disabled={mutation.isPending} onClick={()=>mutation.mutate({action:"pause"})} className="rounded border border-gray-600 px-3 py-2 text-sm text-white">Pausar rotina</button>
       {o&&<div className="space-y-2 rounded border border-gray-700 p-3 text-sm text-gray-200">
@@ -52,16 +52,22 @@ export function ValidraFinanceExecutionPanel({query,revision,amountCents,amountC
         <p>{o.ownership==="own"?"Destino próprio":"Terceiro"} · {o.bankBalanceConfirmed?"Saldo institucional confirmado na prévia":"Saldo institucional não confirmado; depende da instituição"}</p>
         <div className="grid grid-cols-1 gap-2 rounded-lg bg-gray-950/60 p-3 sm:grid-cols-3"><span>Pix <strong className="block text-white">{brl(o.amountCents)}</strong></span><span>Tarifa <strong className="block text-white">{brl(o.feeCents)}</strong></span><span>Total <strong className="block text-white">{brl(o.totalCents)}</strong></span></div>
         {base&&<p className="text-xs text-gray-400">Prévia válida até {new Date(o.expiresAt).toLocaleTimeString("pt-BR",{timeZone:"America/Sao_Paulo"})}. {Date.parse(o.expiresAt)<=clock?"Expirada; atualize o controle.":""}</p>}
-        {base&&<><p className="text-xs text-amber-200">Confira o recebedor. Confirmar solicita um Pix real pela API, sujeito à aprovação e conferências da ValidraPay. Não compartilhe códigos.</p>
-          <button type="button" disabled={mutation.isPending||Date.parse(o.expiresAt)<=clock} onClick={()=>{if(window.confirm("Confirmar solicitação REAL de Pix de "+brl(o.amountCents)+" para "+o.recipient.name+", total "+brl(o.totalCents)+"?"))mutation.mutate({action:"confirm",...base});}} className="rounded bg-emerald-700 px-3 py-2 font-medium text-white disabled:opacity-50">Enviar Pix agora</button>
-          <button type="button" disabled={mutation.isPending} onClick={()=>mutation.mutate({action:"cancel",id:o.id})} className="ml-2 rounded border border-gray-600 px-3 py-2">Cancelar preparação</button>
+        {base&&<>
           <div className="space-y-2 border-t border-gray-700 pt-2">
             <p className="font-semibold text-white">Configurar saque automático</p>
             <p className="text-xs">Quando a disponibilidade atingir R$ 100,00, a rotina usará o valor deste Pix, respeitando a tarifa máxima e o teto diário incluindo tarifas.</p>
             <label className="block text-xs" htmlFor="h2-pix-cap">Teto diário (R$)</label><input id="h2-pix-cap" value={cap} onChange={e=>setCap(e.target.value)} inputMode="decimal" className="w-full rounded border border-gray-700 bg-gray-950 p-2"/>
-            <div className="flex flex-wrap gap-2">
-              <button type="button" disabled={mutation.isPending||Date.parse(o.expiresAt)<=clock||!Number.isSafeInteger(capNumber)||capNumber<o.totalCents||capNumber>100000} onClick={()=>configure("prepare")} className="rounded border border-sky-600 px-3 py-2">Preparar automaticamente (confirmar cada Pix)</button>
-              {!o.newDestination&&<button type="button" disabled={mutation.isPending||Date.parse(o.expiresAt)<=clock||!Number.isSafeInteger(capNumber)||capNumber<o.totalCents||capNumber>100000} onClick={()=>configure("auto")} className="rounded border border-emerald-600 px-3 py-2">Ativar solicitações automáticas</button>}
+            <div className="space-y-2">
+              {!o.newDestination?<button type="button" disabled={mutation.isPending||Date.parse(o.expiresAt)<=clock||!Number.isSafeInteger(capNumber)||capNumber<o.totalCents||capNumber>100000} onClick={()=>configure("auto")} className="w-full rounded-lg bg-emerald-700 px-4 py-3 font-semibold text-white disabled:opacity-50 sm:w-auto">Ativar saque automático</button>:<p role="status" className="text-sm text-amber-200">A instituição informou que o destino é novo. A rotina de envio automático só está disponível para destinos já utilizados e conferidos.</p>}
+              <details className="space-y-2 rounded border border-gray-700 p-2">
+                <summary className="cursor-pointer text-sm text-gray-300">Outras opções de saque</summary>
+                <p className="text-xs text-amber-200">Enviar agora solicita um Pix real, sujeito à aprovação e conferências da ValidraPay. Não compartilhe códigos.</p>
+                <div className="flex flex-wrap gap-2">
+          <button type="button" disabled={mutation.isPending||Date.parse(o.expiresAt)<=clock} onClick={()=>{if(window.confirm("Confirmar solicitação REAL de Pix de "+brl(o.amountCents)+" para "+o.recipient.name+", total "+brl(o.totalCents)+"?"))mutation.mutate({action:"confirm",...base});}} className="rounded bg-emerald-700 px-3 py-2 font-medium text-white disabled:opacity-50">Enviar Pix agora</button>
+                  <button type="button" disabled={mutation.isPending||Date.parse(o.expiresAt)<=clock||!Number.isSafeInteger(capNumber)||capNumber<o.totalCents||capNumber>100000} onClick={()=>configure("prepare")} className="rounded border border-sky-600 px-3 py-2">Preparar automaticamente (confirmar cada Pix)</button>
+                </div>
+              </details>
+          <button type="button" disabled={mutation.isPending} onClick={()=>mutation.mutate({action:"cancel",id:o.id})} className="ml-2 rounded border border-gray-600 px-3 py-2">Cancelar preparação</button>
             </div>
             <p className="text-xs text-gray-400">O primeiro envio para um novo destino exige confirmação individual. Solicitação automática não concede mandato: a instituição decide se exige aprovação e verifica saldo e limites. Rotinas rearmam após leitura abaixo da meta e exigem nova autorização após reinício. Pausar não cancela ordem já em envio.</p>
           </div>
