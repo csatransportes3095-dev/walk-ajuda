@@ -23,10 +23,14 @@ export function currentAvailability(s:FinanceSnapshot,now:number){
   if(s.role==="holder"&&s.balance.kind!=="account_balance"||s.role==="representative"&&s.balance.kind!=="representative_allowance"||!s.role)return null;
   return s.balance.availableCents;
 }
-export function authorizeOrder(s:FinanceSnapshot,p:FinanceDestinationPreview,maxSendableCents:number|null,now:number,automatic:boolean,newDestination=true){
-  const available=currentAvailability(s,now),expiry=Date.parse(p.expiresAt);
+export function authorizeExecutionSnapshot(s:FinanceSnapshot,now:number){
+  const available=currentAvailability(s,now);
   if(available===null||!s.permissions?.balance||!s.permissions.payoutRead||!s.permissions.payoutWrite||!s.signingSecretConfigured)throw Error("permissions_or_balance");
   if(s.historyIssue!==null||!Array.isArray(s.history)||s.history.some(h=>["processing","pending_approval","unknown"].includes(h.status)))throw Error("history_pending");
+  return available;
+}
+export function authorizeOrder(s:FinanceSnapshot,p:FinanceDestinationPreview,maxSendableCents:number|null,now:number,automatic:boolean,newDestination=true){
+  const available=authorizeExecutionSnapshot(s,now),expiry=Date.parse(p.expiresAt);
   if(!Number.isFinite(expiry)||expiry<=now||expiry>now+605000||p.payoutEnabled!==false||!validCents(p.amountCents)||p.amountCents<500||p.amountCents>100000||!validCents(p.feeCents)||p.totalCents!==p.amountCents+p.feeCents||p.withinLimits!==true)throw Error("invalid_preview");
   if(available<p.totalCents||p.balanceCoversFee===false||maxSendableCents!==null&&(!validCents(maxSendableCents)||maxSendableCents<p.amountCents))throw Error("insufficient_or_limit");
   if(s.role==="holder"&&(p.balanceCoversFee!==true||maxSendableCents===null))throw Error("institution_balance");

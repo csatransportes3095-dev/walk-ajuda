@@ -1,5 +1,5 @@
 import {afterEach,describe,expect,it,vi} from "vitest";
-import {authorizeOrder,classifyExecution,executionEnabled,recipientDigest,submitExecution,observeExecution} from "./validraFinanceExecution";
+import {authorizeExecutionSnapshot,authorizeOrder,classifyExecution,executionEnabled,recipientDigest,submitExecution,observeExecution} from "./validraFinanceExecution";
 import {previewCredentials} from "./validraFinanceDestinationPreview";
 import type {FinanceSnapshot} from "../shared/validraFinanceView";
 import type {FinanceDestinationPreview} from "../shared/validraFinanceDestinationPreview";
@@ -30,6 +30,12 @@ describe("H2 real execution contract with fixture transport only",()=>{
   expect(()=>authorizeOrder(s,{...p,balanceCoversFee:null},9700,now,false)).toThrow("institution_balance");
   expect(()=>authorizeOrder({...s,history:[{id,status:"pending_approval",amountCents:500,feeCents:50,updatedAt:stamp}]},p,9700,now,false)).toThrow("history_pending");
   expect(()=>authorizeOrder(s,p,9700,now+121000,false)).toThrow("permissions_or_balance");
+ });
+ it("checks the existing balance, permissions and history requirements before using a preview",()=>{
+  expect(authorizeExecutionSnapshot(s,now)).toBe(12000);
+  expect(()=>authorizeExecutionSnapshot({...s,history:null,historyIssue:"unavailable"},now)).toThrow("history_pending");
+  expect(()=>authorizeExecutionSnapshot({...s,permissions:{balance:true,payoutRead:true,payoutWrite:false}},now)).toThrow("permissions_or_balance");
+  expect(()=>authorizeExecutionSnapshot(s,now+121000)).toThrow("permissions_or_balance");
  });
  it("sends only the exact official preview body once and never treats 202 as paid",async()=>{
   vi.stubEnv("VALIDRA_FINANCE_EXECUTION_ENABLED","true");
