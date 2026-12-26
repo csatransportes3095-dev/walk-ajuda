@@ -14,6 +14,8 @@ import { registerValidraFinanceMonitorRoute } from "../validraFinanceReadMonitor
 import { registerValidraFinanceDestinationRoute } from "../validraFinanceDestinationRoute";
 import { registerValidraFinanceDestinationPreviewRoute } from "../validraFinanceDestinationPreviewRoute";
 import { startValidraFinanceMonitor } from "../validraFinanceReadMonitor";
+import { registerValidraFinanceExecutionRoute } from "../validraFinanceExecutionRoute";
+import { startFinanceExecutionWorker } from "../validraFinanceExecutionStore";
 import { startValidraRecoveryWorker } from "../validraPaymentRecovery";
 import { startValidraCartWorker } from "../validraCartWorker";
 import { startChassiCorePaymentWorker } from "../chassiCorePayments";
@@ -305,6 +307,7 @@ async function startServer() {
   registerValidraFinanceMonitorRoute(app);
   registerValidraFinanceDestinationRoute(app);
   registerValidraFinanceDestinationPreviewRoute(app);
+  registerValidraFinanceExecutionRoute(app);
   app.use(createSiteAccessGateway());
   const server = createServer(app);
   // Recuperação automática e idempotente do agendamento encerrado por engano.
@@ -782,6 +785,7 @@ async function startServer() {
     });
     startValidraCartWorker();
     startValidraFinanceMonitor();
+    startFinanceExecutionWorker();
     startChassiCorePaymentWorker();
     // Empréstimos: reconcilia multas sem depender do ADM aberto.
     // Reutiliza a rotina do painel e os bloqueios de concorrência do MySQL.

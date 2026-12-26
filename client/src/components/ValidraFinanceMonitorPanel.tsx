@@ -27,9 +27,9 @@ export function ValidraFinanceMonitorPanel(){
     <p className="text-xs text-gray-400">{data?.emailReady?"Canal de e-mail do ADM disponível.":"E-mail do ADM ou serviço de envio ainda não disponível."} E-mails atuais de pagamento não são alterados. Confira o destinatário administrativo nas configurações de e-mail antes de ativar. Avisos que já estiverem em envio poderão terminar após a pausa. WhatsApp ainda não integrado.</p>
     {mutation.isError&&<p role="alert" className="text-sm text-amber-200">Não foi possível salvar o controle. Confira a sessão e o canal de e-mail.</p>}
     <div className="rounded-lg border border-amber-900/60 p-3 text-sm text-amber-100 space-y-1">
-      <p className="flex items-center gap-2 font-medium"><ShieldCheck className="h-5 w-5"/> Transferência automática desativada</p>
+      <p className="flex items-center gap-2 font-medium"><ShieldCheck className="h-5 w-5"/> Monitoramento não movimenta dinheiro</p>
       <p>O cadastro do destinatário pelo ADM é exibido no painel acima. {data?.destinationConfigured?"Há também uma configuração de ambiente antiga, que não autoriza envios.":""}</p>
-      <p className="text-xs">A ativação do envio exigirá mandato do titular, validação oficial do destino e uma etapa separada de segurança. Os botões acima não movimentam dinheiro.</p>
+      <p className="text-xs">O controle de execução no cadastro do destinatário é separado. Os botões acima não movimentam dinheiro.</p>
     </div>
     <h4 className="flex items-center gap-2 font-semibold text-white"><BellRing className="h-4 w-4"/> Alertas financeiros persistentes</h4>
     {!data?<p className="text-sm text-gray-400">Não foi possível consultar os alertas.</p>:data.events.length===0?<p className="text-sm text-gray-400">Nenhum novo evento registrado. O histórico anterior não gera avisos retroativos.</p>:<div className="max-h-96 overflow-y-auto space-y-2">{data.events.map(e=><div key={e.id} className="rounded-lg border border-gray-800 bg-gray-950/50 p-3"><p className="text-sm text-white">{e.message}</p><p className="mt-1 text-xs text-gray-400">{date(e.occurredAt)} · {mailLabels[e.emailState]}</p></div>)}</div>}

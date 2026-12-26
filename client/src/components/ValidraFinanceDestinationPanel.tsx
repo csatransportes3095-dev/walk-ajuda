@@ -4,6 +4,7 @@ import { Landmark, LockKeyhole } from "lucide-react";
 import type { FinanceDestinationChange, FinanceDestinationKind, FinanceDestinationView } from "@shared/validraFinanceDestination";
 import { inspectAutoTransferReadiness, type FinanceDestinationPreview, type FinanceDestinationPreviewResult } from "@shared/validraFinanceDestinationPreview";
 import type { FinanceSnapshot } from "@shared/validraFinanceView";
+import { ValidraFinanceExecutionPanel } from "./ValidraFinanceExecutionPanel";
 const previewPath="/api/admin/validra-finance/destination-preview";
 const PORTAL_SEND="https://app.validrapay.com/painel/enviar";
 function parsePreviewCents(value:string):number|null{
@@ -97,7 +98,7 @@ export function ValidraFinanceDestinationPanel({snapshot}:{snapshot?:FinanceSnap
       <p className="font-medium text-white">{!data?"Cadastro indisponível ou aguardando leitura":data.storageIssue?"Cadastro protegido indisponível. Cadastre novamente ou remova.":data.candidate?"Chave cadastrada: "+labels[data.candidate.kind]+" · "+data.candidate.maskedKey:"Nenhum destinatário cadastrado no ADM."}</p>
       {data?.candidate&&<p className="text-xs text-gray-400">Gravado em {new Date(data.candidate.savedAt).toLocaleString("pt-BR",{timeZone:"America/Sao_Paulo"})}.</p>}
       <p className="text-amber-200">{validPreview?"Prévia oficial disponível para conferência; não autoriza envio.":preview?"Prévia expirada. Consulte novamente.":"Validação bancária pendente: consulte a prévia oficial."}</p>
-      <p className="flex items-center gap-2 text-amber-200"><LockKeyhole className="h-4 w-4"/> Transferência automática desativada</p>
+      <p className="flex items-center gap-2 text-amber-200"><LockKeyhole className="h-4 w-4"/> Consulta e cadastro não enviam Pix. Controle de execução abaixo.</p>
     </div>
     <div className="space-y-3 rounded-lg border border-gray-700 bg-gray-950/50 p-3">
       <p className="text-sm font-semibold text-white">Validação bancária oficial</p>
@@ -130,6 +131,7 @@ export function ValidraFinanceDestinationPanel({snapshot}:{snapshot?:FinanceSnap
       <p className="text-xs text-gray-300">Avaliação das leituras já disponíveis. Não cria ordens, não autoriza saques e não faz novas chamadas bancárias. {readiness.remainingCents!==null&&readiness.remainingCents>0?"Faltam "+brl(readiness.remainingCents)+" para a meta.":""}</p>
       <ul className="space-y-2 text-xs">{readiness.checks.map(check=><li key={check.code} className={check.state==="ok"?"text-emerald-300":check.state==="waiting"?"text-gray-300":"text-amber-200"}><strong>{check.state==="ok"?"Conferido":check.state==="waiting"?"Aguardando":"Bloqueado"}:</strong> {check.detail}</li>)}</ul>
     </div>
+    <ValidraFinanceExecutionPanel revision={data?.candidate&&!data.storageIssue?data.revision:null} amountCents={amountCents}/>
     <form className="space-y-3" onSubmit={e=>{e.preventDefault();void change("save");}}>
       <label className="block text-sm text-gray-300" htmlFor="h2-destination-kind">Tipo de chave Pix</label>
       <select id="h2-destination-kind" disabled={busy||!data} value={kind} onChange={e=>{setKind(e.target.value as FinanceDestinationKind);setKey("");setConfirmed(false);}} className="w-full rounded-lg border border-gray-700 bg-gray-950 p-2 text-white">

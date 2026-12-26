@@ -4,6 +4,9 @@ on:
     branches: [fix/h2ads-proxy-failover-20261213]
     paths:
       - 'server/validraFinanceDestination*.ts'
+      - 'server/validraFinanceExecution*.ts'
+      - 'shared/validraFinanceExecution.ts'
+      - 'client/src/components/ValidraFinanceExecutionPanel.tsx'
       - 'shared/validraFinanceDestination.ts'
       - 'shared/validraFinanceDestinationPreview.ts'
       - 'client/src/components/ValidraFinanceDestinationPanel.tsx'
@@ -37,7 +40,7 @@ jobs:
           set -euo pipefail
           git diff --name-only "$BASE_SHA" HEAD | while IFS= read -r file; do
             case "$file" in
-              server/validraFinanceDestinationPreview.ts|server/validraFinanceDestinationPreviewStore.ts|server/validraFinanceDestinationPreviewRoute.ts|server/validraFinanceDestinationPreview.test.ts|server/validraFinanceDestinationPreview.mysql.test.ts|shared/validraFinanceDestinationPreview.ts|server/validraFinanceDestination.ts|server/validraFinanceDestinationStore.ts|server/validraFinanceDestinationRoute.ts|server/validraFinanceDestination.test.ts|server/validraFinanceDestination.mysql.test.ts|shared/validraFinanceDestination.ts|client/src/components/ValidraFinanceDestinationPanel.tsx|client/src/components/ValidraFinanceReadPanel.tsx|client/src/components/ValidraFinanceMonitorPanel.tsx|server/_core/index.ts|.github/workflows/validra-finance-destination.yml|docs/validra-finance-destination.md) ;;
+              server/validraFinanceDestinationPreview.ts|server/validraFinanceDestinationPreviewStore.ts|server/validraFinanceDestinationPreviewRoute.ts|server/validraFinanceDestinationPreview.test.ts|server/validraFinanceDestinationPreview.mysql.test.ts|shared/validraFinanceDestinationPreview.ts|server/validraFinanceDestination.ts|server/validraFinanceDestinationStore.ts|server/validraFinanceDestinationRoute.ts|server/validraFinanceDestination.test.ts|server/validraFinanceDestination.mysql.test.ts|shared/validraFinanceDestination.ts|client/src/components/ValidraFinanceDestinationPanel.tsx|client/src/components/ValidraFinanceReadPanel.tsx|client/src/components/ValidraFinanceMonitorPanel.tsx|server/_core/index.ts|.github/workflows/validra-finance-destination.yml|docs/validra-finance-destination.md|server/validraFinanceRead.ts|server/validraFinanceRead.test.ts|shared/validraFinanceView.ts|.github/workflows/validra-finance-readonly.yml|server/validraFinanceSandboxProtocol.ts|server/validraFinanceSandboxProtocol.test.ts|server/validraFinanceExecution.ts|server/validraFinanceExecutionStore.ts|server/validraFinanceExecutionRoute.ts|server/validraFinanceExecution.test.ts|server/validraFinanceExecution.mysql.test.ts|shared/validraFinanceExecution.ts|client/src/components/ValidraFinanceExecutionPanel.tsx) ;;
               *) echo "Unexpected change outside recipient registration: $file"; exit 1 ;;
             esac
           done
@@ -48,7 +51,7 @@ jobs:
           cache: pnpm
       - run: pnpm install --frozen-lockfile
       - name: Recipient validation, encryption, and admin access tests
-        run: pnpm exec vitest run server/validraFinanceDestination.test.ts server/validraFinanceDestinationPreview.test.ts
+        run: pnpm exec vitest run server/validraFinanceDestination.test.ts server/validraFinanceDestinationPreview.test.ts server/validraFinanceExecution.test.ts
       - name: Isolated MySQL persistence and concurrency tests
         env:
           VALIDRA_DESTINATION_TEST_DATABASE_URL: mysql://root:destination_fixture_only@127.0.0.1:3306/h2_validra_destination_test
@@ -56,4 +59,5 @@ jobs:
           test -n "$VALIDRA_DESTINATION_TEST_DATABASE_URL"
           pnpm exec vitest run server/validraFinanceDestination.mysql.test.ts
           pnpm exec vitest run server/validraFinanceDestinationPreview.mysql.test.ts
+          pnpm exec vitest run server/validraFinanceExecution.mysql.test.ts
       - run: pnpm build

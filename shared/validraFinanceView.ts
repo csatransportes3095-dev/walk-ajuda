@@ -24,6 +24,7 @@ export type FinanceSnapshot = {
   thresholdCents: number;
   checkedAt: string;
   role: FinanceRole | null;
+  principalPermissions?: {kind:"holder"|"unavailable";observedAt:string}|{kind:"reported";names:string[];observedAt:string}|null;
   permissions: { balance: boolean; payoutRead: boolean; payoutWrite: boolean } | null;
   balance: FinanceBalance | null;
   balanceIssue: FinanceIssue | null;

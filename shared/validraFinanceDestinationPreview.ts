@@ -54,6 +54,6 @@ export function inspectAutoTransferReadiness(input: {
   const historyClear=historyCurrent&&!s!.history!.some(h=>h.status==="processing"||h.status==="pending_approval"||h.status==="unknown");
   add("history",historyClear?"ok":"blocked",!historyCurrent?"Histórico atual indisponível.":historyClear?"Nenhuma pendência nos registros recentes consultados; não é extrato completo.":"Há envio pendente, em processamento ou incerto; requer conciliação.");
   add("authority","blocked",validPreview&&p!.ownership==="third_party"?"Destinatário de terceiro; autorização bancária para automação não registrada.":s?.role==="representative"?"Mandato de envio do representante não comprovado.":"Autorização para automação ainda não registrada.");
-  add("executor","blocked","Envio direto e motor de execução real ainda não homologados. Nenhum Pix será criado.");
+  add("executor","blocked","Esta avaliação informativa não cria ordens. Consulte o controle separado de execução para preparação, confirmação e estado da rotina.");
   return {payoutEnabled:false,checks,remainingCents:remaining};
 }

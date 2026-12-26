@@ -4,6 +4,7 @@ on:
     branches: [fix/h2ads-proxy-failover-20261213]
     paths:
       - 'server/validraFinanceRead*.ts'
+      - 'server/validraFinanceSandboxProtocol*.ts'
       - 'server/_core/index.ts'
       - 'shared/validraFinanceView.ts'
       - 'shared/validraFinanceMonthly.ts'
@@ -46,7 +47,7 @@ jobs:
           cache: pnpm
       - run: pnpm install --frozen-lockfile
       - name: Synthetic API and admin authorization tests
-        run: pnpm exec vitest run server/validraFinanceRead.test.ts server/validraFinanceReadRoute.test.ts server/validraFinanceReadMonthly.test.ts server/validraFinanceReadMonitor.test.ts server/validraPay.test.ts server/validraCartApi.test.ts server/validraCartTotals.test.ts server/checkoutPaymentProvider.exclusive.test.ts
+        run: pnpm exec vitest run server/validraFinanceRead.test.ts server/validraFinanceSandboxProtocol.test.ts server/validraFinanceReadRoute.test.ts server/validraFinanceReadMonthly.test.ts server/validraFinanceReadMonitor.test.ts server/validraPay.test.ts server/validraCartApi.test.ts server/validraCartTotals.test.ts server/checkoutPaymentProvider.exclusive.test.ts
       - name: Isolated MySQL monitor concurrency and restart tests
         env:
           VALIDRA_FINANCE_TEST_DATABASE_URL: mysql://root:finance_fixture_only@127.0.0.1:3306/h2_validra_finance_test

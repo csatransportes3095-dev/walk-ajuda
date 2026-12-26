@@ -10,8 +10,11 @@ const time = z.string().max(40).refine(v => /^\d{4}-\d{2}-\d{2}T/.test(v) && Num
 const meSchema = z.object({
   environment: z.literal("production"),
   api_key: z.object({ scopes: z.array(z.string()) }),
-  principal: z.object({ role: z.enum(["holder", "representative"]) }),
+  principal: z.object({ role: z.enum(["holder", "representative"]), permissions: z.unknown().optional() }),
 });
+// The provider documents an array of active permission identifiers, but not a
+// specific mandate identifier. Do not infer a mandate from any returned name.
+const principalPermissionNames=z.array(z.string().max(48).regex(/^[a-z][a-z0-9]*(?:_[a-z0-9]+){1,5}$/).refine(v=>! /^(vpk|vps|vpw|pay|pvw|cli|req)_/.test(v))).max(32);
 const balanceSchema = z.discriminatedUnion("kind", [
   z.object({ kind: z.literal("account_balance"), status: z.literal("ready"), available: money, blocked: money, read_at: time, source: z.literal("institution") }),
   z.object({ kind: z.literal("representative_allowance"), available_to_send: money, sales_total: money, sent_total: money, recipient_returned_total: money, since: z.string().regex(/^\d{4}-\d{2}-\d{2}$/), computed_at: time }),
@@ -103,7 +106,7 @@ export function createValidraFinanceReader(env: NodeJS.ProcessEnv = process.env,
     const snapshot: FinanceSnapshot = {
       mode: "read_only", autoEnabled: false, autoRequested, signingSecretConfigured, keyFormat: credential.format, diagnostics: [],
       thresholdCents: VALIDRA_FINANCE_THRESHOLD_CENTS, checkedAt: new Date(now()).toISOString(),
-      role: null, permissions: null, balance: null, balanceIssue: null,
+      role: null, permissions: null, principalPermissions: null, balance: null, balanceIssue: null,
       history: null, historyIssue: null, moreHistory: false, thresholdReached: false,
     };
     let waitMs = VALIDRA_FINANCE_REFRESH_MS;
@@ -135,6 +138,9 @@ export function createValidraFinanceReader(env: NodeJS.ProcessEnv = process.env,
       if (!key) throw new FinanceReadError(credential.format === "missing" ? "not_configured" : "invalid_key");
       const me = parse(meSchema, await get("/me"));
       snapshot.role = me.principal.role;
+      const observedAt=new Date(now()).toISOString();
+      const reported=principalPermissionNames.safeParse(me.principal.permissions);
+      snapshot.principalPermissions=me.principal.role==="holder"&&me.principal.permissions===null?{kind:"holder",observedAt}:me.principal.role==="representative"&&reported.success?{kind:"reported",names:[...new Set(reported.data)].sort(),observedAt}:{kind:"unavailable",observedAt};
       const scopes = me.api_key.scopes;
       snapshot.permissions = { balance: scopes.includes("balance:read"), payoutRead: scopes.includes("withdrawals:read"), payoutWrite: scopes.includes("withdrawals:write") };
       await Promise.all([
@@ -184,12 +190,14 @@ export function createValidraFinanceReader(env: NodeJS.ProcessEnv = process.env,
       lastConfig = config; generation++; cached = null; cachedUntil = 0; inFlight = null;
     }
     if (cached && now() < cachedUntil) {
+      const identityAge=now()-Date.parse(cached.principalPermissions?.observedAt??"");
+      const view=Number.isFinite(identityAge)&&identityAge>=-5000&&identityAge<=120000?cached:{...cached,principalPermissions:null};
       // A longer Retry-After from history must never keep an old balance
       // marked eligible. A failed provider read is not a balance of zero.
       if (cached.balance && now() - Date.parse(cached.balance.reportedAt) > 120_000) {
-        return { ...cached, balance: null, balanceIssue: "unavailable", thresholdReached: false };
+        return { ...view, balance: null, balanceIssue: "unavailable", thresholdReached: false };
       }
-      return cached;
+      return view;
     }
     if (inFlight) return inFlight;
     const current = generation;
