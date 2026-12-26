@@ -121,7 +121,7 @@ export async function changeGroupMonitorCodeLink(input:{id:string;groupId:string
 
 /** Review is bound to the same live participant and lock order as existing confirmations. */
 export async function reviewGroupMonitorLink(input:{id:string;groupId:string;memberId:string;label:string;
-  action:"inspect"|"request"|ReferenceReviewAction;correctedFirstName?:string;attested?:boolean;referenceKey?:string}):Promise<ReviewResult>{
+  action:"inspect"|"request"|"request_contact"|ReferenceReviewAction;correctedFirstName?:string;attested?:boolean;referenceKey?:string;confirmedPhone?:string;expectedCustomerNumber?:number}):Promise<ReviewResult>{
   const db=await database();
   await ensureGroupMonitorCodeLinks(db);
   await ensureGroupMonitorCorrections(db);
