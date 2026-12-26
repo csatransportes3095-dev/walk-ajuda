@@ -5,7 +5,7 @@ import { getAdminJwtSecret } from "./adminJwt";
 import { isSystemRestoreLocked } from "./backupRestoreService";
 import { openDestination } from "./validraFinanceDestination";
 import { ensureDestinationStorage } from "./validraFinanceDestinationStore";
-import { previewCredentials,requestDestinationPreview,unavailable,type PreviewAttempt } from "./validraFinanceDestinationPreview";
+import { previewCredentials,requestDestinationPreview,unavailable,isPreviewAmount,type PreviewAttempt } from "./validraFinanceDestinationPreview";
 import type { FinanceDestinationPreviewResult } from "../shared/validraFinanceDestinationPreview";
 
 type DB=NonNullable<Awaited<ReturnType<typeof getDb>>>;
@@ -21,7 +21,8 @@ export async function ensurePreviewGate(db:DB){
   await db.execute(sql`INSERT IGNORE INTO validra_finance_destination_preview_gate(id) VALUES(1)`);
 }
 // No recipient details or provider preview ID are stored. Only rate control.
-export async function validateFinanceDestination(revision:string,deps={transport:fetch,now}):Promise<FinanceDestinationPreviewResult>{
+export async function validateFinanceDestination(revision:string,deps={transport:fetch,now},amountCents=500):Promise<FinanceDestinationPreviewResult>{
+  if(!isPreviewAmount(amountCents))return unavailable("invalid_request");
   if(isSystemRestoreLocked())return unavailable("unavailable");
   const credentials=previewCredentials(),secret=getAdminJwtSecret();
   if(!credentials||!secret)return unavailable("not_configured");
@@ -39,8 +40,13 @@ export async function validateFinanceDestination(revision:string,deps={transport
     if(next>time)return {error:unavailable("wait",new Date(next).toISOString())} as const;
     // Reuse same body, revision and credentials on uncertain results.
     // Idempotency is documented for 72h; never retry a changed destination.
-    const same=Boolean(gate.retry_same&&gate.operation_id&&gate.revision===revision&&gate.credential_tag===credentials.tag&&time-Number(gate.started_ms)<72*3600000);
-    const operationId=same?gate.operation_id!:"pvw-h2-"+randomUUID();
+    // Bind the exact amount to the existing durable operation ID without a schema
+    // migration. The legacy format represented only the fixed R$5 preview.
+    const prefix="pvw-h2-"+amountCents+"-";
+    const legacy=amountCents===500&&/^pvw-h2-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(gate.operation_id??"");
+    const matchesAmount=legacy||Boolean(gate.operation_id?.startsWith(prefix));
+    const same=Boolean(gate.retry_same&&gate.operation_id&&matchesAmount&&gate.revision===revision&&gate.credential_tag===credentials.tag&&time-Number(gate.started_ms)<72*3600000);
+    const operationId=same?gate.operation_id!:prefix+randomUUID();
     const attemptId=randomUUID(),started=same?Number(gate.started_ms):time;
     let key:string;
     try{key=openDestination(candidate.sealed_candidate,secret,revision).key;}
@@ -51,7 +57,7 @@ export async function validateFinanceDestination(revision:string,deps={transport
   if("error" in acquired)return acquired.error!;
   let attempt:PreviewAttempt;
   if(isSystemRestoreLocked())return unavailable("unavailable");
-  try{attempt=await requestDestinationPreview({revision,key:acquired.key,idem:acquired.operationId,credentials},deps.transport,deps.now);}
+  try{attempt=await requestDestinationPreview({revision,key:acquired.key,idem:acquired.operationId,credentials,amountCents},deps.transport,deps.now);}
   catch{attempt={result:unavailable("unavailable"),retrySame:true,notBeforeMs:deps.now()+300000};}
   return db.transaction(async tx=>{
     if(isSystemRestoreLocked())return unavailable("unavailable");

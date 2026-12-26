@@ -4,6 +4,13 @@ import { Landmark, LockKeyhole } from "lucide-react";
 import type { FinanceDestinationChange, FinanceDestinationKind, FinanceDestinationView } from "@shared/validraFinanceDestination";
 import type { FinanceDestinationPreview, FinanceDestinationPreviewResult } from "@shared/validraFinanceDestinationPreview";
 const previewPath="/api/admin/validra-finance/destination-preview";
+const PORTAL_SEND="https://app.validrapay.com/painel/enviar";
+function parsePreviewCents(value:string):number|null{
+  const match=/^(\d{1,4})(?:[,.](\d{1,2}))?$/.exec(value.trim());
+  if(!match)return null;
+  const cents=Number(match[1])*100+Number((match[2]??"").padEnd(2,"0"));
+  return cents>=500&&cents<=100000?cents:null;
+}
 const brl=(c:number)=>new Intl.NumberFormat("pt-BR",{style:"currency",currency:"BRL"}).format(c/100);
 const date=(iso:string)=>new Date(iso).toLocaleString("pt-BR",{timeZone:"America/Sao_Paulo"});
 const previewErrors:Record<string,string>={
@@ -40,6 +47,8 @@ export function ValidraFinanceDestinationPanel(){
   const [message,setMessage]=useState("");
   const data=query.isError?undefined:query.data;
   const [preview,setPreview]=useState<FinanceDestinationPreview|null>(null);
+  const [amount,setAmount]=useState("5,00");
+  const amountCents=parsePreviewCents(amount);
   const [previewMessage,setPreviewMessage]=useState("");
   const [clock,setClock]=useState(Date.now);
   useEffect(()=>{setPreview(null);setPreviewMessage("");},[data?.revision]);
@@ -48,15 +57,15 @@ export function ValidraFinanceDestinationPanel(){
     const timer=window.setInterval(()=>setClock(Date.now()),1000);
     return ()=>window.clearInterval(timer);
   },[preview]);
-  const validPreview=preview&&data?.candidate&&preview.revision===data.revision&&Date.parse(preview.expiresAt)>clock?preview:null;
+  const validPreview=preview&&data?.candidate&&preview.revision===data.revision&&preview.amountCents===amountCents&&Date.parse(preview.expiresAt)>clock?preview:null;
   async function validate(){
-    if(busy||!data?.revision||!data.candidate)return;
+    if(busy||!data?.revision||!data.candidate||amountCents===null)return;
     setBusy(true);setPreview(null);setPreviewMessage("");
     try{
-      const r=await fetch(previewPath,{method:"POST",credentials:"same-origin",cache:"no-store",headers:{"Content-Type":"application/json","X-H2-Finance-Control":"1"},body:JSON.stringify({revision:data.revision})});
+      const r=await fetch(previewPath,{method:"POST",credentials:"same-origin",cache:"no-store",headers:{"Content-Type":"application/json","X-H2-Finance-Control":"1"},body:JSON.stringify({revision:data.revision,amountCents})});
       if(!r.ok){setPreviewMessage("Consulta não concluída. Confira a sessão e tente novamente quando disponível.");return;}
       const result:FinanceDestinationPreviewResult=await r.json();
-      if(result.status==="ready"&&result.preview.revision===data.revision&&result.preview.payoutEnabled===false){setClock(Date.now());setPreview(result.preview);setPreviewMessage("Dados retornados pela prévia oficial. Confira o recebedor; nenhum Pix foi solicitado.");}
+      if(result.status==="ready"&&result.preview.revision===data.revision&&result.preview.amountCents===amountCents&&result.preview.payoutEnabled===false){setClock(Date.now());setPreview(result.preview);setPreviewMessage("Dados retornados pela prévia oficial. Confira o recebedor; nenhum Pix foi solicitado.");}
       else if(result.status==="unavailable"){setPreviewMessage((previewErrors[result.code]??"A consulta não está disponível. Nenhum Pix foi solicitado.")+(result.retryAt?" Nova tentativa a partir de "+date(result.retryAt)+".":""));}
       else setPreviewMessage("Resposta não reconhecida.");
       await query.refetch();
@@ -90,20 +99,29 @@ export function ValidraFinanceDestinationPanel(){
     </div>
     <div className="space-y-3 rounded-lg border border-gray-700 bg-gray-950/50 p-3">
       <p className="text-sm font-semibold text-white">Validação bancária oficial</p>
-      <p className="text-xs text-gray-400">Consulta da chave cadastrada com valor de referência de R$ 5,00. Não cria ordem, débito ou autorização de saque.</p>
-      <button type="button" disabled={busy||query.isFetching||!data?.candidate||!data.revision||!!data.storageIssue} onClick={()=>void validate()} className="rounded-lg bg-sky-700 px-4 py-2 text-sm font-medium text-white disabled:opacity-50">{busy?"Processando…":"Validar destinatário Pix"}</button>
+      <p className="text-xs text-gray-400">Confira a chave cadastrada, o valor e a tarifa antes de realizar o Pix no portal da ValidraPay. Esta consulta não cria ordem ou débito.</p>
+      <label className="block text-sm text-gray-300" htmlFor="h2-preview-amount">Valor que pretende enviar (R$)</label>
+      <input id="h2-preview-amount" inputMode="decimal" maxLength={7} value={amount} disabled={busy} onChange={e=>{setAmount(e.target.value);setPreview(null);setPreviewMessage("");}} className="w-full rounded-lg border border-gray-700 bg-gray-950 p-2 text-white" aria-invalid={amountCents===null}/>
+      {amountCents===null&&<p className="text-xs text-amber-200">Informe um valor entre R$ 5,00 e R$ 1.000,00, com até duas casas decimais.</p>}
+      <button type="button" disabled={busy||query.isFetching||!data?.candidate||!data.revision||!!data.storageIssue||amountCents===null} onClick={()=>void validate()} className="rounded-lg bg-sky-700 px-4 py-2 text-sm font-medium text-white disabled:opacity-50">{busy?"Processando…":"Validar destinatário Pix"}</button>
       {previewMessage&&<p role="status" className="text-sm text-gray-200">{previewMessage}</p>}
       {validPreview&&<dl className="space-y-2 break-words text-sm text-gray-200">
         <div><dt className="text-xs text-gray-400">Nome do recebedor</dt><dd>{validPreview.recipient.name}</dd></div>
         <div><dt className="text-xs text-gray-400">CPF/CNPJ mascarado</dt><dd>{validPreview.recipient.documentMasked}</dd></div>
         <div><dt className="text-xs text-gray-400">Instituição bancária</dt><dd>{validPreview.recipient.institutionName}</dd></div>
         <div><dt className="text-xs text-gray-400">Titularidade relativa à conta ValidraPay</dt><dd>{validPreview.ownership==="own"?"Próprio titular":"Terceiro — não autoriza envio automático"}</dd></div>
-        <div><dt className="text-xs text-gray-400">Valor de referência / tarifa / total estimado</dt><dd>{brl(validPreview.amountCents)} / {brl(validPreview.feeCents)} / {brl(validPreview.totalCents)}</dd></div>
+        <div><dt className="text-xs text-gray-400">Valor escolhido / tarifa / total estimado</dt><dd>{brl(validPreview.amountCents)} / {brl(validPreview.feeCents)} / {brl(validPreview.totalCents)}</dd></div>
         <div><dt className="text-xs text-gray-400">Dentro dos limites informados</dt><dd>{validPreview.withinLimits?"Sim":"Não"}</dd></div>
         <div><dt className="text-xs text-gray-400">Saldo cobre valor e tarifa</dt><dd>{validPreview.balanceCoversFee===null?"Não informado pela instituição":validPreview.balanceCoversFee?"Sim":"Não"}</dd></div>
         <div><dt className="text-xs text-gray-400">Prévia válida até</dt><dd>{date(validPreview.expiresAt)}</dd></div>
         <p className="text-xs text-amber-200">Conferência temporária, não é autorização de saque. Nenhum dado bancário desta prévia é salvo.</p>
       </dl>}
+      <div className="space-y-2 rounded-lg border border-gray-700 p-3">
+        <p className="text-sm font-semibold text-white">Envio manual no portal oficial</p>
+        <p className="text-xs text-gray-300">O portal exige login, nova conferência do recebedor, valor e tarifa e a confirmação exigida pela ValidraPay. Nenhuma chave, dado ou ordem de pagamento será encaminhada pelo H2. O envio depende da autorização da conta e da instituição.</p>
+        {validPreview&&(!validPreview.withinLimits||validPreview.balanceCoversFee===false)&&<p role="alert" className="text-xs text-amber-200">A prévia indicou restrição. Não prossiga com este pagamento sem resolver a recusa no portal.</p>}
+        <a href={PORTAL_SEND} target="_blank" rel="noopener noreferrer" className="inline-block rounded-lg border border-emerald-600 px-4 py-2 text-sm font-medium text-emerald-200">Abrir portal ValidraPay — enviar Pix</a>
+      </div>
     </div>
     <form className="space-y-3" onSubmit={e=>{e.preventDefault();void change("save");}}>
       <label className="block text-sm text-gray-300" htmlFor="h2-destination-kind">Tipo de chave Pix</label>

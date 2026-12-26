@@ -48,6 +48,17 @@ describe.skipIf(!process.env.VALIDRA_DESTINATION_TEST_DATABASE_URL)("Preview per
   const a=transport.mock.calls[0][1],b=transport.mock.calls[1][1];
   expect(a?.body).toBe(b?.body);expect(new Headers(a?.headers).get("Idempotency-Key")).toBe(new Headers(b?.headers).get("Idempotency-Key"));
  });
+ it("preserves rate control and never reuses an uncertain preview key for another amount",async()=>{
+  const transport=vi.fn<typeof fetch>().mockImplementationOnce(async()=>new Response(JSON.stringify({code:"preview_pending"}),{status:503})).mockImplementation(async()=>new Response(JSON.stringify({...body(time),amount:"19.55",fee:"0.59",total:"20.14"}),{status:201}));
+  const deps={transport,now:()=>time};
+  expect(await validateFinanceDestination(revision,deps,500)).toMatchObject({code:"preview_pending"});
+  expect(await validateFinanceDestination(revision,deps,1955)).toMatchObject({code:"wait"});
+  time+=300000;
+  expect(await validateFinanceDestination(revision,deps,1955)).toMatchObject({status:"ready",preview:{amountCents:1955}});
+  const a=transport.mock.calls[0][1],b=transport.mock.calls[1][1];
+  expect(new Headers(a?.headers).get("Idempotency-Key")).not.toBe(new Headers(b?.headers).get("Idempotency-Key"));
+  expect(b?.body).toBe('{"pix_key":"fixture@example.test","amount":"19.55"}');
+ });
  it("discards in-flight response after replacement and blocks stale revision",async()=>{
   let release!:()=>void,entered!:()=>void;
   const gate=new Promise<void>(r=>release=r),started=new Promise<void>(r=>entered=r);

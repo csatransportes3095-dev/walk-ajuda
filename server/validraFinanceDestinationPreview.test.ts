@@ -39,6 +39,22 @@ describe("Official recipient preview only",()=>{
     expect(JSON.stringify(r.result)).not.toContain(input.key);
     expect(JSON.stringify(r.result)).not.toContain(secret);
   });
+  it("previews the selected amount without creating an order or returning a provider ID",async()=>{
+    const transport=vi.fn<typeof fetch>().mockResolvedValue(json({...preview,amount:"19.55",fee:"0.59",total:"20.14"}));
+    const r=await requestDestinationPreview({...input,amountCents:1955},transport,()=>now);
+    expect(transport).toHaveBeenCalledTimes(1);
+    expect(transport.mock.calls[0][0]).toBe("https://app.validrapay.com/v1/payouts/preview");
+    expect(transport.mock.calls[0][1]?.body).toBe('{"pix_key":"+5511999990000","amount":"19.55"}');
+    expect(r.result).toMatchObject({status:"ready",preview:{amountCents:1955,feeCents:59,totalCents:2014,payoutEnabled:false}});
+    expect(JSON.stringify(r.result)).not.toContain(preview.id);
+    const mismatch=await requestDestinationPreview({...input,amountCents:1955},vi.fn<typeof fetch>().mockResolvedValue(json(preview)),()=>now);
+    expect(mismatch.result).toMatchObject({status:"unavailable",code:"invalid_response"});
+    const denied=vi.fn<typeof fetch>();
+    for(const amountCents of [499,100001,500.1,NaN,Infinity]){
+      expect((await requestDestinationPreview({...input,amountCents},denied,()=>now)).result).toMatchObject({status:"unavailable",code:"invalid_request"});
+    }
+    expect(denied).not.toHaveBeenCalled();
+  });
   it("rejects invalid amounts, unmasked documents, expired preview and unknown statuses",async()=>{
     for(const changed of [{amount:"5.01"},{total:"5.49"},{recipient:{...preview.recipient,document_masked:"12345678901"}},{expires_at:"2026-12-24T12:00:00Z"},{status:"processing"},{ownership:"unknown"}]){
       const r=await requestDestinationPreview(input,vi.fn<typeof fetch>().mockResolvedValue(json({...preview,...changed})),()=>now);
@@ -84,4 +100,12 @@ it("requires admin and same-origin POST and accepts only a saved revision",async
   const response=await fetch(url,{method:"POST",headers,body});
   expect(response.status).toBe(200);expect(response.headers.get("cache-control")).toContain("no-store");
   expect(validate).toHaveBeenCalledWith(revision);
+  for(const amountCents of [499,100001,500.5,"500"]){
+    const r=await fetch(url,{method:"POST",headers,body:JSON.stringify({revision,amountCents})});
+    expect(r.status).toBe(400);
+  }
+  expect(validate).toHaveBeenCalledTimes(1);
+  const custom=await fetch(url,{method:"POST",headers,body:JSON.stringify({revision,amountCents:1955})});
+  expect(custom.status).toBe(200);
+  expect(validate).toHaveBeenLastCalledWith(revision,1955);
 });
