@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { AlertTriangle, Clock, MessageSquare, Phone, ShieldCheck, Smartphone, Users } from "lucide-react";
+import { AlertTriangle, Clock, MessageSquare, Phone, ShieldCheck, Smartphone, Users, Trash2 } from "lucide-react";
 import { trpc } from "@/lib/trpc";
 import H2AutoGroupMonitorLinkReview from "./H2AutoGroupMonitorLinkReview";
 import H2MonitorContactNameCorrection from "./H2MonitorContactNameCorrection";
@@ -42,6 +42,9 @@ export default function H2AutoGroupMonitorPanel({ deviceId, deviceLabel, paired,
   const [showArchived,setShowArchived]=useState(false);
   const [linkFeedback,setLinkFeedback]=useState<Record<string,string>>({});
   const mutation=trpc.h2AutoAdmin.groupMonitorCodeLink.useMutation();
+  const resetMutation=trpc.h2AutoAdmin.groupMonitorResetMemberHistory.useMutation();
+  const [resetFeedback,setResetFeedback]=useState<{scope:string;message:string;error:boolean}|null>(null);
+  const utils=trpc.useUtils();
   const query = trpc.h2AutoAdmin.groupMonitor.useQuery({ id: deviceId ?? "", period }, {
     enabled: !!deviceId && paired, refetchInterval: 15000,
   });
@@ -67,6 +70,21 @@ export default function H2AutoGroupMonitorPanel({ deviceId, deviceLabel, paired,
       setLinkFeedback(prev=>({...prev,[key]:result.status==="matched"?"Vínculo confirmado.":result.status==="revoked"?"Vínculo revogado.":result.status==="stale"?"O grupo ou participante mudou. Atualize e tente novamente.":lookupLabels[result.status]}));
       await query.refetch();
     }catch{setLinkFeedback(prev=>({...prev,[key]:"Consulta indisponível. Nenhum vínculo confirmado."}));}
+  };
+  const resetMember=async(row:{id:string;label:string;last:number})=>{
+    if(!deviceId||!summary||summary.mode!=="names_only"||resetMutation.isPending||mutation.isPending)return;
+    const scope=deviceId+":"+summary.groupId;
+    if(!window.confirm("Apagar todo o histórico individual desta referência no Monitor?\n\n"+row.label+
+      "\n\nSomente as atividades e os vínculos de exibição desta referência no Monitor serão removidos, em todos os períodos. Cadastros, pedidos, agenda e demais participantes não serão alterados. Não há como desfazer. As próximas mensagens poderão voltar a aparecer."))return;
+    setResetFeedback(null);
+    try{
+      await utils.h2AutoAdmin.groupMonitor.cancel({id:deviceId,period});
+      const result=await resetMutation.mutateAsync({id:deviceId,groupId:summary.groupId,memberId:row.id,
+        label:row.label,expectedLast:row.last,confirmed:true});
+      setResetFeedback({scope,message:result.status==="cleared"?"Histórico individual apagado. Novas atividades serão contabilizadas a partir do reinício.":"A referência mudou. Confira o registro atualizado antes de apagar.",error:result.status!=="cleared"});
+    }catch{
+      setResetFeedback({scope,message:"Não foi possível confirmar a exclusão. Atualize o Monitor e confira antes de tentar novamente.",error:true});
+    }finally{await utils.h2AutoAdmin.groupMonitor.invalidate({id:deviceId});}
   };
   const status = loading || (paired && query.isLoading) ? "Consultando…" :
     !paired ? "Aguardando vínculo" : query.isError ? "Consulta indisponível" :
@@ -115,6 +133,7 @@ export default function H2AutoGroupMonitorPanel({ deviceId, deviceLabel, paired,
       </div>
       <div className="space-y-3 rounded-2xl border border-white/10 bg-[#081321] p-4">
         <h3 className="font-black text-white">Participação observada no grupo</h3>
+        {resetFeedback&&resetFeedback.scope===deviceId+":"+summary?.groupId&&<p role={resetFeedback.error?"alert":"status"} className={"rounded-lg border p-3 text-xs "+(resetFeedback.error?"border-amber-400/40 text-amber-200":"border-emerald-400/40 text-emerald-200")}>{resetFeedback.message}</p>}
         <p className="text-xs text-slate-400">Participante · mensagens observadas · última atividade · horário de Brasília</p>
         {summary?.mode==="names_only"&&<div className="space-y-2">
           <label htmlFor="h2-monitor-code-search" className="text-xs font-semibold text-slate-300">Pesquisar código no relatório</label>
@@ -173,6 +192,8 @@ export default function H2AutoGroupMonitorPanel({ deviceId, deviceLabel, paired,
                 </div>
                 <div className="ml-auto text-right"><p className="text-2xl font-black tabular-nums text-emerald-300">{number(row.count)}</p><p className="text-xs text-slate-400">mensagens</p></div>
               </div>
+              {namesOnly&&<button type="button" disabled={resetMutation.isPending||mutation.isPending} onClick={()=>void resetMember(row)}
+                className="mt-3 inline-flex items-center gap-2 rounded-lg border border-red-400/35 bg-red-400/5 px-3 py-2 text-xs font-semibold text-red-300 hover:bg-red-400/10 disabled:opacity-40"><Trash2 className="h-4 w-4"/> Apagar histórico individual</button>}
               <div className="mt-3 flex flex-wrap gap-x-4 gap-y-1 border-t border-white/10 pt-2 text-xs text-slate-300">
                 <span className="flex items-center gap-1"><Clock className="h-3 w-3 shrink-0" />Primeira atividade: {timestamp(row.first)}</span>
                 <span>Última atividade: {timestamp(row.last)}</span>
@@ -185,7 +206,7 @@ export default function H2AutoGroupMonitorPanel({ deviceId, deviceLabel, paired,
       </div>
       <p className="flex items-start gap-2 text-xs leading-relaxed text-slate-400">
         <ShieldCheck className="mt-0.5 h-4 w-4 shrink-0 text-emerald-300" />
-        {summary?.mode === "names_only" ? "Só nomes: a captura permanece sem telefone, foto ou consulta cadastral. O ADM consulta foto, nome e existência de pedido somente após confirmação individual autorizada, por até 30 dias. Código ou nome divergente não prova ausência de cadastro. Ausência de registro não prova inatividade. " : "Somente participação autorizada. Telefone, foto, cadastro e existência de pedidos dependem de autorização adicional e correspondência exata. "}Os totais contam referências e eventos observados, não pessoas únicas nem todas as mensagens do WhatsApp. Primeira e última atividade não são horários de entrada e saída do grupo. Dados ficam indisponíveis após 24 horas sem sincronização.
+        {summary?.mode === "names_only" ? "Só nomes: a captura permanece sem telefone, foto ou consulta cadastral. O ADM consulta foto, nome e existência de pedido somente após confirmação individual autorizada, por até 30 dias. Código ou nome divergente não prova ausência de cadastro. Ausência de registro não prova inatividade. " : "Somente participação autorizada. Telefone, foto, cadastro e existência de pedidos dependem de autorização adicional e correspondência exata. "}A exclusão individual limpa o relatório do ADM, não o histórico local do aparelho. Em um dia parcialmente acumulado antes do reinício, a primeira nova sincronização considera apenas o último evento comprovadamente novo; as seguintes contabilizam os incrementos. Os totais contam referências e eventos observados, não pessoas únicas nem todas as mensagens do WhatsApp. Primeira e última atividade não são horários de entrada e saída do grupo. Dados ficam indisponíveis após 24 horas sem sincronização.
       </p>
     </section>
   );
