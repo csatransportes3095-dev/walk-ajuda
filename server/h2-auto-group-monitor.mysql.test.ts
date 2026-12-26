@@ -9,7 +9,7 @@ vi.mock("./db", () => ({ getDb: vi.fn() }));
 vi.mock("./customerSession", () => ({ requireCustomerSession: vi.fn() }));
 import { requireCustomerSession } from "./customerSession";
 import { getDb } from "./db";
-import { getGroupMonitor, putGroupMonitor, changeGroupMonitorCodeLink, reviewGroupMonitorLink, confirmGroupMonitorCorrection } from "./h2-auto-group-monitor";
+import { getGroupMonitor, putGroupMonitor, changeGroupMonitorCodeLink, reviewGroupMonitorLink, confirmGroupMonitorCorrection, resetGroupMonitorMemberHistory } from "./h2-auto-group-monitor";
 import { monitorDay, LEASE_MS } from "./h2-auto-group-monitor-policy";
 import { prepareMonitorContactName } from "./h2-auto-group-monitor-contact-name";
 
@@ -613,5 +613,58 @@ describe.skipIf(!url)("H2 AUTO MONITOR HTTP + isolated MySQL", () => {
     await pool.execute("UPDATE customers SET deletedAt=NOW() WHERE phone='+55 (11) 00000-7901'");
     expect(await prepareMonitorContactName(db,phone)).toEqual({status:"not_found"});
   });
+
+  it("clears only the selected reference and prevents cumulative uploads from restoring erased activity",async()=>{
+    const n=device(),t=token(),g=opaque(),otherDevice=device(),otherToken=token();
+    // Place the original observations in the past and calculate subsequent
+    // events relative to the actual deletion time (also safe near midnight).
+    const now=Date.now(),oldAt=now-10000;
+    const old={id:opaque(),label:"Apelido antigo",observedSince:oldAt,days:[{day:monitorDay(oldAt),first:oldAt,last:oldAt,count:1}]};
+    const other={id:opaque(),label:"Outro participante",observedSince:oldAt,days:[{day:monitorDay(oldAt),first:oldAt,last:oldAt,count:1}]};
+    await pool.execute("INSERT INTO h2_auto_devices (id,token_hash) VALUES (?,?),(?,?)",[n,hash(t),otherDevice,hash(otherToken)]);
+    const state={version:2,active:true,mode:"names_only",snapshotAt:now,group:{id:g,title:"Grupo teste",enabledAt:now-60000,noticeAt:now-50000},members:[old,other]};
+    expect(await post(n,t,state)).toMatchObject({status:200});
+    expect(await post(otherDevice,otherToken,state)).toMatchObject({status:200});
+    const input={id:n,groupId:g,memberId:old.id,label:old.label,expectedLast:oldAt,confirmed:true};
+    expect(await resetGroupMonitorMemberHistory({...input,confirmed:false})).toEqual({status:"stale"});
+    expect(await resetGroupMonitorMemberHistory({...input,groupId:opaque()})).toEqual({status:"stale"});
+    expect(await resetGroupMonitorMemberHistory({...input,expectedLast:oldAt+1})).toEqual({status:"stale"});
+    expect(await resetGroupMonitorMemberHistory({...input,label:"Outro nome"})).toEqual({status:"stale"});
+    const reset=await resetGroupMonitorMemberHistory(input);
+    expect(reset.status).toBe("cleared");
+    if(reset.status!=="cleared")throw Error("reset failed");
+    const cutoff=reset.resetAt;
+    expect(await getGroupMonitor(n,30)).toMatchObject({status:"active",summary:{activeMembers:1,observedMessages:1,participants:[{id:other.id}]}});
+    expect(await getGroupMonitor(otherDevice,30)).toMatchObject({summary:{activeMembers:2,observedMessages:2}});
+    const stored=async()=>{const [data]=await pool.execute<any[]>("SELECT snapshot_json FROM h2_auto_group_monitor WHERE device_id=?",[n]);return JSON.stringify(data[0].snapshot_json);};
+    expect(await stored()).not.toContain(old.label);
+    expect(await resetGroupMonitorMemberHistory(input)).toEqual({status:"stale"});
+    expect(await post(n,t,{...state,snapshotAt:cutoff+1})).toMatchObject({status:200});
+    expect(await stored()).not.toContain(old.label);
+    const first=cutoff+100,last=cutoff+200;
+    const fresh=(at:number,count:number)=>{
+      const sameDay=monitorDay(oldAt)===monitorDay(at);
+      return {...old,label:"640 Nome corrigido",days:sameDay?[{day:monitorDay(oldAt),first:oldAt,last:at,count:1+count}]:
+        [...old.days,{day:monitorDay(at),first,last:at,count}]};
+    };
+    expect(await post(n,t,{...state,snapshotAt:first+1,members:[fresh(first,1),other]})).toMatchObject({status:200});
+    expect((await getGroupMonitor(n,30)).summary?.participants.find(p=>p.id===old.id)).toMatchObject({label:"640 Nome corrigido",count:1,first,last:first,customer:null});
+    // Same aggregate replayed with a new upload timestamp does not inflate.
+    expect(await post(n,t,{...state,snapshotAt:first+2,members:[fresh(first,1),other]})).toMatchObject({status:200});
+    expect((await getGroupMonitor(n,30)).summary?.participants.find(p=>p.id===old.id)?.count).toBe(1);
+    const nextDay=monitorDay(first)!==monitorDay(last);
+    const newer=nextDay?{...fresh(first,1),days:[...fresh(first,1).days,{day:monitorDay(last),first:last,last,count:1}]}:fresh(last,2);
+    expect(await post(n,t,{...state,snapshotAt:last+1,members:[newer,other]})).toMatchObject({status:200});
+    expect((await getGroupMonitor(n,30)).summary?.participants.find(p=>p.id===old.id)?.count).toBe(2);
+    // A second reset removes newly recorded activity as well. Future device
+    // snapshots containing those previously counted events stay filtered.
+    const second=await resetGroupMonitorMemberHistory({...input,label:newer.label,expectedLast:last});
+    expect(second.status).toBe("cleared");
+    if(second.status!=="cleared")throw Error("second reset failed");
+    expect(await post(n,t,{...state,snapshotAt:second.resetAt+1,members:[newer,other]})).toMatchObject({status:200});
+    expect((await getGroupMonitor(n,30)).summary).toMatchObject({activeMembers:1,observedMessages:1});
+    expect(await stored()).not.toContain(newer.label);
+    expect((await getGroupMonitor(otherDevice,30)).summary?.observedMessages).toBe(2);
+  },30000);
 
 });
