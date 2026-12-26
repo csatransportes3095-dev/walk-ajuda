@@ -155,11 +155,24 @@ async function deleteCorrection(tx:any, scope:Scope, groupId:string, memberId:st
   await tx.execute(sql`DELETE FROM h2_auto_group_monitor_code_corrections
     WHERE device_id=${scope.deviceId} AND binding_hash=${scope.binding} AND group_id=${groupId} AND member_id=${memberId}`);
 }
+/** An uncoded alias is not proof of identity. Do not use this path to bypass
+ * an existing (even malformed) numeric prefix or a duplicate alias. */
+function uncodedContactLabel(label:string) {
+  return !parseCustomerCodeLabel(label) && !/^\s*\*?\s*\d/u.test(label);
+}
+function aliasKey(label:string) {
+  return label.normalize("NFC").trim().replace(/\s+/gu," ").toLocaleLowerCase("pt-BR");
+}
+function uniqueUncodedAlias(snapshot:NamesSnapshot,label:string) {
+  return uncodedContactLabel(label)&&snapshot.members.filter(m=>aliasKey(m.label)===aliasKey(label)).length===1;
+}
 function correctionMemberMatches(c:CodeCorrection, snapshot:NamesSnapshot, reviewedTargets:ReadonlySet<string>=new Set()) {
   const m=snapshot.members.find(row=>row.id===c.member_id && row.days.length>0);
-  const parsed=m && parseCustomerCodeLabel(m.label);
-  return !!m && snapshot.group.id===c.group_id && digest(m.label)===c.label_hash &&
-    Number(m.observedSince)===Number(c.observed_since) && parsed?.code===Number(c.customer_code) &&
+  if(!m||snapshot.group.id!==c.group_id||digest(m.label)!==c.label_hash||
+    Number(m.observedSince)!==Number(c.observed_since))return false;
+  const parsed=parseCustomerCodeLabel(m.label);
+  if(!parsed)return !!c.owner_hash&&uniqueUncodedAlias(snapshot,m.label);
+  return parsed.code===Number(c.customer_code)&&
     (codeCounts(snapshot).get(Number(c.customer_code))===1||reviewedTargets.has(c.member_id));
 }
 function correctedCandidate(c:CodeCorrection,candidates:readonly CorrectionCandidate[]) {
@@ -207,10 +220,28 @@ async function reviewedRegistryChecks(db:any,participants:readonly EnrichedParti
  * A name correction is a pending request, not authorization to read a profile.
  */
 export async function reviewGroupMonitorCodeLink(tx:any,snapshot:NamesSnapshot,scope:Scope,
-  input:{memberId:string;label:string;action:"inspect"|"request"|ReferenceReviewAction;correctedFirstName?:string;attested?:boolean;referenceKey?:string},
+  input:{memberId:string;label:string;action:"inspect"|"request"|"request_contact"|ReferenceReviewAction;correctedFirstName?:string;attested?:boolean;referenceKey?:string;confirmedPhone?:string;expectedCustomerNumber?:number},
   now:number,referenceReviewsReady=false):Promise<ReviewResult>{
   const member=snapshot.members.find(row=>row.id===input.memberId && row.days.length>0);
   if(!member || member.label!==input.label)return {status:"stale"};
+  if(input.action==="request_contact"){
+    if(!uniqueUncodedAlias(snapshot,member.label))return {status:"stale"};
+    const phone=storedBrazilPhone(input.confirmedPhone);
+    if(!phone||input.attested!==true||!Number.isSafeInteger(input.expectedCustomerNumber)||
+      Number(input.expectedCustomerNumber)<=0)return {status:"name_invalid"};
+    const matches=rows<CorrectionCandidate & {phone:string}>(await tx.execute(sql`SELECT id,customerNumber,name,blocked,phone FROM customers
+      WHERE deletedAt IS NULL AND REGEXP_REPLACE(phone,'[^0-9]','') IN (${boundList(aliases([phone]))}) LIMIT 2 FOR UPDATE`));
+    if(matches.length!==1||storedBrazilPhone(matches[0]?.phone)!==phone)return {status:matches.length>1?"duplicate_registry":"not_found"};
+    const candidate=matches[0];
+    if(Number(candidate.blocked)!==0)return {status:"blocked"};
+    if(Number(candidate.customerNumber)!==input.expectedCustomerNumber)return {status:"stale"};
+    const code=Number(candidate.customerNumber);
+    const byCode=rows<{id:number}>(await tx.execute(sql`SELECT id FROM customers
+      WHERE deletedAt IS NULL AND customerNumber=${code} LIMIT 2 FOR UPDATE`));
+    if(byCode.length!==1||Number(byCode[0].id)!==Number(candidate.id))return {status:"duplicate_registry"};
+    if(!firstName(candidate.name))return {status:"name_invalid"};
+    return createCorrectionRequest(tx,snapshot,scope,member,candidate,now,ownerDigest(phone));
+  }
   const parsed=parseCustomerCodeLabel(member.label);
   if(!parsed)return {status:"code_missing"};
   const isReviewChange=input.action==="mark_previous"||input.action==="undo_previous";
@@ -246,6 +277,14 @@ export async function reviewGroupMonitorCodeLink(tx:any,snapshot:NamesSnapshot,s
   const corrected=String(input.correctedFirstName??"").trim();
   if(input.attested!==true || !/^\p{L}[\p{L}\p{M}'’\-]*$/u.test(corrected) ||
     firstName(corrected)!==firstName(candidate.name))return {status:"name_invalid"};
+  return createCorrectionRequest(tx,snapshot,scope,member,candidate,now);
+}
+
+/** Existing consent token lifecycle; no raw phone stored. For an uncoded
+ * contact, bind the pending invitation to the phone verified by the ADM.
+ * The customer must still authenticate and approve the exact observed alias. */
+async function createCorrectionRequest(tx:any,snapshot:NamesSnapshot,scope:Scope,
+  member:NamesSnapshot["members"][number],candidate:CorrectionCandidate,now:number,pendingOwnerHash:string|null=null):Promise<ReviewResult>{
   const previous=rows<CodeCorrection>(await tx.execute(sql`SELECT * FROM h2_auto_group_monitor_code_corrections
     WHERE device_id=${scope.deviceId} AND binding_hash=${scope.binding} AND group_id=${snapshot.group.id} AND member_id=${member.id} FOR UPDATE`))[0];
   if(previous && previous.approved_at!==null && Number(previous.expires_at)>now)return {status:"already_linked"};
@@ -256,12 +295,12 @@ export async function reviewGroupMonitorCodeLink(tx:any,snapshot:NamesSnapshot,s
   const token=randomBytes(32).toString("hex");
   const expiresAt=now+CORRECTION_REQUEST_TTL_MS;
   await tx.execute(sql`INSERT INTO h2_auto_group_monitor_code_corrections
-    (device_id,binding_hash,group_id,member_id,customer_id,customer_code,label_hash,observed_since,first_hash,token_hash,approved_at,expires_at)
-    VALUES (${scope.deviceId},${scope.binding},${snapshot.group.id},${member.id},${candidate.id},${parsed.code},
-      ${digest(member.label)},${member.observedSince},${digest(firstName(corrected))},${correctionTokenHash(token)},NULL,${expiresAt})
+    (device_id,binding_hash,group_id,member_id,customer_id,customer_code,label_hash,observed_since,first_hash,token_hash,owner_hash,approved_at,expires_at)
+    VALUES (${scope.deviceId},${scope.binding},${snapshot.group.id},${member.id},${candidate.id},${Number(candidate.customerNumber)},
+      ${digest(member.label)},${member.observedSince},${digest(firstName(candidate.name))},${correctionTokenHash(token)},${pendingOwnerHash},NULL,${expiresAt})
     ON DUPLICATE KEY UPDATE customer_id=VALUES(customer_id),customer_code=VALUES(customer_code),label_hash=VALUES(label_hash),
       observed_since=VALUES(observed_since),first_hash=VALUES(first_hash),token_hash=VALUES(token_hash),
-      owner_hash=NULL,approved_at=NULL,expires_at=VALUES(expires_at)`);
+      owner_hash=VALUES(owner_hash),approved_at=NULL,expires_at=VALUES(expires_at)`);
   return {status:"requested",token,expiresAt};
 }
 export async function findCodeCorrection(db:any,token:string,lock=false):Promise<CodeCorrection|undefined> {
@@ -295,7 +334,7 @@ export async function decideCodeCorrection(tx:any,c:CodeCorrection,snapshot:Name
   const candidates=rows<CorrectionCandidate>(await tx.execute(sql`SELECT id,customerNumber,name,blocked FROM customers
     WHERE deletedAt IS NULL AND customerNumber=${Number(c.customer_code)} LIMIT 2 FOR UPDATE`));
   if(!correctedCandidate(c,candidates))return "unavailable" as const;
-  if(c.approved_at!==null && c.owner_hash!==ownerDigest(phone))return "unavailable" as const;
+  if((c.approved_at!==null||c.owner_hash!==null) && c.owner_hash!==ownerDigest(phone))return "unavailable" as const;
   if(action==="inspect")return c.approved_at===null?"ready" as const:"approved" as const;
   if(c.approved_at!==null)return "approved" as const;
   // The consented correction replaces only this participant's previous linkage.
@@ -372,7 +411,8 @@ export async function attachGroupMonitorCodeCards(db:any, summary:Summary, snaps
       counts.get(parsed.code)!==1?"ambiguous":"confirmation_required"};
   });
   await reviewedRegistryChecks(db,participants);
-  const eligible=participants.filter(p=>p.customerStatus==="confirmation_required"||reviewed.targets.has(p.id));
+  const eligible=participants.filter(p=>p.customerStatus==="confirmation_required"||reviewed.targets.has(p.id)||
+    (p.customerStatus==="code_missing"&&uncodedContactLabel(p.label)));
   if(!eligible.length) return {...summary,participants};
   let links:Verified[];
   try {
@@ -388,9 +428,14 @@ export async function attachGroupMonitorCodeCards(db:any, summary:Summary, snaps
     await ensureGroupMonitorCorrections(db);
     corrections=rows<CodeCorrection>(await db.execute(sql`SELECT * FROM h2_auto_group_monitor_code_corrections
       WHERE device_id=${scope.deviceId} AND binding_hash=${scope.binding} AND group_id=${snapshot.group.id}
-      AND expires_at>${now} AND approved_at IS NOT NULL AND approved_at<=${now}`));
+      AND expires_at>${now} AND ((approved_at IS NOT NULL AND approved_at<=${now}) OR
+        (approved_at IS NULL AND owner_hash IS NOT NULL))`));
   }catch{/* The original exact-label links remain independent. */}
-  const correctedByMember=new Map(corrections.filter(c=>correctionMemberMatches(c,snapshot,reviewed.targets)).map(c=>[c.member_id,c]));
+  const validCorrections=corrections.filter(c=>correctionMemberMatches(c,snapshot,reviewed.targets));
+  const correctedByMember=new Map(validCorrections.filter(c=>c.approved_at!==null).map(c=>[c.member_id,c]));
+  const pendingContacts=new Set(validCorrections.filter(c=>c.approved_at===null&&c.owner_hash!==null).map(c=>c.member_id));
+  for(const participant of participants)if(pendingContacts.has(participant.id)&&participant.customerStatus==="code_missing")
+    participant.contactLinkPending=true;
   // A pre-conflict ADM link cannot be reused. Only a fresh, separately
   // attested confirmation of this exact review version or the existing
   // independently authenticated correction can qualify the reference.
@@ -400,7 +445,7 @@ export async function attachGroupMonitorCodeCards(db:any, summary:Summary, snaps
     return !!expected&&byMember.get(p.id)?.label_hash===expected;
   });
   if(!verified.length) return {...summary,participants};
-  const codes=[...new Set(verified.map(p=>parseCustomerCodeLabel(p.label)!.code))];
+  const codes=[...new Set(verified.map(p=>Number(correctedByMember.get(p.id)?.customer_code??parseCustomerCodeLabel(p.label)!.code)))];
   let candidates:CardRow[];
   try {
     candidates=rows<CardRow>(await db.execute(sql`SELECT id,customerNumber,name,phone,profilePhotoUrl,blocked FROM customers
