@@ -36,6 +36,8 @@ export function filterResetMember(member:NamesSnapshot["members"][number],cutoff
   const days:Day[]=[];
   let progress=previous;
   const cutoffDay=monitorDay(cutoff);
+  if(previous&&(previous.day!==cutoffDay||previous.first<=cutoff||previous.rawLast<=cutoff))
+    throw new Error("monitor_reset_progress_outside_cutoff");
   for(const day of member.days){
     if(day.day<cutoffDay||day.last<=cutoff)continue;
     const next=filterResetDay(day,cutoff,progress);
