@@ -51,7 +51,7 @@ jobs:
       - name: Monitor policy and disposable MySQL regression tests
         env:
           H2_GROUP_MONITOR_TEST_DATABASE_URL: mysql://monitor_ci:fixture_only_password@127.0.0.1:${{ job.services.mysql.ports[3306] }}/h2_monitor_ci
-        run: pnpm exec vitest run server/h2-auto-group-monitor-policy.test.ts server/h2-auto-group-monitor.mysql.test.ts server/h2-auto-group-monitor-presentation.test.ts
+        run: pnpm exec vitest run server/h2-auto-group-monitor-policy.test.ts server/h2-auto-group-monitor.mysql.test.ts server/h2-auto-group-monitor-presentation.test.ts server/h2-auto-group-monitor-history-policy.test.ts
       - name: Check TypeScript against exact baseline
         env:
           COMMISSION_TYPECHECK_BASE: ${{ github.event.pull_request.base.sha }}
