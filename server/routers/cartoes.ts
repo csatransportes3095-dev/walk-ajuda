@@ -18,7 +18,7 @@ import { getDb } from "../db";
 import { sql } from "drizzle-orm";
 import * as jose from "jose";
 import bcrypt from "bcryptjs";
-import { bootstrapCardInvoices, createExpenseInvoiceLink, getCardInvoices, getCurrentInvoice, getNextInvoice, getOverdueInvoices, markInvoiceAsPaid, refreshInvoice, reverseInvoicePayment } from "../cardsBilling";
+import { createExpenseInvoiceLink, getCardInvoiceSnapshot, markInvoiceAsPaid, refreshInvoice, reverseInvoicePayment } from "../cardsBilling";
 import { historicalPaidInvoice, historicalPaymentDate } from "../cartaoRetroactiveRules";
 import { isCustomerOtpModeEnabled } from "../customerOtpAccess";
 import { buildInstallmentSchedule, saoPauloDateOnly } from "../cartaoInstallmentSchedule";
@@ -109,109 +109,23 @@ function calcCicloFatura(dataCompra: Date, fechamentoDia: number | null): string
   return `${ano}-${String(mes + 1).padStart(2, '0')}`;
 }
 
-// ─── Migração automática da coluna cicloFatura ──────────────────────────────────────────
-let _cicloFaturaMigrated = false;
-async function ensureCicloFaturaColumn() {
-  if (_cicloFaturaMigrated) return;
-  try {
-    const db = await getDb() as any;
-    if (!db) return;
-    // Adicionar coluna cicloFatura se não existir
-    try {
-      await db.execute(sql.raw(`ALTER TABLE cc_gastos ADD COLUMN IF NOT EXISTS cicloFatura VARCHAR(7) NULL`));
-    } catch {
-      try { await db.execute(sql.raw(`ALTER TABLE cc_gastos ADD COLUMN cicloFatura VARCHAR(7) NULL`)); } catch {}
-    }
-    // ── Backfill de cicloFatura ─────────────────────────────────────────────────
-    // REGRA CRÍTICA para parcelas:
-    //   O cicloFatura de cada parcela é calculado a partir da dataInicio do PARCELAMENTO
-    //   (data da compra original), não da data da parcela individual.
-    //   Parcela i (0-indexed) = ciclo(dataInicio) + i meses
-    //   Exemplo: dataInicio=17/07, fechDia=25 → cicloBase=2026-07
-    //     Parcela 1/2 → cicloFatura=2026-07
-    //     Parcela 2/2 → cicloFatura=2026-08
-    //
-    // REGRA para gastos avulsos (sem parcelamentoId):
-    //   Usar dataOriginal (se pago) ou data (se pendente)
-    const cartoes = await db.execute(sql.raw(`SELECT id, fechamentoDia FROM cc_cartoes`));
-    const cartoesList = (cartoes[0] as any[]) || [];
-    for (const c of cartoesList) {
-      const fechDia = c.fechamentoDia ? Number(c.fechamentoDia) : null;
-
-      // 1. Parcelas de parcelamentos: calcular pelo dataInicio do parcelamento
-      // SEMPRE recalcula (sem filtro cicloFatura IS NULL) para corrigir backfills anteriores errados
-      const parcelamentos = await db.execute(sql.raw(
-        `SELECT p.id, p.dataInicio, g.id as gastoId, g.numeroParcela
-         FROM cc_parcelamentos p
-         JOIN cc_gastos g ON g.parcelamentoId = p.id
-         WHERE p.cartaoId = ${c.id}
-         ORDER BY p.id, g.numeroParcela`
-      ));
-      for (const row of (parcelamentos[0] as any[]) || []) {
-        const dataInicio = new Date(row.dataInicio);
-        // Ciclo base = ciclo da dataInicio do parcelamento (data da compra original)
-        const cicloBase = calcCicloFatura(dataInicio, fechDia);
-        const [baseAno, baseMes] = cicloBase.split('-').map(Number);
-        // Parcela i (1-indexed) → offset = numeroParcela - 1
-        const offset = (row.numeroParcela || 1) - 1;
-        const cicloDate = new Date(baseAno, baseMes - 1 + offset, 1);
-        const ciclo = `${cicloDate.getFullYear()}-${String(cicloDate.getMonth() + 1).padStart(2, '0')}`;
-        await db.execute(sql.raw(`UPDATE cc_gastos SET cicloFatura = '${ciclo}' WHERE id = ${row.gastoId} AND cicloFatura IS NULL`));
-      }
-
-      // 2. Gastos avulsos (sem parcelamentoId) — recalcula todos
-      const gastosAvulsosPendentes = await db.execute(sql.raw(
-        `SELECT id, data FROM cc_gastos WHERE cartaoId = ${c.id} AND parcelamentoId IS NULL AND paga = 0`
-      ));
-      for (const g of (gastosAvulsosPendentes[0] as any[]) || []) {
-        const ciclo = calcCicloFatura(new Date(g.data), fechDia);
-        await db.execute(sql.raw(`UPDATE cc_gastos SET cicloFatura = '${ciclo}' WHERE id = ${g.id} AND cicloFatura IS NULL`));
-      }
-      const gastosAvulsosPagos = await db.execute(sql.raw(
-        `SELECT id, data, dataOriginal FROM cc_gastos WHERE cartaoId = ${c.id} AND parcelamentoId IS NULL AND paga = 1`
-      ));
-      for (const g of (gastosAvulsosPagos[0] as any[]) || []) {
-        const dataRef = g.dataOriginal ? new Date(g.dataOriginal) : new Date(g.data);
-        const ciclo = calcCicloFatura(dataRef, fechDia);
-        await db.execute(sql.raw(`UPDATE cc_gastos SET cicloFatura = '${ciclo}' WHERE id = ${g.id} AND cicloFatura IS NULL`));
-      }
-    }
-    _cicloFaturaMigrated = true;
-  } catch (e) {
-    console.error('[cc-migrate] Erro na migração cicloFatura:', e);
-    _cicloFaturaMigrated = true; // não bloquear o sistema
-  }
-}
-
 // ─── Função central de cálculo financeiro do cartão ─────────────────────────────
 // Usa cicloFatura como chave permanente de cada gasto/parcela
 async function calcCartao(c: any) {
-  await ensureCicloFaturaColumn();
-  await bootstrapCardInvoices();
-
   const card = {
     id: Number(c.id),
     fechamentoDia: c.fechamentoDia ? Number(c.fechamentoDia) : null,
     vencimentoDia: Number(c.vencimentoDia),
   };
-  const [faturaAtualInvoice, proximaFaturaInvoice, invoices, overdueInvoices] = await Promise.all([
-    getCurrentInvoice(card),
-    getNextInvoice(card),
-    getCardInvoices(card),
-    getOverdueInvoices(card.id),
-  ]);
+  const { current: faturaAtualInvoice, next: proximaFaturaInvoice, invoices, overdue: overdueInvoices,
+    totalAVista, totalParcelado, numParcelasAtivas, pagamentosFaturas } = await getCardInvoiceSnapshot(card);
 
   const limiteTotal = Number(c.limiteTotal || 0);
-  const todosPendentes = await ccExec(
-    `SELECT valor, numeroParcela FROM cc_gastos WHERE cartaoId = ${card.id} AND paga = 0`
-  );
   // O limite usa o saldo persistente das faturas. Assim, um pagamento parcial também devolve limite.
   const limiteUsado = Math.round(invoices.reduce((s: number, invoice: any) => s + Number(invoice.remainingAmount || 0), 0) * 100) / 100;
   const limiteDisponivel = Math.round((limiteTotal - limiteUsado) * 100) / 100;
   const pctLimite = limiteTotal > 0 ? Math.round((limiteUsado / limiteTotal) * 10000) / 100 : 0;
-  const totalAVista = Math.round(todosPendentes.filter((g: any) => !g.numeroParcela).reduce((s: number, g: any) => s + Number(g.valor || 0), 0) * 100) / 100;
-  const totalParcelado = Math.round(todosPendentes.filter((g: any) => g.numeroParcela).reduce((s: number, g: any) => s + Number(g.valor || 0), 0) * 100) / 100;
-  const numParcelasAtivas = todosPendentes.filter((g: any) => g.numeroParcela).length;
+
 
   const faturaEmAtrasoInvoice = overdueInvoices[0] || null;
   const faturaEmAtraso = faturaEmAtrasoInvoice ? {
@@ -249,6 +163,7 @@ async function calcCartao(c: any) {
     totalAVista,
     totalParcelado,
     numParcelasAtivas,
+    pagamentosFaturas,
     competenciaAtual: String(faturaAtualInvoice.competencia),
     proximaCompetencia: String(proximaFaturaInvoice.competencia),
   };
@@ -334,26 +249,26 @@ export const cartoesRouter = router({
         return { ...c, limiteTotal: parseFloat(c.limiteTotal), ...calc };
       }),
 
+    // Metadata only: no balance or invoice reconciliation.
+    catalog: ccProtected.query(async ({ ctx }) => {
+      const db = await getDb() as any;
+      if (!db) throw new TRPCError({ code: "INTERNAL_SERVER_ERROR", message: "Banco indisponível" });
+      const userId = (ctx as any).ccUserId as number;
+      const rows = await db.execute(sql`SELECT id, nome, banco, corCartao, bandeira FROM cc_cartoes WHERE userId = ${userId}`);
+      return (rows[0] as any[]).map(c => ({ id: Number(c.id), nome: String(c.nome), banco: c.banco, corCartao: c.corCartao, bandeira: c.bandeira }));
+    }),
+
     list: ccProtected.query(async ({ ctx }) => {
       const userId = (ctx as any).ccUserId as number;
       const lista = await ccExec(`SELECT * FROM cc_cartoes WHERE userId = ${userId}`);
-      return Promise.all(lista.map(async (c: any) => {
-        const calc = await calcCartao(c);
-        // Leitura exclusiva: expõe os pagamentos reais por fatura para o painel não alertar uma cobrança já registrada.
-        const pagamentosFaturas = await ccExec(`SELECT invoiceId, ROUND(SUM(valorPago), 2) AS totalPago
-          FROM cc_pagamentos
-          WHERE cartaoId = ${Number(c.id)} AND invoiceId IS NOT NULL
-          GROUP BY invoiceId`);
-        return {
-          ...c,
-          limiteTotal: parseFloat(c.limiteTotal),
-          ...calc,
-          pagamentosFaturas: pagamentosFaturas.map((p: any) => ({
-            invoiceId: Number(p.invoiceId),
-            totalPago: parseFloat(p.totalPago || 0),
-          })),
-        };
-      }));
+      const result: any[] = [];
+      for (let offset = 0; offset < lista.length; offset += 4) {
+        result.push(...await Promise.all(lista.slice(offset, offset + 4).map(async (c: any) => {
+          const calc = await calcCartao(c);
+          return { ...c, limiteTotal: parseFloat(c.limiteTotal), ...calc };
+        })));
+      }
+      return result;
     }),
 
     create: ccProtected
@@ -409,22 +324,27 @@ export const cartoesRouter = router({
         const cartao = await ccExec(`SELECT * FROM cc_cartoes WHERE id = ${input.cartaoId} AND userId = ${userId} LIMIT 1`);
         if (!cartao.length) throw new TRPCError({ code: 'NOT_FOUND' });
         const card = cartao[0] as any;
-        const invoiceRows = await getCardInvoices({
+        const { invoices: invoiceRows } = await getCardInvoiceSnapshot({
           id: Number(card.id),
           fechamentoDia: card.fechamentoDia ? Number(card.fechamentoDia) : null,
           vencimentoDia: Number(card.vencimentoDia),
-        });
+        }, false);
         const faturas = invoiceRows.slice(0, input.meses);
         const resultado: any[] = [];
+        if (!faturas.length) return resultado;
+        const db = await getDb() as any;
+        if (!db) throw new TRPCError({ code: "INTERNAL_SERVER_ERROR" });
+        const ids = sql.join(faturas.map(invoice => sql`${Number(invoice.id)}`), sql`, `);
+        const [expenseResult, paymentResult] = await Promise.all([
+          db.execute(sql`SELECT g.invoiceId AS snapshotInvoiceId, g.id, g.descricao, g.valor, COALESCE(g.dataOriginal, g.data) as data,
+              g.data as dataPagamento, g.paga, g.numeroParcela, g.totalParcelas, g.cicloFatura, p.descricao as parcelDescricao
+             FROM cc_gastos g LEFT JOIN cc_parcelamentos p ON g.parcelamentoId = p.id AND p.cartaoId = g.cartaoId
+             WHERE g.cartaoId = ${input.cartaoId} AND g.invoiceId IN (${ids}) ORDER BY g.id`),
+          db.execute(sql`SELECT * FROM cc_pagamentos WHERE cartaoId = ${input.cartaoId} AND invoiceId IN (${ids}) ORDER BY dataPagamento DESC`),
+        ]);
         for (const invoice of faturas) {
-          const gastosMes = await ccExec(
-            `SELECT g.id, g.descricao, g.valor, COALESCE(g.dataOriginal, g.data) as data,
-              g.data as dataPagamento, g.paga, g.numeroParcela, g.totalParcelas, g.cicloFatura,
-              p.descricao as parcelDescricao
-             FROM cc_gastos g LEFT JOIN cc_parcelamentos p ON g.parcelamentoId = p.id
-             WHERE g.invoiceId = ${Number(invoice.id)} ORDER BY g.id`
-          );
-          const pagsMes = await ccExec(`SELECT * FROM cc_pagamentos WHERE invoiceId = ${Number(invoice.id)} ORDER BY dataPagamento DESC`);
+          const gastosMes = (expenseResult[0] as any[]).filter(g => Number(g.snapshotInvoiceId) === Number(invoice.id)).map(({ snapshotInvoiceId, ...g }) => g);
+          const pagsMes = (paymentResult[0] as any[]).filter(p => Number(p.invoiceId) === Number(invoice.id));
           resultado.push({
             invoiceId: Number(invoice.id), competencia: invoice.competencia,
             cycleStart: invoice.cycleStart, cycleEnd: invoice.cycleEnd,
@@ -518,8 +438,7 @@ export const cartoesRouter = router({
         const cicloFatura = calcCicloFatura(dataCompra, fechDia);
         // Snapshot ANTES do lançamento: somente uma fatura antiga que já estava quitada
         // transforma o lançamento retroativo em histórico pago. Atual e futuras permanecem normais.
-        const currentInvoice = await getCurrentInvoice(card);
-        const invoicesBefore = await getCardInvoices(card);
+        const { current: currentInvoice, invoices: invoicesBefore } = await getCardInvoiceSnapshot(card);
         const paidHistory = historicalPaidInvoice(invoicesBefore, String(currentInvoice.competencia), cicloFatura);
         const responsavel = input.responsavel ? `'${input.responsavel.replace(/'/g, "''")}' ` : "NULL";
         const categoriaId = input.categoriaId ?? "NULL";
@@ -690,8 +609,14 @@ export const cartoesRouter = router({
         if (!cartao.length) throw new TRPCError({ code: "NOT_FOUND" });
         const parcs = await ccExec(`SELECT * FROM cc_parcelamentos WHERE cartaoId = ${input.cartaoId} ORDER BY dataInicio DESC`);
         const gastos = await ccExec(`SELECT * FROM cc_gastos WHERE cartaoId = ${input.cartaoId}`);
+        const gastosPorParcelamento = new Map<any, any[]>();
+        for (const gasto of gastos) {
+          const group = gastosPorParcelamento.get(gasto.parcelamentoId) ?? [];
+          group.push(gasto);
+          gastosPorParcelamento.set(gasto.parcelamentoId, group);
+        }
         return parcs.map((p: any) => {
-          const parcelas = gastos.filter((g: any) => g.parcelamentoId === p.id);
+          const parcelas = gastosPorParcelamento.get(p.id) ?? [];
           const pagas = parcelas.filter((g: any) => g.paga === 1).length;
           return {
             ...p,
@@ -1070,12 +995,7 @@ export const cartoesRouter = router({
             fechamentoDia: raw.fechamentoDia ? Number(raw.fechamentoDia) : null,
             vencimentoDia: Number(raw.vencimentoDia),
           };
-          const invoices = await getCardInvoices(card);
-          // A auditoria nunca escolhe a primeira fatura ABERTA da lista: ela pode ser futura.
-          // O ciclo atual e o próximo são calculados pela data corrente e pela configuração deste cartão.
-          const current = await getCurrentInvoice(card);
-          const next = await getNextInvoice(card);
-          const overdue = await getOverdueInvoices(card.id);
+          const { invoices, current, next, overdue } = await getCardInvoiceSnapshot(card);
           resultado.push({
             id: card.id,
             nome: raw.nome,
