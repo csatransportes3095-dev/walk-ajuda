@@ -1,5 +1,6 @@
 import { and, eq } from "drizzle-orm";
-import { h2AssistantActions, h2AssistantAudit, spreadsheetClients, spreadsheetEarnings, spreadsheetExpenses, spreadsheetGoals } from "../../drizzle/schema";
+import { h2AssistantActions, h2AssistantAudit, spreadsheetEarnings, spreadsheetExpenses } from "../../drizzle/schema";
+import { requireInnoDBTables, SpreadsheetStorageError, upsertSpreadsheetGoalInTransaction } from "../spreadsheet-goal-store";
 import type { AssistantUserContext } from "./service";
 
 const kinds = { CREATE_EARNING: "earning", CREATE_EXPENSE: "expense", CREATE_GOAL: "goal" } as const;
@@ -48,6 +49,11 @@ export async function executeAtomicFinanceAction(ctx: AssistantUserContext, acti
       if (action.status === "CONCLUIDA") return completed(actionId, persistedResult(action.resultJson), true);
       // Legacy PROCESSANDO/FALHOU actions may have committed partially. Never replay them blindly.
       if (action.status !== "PENDENTE") reject("Esta prévia não pode ser confirmada. Se o resultado anterior for incerto, consulte o histórico antes de criar outro lançamento.");
+      // Check that every participating table supports rollback before changing state.
+      const tables = ["h2AssistantActions", "h2AssistantAudit", ...(action.actionType === "CREATE_GOAL"
+        ? ["spreadsheetClients", "spreadsheetGoals"]
+        : [action.actionType === "CREATE_EARNING" ? "spreadsheetEarnings" : "spreadsheetExpenses"])];
+      await requireInnoDBTables(tx, tables);
       const expiry = new Date(action.expiresAt).getTime();
       if (!Number.isFinite(expiry) || expiry <= Date.now()) {
         await tx.update(h2AssistantActions).set({ status: "EXPIRADA" }).where(where);
@@ -64,13 +70,8 @@ export async function executeAtomicFinanceAction(ctx: AssistantUserContext, acti
         const data = { userId: ctx.userId, date: date(payload.data.date), [field]: money(payload.data.amount) };
         raw = await tx.insert(payload.kind === "earning" ? spreadsheetEarnings : spreadsheetExpenses).values(data);
       } else {
-        // Serialize assistant goal edits for the same account; preserve the existing upsert semantics.
-        const [client] = await tx.select({ id: spreadsheetClients.id }).from(spreadsheetClients).where(eq(spreadsheetClients.id, ctx.userId)).limit(1).for("update");
-        if (!client) reject("Conta financeira não encontrada.");
         const data = { userId: ctx.userId, month: month(payload.data.month), dailyGoal: money(payload.data.dailyGoal, true), weeklyGoal: money(payload.data.weeklyGoal, true), monthlyGoal: money(payload.data.monthlyGoal) };
-        const goalWhere = and(eq(spreadsheetGoals.userId, ctx.userId), eq(spreadsheetGoals.month, data.month));
-        const existing = await tx.select({ id: spreadsheetGoals.id }).from(spreadsheetGoals).where(goalWhere).limit(1).for("update");
-        raw = existing.length ? await tx.update(spreadsheetGoals).set(data).where(goalWhere) : await tx.insert(spreadsheetGoals).values(data);
+        raw = await upsertSpreadsheetGoalInTransaction(tx, data);
       }
       const result = writeResult(raw);
       const now = new Date();
@@ -82,7 +83,7 @@ export async function executeAtomicFinanceAction(ctx: AssistantUserContext, acti
     if (outcome.status === "EXPIRADA") reject("A prévia expirou. Peça uma nova confirmação.");
     return outcome as ReturnType<typeof completed>;
   } catch (error) {
-    if (error instanceof FinanceActionError) throw error;
+    if (error instanceof FinanceActionError || error instanceof SpreadsheetStorageError) throw error;
     // A failed response to COMMIT does not prove rollback. Read persisted state;
     // if unavailable/uncertain, do not write FALHOU or perform a new operation.
     try {
@@ -90,5 +91,31 @@ export async function executeAtomicFinanceAction(ctx: AssistantUserContext, acti
       if (action?.status === "CONCLUIDA") return completed(actionId, persistedResult(action.resultJson), true);
     } catch { /* Database unavailable: leave durable state unchanged. */ }
     throw new Error("Não foi possível confirmar o resultado agora. Não crie outro lançamento: consulte ou confirme novamente a mesma prévia.");
+  }
+}
+
+
+// Financial cancellation uses the same row lock and atomic audit as confirmation.
+export async function cancelAtomicFinanceAction(ctx: AssistantUserContext, actionId: number) {
+  const where = and(eq(h2AssistantActions.id, actionId), eq(h2AssistantActions.userId, ctx.userId));
+  try {
+    return await ctx.db.transaction(async (tx: any) => {
+      const [action] = await tx.select().from(h2AssistantActions).where(where).limit(1).for("update");
+      if (!action || !isAtomicFinanceAction(action.actionType)) reject("Ação financeira não encontrada.");
+      if (action.status === "CANCELADA") return { success: true };
+      if (action.status !== "PENDENTE") reject("Esta ação já foi processada.");
+      await requireInnoDBTables(tx, ["h2AssistantActions", "h2AssistantAudit"]);
+      const changed = await tx.update(h2AssistantActions).set({ status: "CANCELADA", cancelledAt: new Date() }).where(and(where, eq(h2AssistantActions.status, "PENDENTE")));
+      if (writeResult(changed).affectedRows !== 1) throw new Error("Cancellation transition did not affect exactly one row");
+      await tx.insert(h2AssistantAudit).values({ userId: ctx.userId, conversationId: action.conversationId, actionId, eventType: "PREVIA_CANCELADA", toolName: action.toolName, correlationId: action.idempotencyKey, detailJson: JSON.stringify({ actionId }) });
+      return { success: true };
+    });
+  } catch (error) {
+    if (error instanceof FinanceActionError || error instanceof SpreadsheetStorageError) throw error;
+    try {
+      const [action] = await ctx.db.select().from(h2AssistantActions).where(where).limit(1);
+      if (action?.status === "CANCELADA") return { success: true };
+    } catch { /* No reliable outcome. */ }
+    throw new Error("Não foi possível verificar o cancelamento. Consulte a mesma prévia antes de criar outro lançamento.");
   }
 }

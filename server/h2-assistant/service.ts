@@ -1,5 +1,6 @@
 import { and, desc, eq, sql } from "drizzle-orm";
 import { getDb } from "../db";
+import { cancelAtomicFinanceAction, isAtomicFinanceAction } from "./atomic-finance";
 import { resolveClientId } from "../routers/spreadsheet";
 import {
   h2AssistantActions,
@@ -255,6 +256,7 @@ export async function getAssistantAction(ctx: AssistantUserContext, actionId: nu
 
 export async function cancelAssistantAction(ctx: AssistantUserContext, actionId: number) {
   const action = await getAssistantAction(ctx, actionId);
+  if (isAtomicFinanceAction(action.actionType)) return cancelAtomicFinanceAction(ctx, actionId);
   if (action.status !== "PENDENTE") throw new Error("Esta ação já foi processada.");
   const updated = await ctx.db.update(h2AssistantActions).set({ status: "CANCELADA", cancelledAt: new Date() }).where(and(eq(h2AssistantActions.id, actionId), eq(h2AssistantActions.userId, ctx.userId), eq(h2AssistantActions.status, "PENDENTE")));
   if (!updated[0]?.affectedRows) throw new Error("Esta ação já foi processada.");

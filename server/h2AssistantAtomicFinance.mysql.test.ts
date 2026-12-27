@@ -1,7 +1,8 @@
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { createPool, type Pool } from "mysql2/promise";
 import { drizzle } from "drizzle-orm/mysql2";
-import { executeAtomicFinanceAction } from "./h2-assistant/atomic-finance";
+import { executeAtomicFinanceAction, cancelAtomicFinanceAction } from "./h2-assistant/atomic-finance";
+import { requireInnoDBTables, upsertSpreadsheetGoalInTransaction } from "./spreadsheet-goal-store";
 
 const fixtureUrl = "mysql://root:isolated-h2-driver@127.0.0.1:3306/h2_driver_atomic_test";
 let pool: Pool;
@@ -113,5 +114,63 @@ describe.skipIf(!process.env.H2_DRIVER_ATOMIC_DB_URL)("H2 Driver: actual MySQL t
     await executeAtomicFinanceAction(ctx(), b);
     expect(await count("spreadsheetGoals")).toBe(1);
     expect((await sql("SELECT monthlyGoal FROM spreadsheetGoals WHERE userId=101"))[0].monthlyGoal).toBe("1500.00");
+  });
+
+  it("serializes simultaneous confirmation and cancellation without inconsistent audit or records", async () => {
+    for (let i = 0; i < 12; i++) {
+      const id = await action("earning", earning(3.21));
+      const before = await count("spreadsheetEarnings");
+      const operations = i % 2 === 0
+        ? [executeAtomicFinanceAction(ctx(), id), cancelAtomicFinanceAction(ctx(), id)]
+        : [cancelAtomicFinanceAction(ctx(), id), executeAtomicFinanceAction(ctx(), id)];
+      const outcomes = await Promise.allSettled(operations);
+      expect(outcomes.filter(r => r.status === "fulfilled")).toHaveLength(1);
+      const final = await state(id);
+      expect(["CANCELADA", "CONCLUIDA"]).toContain(final);
+      expect(await count("spreadsheetEarnings")).toBe(before + (final === "CONCLUIDA" ? 1 : 0));
+      const audit = await sql("SELECT eventType FROM h2AssistantAudit WHERE actionId=?", [id]);
+      expect(audit).toEqual([{ eventType: final === "CONCLUIDA" ? "ACAO_CONCLUIDA" : "PREVIA_CANCELADA" }]);
+    }
+  }, 30000);
+
+  it("rolls back cancellation when its audit fails and allows a safe retry", async () => {
+    const id = await action("expense", expense(4.12));
+    await pool.query("CREATE TRIGGER synthetic_cancel_failure BEFORE INSERT ON h2AssistantAudit FOR EACH ROW SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='fixture audit failure'");
+    try {
+      await expect(cancelAtomicFinanceAction(ctx(), id)).rejects.toThrow("mesma prévia");
+    } finally { await pool.query("DROP TRIGGER synthetic_cancel_failure"); }
+    expect(await state(id)).toBe("PENDENTE");
+    await cancelAtomicFinanceAction(ctx(), id);
+    await cancelAtomicFinanceAction(ctx(), id);
+    expect(await state(id)).toBe("CANCELADA");
+    expect((await sql("SELECT eventType FROM h2AssistantAudit WHERE actionId=?", [id]))).toEqual([{ eventType: "PREVIA_CANCELADA" }]);
+  });
+
+  it("serializes manual and assistant goal creation for the same new month", async () => {
+    const input = { month: "2027-01", dailyGoal: 0, weeklyGoal: 0, monthlyGoal: 1200 };
+    const id = await action("goal", input);
+    await Promise.all([
+      executeAtomicFinanceAction(ctx(), id),
+      db.transaction(async (tx: any) => {
+        await requireInnoDBTables(tx, ["spreadsheetClients", "spreadsheetGoals"]);
+        return upsertSpreadsheetGoalInTransaction(tx, { userId: 101, month: input.month, dailyGoal: "0.00", weeklyGoal: "0.00", monthlyGoal: "1300.00" });
+      }),
+    ]);
+    const records = await sql("SELECT monthlyGoal FROM spreadsheetGoals WHERE userId=101 AND month=?", [input.month]);
+    expect(records).toHaveLength(1);
+    expect(["1200.00", "1300.00"]).toContain(records[0].monthlyGoal);
+    expect(await state(id)).toBe("CONCLUIDA");
+  });
+
+  it("refuses a write to nontransactional storage without changing the preview", async () => {
+    const id = await action("expense", expense(8.08));
+    const before = await count("spreadsheetExpenses");
+    await pool.query("ALTER TABLE spreadsheetExpenses ENGINE=MyISAM");
+    try {
+      await expect(executeAtomicFinanceAction(ctx(), id)).rejects.toThrow("gravação transacional segura");
+      expect(await state(id)).toBe("PENDENTE");
+      expect(await count("spreadsheetExpenses")).toBe(before);
+      expect(await sql("SELECT eventType FROM h2AssistantAudit WHERE actionId=?", [id])).toEqual([]);
+    } finally { await pool.query("ALTER TABLE spreadsheetExpenses ENGINE=InnoDB"); }
   });
 });

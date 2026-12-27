@@ -4,6 +4,8 @@ on:
     branches: [fix/h2ads-proxy-failover-20261213]
     paths:
       - 'server/h2-assistant/**'
+      - 'server/spreadsheet-goal-store.ts'
+      - 'server/db.ts'
       - 'server/h2AssistantAtomicFinance.mysql.test.ts'
       - '.github/workflows/h2-driver-atomic-finance.yml'
 permissions:
