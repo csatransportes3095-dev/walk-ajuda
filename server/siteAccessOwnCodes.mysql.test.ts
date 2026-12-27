@@ -202,6 +202,21 @@ describe.skipIf(!url)('own site codes: isolated MySQL, actual HTTP routes and ga
     const fresh=await login();expect(fresh.code).not.toBe(old.code);expect(fresh.cookie).not.toBe(old.cookie);
     expect((await session(fresh.cookie)).body.authorized).toBe(true);
   });
+  it('binds late verification revocation to exactly its issued cookie without revoking another login',async()=>{
+    const first=await login(),second=await login(other);
+    const receipt=first.result.body.verificationReceipt;
+    expect(receipt).toMatch(/^[a-f0-9]{64}$/);
+    expect(receipt).not.toBe(first.cookie.split('=')[1]);
+    const mismatch=await call('/api/site-access/logout',{verificationReceipt:receipt},{cookie:second.cookie});
+    expect(mismatch.status).toBe(200);
+    expect(mismatch.headers['set-cookie']).toBeUndefined();
+    expect((await session(second.cookie)).body.authorized).toBe(true);
+    expect((await session(first.cookie)).body.authorized).toBe(true);
+    const late=await call('/api/site-access/logout',{verificationReceipt:receipt},{cookie:first.cookie});
+    expect(late.status).toBe(200);
+    expect((await session(first.cookie)).body.authorized).toBe(false);
+    expect((await session(second.cookie)).body.authorized).toBe(true);
+  });
   it('revokes logout on the server so a copied cookie cannot be replayed',async()=>{
     const {cookie}=await login();expect((await call('/api/site-access/logout',{}, {cookie})).status).toBe(200);
     expect((await session(cookie)).body.authorized).toBe(false);expect((await call('/private-probe',{}, {cookie},'GET')).status).toBe(302);

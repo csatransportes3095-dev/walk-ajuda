@@ -22,7 +22,7 @@ const cssFiles=assets.filter(name=>name.endsWith('.css'));
 const css=(await Promise.all(cssFiles.map(name=>fs.readFile(path.join('dist/public/assets',name),'utf8')))).join('\n');
 const deniedMessage='Você não está autorizado a acessar a comunidade H2.';
 let state;
-const reset=()=>{state={authorized:true,expiresAt:Date.now()+86400000,requestStatus:200,requestBody:undefined,requestWait:null,verifyWait:null,verifyStatus:200,verifiedEmail:null,continuityStatus:200,continuityChecks:0,sessionStatus:200,logoutStatus:200,sent:0,verified:0,loggedOut:0};};reset();
+const reset=()=>{state={authorized:true,expiresAt:Date.now()+86400000,requestStatus:200,requestBody:undefined,requestWait:null,verifyWait:null,verifyStatus:200,verifiedEmail:null,receipt:'a'.repeat(64),continuityStatus:200,continuityChecks:0,sessionStatus:200,logoutStatus:200,sent:0,verified:0,loggedOut:0};};reset();
 const server=http.createServer(async(req,res)=>{
   res.setHeader('Cache-Control','no-store');
   const json=(status,body)=>{res.statusCode=status;res.setHeader('Content-Type','application/json');res.end(JSON.stringify(body));};
@@ -48,9 +48,14 @@ const server=http.createServer(async(req,res)=>{
     if(state.verifyWait)await state.verifyWait;
     if(state.verifyStatus!==200)return json(state.verifyStatus,{ok:false});
     if(body.code!=='012345')return json(401,{});
-    state.verifiedEmail=body.email;state.authorized=true;state.expiresAt=Date.now()+86400000;return json(200,{ok:true,expiresAt:state.expiresAt,customerSessionReusable:body.email==='authorized@example.test'&&body.customerToken==='test-customer-token'});
+    state.verifiedEmail=body.email;state.receipt=String(state.verified).padStart(64,'0');state.authorized=true;state.expiresAt=Date.now()+86400000;return json(200,{ok:true,expiresAt:state.expiresAt,verificationReceipt:state.receipt,customerSessionReusable:body.email==='authorized@example.test'&&body.customerToken==='test-customer-token'});
   }
-  if(req.url==='/api/site-access/logout'){state.loggedOut++;if(state.logoutStatus===200)state.authorized=false;return json(state.logoutStatus,{ok:state.logoutStatus===200});}
+  if(req.url==='/api/site-access/logout'){
+    let raw='';for await(const chunk of req)raw+=chunk;const body=JSON.parse(raw||'{}');
+    if(body.verificationReceipt&&body.verificationReceipt!==state.receipt)return json(200,{ok:true});
+    state.loggedOut++;if(state.logoutStatus===200)state.authorized=false;
+    return json(state.logoutStatus,{ok:state.logoutStatus===200});
+  }
   if(req.url==='/api/trpc/customerPassword.logout')return json(200,{result:{data:{json:{success:true}}}});
   if(req.url==='/test.js'){res.setHeader('Content-Type','application/javascript');return res.end(js);}
   if(req.url==='/test.css'){res.setHeader('Content-Type','text/css');return res.end(css);}
@@ -172,6 +177,46 @@ try {
     await page.waitForURL('**/protected');await page.locator('#protected').waitFor();
     assert.equal(state.sent,1);assert.equal(state.verified,2);
     assert.equal(await page.evaluate(()=>localStorage.getItem('cp_token')),'test-customer-token');
+  });
+  await test('late site verification after another tab logs out does not restore access or erase a replacement bearer',async(page,context)=>{
+    await page.goto(origin+'/protected');await page.locator('#protected').waitFor();
+    const second=await context.newPage();await second.goto(origin+'/protected');await second.locator('#protected').waitFor();
+    const input=await codeForm(page);await input.fill('012345');state.authorized=true;
+    let release;state.verifyWait=new Promise(resolve=>{release=resolve;});
+    try{
+      const request=page.waitForRequest(r=>r.url()===origin+'/api/site-access/verify');
+      await page.getByRole('button',{name:'Confirmar e entrar',exact:true}).click();await request;
+      await second.getByRole('button',{name:'Sair do site',exact:true}).click();
+      await second.waitForURL('**/site-access?*');
+      await second.evaluate(()=>localStorage.setItem('cp_token','new-customer-token'));
+      assert.equal(state.authorized,false);
+    }finally{release();}
+    await page.getByText('O acesso foi encerrado em outra aba. Confirme novamente para entrar.',{exact:true}).waitFor();
+    assert.equal(state.authorized,false);assert.equal(state.loggedOut,2);
+    assert.equal(await page.locator('#protected').count(),0);
+    assert.equal(await page.evaluate(()=>localStorage.getItem('cp_token')),'new-customer-token');
+  });
+  await test('continuation retries a pending failed logout instead of leaving the browser stuck',async(page,context)=>{
+    await page.goto(origin+'/protected');await page.locator('#protected').waitFor();
+    const second=await context.newPage();await second.goto(origin+'/protected');await second.locator('#protected').waitFor();
+    const input=await codeForm(page);await input.fill('012345');state.authorized=true;
+    let release;state.verifyWait=new Promise(resolve=>{release=resolve;});
+    try{
+      const request=page.waitForRequest(r=>r.url()===origin+'/api/site-access/verify');
+      await page.getByRole('button',{name:'Confirmar e entrar',exact:true}).click();await request;
+      state.logoutStatus=503;
+      await second.getByRole('button',{name:'Sair do site',exact:true}).click();
+      await second.getByRole('button',{name:'Tentar novamente',exact:true}).waitFor();
+      assert(await second.evaluate(()=>!!localStorage.getItem('h2_site_logout_pending')));
+      await second.close();
+    }finally{release();}
+    await page.getByRole('button',{name:'Confirmar sessão atual',exact:true}).waitFor();
+    assert.equal(await page.locator('#protected').count(),0);
+    state.logoutStatus=200;
+    await page.getByRole('button',{name:'Confirmar sessão atual',exact:true}).click();
+    await page.getByText('O acesso foi encerrado em outra aba. Confirme novamente para entrar.',{exact:true}).waitFor();
+    assert.equal(await page.evaluate(()=>localStorage.getItem('h2_site_logout_pending')),null);
+    assert.equal(state.authorized,false);
   });
   await test('mail verification works in browsers missing AbortSignal.timeout',async(page,context)=>{
     await context.addInitScript(()=>Object.defineProperty(AbortSignal,'timeout',{value:undefined,configurable:true,writable:true}));

@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { SITE_CODE_LENGTH, SITE_CODE_ALPHABET, SITE_ACCESS_LIFETIME_MS, normalizeSiteCode, validSiteCode, displaySiteCode, siteAccessReturnPath } from '../shared/siteAccessCodePolicy';
-import { clearSiteCustomerState, closeSiteAccessSession, finishSiteAccessVerification, synchronizeSiteCustomerReset, SITE_CUSTOMER_RESET, SITE_LOGOUT_PENDING, SITE_HAD_CUSTOMER, siteCustomerLogoutDetected, siteSessionDeadlineExpired } from '../client/src/lib/siteAccessSessionClient';
+import { clearSiteCustomerState, closeSiteAccessSession, finishSiteAccessVerification, synchronizeSiteCustomerReset, SITE_CUSTOMER_RESET, siteLogoutGeneration, siteLogoutInterrupted, revokeLateSiteVerification, SITE_LATE_REVOCATION, SITE_LOGOUT_PENDING, SITE_HAD_CUSTOMER, siteCustomerLogoutDetected, siteSessionDeadlineExpired } from '../client/src/lib/siteAccessSessionClient';
 function storage(){const values=new Map<string,string>();return {getItem:(key:string)=>values.get(key)??null,setItem:(key:string,value:string)=>values.set(key,value),removeItem:(key:string)=>{values.delete(key);}};}
 beforeEach(()=>{vi.stubGlobal('localStorage',storage());vi.stubGlobal('sessionStorage',storage());vi.stubGlobal('window',{dispatchEvent:vi.fn()});});
 afterEach(()=>{vi.unstubAllGlobals();vi.restoreAllMocks();});
@@ -67,6 +67,38 @@ describe('site session logout and absolute expiry',()=>{
     expect(synchronizeSiteCustomerReset()).toBe('none');
     sessionStorage.setItem(SITE_HAD_CUSTOMER,'1');
     expect(siteCustomerLogoutDetected('later-token','',true)).toBe(true);
+  });
+  it('rejects a delayed verification after a completed logout even if it had no bearer',async()=>{
+    const before=siteLogoutGeneration();
+    const fetcher=vi.fn().mockResolvedValue({ok:true});
+    await closeSiteAccessSession('',fetcher);
+    expect(siteLogoutInterrupted(before)).toBe(true);
+    expect(finishSiteAccessVerification('',undefined,before)).toBe(false);
+    localStorage.setItem('cp_token','replacement');
+    expect(finishSiteAccessVerification('replacement',true,before)).toBe(false);
+    expect(localStorage.getItem('cp_token')).toBe('replacement');
+  });
+  it('revokes only the late site receipt, preserves replacement bearer and retries after failure',async()=>{
+    const receipt='a'.repeat(64);
+    localStorage.setItem('cp_token','replacement');
+    const fetcher=vi.fn().mockResolvedValueOnce({ok:false}).mockResolvedValueOnce({ok:true});
+    await expect(revokeLateSiteVerification(receipt,fetcher)).rejects.toThrow('NOT_CONFIRMED');
+    expect(localStorage.getItem(SITE_LATE_REVOCATION)).toBe(receipt);
+    await revokeLateSiteVerification(receipt,fetcher);
+    expect(localStorage.getItem(SITE_LATE_REVOCATION)).toBeNull();
+    expect(localStorage.getItem('cp_token')).toBe('replacement');
+    expect(fetcher.mock.calls.map(c=>c[0])).toEqual(['/api/site-access/logout','/api/site-access/logout']);
+    expect(JSON.parse(fetcher.mock.calls[1][1].body)).toEqual({verificationReceipt:receipt});
+    expect(window.dispatchEvent).not.toHaveBeenCalled();
+  });
+  it('preserves a customer credential replaced while logout was in flight',async()=>{
+    localStorage.setItem('cp_token','old');
+    const fetcher=vi.fn().mockResolvedValueOnce({ok:true}).mockImplementationOnce(async()=>{
+      localStorage.setItem('cp_token','new');return {ok:true};
+    });
+    await closeSiteAccessSession('old',fetcher);
+    expect(localStorage.getItem('cp_token')).toBe('new');
+    expect(localStorage.getItem(SITE_LOGOUT_PENDING)).toBeNull();
   });
   it('calls the server logout and only then clears the pending marker',async()=>{
     localStorage.setItem('cp_token','test-bearer');const fetcher=vi.fn().mockResolvedValue({ok:true});
