@@ -48,7 +48,7 @@ function CartaoRoutes() {
   return (
     <>
       {page}
-      <button
+      {fullPath !== "/cartoes" && fullPath !== "/cartoes/" && <button
         type="button"
         onClick={() => navigate("/gastos")}
         aria-label="Voltar para Planilha de Gastos"
@@ -73,7 +73,7 @@ function CartaoRoutes() {
         }}
       >
         ← Planilha
-      </button>
+      </button>}
     </>
   );
 }
