@@ -11,6 +11,19 @@ export const executionEnabled=(env:NodeJS.ProcessEnv=process.env)=>env.VALIDRA_F
 export const dailyHardCap=100000;
 export const threshold=10000;
 const validCents=(v:number)=>Number.isSafeInteger(v)&&v>=0;
+// Estimate conservatively in integer cents. The official preview must confirm
+// the exact fee, total, beneficiary, available funds and institutional limits.
+export const estimatedSweepFee=(amountCents:number)=>Math.max(50,Math.ceil(amountCents*3/100));
+export function maximumSweepAmount(availableCents:number,remainingDailyCents:number){
+  if(!validCents(availableCents)||!validCents(remainingDailyCents))return 0;
+  const budget=Math.min(availableCents,remainingDailyCents,dailyHardCap);
+  let low=0,high=Math.min(100000,budget);
+  while(low<high){
+    const mid=Math.floor((low+high+1)/2);
+    if(mid+estimatedSweepFee(mid)<=budget)low=mid;else high=mid-1;
+  }
+  return low>=500?low:0;
+}
 const fresh=(iso:string,now:number)=>{const age=now-Date.parse(iso);return Number.isFinite(age)&&age>=-5000&&age<=120000;};
 export function recipientDigest(recipient:ExecutionRecipient,ownership:"own"|"third_party"){
   return hash(JSON.stringify([recipient.name,recipient.documentMasked,recipient.institutionName,ownership]));
@@ -29,7 +42,7 @@ export function authorizeExecutionSnapshot(s:FinanceSnapshot,now:number){
   if(s.historyIssue!==null||!Array.isArray(s.history)||s.history.some(h=>["processing","pending_approval","unknown"].includes(h.status)))throw Error("history_pending");
   return available;
 }
-export function authorizeOrder(s:FinanceSnapshot,p:FinanceDestinationPreview,maxSendableCents:number|null,now:number,automatic:boolean,newDestination=true){
+export function authorizeOrder(s:FinanceSnapshot,p:FinanceDestinationPreview,maxSendableCents:number|null,now:number,automatic:boolean,newDestination=true,minimum=threshold){
   const available=authorizeExecutionSnapshot(s,now),expiry=Date.parse(p.expiresAt);
   if(!Number.isFinite(expiry)||expiry<=now||expiry>now+605000||p.payoutEnabled!==false||!validCents(p.amountCents)||p.amountCents<500||p.amountCents>100000||!validCents(p.feeCents)||p.totalCents!==p.amountCents+p.feeCents||p.withinLimits!==true)throw Error("invalid_preview");
   if(available<p.totalCents||p.balanceCoversFee===false||maxSendableCents!==null&&(!validCents(maxSendableCents)||maxSendableCents<p.amountCents))throw Error("insufficient_or_limit");
@@ -38,7 +51,7 @@ export function authorizeOrder(s:FinanceSnapshot,p:FinanceDestinationPreview,max
   // The institution authorizes requests and independently checks actual balance,
   // mandate and any individual approval. Never infer mandate from API scope.
   // Recurring requests require the previously displayed, already-used beneficiary.
-  if(automatic&&(newDestination!==false||available<threshold))throw Error("automatic_authority");
+  if(automatic&&(newDestination!==false||!validCents(minimum)||minimum<550||available<minimum))throw Error("automatic_authority");
 }
 type Credentials=NonNullable<ReturnType<typeof previewCredentials>>;
 type Expected={recipientHash:string;amountCents:number;feeCents:number;ownership:"own"|"third_party";submittedMs:number;lastObservedMs:number|null;providerId:string|null};

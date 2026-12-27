@@ -10,7 +10,7 @@ const proof={id:z.string().uuid(),confirmationHash:z.string().regex(/^[a-f0-9]{6
 const input=z.discriminatedUnion("action",[
  z.object({action:z.literal("prepare"),revision:z.string().uuid(),amountCents:cents}).strict(),
  z.object({action:z.literal("confirm"),...proof}).strict(),
- z.object({action:z.literal("configure"),...proof,mode:z.enum(["prepare","auto"]),dailyCapCents:cents}).strict(),
+ z.object({action:z.literal("configure"),...proof,mode:z.enum(["prepare","auto"]),dailyCapCents:cents,amountMode:z.enum(["fixed","max"]).optional(),thresholdCents:z.number().int().min(550).max(100000).optional()}).strict(),
  z.object({action:z.literal("pause")}).strict(),z.object({action:z.literal("cancel"),id:z.string().uuid()}).strict()
 ]);
 export function registerValidraFinanceExecutionRoute(app:Express,deps={read:getFinanceExecutionView,change:changeFinanceExecution}){

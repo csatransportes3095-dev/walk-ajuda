@@ -10,16 +10,16 @@ import {previewCredentials} from "./validraFinanceDestinationPreview";
 import {changeFinanceExecution,ensureFinanceExecutionStorage,getFinanceExecutionView,tickFinanceExecution} from "./validraFinanceExecutionStore";
 import type {FinanceSnapshot} from "../shared/validraFinanceView";
 import type {FinanceDestinationPreview} from "../shared/validraFinanceDestinationPreview";
-import type {Observation} from "./validraFinanceExecution";
+import {estimatedSweepFee,type Observation} from "./validraFinanceExecution";
 const url="mysql://root:destination_fixture_only@127.0.0.1:3306/h2_validra_destination_test";
 describe.skipIf(!process.env.VALIDRA_DESTINATION_TEST_DATABASE_URL)("real execution journal in disposable MySQL with fixture transport",()=>{
- let pool:Pool,revision:string,time:number;
- const snapshot=():FinanceSnapshot=>({mode:"read_only",autoEnabled:false,autoRequested:false,signingSecretConfigured:true,keyFormat:"bearer_key",diagnostics:[],thresholdCents:10000,checkedAt:new Date(time).toISOString(),role:"holder",permissions:{balance:true,payoutRead:true,payoutWrite:true},balance:{kind:"account_balance",availableCents:12000,blockedCents:0,reportedAt:new Date(time).toISOString()},balanceIssue:null,history:[],historyIssue:null,moreHistory:false,thresholdReached:true});
+ let pool:Pool,revision:string,time:number,available:number;
+ const snapshot=():FinanceSnapshot=>({mode:"read_only",autoEnabled:false,autoRequested:false,signingSecretConfigured:true,keyFormat:"bearer_key",diagnostics:[],thresholdCents:10000,checkedAt:new Date(time).toISOString(),role:"holder",permissions:{balance:true,payoutRead:true,payoutWrite:true},balance:{kind:"account_balance",availableCents:available,blockedCents:0,reportedAt:new Date(time).toISOString()},balanceIssue:null,history:[],historyIssue:null,moreHistory:false,thresholdReached:true});
  let seq=0;
  function deps(){
   const preview=vi.fn(async(rev:string,_deps:unknown,amount=500,capture?:(data:{providerPreviewId:string;ispb:string;maxSendableCents:number|null;newDestination:boolean;credentialTag:string})=>void)=>{
-    const p:FinanceDestinationPreview={revision:rev,recipient:{name:"FIXTURE",documentMasked:"***.123.456-**",institutionName:"BANCO FIXTURE"},ownership:"own",amountCents:amount,feeCents:50,totalCents:amount+50,withinLimits:true,balanceCoversFee:true,expiresAt:new Date(time+300000).toISOString().replace(".000Z","Z"),payoutEnabled:false};
-    capture?.({providerPreviewId:"pvw_"+(++seq).toString(16).padStart(32,"0"),ispb:"12345678",maxSendableCents:10000,newDestination:false,credentialTag:previewCredentials()!.tag});
+    const p:FinanceDestinationPreview={revision:rev,recipient:{name:"FIXTURE",documentMasked:"***.123.456-**",institutionName:"BANCO FIXTURE"},ownership:"own",amountCents:amount,feeCents:estimatedSweepFee(amount),totalCents:amount+estimatedSweepFee(amount),withinLimits:true,balanceCoversFee:true,expiresAt:new Date(time+300000).toISOString().replace(".000Z","Z"),payoutEnabled:false};
+    capture?.({providerPreviewId:"pvw_"+(++seq).toString(16).padStart(32,"0"),ispb:"12345678",maxSendableCents:100000,newDestination:false,credentialTag:previewCredentials()!.tag});
     return {status:"ready" as const,preview:p};
   });
   const submit=vi.fn(async():Promise<Observation>=>({state:"processing",providerId:"pay_"+"b".repeat(32),endToEndId:null,observedMs:time,createdMs:time,reason:null,retryAfterMs:60000}));
@@ -32,7 +32,8 @@ describe.skipIf(!process.env.VALIDRA_DESTINATION_TEST_DATABASE_URL)("real execut
  });
  beforeEach(async()=>{
   vi.stubEnv("JWT_SECRET","execution-fixture-only-not-production-secret");vi.stubEnv("VALIDRA_FINANCE_API_KEY","vpk_live_"+"A".repeat(26)+"_"+"B".repeat(52));vi.stubEnv("VALIDRA_FINANCE_SIGNING_SECRET","vps_"+"C".repeat(52));vi.stubEnv("VALIDRA_FINANCE_EXECUTION_ENABLED","true");
-  time=Date.parse("2026-12-26T12:00:00Z");seq=0;
+  time=Date.parse("2026-12-26T12:00:00Z");seq=0;available=12000;
+  await pool.execute("DELETE FROM validra_finance_execution_preferences");
   await pool.execute("UPDATE validra_finance_destination_preview_gate SET next_ms=0 WHERE id=1");
   await pool.execute("DELETE FROM validra_finance_execution_orders");await pool.execute("UPDATE validra_finance_execution_policy SET mode='off',boot=NULL,generation=NULL,armed=0,message=NULL WHERE id=1");
   await pool.execute("UPDATE validra_finance_destination_candidate SET revision=NULL,sealed_candidate=NULL,saved_at=NULL WHERE id=1");
@@ -93,6 +94,24 @@ describe.skipIf(!process.env.VALIDRA_DESTINATION_TEST_DATABASE_URL)("real execut
   time+=300000;
   await tickFinanceExecution(d);await tickFinanceExecution(d);
   expect((await getFinanceExecutionView(d)).order?.state).toBe("processing");expect(d.submit).toHaveBeenCalledTimes(1);
+ });
+ it("sweeps the maximum only after explicit authorization and editable minimum, without duplicate submission",async()=>{
+  available=1400;
+  const d=deps(),o=(await changeFinanceExecution({action:"prepare",revision,amountCents:500},d)).order!;
+  const view=await changeFinanceExecution({action:"configure",id:o.id,confirmationHash:o.confirmationHash,totalCents:o.totalCents,confirmed:true,mode:"auto",dailyCapCents:100000,amountMode:"max",thresholdCents:1500},d);
+  expect(view).toMatchObject({mode:"auto",amountMode:"max",thresholdCents:1500,amountCents:null});
+  expect(d.submit).not.toHaveBeenCalled();await tickFinanceExecution(d);expect(d.preview).toHaveBeenCalledTimes(1);
+  available=2014;
+  await Promise.all([tickFinanceExecution(d),tickFinanceExecution(d)]);
+  expect((await getFinanceExecutionView(d)).order).toMatchObject({state:"processing",amountCents:1955,feeCents:59,totalCents:2014});
+  expect(d.submit).toHaveBeenCalledTimes(1);
+ });
+ it("waits for a fixed Pix plus its fee rather than pausing when the configured minimum is reached",async()=>{
+  const d=deps(),o=(await changeFinanceExecution({action:"prepare",revision,amountCents:10000},d)).order!;
+  const view=await changeFinanceExecution({action:"configure",id:o.id,confirmationHash:o.confirmationHash,totalCents:o.totalCents,confirmed:true,mode:"auto",dailyCapCents:20000,amountMode:"fixed",thresholdCents:1500},d);
+  expect(view.thresholdCents).toBe(10300);
+  available=10000;await tickFinanceExecution(d);expect(d.submit).not.toHaveBeenCalled();
+  available=10300;await tickFinanceExecution(d);expect(d.submit).toHaveBeenCalledTimes(1);
  });
  it("automates only the explicitly authorized known-destination order with durable one-shot threshold",async()=>{
   const d=deps(),o=(await changeFinanceExecution({action:"prepare",revision,amountCents:500},d)).order!;

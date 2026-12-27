@@ -6,11 +6,11 @@ import {ensureDestinationStorage} from "./validraFinanceDestinationStore";
 import {ensurePreviewGate,validateFinanceDestination} from "./validraFinanceDestinationPreviewStore";
 import {previewCredentials,type OfficialOrderPreview} from "./validraFinanceDestinationPreview";
 import {readValidraFinanceSnapshot} from "./validraFinanceReadRoute";
-import {approvalDigest,authorizeExecutionSnapshot,authorizeOrder,currentAvailability,dailyHardCap,executionEnabled,observeExecution,recipientDigest,submitExecution,threshold,type Observation} from "./validraFinanceExecution";
+import {approvalDigest,authorizeExecutionSnapshot,authorizeOrder,currentAvailability,dailyHardCap,estimatedSweepFee,maximumSweepAmount,executionEnabled,observeExecution,recipientDigest,submitExecution,threshold,type Observation} from "./validraFinanceExecution";
 import type {FinanceDestinationPreview} from "../shared/validraFinanceDestinationPreview";
-import type {ExecutionAction,ExecutionMode,ExecutionOrder,ExecutionRecipient,ExecutionState,ExecutionView} from "../shared/validraFinanceExecution";
+import type {ExecutionAction,ExecutionAmountMode,ExecutionMode,ExecutionOrder,ExecutionRecipient,ExecutionState,ExecutionView} from "../shared/validraFinanceExecution";
 type DB=NonNullable<Awaited<ReturnType<typeof getDb>>>;
-type Policy={mode:ExecutionMode;boot:string|null;revision:string|null;credential_tag:string|null;recipient_hash:string|null;ispb:string|null;amount_cents:number;fee_cap:number;daily_cap:number;armed:number;message:string|null;generation:string|null};
+type Policy={amount_mode:ExecutionAmountMode;threshold_cents:number;mode:ExecutionMode;boot:string|null;revision:string|null;credential_tag:string|null;recipient_hash:string|null;ispb:string|null;amount_cents:number;fee_cap:number;daily_cap:number;armed:number;message:string|null;generation:string|null};
 type Row={id:string;state:ExecutionState;revision:string;credential_tag:string;preview_id:string;ispb:string;recipient_json:string;recipient_hash:string;confirmation_hash:string;ownership:"own"|"third_party";new_destination:number;amount_cents:number;fee_cents:number;total_cents:number;within_limits:number;bank_balance:number|null;max_sendable:number|null;expires_ms:number;created_ms:number;submitted_ms:number|null;source:"manual"|"auto";provider_id:string|null;end_to_end_id:string|null;observed_ms:number|null;provider_created_ms:number|null;reason:string|null;next_ms:number;claim:string|null};
 const boot=randomUUID();
 const safe=()=>executionEnabled()&&!isSystemRestoreLocked()&&!isBackupRestoreEnabled();
@@ -20,7 +20,7 @@ const num=(v:unknown)=>Number(v);
 const cents=(v:unknown)=>Number.isSafeInteger(v)&&Number(v)>=0;
 const iso=(n:number)=>new Date(Number(n)).toISOString();
 const rows=<T>(raw:unknown)=>raw as T[];
-const empty=(message:string|null=null):ExecutionView=>({available:false,mode:"off",restartRequired:false,amountCents:null,dailyCapCents:null,armed:false,nextPrepareAt:null,order:null,orders:[],message});
+const empty=(message:string|null=null):ExecutionView=>({available:false,mode:"off",restartRequired:false,amountCents:null,amountMode:"fixed",thresholdCents:threshold,dailyCapCents:null,armed:false,nextPrepareAt:null,order:null,orders:[],message});
 async function database(){const db=await getDb();if(!db)throw Error("unavailable");await ensureFinanceExecutionStorage(db);return db;}
 export async function ensureFinanceExecutionStorage(db:DB){
   await ensureDestinationStorage(db);
@@ -31,6 +31,12 @@ export async function ensureFinanceExecutionStorage(db:DB){
     armed TINYINT NOT NULL DEFAULT 0,message VARCHAR(80),generation CHAR(36)
   ) ENGINE=InnoDB`);
   await db.execute(sql`INSERT IGNORE INTO validra_finance_execution_policy(id) VALUES(1)`);
+  // Additive, generation-bound settings. Existing authorizations are not
+  // silently converted to a different amount or trigger.
+  await db.execute(sql`CREATE TABLE IF NOT EXISTS validra_finance_execution_preferences (
+    id INT PRIMARY KEY,generation CHAR(36) NOT NULL,
+    amount_mode VARCHAR(8) NOT NULL,threshold_cents BIGINT NOT NULL
+  ) ENGINE=InnoDB`);
   await db.execute(sql`CREATE TABLE IF NOT EXISTS validra_finance_execution_orders (
     id CHAR(36) PRIMARY KEY,state VARCHAR(24) NOT NULL,revision CHAR(36) NOT NULL,credential_tag CHAR(64) NOT NULL,
     preview_id VARCHAR(36) NOT NULL UNIQUE,ispb CHAR(8) NOT NULL,recipient_json TEXT NOT NULL,recipient_hash CHAR(64) NOT NULL,confirmation_hash CHAR(64) NOT NULL,
@@ -44,8 +50,16 @@ type Tx=Parameters<Parameters<DB["transaction"]>[0]>[0];
 async function lock(tx:Tx){
   const [d]=await tx.execute(sql`SELECT revision,sealed_candidate FROM validra_finance_destination_candidate WHERE id=1 FOR UPDATE`);
   const [p]=await tx.execute(sql`SELECT * FROM validra_finance_execution_policy WHERE id=1 FOR UPDATE`);
-  const candidate=rows<{revision:string|null;sealed_candidate:string|null}>(d)[0],policy=rows<Policy>(p)[0];
-  if(!candidate||!policy)throw Error("unavailable");return {candidate,policy};
+  const candidate=rows<{revision:string|null;sealed_candidate:string|null}>(d)[0],stored=rows<Omit<Policy,"amount_mode"|"threshold_cents">>(p)[0];
+  if(!candidate||!stored)throw Error("unavailable");
+  const [opts]=await tx.execute(sql`SELECT generation,amount_mode,threshold_cents FROM validra_finance_execution_preferences WHERE id=1 FOR UPDATE`);
+  const option=rows<{generation:string;amount_mode:ExecutionAmountMode;threshold_cents:number}>(opts)[0];
+  const active=option&&option.generation===stored.generation?option:null;
+  // A current-process policy without its matching authorization is invalid.
+  if(stored.mode!=="off"&&stored.boot===boot&&!active)throw Error("unavailable");
+  if(active&&(!["fixed","max"].includes(active.amount_mode)||!cents(num(active.threshold_cents))||num(active.threshold_cents)<550||num(active.threshold_cents)>100000))throw Error("unavailable");
+  const policy:Policy={...stored,amount_mode:active?.amount_mode??"fixed",threshold_cents:active?num(active.threshold_cents):threshold};
+  return {candidate,policy};
 }
 async function expire(tx:Tx,now:number){
   await tx.execute(sql`UPDATE validra_finance_execution_orders SET state='expired' WHERE state='prepared' AND expires_ms<=${now}`);
@@ -60,8 +74,12 @@ async function enforceRefusalWait(tx:Tx,now:number){
   const [r]=await tx.execute(sql`SELECT id FROM validra_finance_execution_orders WHERE state='refused' AND next_ms>${now} LIMIT 1`);
   if(rows<{id:string}>(r).length)throw Error("preview_wait");
 }
+const dayStart=(now:number)=>Math.floor((now-3*3600000)/86400000)*86400000+3*3600000;
+function minimumForPolicy(p:Policy){return Math.max(p.threshold_cents,p.amount_mode==="fixed"?num(p.amount_cents)+num(p.fee_cap):550);}
+function feeLimit(p:Policy,amount:number){return p.amount_mode==="max"?estimatedSweepFee(amount):num(p.fee_cap);}
+function amountMatches(p:Policy,amount:number){return p.amount_mode==="max"?cents(amount)&&amount>=500&&amount<=100000:num(p.amount_cents)===amount;}
 async function dayUsed(tx:Tx,now:number){
-  const day=Math.floor((now-3*3600000)/86400000)*86400000+3*3600000;
+  const day=dayStart(now);
   const [r]=await tx.execute(sql`SELECT COALESCE(SUM(total_cents),0) AS used FROM validra_finance_execution_orders WHERE submitted_ms>=${day} AND submitted_ms<${day+86400000}`);
   const used=num(rows<{used:unknown}>(r)[0]?.used);if(!cents(used))throw Error("unavailable");return used;
 }
@@ -72,7 +90,7 @@ function view(r:Row):ExecutionOrder{
   const p=toPreview(r);return {id:r.id,state:r.state,recipient:p.recipient,ownership:r.ownership,newDestination:Boolean(r.new_destination),amountCents:p.amountCents,feeCents:p.feeCents,totalCents:p.totalCents,expiresAt:p.expiresAt,createdAt:iso(r.created_ms),confirmationHash:r.confirmation_hash,bankBalanceConfirmed:p.balanceCoversFee===true,source:r.source,reason:r.reason,endToEndId:r.end_to_end_id};
 }
 function expected(r:Row){return {recipientHash:r.recipient_hash,amountCents:num(r.amount_cents),feeCents:num(r.fee_cents),ownership:r.ownership,submittedMs:num(r.submitted_ms),lastObservedMs:r.observed_ms===null?null:num(r.observed_ms),providerId:r.provider_id};}
-function policyMatches(p:Policy,r:Row){return p.boot===boot&&p.generation!==null&&p.revision===r.revision&&p.credential_tag===r.credential_tag&&p.recipient_hash===r.recipient_hash&&p.ispb===r.ispb&&num(p.amount_cents)===num(r.amount_cents)&&num(r.fee_cents)<=num(p.fee_cap);}
+function policyMatches(p:Policy,r:Row){return p.boot===boot&&p.generation!==null&&p.revision===r.revision&&p.credential_tag===r.credential_tag&&p.recipient_hash===r.recipient_hash&&p.ispb===r.ispb&&amountMatches(p,num(r.amount_cents))&&num(r.fee_cents)<=feeLimit(p,num(r.amount_cents));}
 function safeError(e:unknown){const s=e instanceof Error?e.message:"";return ["disabled","unavailable","busy","destination_changed","not_configured","invalid_preview","permissions_or_balance","history_pending","insufficient_or_limit","institution_balance","role_mismatch","automatic_authority","confirmation_mismatch","daily_cap","preview_expired","preview_wait","policy_changed","cancel_forbidden"].includes(s)?s:"unavailable";}
 export async function getFinanceExecutionView(deps:Deps=defaultDeps):Promise<ExecutionView>{
   if(!executionEnabled())return empty("disabled");
@@ -86,7 +104,7 @@ export async function getFinanceExecutionView(deps:Deps=defaultDeps):Promise<Exe
     if(!cents(gateMs)||!cents(refusalMs))throw Error("unavailable");
     const next=Math.max(gateMs,refusalMs);
     const [r]=await tx.execute(sql`SELECT * FROM validra_finance_execution_orders ORDER BY created_ms DESC,id DESC LIMIT 15`);
-    return {available:true,mode:policy.boot===boot?policy.mode:"off",restartRequired:policy.mode!=="off"&&policy.boot!==boot,amountCents:num(policy.amount_cents)||null,dailyCapCents:num(policy.daily_cap)||null,armed:policy.boot===boot&&Boolean(policy.armed),nextPrepareAt:next>now?iso(next):null,order:active?view(active):null,orders:rows<Row>(r).map(view),message:policy.message};
+    return {available:true,mode:policy.boot===boot?policy.mode:"off",restartRequired:policy.mode!=="off"&&policy.boot!==boot,amountCents:policy.amount_mode==="max"?null:num(policy.amount_cents)||null,amountMode:policy.amount_mode,thresholdCents:minimumForPolicy(policy),dailyCapCents:num(policy.daily_cap)||null,armed:policy.boot===boot&&Boolean(policy.armed),nextPrepareAt:next>now?iso(next):null,order:active?view(active):null,orders:rows<Row>(r).map(view),message:policy.message};
   });
 }
 async function prepare(revision:string,amountCents:number,deps:Deps,automaticPolicy:Policy|null=null){
@@ -101,7 +119,7 @@ async function prepare(revision:string,amountCents:number,deps:Deps,automaticPol
   const snapshot=await deps.snapshot();
   // Check existing prerequisites before consuming the shared preview cooldown.
   const available=authorizeExecutionSnapshot(snapshot,deps.now());
-  if(available<amountCents||automaticPolicy&&available<threshold)throw Error("insufficient_or_limit");
+  if(available<amountCents||automaticPolicy&&(available<minimumForPolicy(automaticPolicy)||available<amountCents+feeLimit(automaticPolicy,amountCents)))throw Error("insufficient_or_limit");
   const capture:{value?:OfficialOrderPreview&{credentialTag:string}}={};
   const result=await deps.preview(revision,undefined,amountCents,value=>{capture.value=value;});
   if(result.status!=="ready"||!capture.value)throw Error(result.status==="unavailable"&&(result.code==="wait"||result.code==="preview_pending"||result.code==="rate_limited")?"preview_wait":"invalid_preview");
@@ -116,10 +134,11 @@ async function prepare(revision:string,amountCents:number,deps:Deps,automaticPol
     if(Date.parse(p.expiresAt)<=now)throw Error("preview_expired");
     if(automaticPolicy){
       if(policy.generation!==automaticPolicy.generation||policy.boot!==boot||!policy.armed||policy.mode==="off")throw Error("policy_changed");
-      if(policy.recipient_hash!==fingerprint||policy.ispb!==official.ispb||policy.credential_tag!==credentials.tag||policy.revision!==revision||num(policy.amount_cents)!==p.amountCents||p.feeCents>num(policy.fee_cap)){
+      if(policy.recipient_hash!==fingerprint||policy.ispb!==official.ispb||policy.credential_tag!==credentials.tag||policy.revision!==revision||!amountMatches(policy,p.amountCents)||p.feeCents>feeLimit(policy,p.amountCents)){
         await tx.execute(sql`UPDATE validra_finance_execution_policy SET mode='off',armed=0,message='recipient_or_fee_changed' WHERE id=1`);
         return null;
       }
+      if(await dayUsed(tx,now)+p.totalCents>Math.min(dailyHardCap,num(policy.daily_cap)))throw Error("daily_cap");
       await tx.execute(sql`UPDATE validra_finance_execution_policy SET armed=0,message=NULL WHERE id=1`);
     }
     await tx.execute(sql`INSERT INTO validra_finance_execution_orders(id,state,revision,credential_tag,preview_id,ispb,recipient_json,recipient_hash,confirmation_hash,ownership,new_destination,amount_cents,fee_cents,total_cents,within_limits,bank_balance,max_sendable,expires_ms,created_ms,source)
@@ -160,7 +179,7 @@ async function confirm(action:{id:string;confirmationHash:string;totalCents:numb
     if(approvalDigest(r.revision,r.credential_tag,r.preview_id,r.ispb,p,max,Boolean(r.new_destination))!==r.confirmation_hash)throw Error("confirmation_mismatch");
     if(generation!==null&&(policy.generation!==generation||policy.mode!=="auto"||!policyMatches(policy,r)||Boolean(policy.armed)||r.source!=="auto"))throw Error("policy_changed");
     await enforceRefusalWait(tx,now);
-    authorizeOrder(snapshot,p,max,now,generation!==null,Boolean(r.new_destination));
+    authorizeOrder(snapshot,p,max,now,generation!==null,Boolean(r.new_destination),minimumForPolicy(policy));
     const limit=generation!==null||r.source==="auto"&&policyMatches(policy,r)&&policy.mode!=="off"?Math.min(dailyHardCap,num(policy.daily_cap)):dailyHardCap;
     if(!cents(limit)||await dayUsed(tx,now)+p.totalCents>limit)throw Error("daily_cap");
     await tx.execute(sql`UPDATE validra_finance_execution_orders SET state='submitting',submitted_ms=${now},claim=${claim} WHERE id=${r.id}`);
@@ -205,7 +224,12 @@ async function configure(action:Extract<ExecutionAction,{action:"configure"}>,de
     authorizeOrder(snapshot,p,max,now,false);
     if(action.mode==="auto"&&Boolean(r.new_destination))throw Error("automatic_authority");
     if(!cents(action.dailyCapCents)||action.dailyCapCents<p.totalCents||action.dailyCapCents>dailyHardCap)throw Error("daily_cap");
-    await tx.execute(sql`UPDATE validra_finance_execution_policy SET mode=${action.mode},boot=${boot},revision=${r.revision},credential_tag=${r.credential_tag},recipient_hash=${r.recipient_hash},ispb=${r.ispb},amount_cents=${p.amountCents},fee_cap=${p.feeCents},daily_cap=${action.dailyCapCents},armed=1,message=NULL,generation=${randomUUID()} WHERE id=1`);
+    const amountMode=action.amountMode??"fixed",requestedMinimum=action.thresholdCents??threshold;
+    if(!["fixed","max"].includes(amountMode)||!cents(requestedMinimum)||requestedMinimum<550||requestedMinimum>100000)throw Error("invalid_preview");
+    if(amountMode==="max"&&p.feeCents>estimatedSweepFee(p.amountCents))throw Error("invalid_preview");
+    const generation=randomUUID();
+    await tx.execute(sql`INSERT INTO validra_finance_execution_preferences(id,generation,amount_mode,threshold_cents) VALUES(1,${generation},${amountMode},${requestedMinimum}) ON DUPLICATE KEY UPDATE generation=VALUES(generation),amount_mode=VALUES(amount_mode),threshold_cents=VALUES(threshold_cents)`);
+    await tx.execute(sql`UPDATE validra_finance_execution_policy SET mode=${action.mode},boot=${boot},revision=${r.revision},credential_tag=${r.credential_tag},recipient_hash=${r.recipient_hash},ispb=${r.ispb},amount_cents=${amountMode==="max"?0:p.amountCents},fee_cap=${amountMode==="max"?0:p.feeCents},daily_cap=${action.dailyCapCents},armed=1,message=NULL,generation=${generation} WHERE id=1`);
     await tx.execute(sql`UPDATE validra_finance_execution_orders SET state='cancelled',reason='configured_policy' WHERE id=${r.id}`);
   });
 }
@@ -240,17 +264,28 @@ export async function tickFinanceExecution(deps:Deps=defaultDeps){
       await tx.execute(sql`UPDATE validra_finance_execution_policy SET mode='off',armed=0,message='reauthorize_required' WHERE id=1`);return null;
     }
     if(await unresolved(tx))return null;
-    if(available<threshold){
+    if(available<minimumForPolicy(p)){
       if(!p.armed)await tx.execute(sql`UPDATE validra_finance_execution_policy SET armed=1,message=NULL WHERE id=1`);
       return null;
     }
-    if(!p.armed)return null;
-    if(await dayUsed(tx,deps.now())+num(p.amount_cents)+num(p.fee_cap)>num(p.daily_cap))return null;
-    return p;
+    // Preserve the one-shot threshold cycle. If a maximum sweep was capped,
+    // allow a new cycle on a later day only after the preceding order settled.
+    if(!p.armed){
+      if(p.amount_mode!=="max")return null;
+      const [last]=await tx.execute(sql`SELECT state,submitted_ms FROM validra_finance_execution_orders WHERE source='auto' AND submitted_ms IS NOT NULL ORDER BY submitted_ms DESC LIMIT 1`);
+      const previous=rows<{state:ExecutionState;submitted_ms:number}>(last)[0];
+      if(previous?.state!=="settled"||num(previous.submitted_ms)>=dayStart(deps.now()))return null;
+      await tx.execute(sql`UPDATE validra_finance_execution_policy SET armed=1,message=NULL WHERE id=1`);
+      p.armed=1;
+    }
+    const remaining=Math.max(0,Math.min(dailyHardCap,num(p.daily_cap))-await dayUsed(tx,deps.now()));
+    const amount=p.amount_mode==="max"?maximumSweepAmount(available,remaining):num(p.amount_cents);
+    if(amount<500||amount+feeLimit(p,amount)>remaining||amount+feeLimit(p,amount)>available)return null;
+    return {...p,plannedAmount:amount};
   });
   if(!policy||!policy.revision)return;
   try{
-    const prepared=await prepare(policy.revision,num(policy.amount_cents),deps,policy);
+    const prepared=await prepare(policy.revision,policy.plannedAmount,deps,policy);
     if(prepared&&policy.mode==="auto"&&policy.generation)await confirm(prepared,deps,policy.generation);
   }catch(e){
     const code=safeError(e);
