@@ -11,6 +11,7 @@ const input=z.discriminatedUnion("action",[
  z.object({action:z.literal("prepare"),revision:z.string().uuid(),amountCents:cents}).strict(),
  z.object({action:z.literal("confirm"),...proof}).strict(),
  z.object({action:z.literal("configure"),...proof,mode:z.enum(["prepare","auto"]),dailyCapCents:cents,amountMode:z.enum(["fixed","max"]).optional(),thresholdCents:z.number().int().min(550).max(100000).optional()}).strict(),
+ z.object({action:z.literal("adjust_limits"),generation:z.string().uuid(),settledOrderId:z.string().uuid(),thresholdCents:z.number().int().min(550).max(100000),dailyCapCents:z.number().int().min(550).max(100000),confirmed:z.literal(true)}).strict(),
  z.object({action:z.literal("pause")}).strict(),z.object({action:z.literal("cancel"),id:z.string().uuid()}).strict()
 ]);
 export function registerValidraFinanceExecutionRoute(app:Express,deps={read:getFinanceExecutionView,change:changeFinanceExecution}){

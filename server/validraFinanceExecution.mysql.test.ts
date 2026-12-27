@@ -125,6 +125,41 @@ describe.skipIf(!process.env.VALIDRA_DESTINATION_TEST_DATABASE_URL)("real execut
   expect(d.submit).toHaveBeenCalledTimes(2);
   expect((await getFinanceExecutionView(d)).order?.totalCents).toBe(10000);
  });
+ it("edits reconciled maximum-sweep limits at zero availability without preview, submission or reset of daily usage",async()=>{
+  available=2014;
+  const d=deps(),o=(await changeFinanceExecution({action:"prepare",revision,amountCents:500},d)).order!;
+  await changeFinanceExecution({action:"configure",id:o.id,confirmationHash:o.confirmationHash,totalCents:o.totalCents,confirmed:true,mode:"auto",dailyCapCents:2000,amountMode:"max",thresholdCents:1500},d);
+  const before=await getFinanceExecutionView(d);expect(before.editableLimits).toBeNull();
+  await tickFinanceExecution(d);
+  expect((await getFinanceExecutionView(d)).editableLimits).toBeNull();
+  time+=61000;available=14;
+  await tickFinanceExecution(d);
+  const settled=await getFinanceExecutionView(d),limits=settled.editableLimits!;
+  expect(settled.orders[0].state).toBe("settled");expect(limits).toMatchObject({thresholdCents:1500,dailyCapCents:2000,needsReauthorization:false});
+  const counts=[d.snapshot.mock.calls.length,d.preview.mock.calls.length,d.submit.mock.calls.length];
+  const action={action:"adjust_limits" as const,generation:limits.generation,settledOrderId:limits.settledOrderId,thresholdCents:10000,dailyCapCents:20000,confirmed:true as const};
+  const updated=await changeFinanceExecution(action,d);
+  expect(updated).toMatchObject({mode:"auto",thresholdCents:10000,dailyCapCents:20000,amountMode:"max",armed:settled.armed});
+  expect([d.snapshot.mock.calls.length,d.preview.mock.calls.length,d.submit.mock.calls.length]).toEqual(counts);
+  await expect(changeFinanceExecution(action,d)).rejects.toThrow("policy_changed");
+  const [usage]=await pool.execute("SELECT SUM(total_cents) AS total FROM validra_finance_execution_orders WHERE submitted_ms IS NOT NULL");
+  expect(Number((usage as {total:unknown}[])[0].total)).toBe(2000);
+  // A new process must not execute until explicit reauthorization.
+  await pool.execute("UPDATE validra_finance_execution_policy SET boot='00000000-0000-4000-8000-000000000001' WHERE id=1");
+  time+=61000;
+  await tickFinanceExecution(d);
+  const restarted=await getFinanceExecutionView(d);
+  expect(restarted.mode).toBe("off");expect(restarted.editableLimits?.needsReauthorization).toBe(true);
+  const proof=restarted.editableLimits!;
+  const restartCounts=[d.snapshot.mock.calls.length,d.preview.mock.calls.length,d.submit.mock.calls.length];
+  const reauthorized=await changeFinanceExecution({...action,generation:proof.generation,settledOrderId:proof.settledOrderId},d);
+  expect(reauthorized).toMatchObject({mode:"auto",thresholdCents:10000,dailyCapCents:20000,armed:false});
+  expect([d.snapshot.mock.calls.length,d.preview.mock.calls.length,d.submit.mock.calls.length]).toEqual(restartCounts);
+  await changeFinanceExecution({action:"pause"},d);
+  expect((await getFinanceExecutionView(d)).editableLimits).toBeNull();
+  await expect(changeFinanceExecution({...action,generation:reauthorized.editableLimits!.generation},d)).rejects.toThrow("policy_changed");
+  expect(d.submit).toHaveBeenCalledTimes(1);
+ });
  it("waits for a fixed Pix plus its fee rather than pausing when the configured minimum is reached",async()=>{
   const d=deps(),o=(await changeFinanceExecution({action:"prepare",revision,amountCents:10000},d)).order!;
   const view=await changeFinanceExecution({action:"configure",id:o.id,confirmationHash:o.confirmationHash,totalCents:o.totalCents,confirmed:true,mode:"auto",dailyCapCents:20000,amountMode:"fixed",thresholdCents:1500},d);
