@@ -1,6 +1,6 @@
 import {useEffect,useState,type ReactNode} from "react";
 import {useQuery,useMutation,useQueryClient} from "@tanstack/react-query";
-import type {ExecutionAction,ExecutionView,ExecutionState} from "@shared/validraFinanceExecution";
+import type {ExecutionAction,ExecutionAmountMode,ExecutionView,ExecutionState} from "@shared/validraFinanceExecution";
 const path="/api/admin/validra-finance/execution";
 const brl=(v:number)=>new Intl.NumberFormat("pt-BR",{style:"currency",currency:"BRL"}).format(v/100);
 const labels:Record<ExecutionState,string>={prepared:"Aguardando confirmação",submitting:"Solicitação em envio",pending_approval:"Aguardando aprovação bancária",processing:"Processando na instituição",settled:"Liquidado",refused:"Recusado pela instituição — rotina pausada",review:"Revisão obrigatória — novos envios bloqueados",expired:"Prévia vencida",cancelled:"Preparação cancelada"};
@@ -12,7 +12,11 @@ export function useFinanceExecutionView(){
   },retry:false,refetchInterval:15000,gcTime:0});
 }
 export function ValidraFinanceExecutionPanel({query,revision,amountCents,amountControl}:{query:ReturnType<typeof useFinanceExecutionView>;revision:string|null;amountCents:number|null;amountControl:ReactNode}){
-  const [cap,setCap]=useState("100");
+  const [cap,setCap]=useState("1000");
+  const [amountMode,setAmountMode]=useState<ExecutionAmountMode>("max");
+  const [minimum,setMinimum]=useState("15");
+  const minNumber=/^\d{1,4}([,.]\d{1,2})?$/.test(minimum.trim())?Math.round(Number(minimum.replace(",","."))*100):NaN;
+  const minValid=Number.isSafeInteger(minNumber)&&minNumber>=550&&minNumber<=100000;
   const capNumber=/^\d{1,4}([,.]\d{1,2})?$/.test(cap.trim())?Math.round(Number(cap.replace(",","."))*100):NaN;
   const client=useQueryClient();
   const [clock,setClock]=useState(Date.now);
@@ -28,21 +32,30 @@ export function ValidraFinanceExecutionPanel({query,revision,amountCents,amountC
   const countdown=Math.floor(remaining/60)+":"+String(remaining%60).padStart(2,"0");
   const base=prepared&&o?{id:o.id,confirmationHash:o.confirmationHash,totalCents:o.totalCents,confirmed:true as const}:null;
   const configure=(mode:"prepare"|"auto")=>{
-    if(!base||!o||!Number.isSafeInteger(capNumber)||capNumber<o.totalCents||capNumber>100000)return;
+    if(!base||!o||!minValid||!Number.isSafeInteger(capNumber)||capNumber<o.totalCents||capNumber>100000)return;
     const description=mode==="auto"?"AUTORIZO criar solicitações reais recorrentes para o recebedor conferido, confirmo que tenho autorização para solicitá-las e entendo que podem ser liquidadas pela instituição ou exigir aprovação adicional":"AUTORIZO apenas preparar solicitações, sem enviar automaticamente";
-    if(window.confirm(description+"; valor por Pix "+brl(o.amountCents)+", tarifa máxima "+brl(o.feeCents)+", teto diário total "+brl(capNumber)+", gatilho de R$100. O banco continua aplicando todas as suas regras."))mutation.mutate({action:"configure",...base,mode,dailyCapCents:capNumber});
+    const value=amountMode==="max"?"máximo disponível após tarifa de 3% (mínimo R$ 0,50, arredondada para cima em centavos)":("valor fixo "+brl(o.amountCents)+", tarifa máxima "+brl(o.feeCents));
+    const trigger=amountMode==="fixed"?Math.max(minNumber,o.totalCents):minNumber;
+    if(window.confirm(description+" para "+o.recipient.name+" ("+o.recipient.documentMasked+"); "+value+"; teto diário total "+brl(capNumber)+"; saldo mínimo "+brl(trigger)+". A instituição continua aplicando suas regras. "+(mode==="auto"?"A rotina poderá solicitar Pix reais assim que as condições forem atendidas.":"Cada Pix ainda exigirá sua confirmação.")+""))mutation.mutate({action:"configure",...base,mode,dailyCapCents:capNumber,amountMode,thresholdCents:minNumber});
   };
   return <section className="rounded-lg border border-emerald-800/70 p-3 space-y-3" aria-label="Execução Pix no H2 Finance">
     <p className="text-base font-semibold text-white">Execução Pix · H2 Finance</p>
     {!d?<div className="space-y-2"><p className="text-sm text-gray-300">{query.isError?"Não foi possível consultar o controle Pix.":"Carregando controle Pix…"}</p>{query.isError&&<button type="button" onClick={()=>void query.refetch()} className="rounded border border-gray-600 px-3 py-2 text-sm text-white">Atualizar controle</button>}</div>:!d.available?<p className="text-sm text-amber-200">{d.message==="disabled"?"Execução Pix desativada no servidor.":"Controle Pix temporariamente indisponível."} Use a consulta avulsa abaixo, se necessário.</p>:<>
-      <p className="text-sm text-gray-200">Rotina: {d.mode==="auto"?"Solicitações Pix automáticas autorizadas no H2":d.mode==="prepare"?"Preparação automática — confirmar cada Pix":"Pausada"}. {d.mode!=="off"&&d.amountCents!==null?"Valor "+brl(d.amountCents)+", teto diário "+brl(d.dailyCapCents??0)+".":""}</p>
+      <p className="text-sm text-gray-200">Rotina: {d.mode==="auto"?"Solicitações Pix automáticas autorizadas no H2":d.mode==="prepare"?"Preparação automática — confirmar cada Pix":"Pausada"}. {d.mode!=="off"?" "+(d.amountMode==="max"?"Máximo disponível após tarifa":"Valor fixo "+brl(d.amountCents??0))+" · saldo mínimo "+brl(d.thresholdCents??10000)+" · teto diário "+brl(d.dailyCapCents??0)+".":""}</p>
       {d.restartRequired&&<p className="text-xs text-amber-200">Servidor reiniciado: confirme uma nova prévia para reativar a rotina.</p>}
       {d.message&&<p className="text-xs text-amber-200">{errors[d.message]??"Rotina pausada; confira o estado das operações."}</p>}
       {!o&&<div className="space-y-3">
-        <fieldset disabled={mutation.isPending} className="space-y-2">{amountControl}</fieldset>
+        <fieldset disabled={mutation.isPending} className="space-y-2">
+          <label className="block text-sm text-gray-300" htmlFor="h2-pix-amount-mode">Como sacar</label>
+          <select id="h2-pix-amount-mode" value={amountMode} onChange={e=>setAmountMode(e.target.value==="fixed"?"fixed":"max")} className="w-full rounded-lg border border-gray-700 bg-gray-950 p-2 text-white">
+            <option value="max">Sacar o máximo disponível, descontando a tarifa</option>
+            <option value="fixed">Sacar um valor fixo</option>
+          </select>
+          {amountMode==="fixed"?amountControl:<p className="text-xs text-gray-400">A consulta de R$ 5,00 é apenas para conferir o destinatário. A rotina calculará o valor de cada saque.</p>}
+        </fieldset>
         {waiting&&<p role="status" className="text-sm text-amber-200">Nova consulta disponível em {countdown} (às {new Date(retryMs).toLocaleTimeString("pt-BR",{timeZone:"America/Sao_Paulo"})}). Aguarde o prazo; não é necessário validar duas vezes.</p>}
         {!revision&&<p className="text-xs text-amber-200">Cadastre ou atualize a chave Pix antes de preparar.</p>}
-        <button type="button" disabled={busy||waiting||!revision||amountCents===null} onClick={()=>revision&&amountCents!==null&&mutation.mutate({action:"prepare",revision,amountCents})} className="w-full rounded-lg bg-sky-700 px-4 py-3 text-sm font-semibold text-white disabled:opacity-50 sm:w-auto">{mutation.isPending?"Consultando a ValidraPay…":waiting?"Aguardando intervalo de segurança":"Configurar saque automático"}</button>
+        <button type="button" disabled={busy||waiting||!revision||amountMode==="fixed"&&amountCents===null} onClick={()=>revision&&(amountMode==="max"||amountCents!==null)&&mutation.mutate({action:"prepare",revision,amountCents:amountMode==="max"?500:amountCents!})} className="w-full rounded-lg bg-sky-700 px-4 py-3 text-sm font-semibold text-white disabled:opacity-50 sm:w-auto">{mutation.isPending?"Consultando a ValidraPay…":waiting?"Aguardando intervalo de segurança":"Configurar saque automático"}</button>
         <p className="text-xs text-gray-400">Confira o destinatário, valor e tarifa uma única vez para configurar a rotina. Nesta etapa, nenhum Pix é enviado.</p>
       </div>}
       <button type="button" disabled={mutation.isPending} onClick={()=>mutation.mutate({action:"pause"})} className="rounded border border-gray-600 px-3 py-2 text-sm text-white">Pausar rotina</button>
@@ -55,21 +68,26 @@ export function ValidraFinanceExecutionPanel({query,revision,amountCents,amountC
         {base&&<>
           <div className="space-y-2 border-t border-gray-700 pt-2">
             <p className="font-semibold text-white">Configurar saque automático</p>
-            <p className="text-xs">Quando a disponibilidade atingir R$ 100,00, a rotina usará o valor deste Pix, respeitando a tarifa máxima e o teto diário incluindo tarifas.</p>
+            <label className="block text-sm text-gray-300" htmlFor="h2-pix-confirm-mode">Modo do saque automático</label>
+            <select id="h2-pix-confirm-mode" value={amountMode} onChange={e=>setAmountMode(e.target.value==="fixed"?"fixed":"max")} className="w-full rounded border border-gray-700 bg-gray-950 p-2 text-white"><option value="max">Máximo disponível após tarifa</option><option value="fixed">Valor fixo da prévia</option></select>
+            <label className="block text-sm text-gray-300" htmlFor="h2-pix-minimum">Saldo mínimo para sacar (R$)</label>
+            <input id="h2-pix-minimum" value={minimum} onChange={e=>setMinimum(e.target.value)} inputMode="decimal" aria-invalid={!minValid} className="w-full rounded border border-gray-700 bg-gray-950 p-2 text-white"/>
+            {!minValid&&<p className="text-xs text-amber-200">Informe entre R$ 5,50 e R$ 1.000,00.</p>}
+            <p className="text-xs">{amountMode==="max"?"Ao atingir o mínimo, calcula o maior Pix que cabe na disponibilidade e no teto diário, reservando 3% ou R$ 0,50 de tarifa. A prévia acima é só uma conferência; a tarifa real será verificada antes de cada envio.":"O saque fixo só dispara se houver saldo para o valor mais a tarifa autorizada, além do mínimo escolhido."}</p>
             <label className="block text-xs" htmlFor="h2-pix-cap">Teto diário (R$)</label><input id="h2-pix-cap" value={cap} onChange={e=>setCap(e.target.value)} inputMode="decimal" className="w-full rounded border border-gray-700 bg-gray-950 p-2"/>
             <div className="space-y-2">
-              {!o.newDestination?<button type="button" disabled={mutation.isPending||Date.parse(o.expiresAt)<=clock||!Number.isSafeInteger(capNumber)||capNumber<o.totalCents||capNumber>100000} onClick={()=>configure("auto")} className="w-full rounded-lg bg-emerald-700 px-4 py-3 font-semibold text-white disabled:opacity-50 sm:w-auto">Ativar saque automático</button>:<p role="status" className="text-sm text-amber-200">A instituição informou que o destino é novo. A rotina de envio automático só está disponível para destinos já utilizados e conferidos.</p>}
+              {!o.newDestination?<button type="button" disabled={mutation.isPending||Date.parse(o.expiresAt)<=clock||!minValid||!Number.isSafeInteger(capNumber)||capNumber<o.totalCents||capNumber>100000} onClick={()=>configure("auto")} className="w-full rounded-lg bg-emerald-700 px-4 py-3 font-semibold text-white disabled:opacity-50 sm:w-auto">Ativar saque automático</button>:<p role="status" className="text-sm text-amber-200">A instituição informou que o destino é novo. A rotina de envio automático só está disponível para destinos já utilizados e conferidos.</p>}
               <details className="space-y-2 rounded border border-gray-700 p-2">
                 <summary className="cursor-pointer text-sm text-gray-300">Outras opções de saque</summary>
                 <p className="text-xs text-amber-200">Enviar agora solicita um Pix real, sujeito à aprovação e conferências da ValidraPay. Não compartilhe códigos.</p>
                 <div className="flex flex-wrap gap-2">
           <button type="button" disabled={mutation.isPending||Date.parse(o.expiresAt)<=clock} onClick={()=>{if(window.confirm("Confirmar solicitação REAL de Pix de "+brl(o.amountCents)+" para "+o.recipient.name+", total "+brl(o.totalCents)+"?"))mutation.mutate({action:"confirm",...base});}} className="rounded bg-emerald-700 px-3 py-2 font-medium text-white disabled:opacity-50">Enviar Pix agora</button>
-                  <button type="button" disabled={mutation.isPending||Date.parse(o.expiresAt)<=clock||!Number.isSafeInteger(capNumber)||capNumber<o.totalCents||capNumber>100000} onClick={()=>configure("prepare")} className="rounded border border-sky-600 px-3 py-2">Preparar automaticamente (confirmar cada Pix)</button>
+                  <button type="button" disabled={mutation.isPending||Date.parse(o.expiresAt)<=clock||!minValid||!Number.isSafeInteger(capNumber)||capNumber<o.totalCents||capNumber>100000} onClick={()=>configure("prepare")} className="rounded border border-sky-600 px-3 py-2">Preparar automaticamente (confirmar cada Pix)</button>
                 </div>
               </details>
           <button type="button" disabled={mutation.isPending} onClick={()=>mutation.mutate({action:"cancel",id:o.id})} className="ml-2 rounded border border-gray-600 px-3 py-2">Cancelar preparação</button>
             </div>
-            <p className="text-xs text-gray-400">O primeiro envio para um novo destino exige confirmação individual. Solicitação automática não concede mandato: a instituição decide se exige aprovação e verifica saldo e limites. Rotinas rearmam após leitura abaixo da meta e exigem nova autorização após reinício. Pausar não cancela ordem já em envio.</p>
+            <p className="text-xs text-gray-400">O primeiro envio para um novo destino exige confirmação individual. Solicitação automática não concede mandato: a instituição decide se exige aprovação e verifica saldo e limites. Rotinas rearmam após leitura abaixo do mínimo; no modo máximo, um saque limitado pode continuar em outro dia depois de liquidado. Reinício exige nova autorização. Pausar não cancela ordem já em envio.</p>
           </div>
         </>}
       </div>}

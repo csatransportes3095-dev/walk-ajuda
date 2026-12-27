@@ -1,5 +1,5 @@
 import {afterEach,describe,expect,it,vi} from "vitest";
-import {authorizeExecutionSnapshot,authorizeOrder,classifyExecution,executionEnabled,recipientDigest,submitExecution,observeExecution} from "./validraFinanceExecution";
+import {authorizeExecutionSnapshot,authorizeOrder,classifyExecution,executionEnabled,estimatedSweepFee,maximumSweepAmount,recipientDigest,submitExecution,observeExecution} from "./validraFinanceExecution";
 import {previewCredentials} from "./validraFinanceDestinationPreview";
 import type {FinanceSnapshot} from "../shared/validraFinanceView";
 import type {FinanceDestinationPreview} from "../shared/validraFinanceDestinationPreview";
@@ -13,6 +13,25 @@ const json=(value:unknown,status:number,headers:Record<string,string>={})=>new R
 const credentials=previewCredentials({VALIDRA_FINANCE_API_KEY:"vpk_live_"+"A".repeat(26)+"_"+"B".repeat(52),VALIDRA_FINANCE_SIGNING_SECRET:"vps_"+"C".repeat(52)})!;
 afterEach(()=>vi.unstubAllEnvs());
 describe("H2 real execution contract with fixture transport only",()=>{
+ it("calculates the maximum Pix in cents without exceeding availability, fee or daily cap",()=>{
+  for(const [available,cap,expected] of [[80000,100000,77669],[2014,100000,1955],[1500,100000,1450],[550,100000,500],[549,100000,0],[100000,10000,9708],[100000,550,500],[100000,549,0]]){
+    const amount=maximumSweepAmount(available,cap);
+    expect(amount).toBe(expected);
+    if(amount){
+      expect(amount+estimatedSweepFee(amount)).toBeLessThanOrEqual(Math.min(available,cap,100000));
+      expect(amount+1+estimatedSweepFee(amount+1)).toBeGreaterThan(Math.min(available,cap,100000));
+    }
+  }
+  expect(maximumSweepAmount(NaN,100000)).toBe(0);
+  expect(maximumSweepAmount(100000,-1)).toBe(0);
+ });
+ it("honors the authorized editable threshold without removing the known-destination check",()=>{
+  const low={...s,balance:{kind:"account_balance" as const,availableCents:2014,blockedCents:0,reportedAt:stamp}};
+  const small={...p,amountCents:1955,feeCents:59,totalCents:2014};
+  expect(()=>authorizeOrder(low,small,1955,now,true,false,1500)).not.toThrow();
+  expect(()=>authorizeOrder(low,small,1955,now,true,false,2100)).toThrow("automatic_authority");
+  expect(()=>authorizeOrder(low,small,1955,now,true,true,1500)).toThrow("automatic_authority");
+ });
  it("defaults off; no POST without a separate feature gate",async()=>{
   vi.stubEnv("VALIDRA_FINANCE_EXECUTION_ENABLED","false");
   const mock=vi.fn<typeof fetch>();expect(executionEnabled()).toBe(false);
