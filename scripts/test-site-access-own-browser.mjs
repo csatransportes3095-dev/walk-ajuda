@@ -22,7 +22,7 @@ const cssFiles=assets.filter(name=>name.endsWith('.css'));
 const css=(await Promise.all(cssFiles.map(name=>fs.readFile(path.join('dist/public/assets',name),'utf8')))).join('\n');
 const deniedMessage='Você não está autorizado a acessar a comunidade H2.';
 let state;
-const reset=()=>{state={authorized:true,expiresAt:Date.now()+86400000,requestStatus:200,requestBody:undefined,requestWait:null,verifyWait:null,verifyStatus:200,verifiedEmail:null,receipt:'a'.repeat(64),continuityStatus:200,continuityChecks:0,sessionStatus:200,logoutStatus:200,sent:0,verified:0,loggedOut:0};};reset();
+const reset=()=>{state={authorized:true,expiresAt:Date.now()+86400000,requestStatus:200,requestBody:undefined,requestWait:null,verifyWait:null,verifyStatus:200,verifiedEmail:null,receipt:'a'.repeat(64),continuityStatus:200,continuityChecks:0,continuityWait:null,customerLogouts:[],sessionStatus:200,logoutStatus:200,sent:0,verified:0,loggedOut:0};};reset();
 const server=http.createServer(async(req,res)=>{
   res.setHeader('Cache-Control','no-store');
   const json=(status,body)=>{res.statusCode=status;res.setHeader('Content-Type','application/json');res.end(JSON.stringify(body));};
@@ -31,7 +31,9 @@ const server=http.createServer(async(req,res)=>{
     state.continuityChecks++;
     if(!state.authorized)return json(401,{ok:false});
     if(state.continuityStatus!==200)return json(state.continuityStatus,{ok:false});
-    return json(200,{ok:true,customerSessionReusable:state.verifiedEmail==='authorized@example.test'&&['test-customer-token','new-customer-token'].includes(body.customerToken)});
+    const result={ok:true,verificationReceipt:state.receipt,customerSessionReusable:state.verifiedEmail==='authorized@example.test'&&['test-customer-token','new-customer-token'].includes(body.customerToken)};
+    if(state.continuityWait)await state.continuityWait;
+    return json(200,result);
   }
   if(req.url==='/api/site-access/session')return json(state.sessionStatus,{required:true,authorized:state.authorized,expiresAt:state.expiresAt});
   if(req.url==='/api/site-access/request'){
@@ -48,7 +50,7 @@ const server=http.createServer(async(req,res)=>{
     if(state.verifyWait)await state.verifyWait;
     if(state.verifyStatus!==200)return json(state.verifyStatus,{ok:false});
     if(body.code!=='012345')return json(401,{});
-    state.verifiedEmail=body.email;state.receipt=String(state.verified).padStart(64,'0');state.authorized=true;state.expiresAt=Date.now()+86400000;return json(200,{ok:true,expiresAt:state.expiresAt,verificationReceipt:state.receipt,customerSessionReusable:body.email==='authorized@example.test'&&body.customerToken==='test-customer-token'});
+    state.verifiedEmail=body.email;state.receipt=String(state.verified).padStart(64,'0');state.authorized=true;state.expiresAt=Date.now()+86400000;return json(200,{ok:true,expiresAt:state.expiresAt,verificationReceipt:state.receipt,customerSessionReusable:body.email==='authorized@example.test'&&['test-customer-token','new-customer-token'].includes(body.customerToken)});
   }
   if(req.url==='/api/site-access/logout'){
     let raw='';for await(const chunk of req)raw+=chunk;const body=JSON.parse(raw||'{}');
@@ -56,7 +58,10 @@ const server=http.createServer(async(req,res)=>{
     state.loggedOut++;if(state.logoutStatus===200)state.authorized=false;
     return json(state.logoutStatus,{ok:state.logoutStatus===200});
   }
-  if(req.url==='/api/trpc/customerPassword.logout')return json(200,{result:{data:{json:{success:true}}}});
+  if(req.url==='/api/trpc/customerPassword.logout'){
+    let raw='';for await(const chunk of req)raw+=chunk;state.customerLogouts.push(JSON.parse(raw).json.token);
+    return json(200,{result:{data:{json:{success:true}}}});
+  }
   if(req.url==='/test.js'){res.setHeader('Content-Type','application/javascript');return res.end(js);}
   if(req.url==='/test.css'){res.setHeader('Content-Type','text/css');return res.end(css);}
   res.setHeader('Content-Type','text/html; charset=utf-8');res.end('<!doctype html><meta name="viewport" content="width=device-width,initial-scale=1"><link rel="stylesheet" href="/test.css"><div id="root"></div><script src="/test.js"></script>');
@@ -217,6 +222,36 @@ try {
     await page.getByText('O acesso foi encerrado em outra aba. Confirme novamente para entrar.',{exact:true}).waitFor();
     assert.equal(await page.evaluate(()=>localStorage.getItem('h2_site_logout_pending')),null);
     assert.equal(state.authorized,false);
+  });
+  await test('stale continuity cannot clear a token after another tab verifies a new identity',async(page,context)=>{
+    await page.goto(origin+'/protected');await page.locator('#protected').waitFor();
+    await page.evaluate(()=>localStorage.setItem('cp_token','old-token'));
+    const input=await codeForm(page);await input.fill('012345');
+    let releaseVerify,releaseContinuity;
+    state.verifyWait=new Promise(resolve=>{releaseVerify=resolve;});
+    state.continuityWait=new Promise(resolve=>{releaseContinuity=resolve;});
+    try{
+      const request=page.waitForRequest(r=>r.url()===origin+'/api/site-access/verify');
+      await page.getByRole('button',{name:'Confirmar e entrar',exact:true}).click();await request;
+      const other=await context.newPage();await other.goto(origin+'/site-access?next=/protected');
+      await other.evaluate(()=>localStorage.setItem('cp_token','new-customer-token'));
+      // Force the direct response to require continuity and capture an old site identity.
+      state.verifiedEmail=null;
+      const continuityRequest=page.waitForRequest(r=>r.url()===origin+'/api/site-access/session'&&r.method()==='POST');
+      releaseVerify();await continuityRequest;
+      // The first request's result is held while a fresh site authorization is installed.
+      await other.getByLabel('E-mail autorizado').fill('authorized@example.test');
+      await other.getByRole('button',{name:'Enviar código',exact:true}).click();
+      await other.getByLabel('Código de 6 números').fill('012345');
+      await other.getByRole('button',{name:'Confirmar e entrar',exact:true}).click();
+      // Its direct verification succeeds, so it does not wait on the continuation.
+      await other.waitForURL('**/protected');
+    }finally{releaseVerify();releaseContinuity();}
+    await page.getByText('Não foi possível confirmar a sessão atual. Tente novamente sem solicitar outro código.',{exact:true}).waitFor();
+    assert.equal(await page.evaluate(()=>localStorage.getItem('cp_token')),'new-customer-token');
+    await page.getByRole('button',{name:'Confirmar sessão atual',exact:true}).click();
+    await page.waitForURL('**/protected');
+    assert.equal(await page.evaluate(()=>localStorage.getItem('cp_token')),'new-customer-token');
   });
   await test('mail verification works in browsers missing AbortSignal.timeout',async(page,context)=>{
     await context.addInitScript(()=>Object.defineProperty(AbortSignal,'timeout',{value:undefined,configurable:true,writable:true}));

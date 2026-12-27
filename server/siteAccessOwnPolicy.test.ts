@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { SITE_CODE_LENGTH, SITE_CODE_ALPHABET, SITE_ACCESS_LIFETIME_MS, normalizeSiteCode, validSiteCode, displaySiteCode, siteAccessReturnPath } from '../shared/siteAccessCodePolicy';
-import { clearSiteCustomerState, closeSiteAccessSession, finishSiteAccessVerification, synchronizeSiteCustomerReset, SITE_CUSTOMER_RESET, siteLogoutGeneration, siteLogoutInterrupted, revokeLateSiteVerification, SITE_LATE_REVOCATION, SITE_LOGOUT_PENDING, SITE_HAD_CUSTOMER, siteCustomerLogoutDetected, siteSessionDeadlineExpired } from '../client/src/lib/siteAccessSessionClient';
+import { clearSiteCustomerState, closeSiteAccessSession, finishSiteAccessVerification, synchronizeSiteCustomerReset, SITE_CUSTOMER_RESET, siteLogoutGeneration, siteLogoutInterrupted, siteVerificationGeneration, beginSiteVerification, completeSiteVerification, abandonSiteVerification, currentSiteVerificationResult, revokeLateSiteVerification, SITE_LATE_REVOCATION, SITE_LOGOUT_PENDING, SITE_HAD_CUSTOMER, siteCustomerLogoutDetected, siteSessionDeadlineExpired } from '../client/src/lib/siteAccessSessionClient';
 function storage(){const values=new Map<string,string>();return {getItem:(key:string)=>values.get(key)??null,setItem:(key:string,value:string)=>values.set(key,value),removeItem:(key:string)=>{values.delete(key);}};}
 beforeEach(()=>{vi.stubGlobal('localStorage',storage());vi.stubGlobal('sessionStorage',storage());vi.stubGlobal('window',{dispatchEvent:vi.fn()});});
 afterEach(()=>{vi.unstubAllGlobals();vi.restoreAllMocks();});
@@ -99,6 +99,46 @@ describe('site session logout and absolute expiry',()=>{
     await closeSiteAccessSession('old',fetcher);
     expect(localStorage.getItem('cp_token')).toBe('new');
     expect(localStorage.getItem(SITE_LOGOUT_PENDING)).toBeNull();
+  });
+  it('does not revoke or clear a replacement token when retrying a failed logout',async()=>{
+    localStorage.setItem('cp_token','original');
+    const initial=vi.fn().mockResolvedValueOnce({ok:true}).mockResolvedValueOnce({ok:false});
+    await expect(closeSiteAccessSession('original',initial)).rejects.toThrow('NOT_CONFIRMED');
+    localStorage.setItem('cp_token','replacement');
+    const retry=vi.fn().mockResolvedValue({ok:true});
+    await closeSiteAccessSession('replacement',retry);
+    expect(retry.mock.calls.map(c=>c[0])).toEqual(['/api/site-access/logout']);
+    expect(localStorage.getItem('cp_token')).toBe('replacement');
+    expect(localStorage.getItem(SITE_LOGOUT_PENDING)).toBeNull();
+  });
+  it('retries customer logout when the original credential is still available',async()=>{
+    localStorage.setItem('cp_token','original');
+    const initial=vi.fn().mockResolvedValueOnce({ok:true}).mockResolvedValueOnce({ok:false});
+    await expect(closeSiteAccessSession('original',initial)).rejects.toThrow('NOT_CONFIRMED');
+    const retry=vi.fn().mockResolvedValue({ok:true});
+    await closeSiteAccessSession('original',retry);
+    expect(retry.mock.calls.map(c=>c[0])).toEqual(['/api/trpc/customerPassword.logout','/api/site-access/logout']);
+    expect(localStorage.getItem('cp_token')).toBeNull();
+  });
+  it('rejects continuity results superseded by another site verification',()=>{
+    const first='a'.repeat(64),second='b'.repeat(64);
+    const attempt=beginSiteVerification();
+    expect(completeSiteVerification(attempt,first)).toBe(true);
+    const snapshot=siteVerificationGeneration();
+    expect(currentSiteVerificationResult(snapshot,first)).toBe(true);
+    expect(currentSiteVerificationResult(snapshot,second)).toBe(false);
+    const other=beginSiteVerification();
+    expect(currentSiteVerificationResult(snapshot,first)).toBe(false);
+    expect(completeSiteVerification(other,second)).toBe(true);
+    expect(currentSiteVerificationResult(snapshot,first)).toBe(false);
+    expect(currentSiteVerificationResult(siteVerificationGeneration(),second)).toBe(true);
+  });
+  it('a superseded verification cannot use its direct response',()=>{
+    const first=beginSiteVerification(),second=beginSiteVerification();
+    expect(completeSiteVerification(second,'b'.repeat(64))).toBe(true);
+    expect(completeSiteVerification(first,'a'.repeat(64))).toBe(false);
+    const next=beginSiteVerification();abandonSiteVerification(next);
+    expect(siteVerificationGeneration()).not.toBe(next);
   });
   it('calls the server logout and only then clears the pending marker',async()=>{
     localStorage.setItem('cp_token','test-bearer');const fetcher=vi.fn().mockResolvedValue({ok:true});

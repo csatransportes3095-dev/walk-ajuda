@@ -88,7 +88,7 @@ describe.skipIf(!url)('own site codes: isolated MySQL, actual HTTP routes and ga
     expect(continuity.check).not.toHaveBeenCalled();
     const allowed=await call('/api/site-access/session',{customerToken},{cookie});
     expect(allowed.status).toBe(200);
-    expect(allowed.body).toEqual({ok:true,customerSessionReusable:true});
+    expect(allowed.body).toEqual({ok:true,customerSessionReusable:true,verificationReceipt:expect.stringMatching(/^[a-f0-9]{64}$/)});
     expect(continuity.check).toHaveBeenCalledWith(db,customerToken,email);
     expect(allowed.headers['set-cookie']).toBeUndefined();
     continuity.check.mockRejectedValueOnce(new Error('synthetic lookup outage'));
@@ -214,6 +214,7 @@ describe.skipIf(!url)('own site codes: isolated MySQL, actual HTTP routes and ga
     expect((await session(first.cookie)).body.authorized).toBe(true);
     const late=await call('/api/site-access/logout',{verificationReceipt:receipt},{cookie:first.cookie});
     expect(late.status).toBe(200);
+    expect(late.headers['set-cookie']).toBeUndefined();
     expect((await session(first.cookie)).body.authorized).toBe(false);
     expect((await session(second.cookie)).body.authorized).toBe(true);
   });
