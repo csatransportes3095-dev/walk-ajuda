@@ -174,10 +174,10 @@ export function registerSiteIdentity(app:Express,deps:SiteIdentityDependencies=d
         if(!token||siteVerificationReceipt(token)!==receipt)return res.json({ok:true});
       }
       await revokeOwnSiteSession(db,token,deps.now());
-      // Receipt-based cleanup is server-side only. A delayed Set-Cookie
-      // deletion would otherwise erase a newer cookie in the browser.
-      if(receipt!==undefined)return res.json({ok:true});
-      res.clearCookie(COOKIE,{path:'/',httpOnly:true,secure:process.env.NODE_ENV==='production',sameSite:'lax'});
+      // All logout variants revoke the presented session in the database.
+      // Never emit a cookie deletion: a delayed ordinary or receipt-scoped
+      // response could erase a fresh authorization installed in another tab.
+      // The revoked cookie cannot authorize any request and expires normally.
       return res.json({ok:true});
     }catch(error){return failure(res,error,'logout',randomBytes(8).toString('hex'));}
   });

@@ -17,6 +17,7 @@ const url=process.env.SITE_CODE_TEST_DB_URL;
 describe.skipIf(!url)('own site codes: isolated MySQL, actual HTTP routes and gateway',()=>{
   let pool:Pool,db:any,available=true,now:number,server:Server,port:number;
   let delivery=vi.fn();
+  let delayedLogout:{ready:()=>void;gate:Promise<void>}|null=null;
   const email='authorized@example.test',other='second@example.test';
   const secret='test-only-own-site-code-secret-never-production-20261020';
   async function query(statement:string,values:unknown[]=[]){const [result]=await pool.query(statement,values);return result as any;}
@@ -49,7 +50,22 @@ describe.skipIf(!url)('own site codes: isolated MySQL, actual HTTP routes and ga
     app.use(createSiteAccessGateway({enabled:()=>true,mode:async()=> 'restricted',isAdmin:()=>false,visitor:async req=>!!await readOwnSiteSession(db,cookies(req.headers.cookie||'').h2_site_auth||'',now)}));
     // Gateway requires owner configuration even for the test-only visitor dependency.
     vi.stubEnv('H2_SITE_SECURITY_OWNER','test-owner');
-    app.use(express.json());registerSiteIdentity(app,{db:async()=>available?db:null,delivery:(...args)=>delivery(...args),now:()=>now});
+    app.use(express.json());
+    // Hold the actual route response after revocation but before its HTTP
+    // headers reach the client. This is only a disposable test-server hook.
+    app.use((req,res,next)=>{
+      const hold=delayedLogout;
+      if(hold&&req.path==='/api/site-access/logout'&&req.headers['x-test-hold-logout']==='1'){
+        const end=res.end;
+        res.end=function(this:typeof res,...args:any[]){
+          hold.ready();
+          void hold.gate.then(()=>Reflect.apply(end,this,args));
+          return this;
+        } as typeof res.end;
+      }
+      next();
+    });
+    registerSiteIdentity(app,{db:async()=>available?db:null,delivery:(...args)=>delivery(...args),now:()=>now});
     app.get('/private-probe',(_req,res)=>res.json({protected:true}));
     server=app.listen(0,'127.0.0.1');await new Promise<void>(resolve=>server.once('listening',resolve));
     port=(server.address() as import('node:net').AddressInfo).port;
@@ -218,6 +234,37 @@ describe.skipIf(!url)('own site codes: isolated MySQL, actual HTTP routes and ga
     expect((await session(first.cookie)).body.authorized).toBe(false);
     expect((await session(second.cookie)).body.authorized).toBe(true);
   });
+  it('overlapping ordinary logout responses cannot erase a fresh real site cookie',async()=>{
+    const old=await login();
+    let ready!:()=>void,release!:()=>void;
+    const reached=new Promise<void>(resolve=>{ready=resolve;});
+    const gate=new Promise<void>(resolve=>{release=resolve;});
+    delayedLogout={ready,gate};
+    // Two real HTTP requests carry the same original opaque cookie.
+    const late=call('/api/site-access/logout',{}, {cookie:old.cookie,'x-test-hold-logout':'1'});
+    try{
+      await Promise.race([reached,late.then(()=>{throw Error('logout response was not held');})]);
+      const first=await call('/api/site-access/logout',{}, {cookie:old.cookie});
+      expect(first.status).toBe(200);
+      expect(first.headers['set-cookie']).toBeUndefined();
+      expect((await session(old.cookie)).body.authorized).toBe(false);
+      // The first tab can now obtain a fresh authorization while the old
+      // response still has not reached the browser.
+      const fresh=await login(other);
+      expect(fresh.cookie).not.toBe(old.cookie);
+      expect((await session(fresh.cookie)).body.authorized).toBe(true);
+      release();
+      const response=await late;
+      expect(response.status).toBe(200);
+      expect(response.headers['set-cookie']).toBeUndefined();
+      expect((await session(fresh.cookie)).body.authorized).toBe(true);
+      expect((await call('/private-probe',{}, {cookie:fresh.cookie},'GET')).status).toBe(200);
+      expect((await call('/private-probe',{}, {cookie:old.cookie},'GET')).status).toBe(302);
+    }finally{
+      release();delayedLogout=null;
+      await Promise.allSettled([late]);
+    }
+  },15000);
   it('revokes logout on the server so a copied cookie cannot be replayed',async()=>{
     const {cookie}=await login();expect((await call('/api/site-access/logout',{}, {cookie})).status).toBe(200);
     expect((await session(cookie)).body.authorized).toBe(false);expect((await call('/private-probe',{}, {cookie},'GET')).status).toBe(302);
