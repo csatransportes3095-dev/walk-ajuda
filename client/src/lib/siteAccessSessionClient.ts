@@ -2,6 +2,8 @@ import './siteAccessTimeoutCompat';
 export const SITE_LOGOUT_PENDING='h2_site_logout_pending';
 export const SITE_HAD_CUSTOMER='h2_site_had_customer_session';
 export const SITE_LOGOUT_EVENT='h2-site-access-logout';
+export const SITE_LOGOUT_GENERATION='h2_site_logout_generation';
+export const SITE_LATE_REVOCATION='h2_site_late_revocation';
 export const SITE_CUSTOMER_RESET='h2_site_customer_reset';
 const SITE_RESET_SEEN='h2_site_customer_reset_seen';
 export function clearSiteCustomerState():void {
@@ -17,8 +19,32 @@ export function siteCustomerLogoutDetected(previousToken:string,currentToken:str
 export function siteSessionDeadlineExpired(expiresAt:unknown,now=Date.now()):boolean {
   return typeof expiresAt!=='number'||!Number.isFinite(expiresAt)||expiresAt<=now;
 }
+export function siteLogoutGeneration():string {
+  // Include the old completion marker for tabs still using the previous UI.
+  return (localStorage.getItem(SITE_LOGOUT_GENERATION)||'')+'|'+(localStorage.getItem('h2_site_logout_at')||'');
+}
+export function siteLogoutInterrupted(generation:string):boolean {
+  return generation!==siteLogoutGeneration()||!!localStorage.getItem(SITE_LOGOUT_PENDING);
+}
+export async function revokeLateSiteVerification(receipt:string,fetcher:typeof fetch=fetch):Promise<void>{
+  if(!/^[a-f0-9]{64}$/.test(receipt))throw new Error('INVALID_VERIFICATION_RECEIPT');
+  localStorage.setItem(SITE_LATE_REVOCATION,receipt);
+  const response=await fetcher('/api/site-access/logout',{
+    method:'POST',credentials:'same-origin',headers:{'Content-Type':'application/json'},
+    body:JSON.stringify({verificationReceipt:receipt}),signal:AbortSignal.timeout(15000),
+  });
+  if(!response.ok)throw new Error('SITE_LOGOUT_NOT_CONFIRMED');
+  // Never clear a customer bearer here. Another tab may have logged in.
+  if(localStorage.getItem(SITE_LATE_REVOCATION)===receipt)localStorage.removeItem(SITE_LATE_REVOCATION);
+}
 export async function closeSiteAccessSession(customerToken:string,fetcher:typeof fetch=fetch):Promise<void> {
-  try{localStorage.setItem(SITE_LOGOUT_PENDING,String(Date.now()));}catch{}
+  try{
+    if(!localStorage.getItem(SITE_LOGOUT_PENDING)){
+      const generation=Date.now().toString(36)+'-'+Math.random().toString(36).slice(2);
+      localStorage.setItem(SITE_LOGOUT_GENERATION,generation);
+      localStorage.setItem(SITE_LOGOUT_PENDING,generation);
+    }
+  }catch{}
   // Preserve the existing customer's logout operation when its bearer is available.
   // Even when that route is unavailable, closing the outer site authorization is mandatory.
   if(customerToken) {
@@ -31,17 +57,19 @@ export async function closeSiteAccessSession(customerToken:string,fetcher:typeof
     method:'POST',credentials:'same-origin',headers:{'Content-Type':'application/json'},body:'{}',signal:AbortSignal.timeout(15000),
   });
   if(!response.ok)throw new Error('SITE_LOGOUT_NOT_CONFIRMED');
-  clearSiteCustomerState();
-  try{localStorage.removeItem(SITE_LOGOUT_PENDING);localStorage.setItem('h2_site_logout_at',String(Date.now()));}catch{}
+  // Preserve any customer credential created after this logout started.
+  const current=localStorage.getItem('cp_token')||'';
+  if(!current||current===customerToken)clearSiteCustomerState();
+  try{localStorage.setItem('h2_site_logout_at',String(Date.now()));localStorage.removeItem(SITE_LOGOUT_PENDING);}catch{}
   window.dispatchEvent(new Event(SITE_LOGOUT_EVENT));
 }
 
 // A site challenge is not customer logout. Reuse only the same bearer
 // independently matched by the server to the newly verified email.
-export function finishSiteAccessVerification(customerToken:string, customerSessionReusable:unknown):boolean {
+export function finishSiteAccessVerification(customerToken:string, customerSessionReusable:unknown, generation=siteLogoutGeneration()):boolean {
   const current=localStorage.getItem('cp_token')||'';
   // Do not clear a replacement token, or complete a verification over a logout.
-  if(current!==customerToken||localStorage.getItem(SITE_LOGOUT_PENDING))return false;
+  if(current!==customerToken||siteLogoutInterrupted(generation))return false;
   if(current&&customerSessionReusable!==true&&customerSessionReusable!==false)return false;
   if(customerSessionReusable!==true){
     // Publish the reset before removing the credential so other tabs will not

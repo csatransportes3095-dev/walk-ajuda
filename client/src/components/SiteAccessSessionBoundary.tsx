@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
 import { useLocation } from 'wouter';
 import { siteAccessReturnPath } from '@shared/siteAccessCodePolicy';
-import { clearSiteCustomerState, closeSiteAccessSession, SITE_LOGOUT_PENDING, SITE_HAD_CUSTOMER, SITE_LOGOUT_EVENT, SITE_CUSTOMER_RESET, synchronizeSiteCustomerReset, siteCustomerLogoutDetected, siteSessionDeadlineExpired } from '@/lib/siteAccessSessionClient';
+import { closeSiteAccessSession, SITE_LOGOUT_PENDING, SITE_HAD_CUSTOMER, SITE_LOGOUT_EVENT, SITE_CUSTOMER_RESET, SITE_LATE_REVOCATION, revokeLateSiteVerification, synchronizeSiteCustomerReset, siteCustomerLogoutDetected, siteSessionDeadlineExpired } from '@/lib/siteAccessSessionClient';
 
 type SessionView={phase:'checking'|'ready'|'error'|'closing';required:boolean;expiresAt:number|null};
 /** UX mirror only: the gateway and server-side session registry remain authoritative. */
@@ -23,7 +23,8 @@ export default function SiteAccessSessionBoundary({children,onClear}:{children:R
     const next=siteAccessReturnPath(window.location.pathname+window.location.search);
     window.location.replace('/site-access?next='+encodeURIComponent(next));
   },[onClear]);
-  const redirectAfterLogout=useCallback(()=>{clearSiteCustomerState();redirect();},[redirect]);
+  // closeSiteAccessSession already clears the logged-out credential conditionally.
+  const redirectAfterLogout=useCallback(()=>{redirect();},[redirect]);
   const logout=useCallback(async()=>{
     if(closing.current)return;
     closing.current=true;setView({phase:'closing',required:true,expiresAt:null});
@@ -50,10 +51,15 @@ export default function SiteAccessSessionBoundary({children,onClear}:{children:R
     checking.current=true;
     try {
       if(resetCustomer())return;
+      const pendingReceipt=localStorage.getItem(SITE_LATE_REVOCATION);
+      if(pendingReceipt)await revokeLateSiteVerification(pendingReceipt);
       const response=await fetch('/api/site-access/session',{credentials:'same-origin',cache:'no-store',signal:AbortSignal.timeout(12000)});
       if(!response.ok)throw new Error('SESSION_UNAVAILABLE');
       const result=await response.json() as {required?:boolean;authorized?:boolean;expiresAt?:number};
       if(resetCustomer())return;
+      if(localStorage.getItem(SITE_LOGOUT_PENDING)||localStorage.getItem(SITE_LATE_REVOCATION)){
+        if(active.current)setView({phase:'checking',required:true,expiresAt:null});return;
+      }
       if(result.required===true&&(!result.authorized||siteSessionDeadlineExpired(result.expiresAt))){redirect();return;}
       if(result.required!==false&&result.required!==true)throw new Error('INVALID_SESSION_RESPONSE');
       if(active.current)setView({phase:'ready',required:result.required===true,expiresAt:result.required?result.expiresAt!:null});
@@ -66,7 +72,7 @@ export default function SiteAccessSessionBoundary({children,onClear}:{children:R
     const focus=()=>{void check();};
     const visible=()=>{if(document.visibilityState==='visible')void check();};
     const timer=window.setInterval(focus,30000);
-    const onReset=(event:StorageEvent)=>{if(event.key===SITE_CUSTOMER_RESET)void check();};
+    const onReset=(event:StorageEvent)=>{if(event.key===SITE_CUSTOMER_RESET||event.key===SITE_LATE_REVOCATION)void check();};
     window.addEventListener('storage',onReset);
     window.addEventListener('focus',focus);window.addEventListener('pageshow',focus);
     document.addEventListener('visibilitychange',visible);
@@ -78,6 +84,7 @@ export default function SiteAccessSessionBoundary({children,onClear}:{children:R
       try {
         if(localStorage.getItem(SITE_LOGOUT_PENDING)){void logout();return;}
         if(resetCustomer())return;
+        if(localStorage.getItem(SITE_LATE_REVOCATION)){setView({phase:'checking',required:true,expiresAt:null});void check();return;}
         const current=localStorage.getItem('cp_token')||'';
         const had=sessionStorage.getItem(SITE_HAD_CUSTOMER)==='1';
         if(siteCustomerLogoutDetected(lastToken.current,current,had)){void logout();return;}
@@ -91,7 +98,7 @@ export default function SiteAccessSessionBoundary({children,onClear}:{children:R
     window.addEventListener('storage',onStorage);
     window.addEventListener(SITE_LOGOUT_EVENT,redirectAfterLogout);
     return()=>{window.clearInterval(timer);window.removeEventListener('storage',onStorage);window.removeEventListener(SITE_LOGOUT_EVENT,redirectAfterLogout);};
-  },[excluded,view,logout,redirect,redirectAfterLogout,resetCustomer]);
+  },[excluded,view,logout,redirect,redirectAfterLogout,resetCustomer,check]);
   if(excluded)return <>{children}</>;
   if(view.phase!=='ready')return <div className="fixed inset-0 z-[100000] flex flex-col items-center justify-center gap-4 bg-[#070b18] p-6 text-center text-white">
     <p>{view.phase==='error'?'Não foi possível confirmar a segurança do acesso.':view.phase==='closing'?'Encerrando acesso com segurança...':'Verificando autorização...'}</p>

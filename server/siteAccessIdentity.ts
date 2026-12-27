@@ -1,4 +1,4 @@
-import { randomBytes } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 import type { Express, Request, Response } from 'express';
 import jwt from 'jsonwebtoken';
 import { parse as parseCookieHeader } from 'cookie';
@@ -11,6 +11,8 @@ import { canReuseCustomerSessionAfterSiteCode } from './siteAccessCustomerContin
 import { SITE_CODE_LENGTH, SITE_CODE_RESEND_SECONDS, SITE_ACCESS_DENIED_CODE, SITE_ACCESS_DENIED_MESSAGE, normalizeSiteCode, validSiteCode } from '../shared/siteAccessCodePolicy';
 
 const COOKIE='h2_site_auth';
+// A non-bearer receipt binds cancellation to the exact site cookie issued.
+const siteVerificationReceipt=(token:string)=>createHash('sha256').update('site-verification:'+token).digest('hex');
 const normalizeEmail=(value:unknown):string=>typeof value==='string'?value.trim().toLowerCase():'';
 export function isSiteAccessEmail(email:string):boolean { return email.length<=320 && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email); }
 export function isSameOriginSiteRequest(req:Pick<Request,'headers'>):boolean {
@@ -121,7 +123,7 @@ export function registerSiteIdentity(app:Express,deps:SiteIdentityDependencies=d
       const session=await consumeOwnSiteCode(db,email,code,deps.now());
       if(!session)return wrong();
       res.cookie(COOKIE,session.token,{httpOnly:true,secure:process.env.NODE_ENV==='production',sameSite:'lax',path:'/',maxAge:Math.max(0,session.expiresAt-deps.now())});
-      return res.json({ok:true,expiresAt:session.expiresAt,...(customerToken?{customerSessionReusable}:{})});
+      return res.json({ok:true,expiresAt:session.expiresAt,verificationReceipt:siteVerificationReceipt(session.token),...(customerToken?{customerSessionReusable}:{})});
     }catch(error){return failure(res,error,'verify',requestId);}
   });
 
@@ -162,7 +164,15 @@ export function registerSiteIdentity(app:Express,deps:SiteIdentityDependencies=d
     if(!isSameOriginSiteRequest(req))return res.status(403).json({error:'Origem não autorizada.'});
     try {
       const db=await deps.db();if(!db)throw new Error('DATABASE_UNAVAILABLE');
-      await revokeOwnSiteSession(db,tokenFrom(req),deps.now());
+      const token=tokenFrom(req);
+      // A late response from an abandoned verification must not revoke a
+      // different authorization installed by a subsequent login.
+      const receipt=req.body?.verificationReceipt;
+      if(receipt!==undefined){
+        if(typeof receipt!=='string'||!/^[a-f0-9]{64}$/.test(receipt))return res.status(400).json({ok:false});
+        if(!token||siteVerificationReceipt(token)!==receipt)return res.json({ok:true});
+      }
+      await revokeOwnSiteSession(db,token,deps.now());
       res.clearCookie(COOKIE,{path:'/',httpOnly:true,secure:process.env.NODE_ENV==='production',sameSite:'lax'});
       return res.json({ok:true});
     }catch(error){return failure(res,error,'logout',randomBytes(8).toString('hex'));}

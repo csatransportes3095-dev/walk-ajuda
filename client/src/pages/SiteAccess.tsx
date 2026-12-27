@@ -1,5 +1,5 @@
-import React, { useEffect, useState } from 'react';
-import { closeSiteAccessSession, finishSiteAccessVerification, SITE_LOGOUT_PENDING } from '@/lib/siteAccessSessionClient';
+import React, { useEffect, useRef, useState } from 'react';
+import { closeSiteAccessSession, finishSiteAccessVerification, revokeLateSiteVerification, siteLogoutGeneration, siteLogoutInterrupted, SITE_LOGOUT_PENDING, SITE_LATE_REVOCATION } from '@/lib/siteAccessSessionClient';
 import { normalizeSiteCode, validSiteCode, siteAccessReturnPath, SITE_ACCESS_DENIED_CODE, SITE_ACCESS_DENIED_MESSAGE } from '@shared/siteAccessCodePolicy';
 
 export default function SiteAccess() {
@@ -9,6 +9,7 @@ export default function SiteAccess() {
   const [busy,setBusy]=useState(false);
   const [message,setMessage]=useState('');
   const [remaining,setRemaining]=useState(0);
+  const continuation=useRef<{generation:string;receipt:string;customerToken:string}|null>(null);
   const next=siteAccessReturnPath(new URLSearchParams(window.location.search).get('next'));
   useEffect(()=>{
     if(remaining<=0)return;
@@ -46,7 +47,10 @@ export default function SiteAccess() {
       if(localStorage.getItem(SITE_LOGOUT_PENDING)){
         await closeSiteAccessSession(localStorage.getItem('cp_token')||'');
       }
+      const pendingReceipt=localStorage.getItem(SITE_LATE_REVOCATION);
+      if(pendingReceipt)await revokeLateSiteVerification(pendingReceipt);
       const customerToken=localStorage.getItem('cp_token')||'';
+      const generation=siteLogoutGeneration();
       const response=await fetch('/api/site-access/verify',{
         method:'POST',credentials:'same-origin',headers:{'Content-Type':'application/json'},
         body:JSON.stringify({email,code:normalized,...(customerToken?{customerToken}:{})}),signal:AbortSignal.timeout(20000),
@@ -55,7 +59,11 @@ export default function SiteAccess() {
       if(response.status===429){setRemaining(Math.max(1,Number(result.retryAfter)||60));setMessage('Limite de tentativas de verificação. Aguarde antes de tentar novamente.');return;}
       if(!response.ok){setMessage(response.status===401?'Código inválido, expirado, já utilizado ou e-mail sem autorização ativa.':'Verificação indisponível. Aguarde e tente novamente.');return;}
       if(result.ok!==true){setMessage('Não foi possível confirmar o acesso. Tente novamente.');return;}
-      if(finishSiteAccessVerification(customerToken,result.customerSessionReusable)){window.location.replace(next);return;}
+      if(typeof result.verificationReceipt!=='string'||!/^[a-f0-9]{64}$/.test(result.verificationReceipt)){
+        setMessage('Não foi possível confirmar a autorização recebida. Tente novamente.');return;
+      }
+      continuation.current={generation,receipt:result.verificationReceipt,customerToken};
+      if(finishSiteAccessVerification(customerToken,result.customerSessionReusable,generation)){window.location.replace(next);return;}
       // The site code has succeeded, but the credential changed in another tab.
       // Retry against the new cookie, never reuse the consumed OTP.
       setStage('continue');
@@ -63,11 +71,22 @@ export default function SiteAccess() {
     }catch{setMessage('Falha de conexão durante a verificação. Tente novamente em instantes.');}
     finally{setBusy(false);}
   }
+  async function discardInterruptedVerification():Promise<boolean>{
+    const attempt=continuation.current;
+    if(!attempt||!siteLogoutInterrupted(attempt.generation))return false;
+    // Finish a failed manual logout using the original credential, not a
+    // replacement. Revoke the exact late-issued site cookie independently.
+    if(localStorage.getItem(SITE_LOGOUT_PENDING))await closeSiteAccessSession(attempt.customerToken);
+    await revokeLateSiteVerification(attempt.receipt);
+    continuation.current=null;
+    setStage('email');setCode('');
+    setMessage('O acesso foi encerrado em outra aba. Confirme novamente para entrar.');
+    return true;
+  }
   async function continueVerification(){
-    if(localStorage.getItem(SITE_LOGOUT_PENDING)){
-      setMessage('O encerramento do acesso está pendente. Conclua o logout antes de entrar novamente.');
-      return;
-    }
+    if(await discardInterruptedVerification())return;
+    const attempt=continuation.current;
+    if(!attempt){setStage('email');setCode('');return;}
     const current=localStorage.getItem('cp_token')||'';
     const response=await fetch('/api/site-access/session',{
       method:'POST',credentials:'same-origin',cache:'no-store',
@@ -75,11 +94,12 @@ export default function SiteAccess() {
       signal:AbortSignal.timeout(12000),
     });
     const result=await response.json().catch(()=>({}));
+    if(await discardInterruptedVerification())return;
     if(response.status===401||response.status===403){
       setStage('email');setCode('');setMessage('A autorização do site mudou. Confirme o acesso novamente.');return;
     }
     if(!response.ok||result.ok!==true||typeof result.customerSessionReusable!=='boolean'||
-       !finishSiteAccessVerification(current,result.customerSessionReusable)){
+       !finishSiteAccessVerification(current,result.customerSessionReusable,attempt.generation)){
       setMessage('Não foi possível confirmar a sessão atual. Tente novamente sem solicitar outro código.');return;
     }
     window.location.replace(next);
