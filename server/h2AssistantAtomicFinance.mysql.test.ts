@@ -2,7 +2,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { createPool, type Pool } from "mysql2/promise";
 import { drizzle } from "drizzle-orm/mysql2";
 import { executeAtomicFinanceAction, cancelAtomicFinanceAction } from "./h2-assistant/atomic-finance";
-import { requireInnoDBTables, upsertSpreadsheetGoalInTransaction } from "./spreadsheet-goal-store";
+import { requireInnoDBTables, upsertSpreadsheetGoalInTransaction, upsertSpreadsheetGoal } from "./spreadsheet-goal-store";
 
 const fixtureUrl = "mysql://root:isolated-h2-driver@127.0.0.1:3306/h2_driver_atomic_test";
 let pool: Pool;
@@ -31,7 +31,7 @@ describe.skipIf(!process.env.H2_DRIVER_ATOMIC_DB_URL)("H2 Driver: actual MySQL t
     await sql("INSERT INTO spreadsheetClients VALUES (101),(202)");
     await sql("CREATE TABLE spreadsheetEarnings (id INT AUTO_INCREMENT PRIMARY KEY, userId INT NOT NULL, date VARCHAR(10) NOT NULL, uber DECIMAL(10,2) DEFAULT 0, ninetynine DECIMAL(10,2) DEFAULT 0, indrive DECIMAL(10,2) DEFAULT 0, particular DECIMAL(10,2) DEFAULT 0, deliveries DECIMAL(10,2) DEFAULT 0, tips DECIMAL(10,2) DEFAULT 0, otherEarnings DECIMAL(10,2) DEFAULT 0, createdAt TIMESTAMP DEFAULT CURRENT_TIMESTAMP, updatedAt TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP) ENGINE=InnoDB");
     await sql("CREATE TABLE spreadsheetExpenses (id INT AUTO_INCREMENT PRIMARY KEY, userId INT NOT NULL, date VARCHAR(10) NOT NULL, fuel DECIMAL(10,2) DEFAULT 0, carRental DECIMAL(10,2) DEFAULT 0, maintenance DECIMAL(10,2) DEFAULT 0, oilChange DECIMAL(10,2) DEFAULT 0, washing DECIMAL(10,2) DEFAULT 0, insurance DECIMAL(10,2) DEFAULT 0, internetPhone DECIMAL(10,2) DEFAULT 0, food DECIMAL(10,2) DEFAULT 0, parking DECIMAL(10,2) DEFAULT 0, tolls DECIMAL(10,2) DEFAULT 0, financing DECIMAL(10,2) DEFAULT 0, fines DECIMAL(10,2) DEFAULT 0, accessories DECIMAL(10,2) DEFAULT 0, otherExpenses DECIMAL(10,2) DEFAULT 0, createdAt TIMESTAMP DEFAULT CURRENT_TIMESTAMP, updatedAt TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP) ENGINE=InnoDB");
-    await sql("CREATE TABLE spreadsheetGoals (id INT AUTO_INCREMENT PRIMARY KEY, userId INT NOT NULL, month VARCHAR(7) NOT NULL, dailyGoal DECIMAL(10,2), weeklyGoal DECIMAL(10,2), monthlyGoal DECIMAL(10,2), createdAt TIMESTAMP DEFAULT CURRENT_TIMESTAMP, updatedAt TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP, KEY(userId,month)) ENGINE=InnoDB");
+    await sql("CREATE TABLE spreadsheetGoals (id INT AUTO_INCREMENT PRIMARY KEY, userId INT NOT NULL, month VARCHAR(7) NOT NULL, dailyGoal DECIMAL(10,2), weeklyGoal DECIMAL(10,2), monthlyGoal DECIMAL(10,2), createdAt TIMESTAMP DEFAULT CURRENT_TIMESTAMP, updatedAt TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP) ENGINE=InnoDB");
     await sql("CREATE TABLE h2AssistantActions (id INT AUTO_INCREMENT PRIMARY KEY, userId INT NOT NULL, conversationId INT NULL, actionType VARCHAR(40) NOT NULL, toolName VARCHAR(96) NOT NULL, riskLevel VARCHAR(24) DEFAULT 'NORMAL', status VARCHAR(24) NOT NULL, summary TEXT NOT NULL, payloadJson TEXT NOT NULL, resultJson TEXT NULL, idempotencyKey VARCHAR(96) NOT NULL UNIQUE, expiresAt TIMESTAMP NOT NULL, confirmedAt TIMESTAMP NULL, completedAt TIMESTAMP NULL, cancelledAt TIMESTAMP NULL, createdAt TIMESTAMP DEFAULT CURRENT_TIMESTAMP, updatedAt TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP) ENGINE=InnoDB");
     await sql("CREATE TABLE h2AssistantAudit (id INT AUTO_INCREMENT PRIMARY KEY, userId INT NOT NULL, conversationId INT NULL, actionId INT NULL, eventType VARCHAR(64) NOT NULL, toolName VARCHAR(96), correlationId VARCHAR(96) NOT NULL, detailJson TEXT, createdAt TIMESTAMP DEFAULT CURRENT_TIMESTAMP) ENGINE=InnoDB");
   }, 60000);
@@ -73,7 +73,7 @@ describe.skipIf(!process.env.H2_DRIVER_ATOMIC_DB_URL)("H2 Driver: actual MySQL t
   it("recovers the persisted completion when the response after real COMMIT is lost", async () => {
     const id = await action("earning", earning(25));
     const before = await count("spreadsheetEarnings");
-    const wrapper = { select: db.select.bind(db), transaction: async (fn: any) => { await db.transaction(fn); throw Error("fixture lost response"); } };
+    const wrapper = { select: db.select.bind(db), transaction: async (fn: any, config: any) => { await db.transaction(fn, config); throw Error("fixture lost response"); } };
     const result = await executeAtomicFinanceAction(ctx(101, wrapper), id);
     expect(result.alreadyCompleted).toBe(true);
     expect(await count("spreadsheetEarnings")).toBe(before + 1);
@@ -151,10 +151,7 @@ describe.skipIf(!process.env.H2_DRIVER_ATOMIC_DB_URL)("H2 Driver: actual MySQL t
     const id = await action("goal", input);
     await Promise.all([
       executeAtomicFinanceAction(ctx(), id),
-      db.transaction(async (tx: any) => {
-        await requireInnoDBTables(tx, ["spreadsheetClients", "spreadsheetGoals"]);
-        return upsertSpreadsheetGoalInTransaction(tx, { userId: 101, month: input.month, dailyGoal: "0.00", weeklyGoal: "0.00", monthlyGoal: "1300.00" });
-      }),
+      upsertSpreadsheetGoal(db, { userId: 101, month: input.month, dailyGoal: "0.00", weeklyGoal: "0.00", monthlyGoal: "1300.00" }),
     ]);
     const records = await sql("SELECT monthlyGoal FROM spreadsheetGoals WHERE userId=101 AND month=?", [input.month]);
     expect(records).toHaveLength(1);
@@ -173,4 +170,49 @@ describe.skipIf(!process.env.H2_DRIVER_ATOMIC_DB_URL)("H2 Driver: actual MySQL t
       expect(await sql("SELECT eventType FROM h2AssistantAudit WHERE actionId=?", [id])).toEqual([]);
     } finally { await pool.query("ALTER TABLE spreadsheetExpenses ENGINE=InnoDB"); }
   });
+
+  it("allows another account to create and update goals while the first account holds an uncommitted goal, without a user/month index", async () => {
+    const index = await sql("SHOW INDEX FROM spreadsheetGoals");
+    expect(index.map((row: any) => row.Key_name)).toEqual(["PRIMARY"]);
+    const row = (userId: number, month: string, monthlyGoal: string) => ({
+      userId, month, dailyGoal: "0.00", weeklyGoal: "0.00", monthlyGoal,
+    });
+    await upsertSpreadsheetGoal(db, row(202, "2027-02", "900.00"));
+    // Hold an actual transaction open; another account must finish before we release it.
+    let signalReady!: () => void;
+    let release!: () => void;
+    const ready = new Promise<void>(resolve => { signalReady = resolve; });
+    const gate = new Promise<void>(resolve => { release = resolve; });
+    const held = db.transaction(async (tx: any) => {
+      await requireInnoDBTables(tx, ["spreadsheetClients", "spreadsheetGoals"]);
+      await upsertSpreadsheetGoalInTransaction(tx, row(101, "2027-02", "1100.00"));
+      signalReady();
+      await gate;
+    }, { isolationLevel: "read committed" });
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let other: Promise<unknown> | undefined;
+    try {
+      await Promise.race([ready, held.then(() => { throw Error("Held transaction ended before gate"); })]);
+      const id = await action("goal", { month: "2027-02", dailyGoal: 0, weeklyGoal: 0, monthlyGoal: 1400 }, { userId: 202 });
+      other = Promise.all([
+        executeAtomicFinanceAction(ctx(202), id),
+        upsertSpreadsheetGoal(db, row(202, "2027-03", "1500.00")),
+      ]);
+      await Promise.race([
+        other,
+        new Promise<never>((_, reject) => { timer = setTimeout(() => reject(Error("An independent account was blocked by an unrelated goal transaction")), 3000); }),
+      ]);
+      expect(await state(id)).toBe("CONCLUIDA");
+    } finally {
+      if (timer) clearTimeout(timer);
+      release();
+      await Promise.allSettled([held, ...(other ? [other] : [])]);
+    }
+    const records = await sql("SELECT userId,month,monthlyGoal FROM spreadsheetGoals WHERE month IN ('2027-02','2027-03') ORDER BY userId,month");
+    expect(records).toEqual([
+      { userId: 101, month: "2027-02", monthlyGoal: "1100.00" },
+      { userId: 202, month: "2027-02", monthlyGoal: "1400.00" },
+      { userId: 202, month: "2027-03", monthlyGoal: "1500.00" },
+    ]);
+  }, 15000);
 });

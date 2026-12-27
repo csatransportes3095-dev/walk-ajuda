@@ -79,7 +79,7 @@ export async function executeAtomicFinanceAction(ctx: AssistantUserContext, acti
       if (writeResult(changed).affectedRows !== 1) throw new Error("Confirmation transition did not affect exactly one row");
       await tx.insert(h2AssistantAudit).values({ userId: ctx.userId, conversationId: action.conversationId, actionId, eventType: "ACAO_CONCLUIDA", toolName: action.toolName, correlationId: action.idempotencyKey, detailJson: JSON.stringify({ actionId, result }) });
       return completed(actionId, result);
-    });
+    }, { isolationLevel: "read committed" });
     if (outcome.status === "EXPIRADA") reject("A prévia expirou. Peça uma nova confirmação.");
     return outcome as ReturnType<typeof completed>;
   } catch (error) {

@@ -1,4 +1,4 @@
-import { and, eq, sql } from "drizzle-orm";
+import { and, eq, inArray, sql } from "drizzle-orm";
 import { spreadsheetClients, spreadsheetGoals, type InsertSpreadsheetGoal } from "../drizzle/schema";
 
 export class SpreadsheetStorageError extends Error {}
@@ -18,9 +18,19 @@ export async function upsertSpreadsheetGoalInTransaction(tx: any, data: InsertSp
     .where(eq(spreadsheetClients.id, data.userId)).limit(1).for("update");
   if (!client) throw new SpreadsheetStorageError("Conta financeira não encontrada.");
   const where = and(eq(spreadsheetGoals.userId, data.userId), eq(spreadsheetGoals.month, data.month));
-  const existing = await tx.select({ id: spreadsheetGoals.id }).from(spreadsheetGoals).where(where).limit(1).for("update");
-  // Preserve the existing behavior for legacy accounts with multiple goal rows.
+  // Callers use READ COMMITTED; the account lock serializes goal creation.
+  // This read must not lock the entire goals table when (userId, month) is unindexed.
+  const existing: { id: number }[] = await tx.select({ id: spreadsheetGoals.id }).from(spreadsheetGoals).where(where);
+  // Update by primary keys while preserving all legitimate legacy rows and tenant scope.
   return existing.length
-    ? tx.update(spreadsheetGoals).set(data).where(where)
+    ? tx.update(spreadsheetGoals).set(data).where(and(where, inArray(spreadsheetGoals.id, existing.map(row => row.id))))
     : tx.insert(spreadsheetGoals).values(data);
+}
+
+// Use the same entry point in the manual spreadsheet and in the isolated integration tests.
+export async function upsertSpreadsheetGoal(db: any, data: InsertSpreadsheetGoal) {
+  return db.transaction(async (tx: any) => {
+    await requireInnoDBTables(tx, ["spreadsheetClients", "spreadsheetGoals"]);
+    return upsertSpreadsheetGoalInTransaction(tx, data);
+  }, { isolationLevel: "read committed" });
 }

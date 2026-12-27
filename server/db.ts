@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { requireInnoDBTables, upsertSpreadsheetGoalInTransaction } from "./spreadsheet-goal-store";
+import { upsertSpreadsheetGoal } from "./spreadsheet-goal-store";
 import { normalizePrizeDescriptions, readPrizeDescriptions } from "../shared/rafflePrizes";
 import { emailBelongsToAnotherCustomer, CUSTOMER_EMAIL_IN_USE_MESSAGE } from "./customerEmailOwnership";
 import { couponAppliesToProductIds, couponAppliesToOptionIds } from "../shared/couponProductScope";
@@ -5631,10 +5631,7 @@ export async function deleteOperational(id: number, userId?: number) {
 export async function upsertGoal(data: InsertSpreadsheetGoal) {
   const db = await getDb();
   if (!db) throw new Error("Database connection failed");
-  return db.transaction(async tx => {
-    await requireInnoDBTables(tx, ["spreadsheetClients", "spreadsheetGoals"]);
-    return upsertSpreadsheetGoalInTransaction(tx, data);
-  });
+  return upsertSpreadsheetGoal(db, data);
 }
 
 export async function createGoal(data: InsertSpreadsheetGoal) {
