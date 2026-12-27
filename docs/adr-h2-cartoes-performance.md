@@ -1,0 +1,16 @@
+# ADR — H2 Cartões: desempenho sem comprometer os saldos
+
+Base LIVE 649faec2d8fd605a2792195d0ac20583fa3e8aa7. Proprietário autorizou otimização de SQL, reconciliação, cache e carregamento progressivo, em branch isolada.
+
+## Gargalo medido
+Render: list chegou a 9,107 s após #990; get 6,651–7,666 s. Ponte de sessão ~59–72 ms. CPU/memória não saturadas nas amostras. Código repetia bootstrap global e refresh por fatura durante a leitura.
+
+## Decisão
+- Transação por cartão já autorizado, com lock da linha do cartão para serializar snapshots concorrentes. Backfill exclusivamente de ciclos NULL do próprio cartão. Mantém regra vigente de vínculo por ciclo e datas armazenadas das faturas existentes. Cria somente ciclos ausentes. Agrupa gastos e pagamentos por invoiceId em SQL parametrizado, mantém fórmula anterior compartilhada. Atualiza somente valores alterados em lotes de até 100. Matching legado por minuto/valor apenas se houver pagamento sem vínculo; ambíguos permanecem para conferência. Inconsistência entre cartões aborta e reverte a transação, sem mudar saldo por suposição.
+- Sem nova migração/schema, dependência, segredo ou configuração de produção. Infraestrutura de compatibilidade existente inicializa uma vez por processo e continua podendo criar colunas/tabelas antigas se ausentes. Não se executa bootstrap de todos os clientes em consulta comum; funções administrativas legadas permanecem disponíveis.
+- Histórico usa duas consultas agrupadas; painel e detalhe usam um snapshot por cartão. Listagem limita concorrência a quatro cartões. Procedimento adicional catalog é leitura autenticada apenas de metadados. Cliente renderiza nomes antes dos valores confirmados, mantém cache de 15 s do catálogo/lista dentro da sessão, informa atualização e oferece refresh. Gate de #990 continua limpando cache em nova entrada e troca de identidade; nenhum cache financeiro persistente ou global. Detalhe carrega listas após resumo, mostra erro/carregamento e invalida resumo após mutações.
+- Limites: lock serializa snapshots do mesmo cartão; não substitui revisão transacional/idempotência das mutações financeiras existentes. Casos legados sem vínculo podem continuar mais caros. A meta de <1 s depende de medição pós-deploy. Nenhuma alteração de regra de pagamento, estorno, prazo OTP, autenticação ou gravação de parcelas.
+- CI MySQL 8.4 descartável com URL local fixada: comparação do fluxo antigo em 48 ciclos, contagem SQL, paridade, isolamento, concorrência, backfill, mudanças de saldo e pagamentos legados. Playwright verifica nomes antes de liberar resposta financeira; regressão de sessões e cinco viewports. Build existente. Sem conexão com banco real.
+- Rollback: voltar ao SHA anterior mediante autorização se houver divergência de saldo/alerta, erro SQL ou regressão de desempenho. Nenhuma alteração destrutiva nova. Merge/deploy após validação e autorização.
+
+- Complemento: pagamentos legados não vinculados são agrupados em duas leituras, preservando a regra de coincidência única e a ordem anterior de faturas. O teste também limita o número de SQL no caso ambíguo. Formulário de pagamento mantém a digitação durante atualização e bloqueia confirmação até a resposta atual, reiniciando somente se mudar a identidade da fatura.

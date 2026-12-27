@@ -53,6 +53,7 @@ async function scenario(label,options,exercise){
      state.checks++;assert.equal(arg?.token,state.expected);
      value=state.valid?{valid:true,source:"customer",phone:users[state.expected].phone,profileUpdateRequired:false,profileUpdateFields:[]}:{valid:false,reason:"expired"};break;
     case "cartoes.auth.me":value=state.cookie;break;
+    case "cartoes.cartoes.catalog":
     case "cartoes.cartoes.list":
      state.lists++;assert(state.cookie&&state.cookie.id===users[state.expected].id,"protected cards fetched for wrong identity");
      value=[];break;
@@ -67,7 +68,7 @@ async function scenario(label,options,exercise){
   return reply(batch?output:output[0]);
  });
  const start=()=>page.goto(origin+"/h2-cards-session-fixture.html");
- const dashboard=()=>page.getByRole("heading",{name:"Cartões PRO",exact:true}).waitFor();
+ const dashboard=async()=>{await page.getByRole("heading",{name:"Cartões PRO",exact:true}).waitFor();await page.getByText("Nenhum cartão cadastrado",{exact:true}).waitFor()};
  const login=()=>page.getByLabel("Telefone com DDD",{exact:true}).waitFor();
  try{
   await start();

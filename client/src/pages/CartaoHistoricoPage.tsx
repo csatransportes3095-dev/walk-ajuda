@@ -28,6 +28,7 @@ export default function CartaoHistoricoPage() {
   const restaurarBaixaMutation = trpc.cartoes.gastos.restaurarBaixaManual.useMutation({
     onSuccess: () => {
       utils.cartoes.cartoes.get.invalidate({ id: cartaoId });
+      utils.cartoes.cartoes.list.invalidate();
       utils.cartoes.cartoes.historico.invalidate({ cartaoId, meses: 12 });
       utils.cartoes.gastos.list.invalidate({ cartaoId });
       toast.success("Baixa manual restaurada: o lançamento voltou a pendente.");
@@ -36,7 +37,7 @@ export default function CartaoHistoricoPage() {
   });
 
   const { data: cartao } = trpc.cartoes.cartoes.get.useQuery({ id: cartaoId }, { enabled: !!cartaoId });
-  const { data: historico = [], isLoading } = trpc.cartoes.cartoes.historico.useQuery(
+  const { data: historico = [], isLoading, isError, refetch } = trpc.cartoes.cartoes.historico.useQuery(
     { cartaoId, meses: 12 },
     { enabled: !!cartaoId }
   );
@@ -67,7 +68,7 @@ export default function CartaoHistoricoPage() {
       </div>
 
       <div style={{ padding: "20px 16px 0" }}>
-        {isLoading ? (
+        {isError ? <div role="alert" className="text-white p-4">Não foi possível carregar o histórico. <button className="underline" onClick={()=>void refetch()}>Tentar novamente</button></div> : isLoading ? (
           [1,2,3,4].map(i => (
             <div key={i} style={{ height: 72, borderRadius: 16, background: "rgba(255,255,255,0.05)", marginBottom: 10, animation: "pulse 1.5s infinite" }} />
           ))

@@ -40,22 +40,27 @@ try{
   const page=await context.newPage(),errors=[],unexpected=[];
   page.on("pageerror",e=>errors.push(e.message));
   await page.clock.setFixedTime(new Date("2026-12-27T15:00:00Z"));
-  let mode="cards";
+  let mode="cards", releaseList; const listGate=new Promise(resolve=>{releaseList=resolve});
   await context.route("**/*",async route=>{
    const url=new URL(route.request().url());
    if(url.origin!==origin)return route.abort();
    if(!url.pathname.startsWith("/api/trpc/"))return route.continue();
    const names=url.pathname.slice("/api/trpc/".length).split(",");
-   if(route.request().method()!=="GET"||names.some(n=>!["cartoes.auth.me","cartoes.cartoes.list"].includes(n))){
+   if(route.request().method()!=="GET"||names.some(n=>!["cartoes.auth.me","cartoes.cartoes.catalog","cartoes.cartoes.list"].includes(n))){
     unexpected.push(route.request().method()+" "+names.join(","));return route.abort();
    }
    if(mode==="error"&&names.includes("cartoes.cartoes.list"))return route.fulfill({status:503,contentType:"application/json",body:JSON.stringify({error:{message:"Fixture offline",code:-32603,data:{code:"INTERNAL_SERVER_ERROR",httpStatus:503}}})});
-   const results=names.map(n=>({result:{data:{json:n==="cartoes.auth.me"?{id:1,name:"Cliente de teste"}:mode==="empty"?[]:cards}}}));
+   if(mode==="cards"&&names.includes("cartoes.cartoes.list")) await listGate;
+   const results=names.map(n=>({result:{data:{json:n==="cartoes.auth.me"?{id:1,name:"Cliente de teste"}:mode==="empty"?[]:n==="cartoes.cartoes.catalog"?cards.map(({id,nome,banco,corCartao,bandeira})=>({id,nome,banco,corCartao,bandeira})):cards}}}));
    return route.fulfill({status:200,contentType:"application/json",body:JSON.stringify(url.searchParams.get("batch")==="1"?results:results[0])});
   });
   const start=()=>page.goto(origin+"/h2-cards-visual-fixture.html");
   await start();
   const summary=page.getByRole("region",{name:"Resumo financeiro dos cartões"});
+  await page.getByText("Saldos não confirmados",{exact:true}).first().waitFor();
+  assert.equal(await summary.count(),0,"Do not display invented balances before full data");
+  await noOverflow(page,width+" progressive catalog");
+  releaseList();
   await summary.waitFor();
   await page.getByRole("region",{name:"Faturas vencidas"}).waitFor();
   assert.match(await summary.innerText(),/Baixas históricas a conferir/);

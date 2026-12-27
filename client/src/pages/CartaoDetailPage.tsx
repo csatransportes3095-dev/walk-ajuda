@@ -213,61 +213,61 @@ export default function CartaoDetailPage() {
   const [showEdit, setShowEdit] = useState(false);
   const [tab, setTab] = useState<"gastos" | "pagamentos" | "parcelamentos">("gastos");
 
-  const { data: cartao, isLoading: cartaoLoading, refetch: refetchCartao } = trpc.cartoes.cartoes.get.useQuery({ id }, { enabled: !!id, refetchOnWindowFocus: true });
-  const { data: gastos = [], isLoading: gastosLoading, isError: gastosError } = trpc.cartoes.gastos.list.useQuery({ cartaoId: id }, { enabled: !!id });
-  const { data: pagamentos = [] } = trpc.cartoes.pagamentos.list.useQuery({ cartaoId: id }, { enabled: !!id });
-  const { data: parcelamentos = [] } = trpc.cartoes.parcelamentos.list.useQuery({ cartaoId: id }, { enabled: !!id });
-  const { data: categoriasList = [] } = trpc.cartoes.categorias.list.useQuery();
+  const { data: cartao, isLoading: cartaoLoading, isError: cartaoError, isFetching: cartaoFetching, refetch: refetchCartao } = trpc.cartoes.cartoes.get.useQuery({ id }, { enabled: !!id, refetchOnWindowFocus: true });
+  const { data: gastos = [], isLoading: gastosLoading, isError: gastosError, refetch: refetchGastos } = trpc.cartoes.gastos.list.useQuery({ cartaoId: id }, { enabled: !!id && !!cartao && !cartaoError });
+  const { data: pagamentos = [], isLoading: pagamentosLoading, isError: pagamentosError, refetch: refetchPagamentos } = trpc.cartoes.pagamentos.list.useQuery({ cartaoId: id }, { enabled: !!id && !!cartao && !cartaoError });
+  const { data: parcelamentos = [], isLoading: parcelasLoading, isError: parcelasError, refetch: refetchParcelas } = trpc.cartoes.parcelamentos.list.useQuery({ cartaoId: id }, { enabled: !!id && !!cartao && !cartaoError });
+  const { data: categoriasList = [] } = trpc.cartoes.categorias.list.useQuery(undefined, { enabled: !!cartao && !cartaoError, staleTime: 15000 });
 
   const deleteGastoMutation = trpc.cartoes.gastos.delete.useMutation({
-    onSuccess: () => { utils.cartoes.cartoes.list.invalidate(); utils.cartoes.gastos.list.invalidate({ cartaoId: id }); toast.success("Gasto removido"); },
+    onSuccess: () => { void utils.cartoes.cartoes.get.invalidate({ id }); utils.cartoes.cartoes.list.invalidate(); utils.cartoes.gastos.list.invalidate({ cartaoId: id }); toast.success("Gasto removido"); },
     onError: e => toast.error(e.message),
   });
 
   const editarGastoMutation = trpc.cartoes.gastos.editar.useMutation({
-    onSuccess: () => { utils.cartoes.cartoes.list.invalidate(); utils.cartoes.gastos.list.invalidate({ cartaoId: id }); toast.success("Gasto atualizado!"); },
+    onSuccess: () => { void utils.cartoes.cartoes.get.invalidate({ id }); utils.cartoes.cartoes.list.invalidate(); utils.cartoes.gastos.list.invalidate({ cartaoId: id }); toast.success("Gasto atualizado!"); },
     onError: e => toast.error(e.message),
   });
 
   const [editarGastoData, setEditarGastoData] = useState<{ id: number; descricao: string; valor: string; data: string; responsavel: string } | null>(null);
 
   const deleteCartaoMutation = trpc.cartoes.cartoes.delete.useMutation({
-    onSuccess: () => { navigate("/cartoes"); toast.success("Cartão excluído"); },
+    onSuccess: () => { void utils.cartoes.cartoes.catalog.invalidate(); void utils.cartoes.cartoes.list.invalidate(); navigate("/cartoes"); toast.success("Cartão excluído"); },
     onError: e => toast.error(e.message),
   });
 
   const cancelarPagamentoMutation = trpc.cartoes.pagamentos.cancelar.useMutation({
-    onSuccess: () => { utils.cartoes.cartoes.list.invalidate(); utils.cartoes.pagamentos.list.invalidate({ cartaoId: id }); toast.success("Pagamento cancelado"); },
+    onSuccess: () => { void utils.cartoes.cartoes.get.invalidate({ id }); utils.cartoes.cartoes.list.invalidate(); utils.cartoes.pagamentos.list.invalidate({ cartaoId: id }); toast.success("Pagamento cancelado"); },
     onError: e => toast.error(e.message),
   });
 
   const marcarParcelaPagaMutation = trpc.cartoes.gastos.marcarPaga.useMutation({
-    onSuccess: () => { utils.cartoes.cartoes.list.invalidate(); utils.cartoes.gastos.list.invalidate({ cartaoId: id }); utils.cartoes.parcelamentos.list.invalidate({ cartaoId: id }); toast.success("Parcela marcada como paga"); },
+    onSuccess: () => { void utils.cartoes.cartoes.get.invalidate({ id }); utils.cartoes.cartoes.list.invalidate(); utils.cartoes.gastos.list.invalidate({ cartaoId: id }); utils.cartoes.parcelamentos.list.invalidate({ cartaoId: id }); toast.success("Parcela marcada como paga"); },
     onError: e => toast.error(e.message),
   });
 
   const cancelarPagamentoParcelaMutation = trpc.cartoes.gastos.cancelarPagamento.useMutation({
-    onSuccess: () => { utils.cartoes.cartoes.list.invalidate(); utils.cartoes.gastos.list.invalidate({ cartaoId: id }); utils.cartoes.parcelamentos.list.invalidate({ cartaoId: id }); toast.success("Pagamento da parcela cancelado"); },
+    onSuccess: () => { void utils.cartoes.cartoes.get.invalidate({ id }); utils.cartoes.cartoes.list.invalidate(); utils.cartoes.gastos.list.invalidate({ cartaoId: id }); utils.cartoes.parcelamentos.list.invalidate({ cartaoId: id }); toast.success("Pagamento da parcela cancelado"); },
     onError: e => toast.error(e.message),
   });
 
   const cancelarParcelamentoMutation = trpc.cartoes.parcelamentos.cancelar.useMutation({
-    onSuccess: () => { utils.cartoes.cartoes.list.invalidate(); utils.cartoes.gastos.list.invalidate({ cartaoId: id }); utils.cartoes.parcelamentos.list.invalidate({ cartaoId: id }); toast.success("Parcelas não pagas canceladas"); },
+    onSuccess: () => { void utils.cartoes.cartoes.get.invalidate({ id }); utils.cartoes.cartoes.list.invalidate(); utils.cartoes.gastos.list.invalidate({ cartaoId: id }); utils.cartoes.parcelamentos.list.invalidate({ cartaoId: id }); toast.success("Parcelas não pagas canceladas"); },
     onError: e => toast.error(e.message),
   });
 
   const editarParcelamentoMutation = trpc.cartoes.parcelamentos.editar.useMutation({
-    onSuccess: () => { utils.cartoes.cartoes.list.invalidate(); utils.cartoes.gastos.list.invalidate({ cartaoId: id }); utils.cartoes.parcelamentos.list.invalidate({ cartaoId: id }); toast.success("Compra atualizada com sucesso!"); },
+    onSuccess: () => { void utils.cartoes.cartoes.get.invalidate({ id }); utils.cartoes.cartoes.list.invalidate(); utils.cartoes.gastos.list.invalidate({ cartaoId: id }); utils.cartoes.parcelamentos.list.invalidate({ cartaoId: id }); toast.success("Compra atualizada com sucesso!"); },
     onError: e => toast.error(e.message),
   });
 
   const editarDataParcelamentoMutation = trpc.cartoes.parcelamentos.editarData.useMutation({
-    onSuccess: () => { utils.cartoes.cartoes.list.invalidate(); utils.cartoes.gastos.list.invalidate({ cartaoId: id }); utils.cartoes.parcelamentos.list.invalidate({ cartaoId: id }); toast.success("Data da compra atualizada! Parcelas recalculadas."); },
+    onSuccess: () => { void utils.cartoes.cartoes.get.invalidate({ id }); utils.cartoes.cartoes.list.invalidate(); utils.cartoes.gastos.list.invalidate({ cartaoId: id }); utils.cartoes.parcelamentos.list.invalidate({ cartaoId: id }); toast.success("Data da compra atualizada! Parcelas recalculadas."); },
     onError: e => toast.error(e.message),
   });
 
   const excluirParcelamentoTudoMutation = trpc.cartoes.parcelamentos.excluirTudo.useMutation({
-    onSuccess: () => { utils.cartoes.cartoes.list.invalidate(); utils.cartoes.gastos.list.invalidate({ cartaoId: id }); utils.cartoes.parcelamentos.list.invalidate({ cartaoId: id }); toast.success("Compra parcelada excluída completamente"); },
+    onSuccess: () => { void utils.cartoes.cartoes.get.invalidate({ id }); utils.cartoes.cartoes.list.invalidate(); utils.cartoes.gastos.list.invalidate({ cartaoId: id }); utils.cartoes.parcelamentos.list.invalidate({ cartaoId: id }); toast.success("Compra parcelada excluída completamente"); },
     onError: e => toast.error(e.message),
   });
 
@@ -283,6 +283,7 @@ export default function CartaoDetailPage() {
     );
   }
 
+  if (cartaoError) return <div role="alert" className="min-h-[40dvh] bg-slate-950 p-5 text-white"><p>Não foi possível confirmar os dados do cartão.</p><button type="button" className="mt-3 rounded-xl border border-slate-500 p-3" onClick={()=>void refetchCartao()}>Tentar novamente</button></div>;
   if (!cartao) {
     return (
       <div style={{ minHeight: "100dvh", display: "flex", alignItems: "center", justifyContent: "center", background: "rgba(255,255,255,0.06)", fontFamily: "'Roboto',sans-serif" }}>
@@ -627,7 +628,7 @@ export default function CartaoDetailPage() {
           {(["gastos", "pagamentos", "parcelamentos"] as const).map(t => (
             <button key={t} onClick={() => setTab(t)}
               style={{ flex: 1, height: 38, borderRadius: 50, border: "none", background: tab === t ? accent : "transparent", color: tab === t ? "#fff" : "#79747E", fontSize: 12, fontWeight: tab === t ? 600 : 500, cursor: "pointer", fontFamily: "'Roboto',sans-serif", transition: "all 200ms", whiteSpace: "nowrap" }}>
-              {t === "gastos" ? `Gastos (${totalItensGastos})` : t === "pagamentos" ? `Pagamentos (${pagamentos.length})` : `Parcelas${parcelamentosAtivos.length > 0 ? ` (${parcelamentosAtivos.length})` : ""}`}
+              {t === "gastos" ? `Gastos${gastosLoading||gastosError?"":` (${totalItensGastos})`}` : t === "pagamentos" ? `Pagamentos${pagamentosLoading||pagamentosError?"":` (${pagamentos.length})`}` : `Parcelas${!parcelasLoading&&!parcelasError&&parcelamentosAtivos.length > 0 ? ` (${parcelamentosAtivos.length})` : ""}`}
             </button>
           ))}
         </div>
@@ -636,7 +637,7 @@ export default function CartaoDetailPage() {
       {/* ── Lista Gastos ── */}
       {tab === "gastos" && (
         <div style={{ padding: "12px 16px 0" }}>
-          {gastos.length === 0 ? (
+          {gastosError||parcelasError ? <div role="alert" className="p-4 text-white">Não foi possível confirmar os lançamentos. <button type="button" className="underline" onClick={()=>{void refetchGastos();void refetchParcelas()}}>Tentar novamente</button></div> : gastosLoading||parcelasLoading ? <p role="status" className="p-4 text-slate-300">Carregando compras…</p> : gastos.length === 0 ? (
             <div style={{ textAlign: "center", padding: "40px 24px", background: "rgba(255,255,255,0.05)", borderRadius: 20, boxShadow: "0 1px 4px rgba(0,0,0,0.06)" }}>
               <ShoppingBag size={40} color="#CAC4D0" style={{ marginBottom: 12 }} />
               <div style={{ fontSize: 16, fontWeight: 600, color: "rgba(255,255,255,0.6)", marginBottom: 6 }}>Nenhum gasto ainda</div>
@@ -710,7 +711,7 @@ export default function CartaoDetailPage() {
       {/* ── Lista Pagamentos ── */}
       {tab === "pagamentos" && (
         <div style={{ padding: "12px 16px 0" }}>
-          {pagamentosOrdenados.length === 0 ? (
+          {pagamentosError ? <div role="alert" className="p-4 text-white">Não foi possível confirmar pagamentos. <button type="button" className="underline" onClick={()=>void refetchPagamentos()}>Tentar novamente</button></div> : pagamentosLoading ? <p role="status" className="p-4 text-slate-300">Carregando pagamentos…</p> : pagamentosOrdenados.length === 0 ? (
             <div style={{ textAlign: "center", padding: "40px 24px", background: "rgba(255,255,255,0.05)", borderRadius: 20, boxShadow: "0 1px 4px rgba(0,0,0,0.06)" }}>
               <CheckCircle size={40} color="#CAC4D0" style={{ marginBottom: 12 }} />
               <div style={{ fontSize: 16, fontWeight: 600, color: "rgba(255,255,255,0.6)", marginBottom: 6 }}>Nenhum pagamento ainda</div>
@@ -751,7 +752,7 @@ export default function CartaoDetailPage() {
       {/* ── Lista Parcelamentos ── */}
       {tab === "parcelamentos" && (
         <div style={{ padding: "12px 16px 0" }}>
-          {parcelamentos.length === 0 ? (
+          {parcelasError ? <div role="alert" className="p-4 text-white">Não foi possível confirmar parcelas. <button type="button" className="underline" onClick={()=>void refetchParcelas()}>Tentar novamente</button></div> : parcelasLoading ? <p role="status" className="p-4 text-slate-300">Carregando parcelas…</p> : parcelamentos.length === 0 ? (
             <div style={{ textAlign: "center", padding: "40px 24px", background: "rgba(255,255,255,0.05)", borderRadius: 20, boxShadow: "0 1px 4px rgba(0,0,0,0.06)" }}>
               <Repeat size={40} color="#CAC4D0" style={{ marginBottom: 12 }} />
               <div style={{ fontSize: 16, fontWeight: 600, color: "rgba(255,255,255,0.6)", marginBottom: 6 }}>Nenhum parcelamento</div>
@@ -853,9 +854,9 @@ export default function CartaoDetailPage() {
       </button>
 
       {/* ── Modais ── */}
-      {showGasto && <GastoSheet accent={accent} cartaoId={id} onClose={() => setShowGasto(false)} onSuccess={() => { setShowGasto(false); utils.cartoes.cartoes.list.invalidate(); utils.cartoes.gastos.list.invalidate({ cartaoId: id }); utils.cartoes.parcelamentos.list.invalidate({ cartaoId: id }); toast.success("Gasto adicionado!"); }} />}
-      {showPagar && invoiceParaPagamento && <PagarSheet accent={accent} cartaoId={id} faturaAtual={Number(invoiceParaPagamento.remainingAmount ?? 0)} invoiceId={Number(invoiceParaPagamento.id ?? 0)} competencia={competenciaLabel(invoiceParaPagamento.competencia)} isFaturaEmAtraso={pagamentoEhAtrasado} onClose={() => { setShowPagar(false); if (requestedPaymentInvoiceId) navigate(`/cartoes/cartao/${id}`); }} onSuccess={async (data: any) => { setShowPagar(false); await Promise.all([utils.cartoes.cartoes.get.invalidate({ id }), utils.cartoes.cartoes.list.invalidate(), utils.cartoes.pagamentos.list.invalidate({ cartaoId: id }), utils.cartoes.gastos.list.invalidate({ cartaoId: id }), utils.cartoes.parcelamentos.list.invalidate({ cartaoId: id })]); await refetchCartao(); if (data?.parcelasMarcadas > 0) { toast.success(`Pagamento registrado! ${data.parcelasMarcadas} parcela(s) baixada(s) da fatura.`); } else { toast.success("Pagamento registrado!"); } }} />}
-      {showEdit && <EditCartaoSheet cartao={cartao} accent={accent} onClose={() => setShowEdit(false)} onSuccess={() => { setShowEdit(false); utils.cartoes.cartoes.list.invalidate(); toast.success("Cartão atualizado!"); }} />}
+      {showGasto && <GastoSheet accent={accent} cartaoId={id} onClose={() => setShowGasto(false)} onSuccess={() => { setShowGasto(false); void utils.cartoes.cartoes.get.invalidate({ id }); utils.cartoes.cartoes.list.invalidate(); utils.cartoes.gastos.list.invalidate({ cartaoId: id }); utils.cartoes.parcelamentos.list.invalidate({ cartaoId: id }); toast.success("Gasto adicionado!"); }} />}
+      {showPagar && invoiceParaPagamento && <PagarSheet key={Number(invoiceParaPagamento.id)} refreshing={cartaoFetching} accent={accent} cartaoId={id} faturaAtual={Number(invoiceParaPagamento.remainingAmount ?? 0)} invoiceId={Number(invoiceParaPagamento.id ?? 0)} competencia={competenciaLabel(invoiceParaPagamento.competencia)} isFaturaEmAtraso={pagamentoEhAtrasado} onClose={() => { setShowPagar(false); if (requestedPaymentInvoiceId) navigate(`/cartoes/cartao/${id}`); }} onSuccess={async (data: any) => { setShowPagar(false); await Promise.all([utils.cartoes.cartoes.get.invalidate({ id }), utils.cartoes.cartoes.list.invalidate(), utils.cartoes.pagamentos.list.invalidate({ cartaoId: id }), utils.cartoes.gastos.list.invalidate({ cartaoId: id }), utils.cartoes.parcelamentos.list.invalidate({ cartaoId: id })]); if (data?.parcelasMarcadas > 0) { toast.success(`Pagamento registrado! ${data.parcelasMarcadas} parcela(s) baixada(s) da fatura.`); } else { toast.success("Pagamento registrado!"); } }} />}
+      {showEdit && <EditCartaoSheet cartao={cartao} accent={accent} onClose={() => setShowEdit(false)} onSuccess={() => { setShowEdit(false); void utils.cartoes.cartoes.catalog.invalidate(); void utils.cartoes.cartoes.get.invalidate({ id }); utils.cartoes.cartoes.list.invalidate(); toast.success("Cartão atualizado!"); }} />}
       {editarGastoData && (
         <EditarGastoSheet
           accent={accent}
@@ -1067,13 +1068,14 @@ function GastoSheet({ accent, cartaoId, onClose, onSuccess }: { accent: string; 
   );
 }
 
-function PagarSheet({ accent, cartaoId, faturaAtual, invoiceId, competencia, isFaturaEmAtraso, onClose, onSuccess }: { accent: string; cartaoId: number; faturaAtual: number; invoiceId: number; competencia: string; isFaturaEmAtraso?: boolean; onClose: () => void; onSuccess: (data?: any) => void }) {
+function PagarSheet({ accent, cartaoId, faturaAtual, invoiceId, competencia, isFaturaEmAtraso, refreshing, onClose, onSuccess }: { accent: string; cartaoId: number; faturaAtual: number; invoiceId: number; competencia: string; isFaturaEmAtraso?: boolean; refreshing: boolean; onClose: () => void; onSuccess: (data?: any) => void }) {
   const [valor, setValor] = useState(faturaAtual > 0 ? faturaAtual.toFixed(2).replace(".", ",") : "");
   const [data, setData] = useState(new Date().toISOString().split("T")[0]);
   const [obs, setObs] = useState("");
   const mut = trpc.cartoes.pagamentos.pagar.useMutation({ onSuccess: (data) => onSuccess(data), onError: e => toast.error(e.message) });
 
   const submit = () => {
+    if (refreshing) return;
     const v = parseFloat(valor.replace(",", "."));
     if (!v || v <= 0) return toast.error("Valor inválido");
     if (!invoiceId) return toast.error("Fatura ainda não foi preparada. Atualize a página e tente novamente.");
@@ -1095,9 +1097,9 @@ function PagarSheet({ accent, cartaoId, faturaAtual, invoiceId, competencia, isF
       <Field label="OBSERVAÇÃO (opcional)">
         <input value={obs} onChange={e => setObs(e.target.value)} placeholder="Ex: Pagamento mínimo, débito automático..." style={iStyle(accent)} onFocus={e => (e.target.style.borderColor = accent)} onBlur={e => (e.target.style.borderColor = "#E7E0EC")} />
       </Field>
-      <button onClick={submit} disabled={mut.isPending}
-        style={{ width: "100%", height: 50, borderRadius: 50, border: "none", background: mut.isPending ? "#CAC4D0" : "#2E7D32", color: "#fff", fontSize: 16, fontWeight: 700, cursor: mut.isPending ? "not-allowed" : "pointer", fontFamily: "'Roboto',sans-serif", marginTop: 4 }}>
-        {mut.isPending ? "Registrando..." : "Confirmar Pagamento"}
+      <button onClick={submit} disabled={mut.isPending || refreshing}
+        style={{ width: "100%", height: 50, borderRadius: 50, border: "none", background: mut.isPending || refreshing ? "#CAC4D0" : "#2E7D32", color: "#fff", fontSize: 16, fontWeight: 700, cursor: mut.isPending || refreshing ? "not-allowed" : "pointer", fontFamily: "'Roboto',sans-serif", marginTop: 4 }}>
+        {mut.isPending ? "Registrando..." : refreshing ? "Atualizando fatura..." : "Confirmar Pagamento"}
       </button>
     </Sheet>
   );
