@@ -1,6 +1,6 @@
 import {useEffect,useState,type ReactNode} from "react";
 import {useQuery,useMutation,useQueryClient} from "@tanstack/react-query";
-import type {EditableExecutionLimits,ExecutionAction,ExecutionAmountMode,ExecutionView,ExecutionState} from "@shared/validraFinanceExecution";
+import {EXECUTION_MAX_DAILY_CENTS,EXECUTION_MAX_PIX_CENTS,type EditableExecutionLimits,type ExecutionAction,type ExecutionAmountMode,type ExecutionView,type ExecutionState} from "@shared/validraFinanceExecution";
 const path="/api/admin/validra-finance/execution";
 const brl=(v:number)=>new Intl.NumberFormat("pt-BR",{style:"currency",currency:"BRL"}).format(v/100);
 const labels:Record<ExecutionState,string>={prepared:"Aguardando confirmação",submitting:"Solicitação em envio",pending_approval:"Aguardando aprovação bancária",processing:"Processando na instituição",settled:"Liquidado",refused:"Recusado pela instituição — rotina pausada",review:"Revisão obrigatória — novos envios bloqueados",expired:"Prévia vencida",cancelled:"Preparação cancelada"};
@@ -11,17 +11,20 @@ function EditExecutionLimits({limits,busy,onSave}:{limits:EditableExecutionLimit
   const [cap,setCap]=useState(String(limits.dailyCapCents/100).replace(".",","));
   const parse=(v:string)=>/^\d{1,4}([,.]\d{1,2})?$/.test(v.trim())?Math.round(Number(v.replace(",","."))*100):NaN;
   const min=parse(minimum),daily=parse(cap);
-  const valid=(n:number)=>Number.isSafeInteger(n)&&n>=550&&n<=100000;
+  const validMinimum=(n:number)=>Number.isSafeInteger(n)&&n>=550&&n<=EXECUTION_MAX_PIX_CENTS;
+  const validDaily=(n:number)=>Number.isSafeInteger(n)&&n>=550&&n<=EXECUTION_MAX_DAILY_CENTS;
   return <div className="space-y-3 rounded-lg border border-emerald-700 p-3">
     <p className="font-semibold text-white">Alterar saldo mínimo e teto diário</p>
     <p className="text-xs text-gray-300">Mesmo destino já conferido e liquidado: {limits.recipient.name} · {limits.recipient.documentMasked} · {limits.recipient.institutionName}. Não é necessário ter saldo para editar.</p>
     <label className="block text-sm text-gray-300" htmlFor="h2-edit-minimum">Saldo mínimo para sacar (R$)</label>
-    <input id="h2-edit-minimum" value={minimum} onChange={e=>setMinimum(e.target.value)} inputMode="decimal" disabled={busy} aria-invalid={!valid(min)} className="w-full rounded border border-gray-700 bg-gray-950 p-2 text-white"/>
+    <input id="h2-edit-minimum" value={minimum} onChange={e=>setMinimum(e.target.value)} inputMode="decimal" disabled={busy} aria-invalid={!validMinimum(min)} className="w-full rounded border border-gray-700 bg-gray-950 p-2 text-white"/>
     <label className="block text-sm text-gray-300" htmlFor="h2-edit-daily">Teto diário (R$), incluindo tarifas</label>
-    <input id="h2-edit-daily" value={cap} onChange={e=>setCap(e.target.value)} inputMode="decimal" disabled={busy} aria-invalid={!valid(daily)} className="w-full rounded border border-gray-700 bg-gray-950 p-2 text-white"/>
-    {(!valid(min)||!valid(daily))&&<p className="text-xs text-amber-200">Informe valores de R$ 5,50 a R$ 1.000,00.</p>}
-    <button type="button" disabled={busy||!valid(min)||!valid(daily)||!limits.needsReauthorization&&min===limits.thresholdCents&&daily===limits.dailyCapCents} onClick={()=>{
-      if(window.confirm("AUTORIZO solicitações Pix reais recorrentes do máximo disponível após tarifa de 3% (mínimo R$ 0,50) para "+limits.recipient.name+" ("+limits.recipient.documentMasked+"); saldo mínimo "+brl(min)+"; teto diário incluindo tarifas "+brl(daily)+". Confirmo que tenho autorização. A rotina poderá solicitar Pix reais quando as condições forem atendidas; a instituição continua exigindo suas verificações e eventuais aprovações."))onSave({action:"adjust_limits",generation:limits.generation,settledOrderId:limits.settledOrderId,thresholdCents:min,dailyCapCents:daily,confirmed:true});
+    <input id="h2-edit-daily" value={cap} onChange={e=>setCap(e.target.value)} inputMode="decimal" disabled={busy} aria-invalid={!validDaily(daily)} className="w-full rounded border border-gray-700 bg-gray-950 p-2 text-white"/>
+    <p className="text-xs text-gray-300">Até {brl(EXECUTION_MAX_PIX_CENTS)} por Pix e {brl(EXECUTION_MAX_DAILY_CENTS)} por dia (tarifas incluídas no teto local). A instituição pode aplicar limites menores.</p>
+    {!validMinimum(min)&&<p className="text-xs text-amber-200">Saldo mínimo: R$ 5,50 a R$ 1.000,00.</p>}
+    {!validDaily(daily)&&<p className="text-xs text-amber-200">Teto diário: R$ 5,50 a R$ 3.000,00.</p>}
+    <button type="button" disabled={busy||!validMinimum(min)||!validDaily(daily)||!limits.needsReauthorization&&min===limits.thresholdCents&&daily===limits.dailyCapCents} onClick={()=>{
+      if(window.confirm("AUTORIZO solicitações Pix reais recorrentes do máximo disponível após tarifa de 3% (mínimo R$ 0,50) para "+limits.recipient.name+" ("+limits.recipient.documentMasked+"); saldo mínimo "+brl(min)+"; até "+brl(EXECUTION_MAX_PIX_CENTS)+" por Pix; teto diário incluindo tarifas "+brl(daily)+". Confirmo que tenho autorização. A rotina poderá solicitar Pix reais quando as condições forem atendidas; a instituição continua exigindo suas verificações e eventuais aprovações."))onSave({action:"adjust_limits",generation:limits.generation,settledOrderId:limits.settledOrderId,thresholdCents:min,dailyCapCents:daily,confirmed:true});
     }} className="rounded-lg bg-emerald-700 px-4 py-3 text-sm font-semibold text-white disabled:opacity-50">{limits.needsReauthorization?"Salvar e reautorizar saque automático":"Salvar novos limites"}</button>
     <p className="text-xs text-gray-400">Salvar não cria um Pix. A consulta oficial e a conciliação continuam obrigatórias para cada saque.</p>
   </div>;
@@ -36,7 +39,7 @@ export function ValidraFinanceExecutionPanel({query,revision,amountCents,amountC
   const [amountMode,setAmountMode]=useState<ExecutionAmountMode>("max");
   const [minimum,setMinimum]=useState("15");
   const minNumber=/^\d{1,4}([,.]\d{1,2})?$/.test(minimum.trim())?Math.round(Number(minimum.replace(",","."))*100):NaN;
-  const minValid=Number.isSafeInteger(minNumber)&&minNumber>=550&&minNumber<=100000;
+  const minValid=Number.isSafeInteger(minNumber)&&minNumber>=550&&minNumber<=EXECUTION_MAX_PIX_CENTS;
   const capNumber=/^\d{1,4}([,.]\d{1,2})?$/.test(cap.trim())?Math.round(Number(cap.replace(",","."))*100):NaN;
   const client=useQueryClient();
   const [clock,setClock]=useState(Date.now);
@@ -52,11 +55,11 @@ export function ValidraFinanceExecutionPanel({query,revision,amountCents,amountC
   const countdown=Math.floor(remaining/60)+":"+String(remaining%60).padStart(2,"0");
   const base=prepared&&o?{id:o.id,confirmationHash:o.confirmationHash,totalCents:o.totalCents,confirmed:true as const}:null;
   const configure=(mode:"prepare"|"auto")=>{
-    if(!base||!o||!minValid||!Number.isSafeInteger(capNumber)||capNumber<o.totalCents||capNumber>100000)return;
+    if(!base||!o||!minValid||!Number.isSafeInteger(capNumber)||capNumber<o.totalCents||capNumber>EXECUTION_MAX_DAILY_CENTS)return;
     const description=mode==="auto"?"AUTORIZO criar solicitações reais recorrentes para o recebedor conferido, confirmo que tenho autorização para solicitá-las e entendo que podem ser liquidadas pela instituição ou exigir aprovação adicional":"AUTORIZO apenas preparar solicitações, sem enviar automaticamente";
     const value=amountMode==="max"?"máximo disponível após tarifa de 3% (mínimo R$ 0,50, arredondada para cima em centavos)":("valor fixo "+brl(o.amountCents)+", tarifa máxima "+brl(o.feeCents));
     const trigger=amountMode==="fixed"?Math.max(minNumber,o.totalCents):minNumber;
-    if(window.confirm(description+" para "+o.recipient.name+" ("+o.recipient.documentMasked+"); "+value+"; teto diário total "+brl(capNumber)+"; saldo mínimo "+brl(trigger)+". A instituição continua aplicando suas regras. "+(mode==="auto"?"A rotina poderá solicitar Pix reais assim que as condições forem atendidas.":"Cada Pix ainda exigirá sua confirmação.")+""))mutation.mutate({action:"configure",...base,mode,dailyCapCents:capNumber,amountMode,thresholdCents:minNumber});
+    if(window.confirm(description+" para "+o.recipient.name+" ("+o.recipient.documentMasked+"); "+value+"; até "+brl(EXECUTION_MAX_PIX_CENTS)+" por Pix; teto diário total incluindo tarifas "+brl(capNumber)+"; saldo mínimo "+brl(trigger)+". A instituição continua aplicando suas regras. "+(mode==="auto"?"A rotina poderá solicitar Pix reais assim que as condições forem atendidas.":"Cada Pix ainda exigirá sua confirmação.")+""))mutation.mutate({action:"configure",...base,mode,dailyCapCents:capNumber,amountMode,thresholdCents:minNumber});
   };
   return <section className="rounded-lg border border-emerald-800/70 p-3 space-y-3" aria-label="Execução Pix no H2 Finance">
     <p className="text-base font-semibold text-white">Execução Pix · H2 Finance</p>
@@ -97,20 +100,21 @@ export function ValidraFinanceExecutionPanel({query,revision,amountCents,amountC
             <input id="h2-pix-minimum" value={minimum} onChange={e=>setMinimum(e.target.value)} inputMode="decimal" aria-invalid={!minValid} className="w-full rounded border border-gray-700 bg-gray-950 p-2 text-white"/>
             {!minValid&&<p className="text-xs text-amber-200">Informe entre R$ 5,50 e R$ 1.000,00.</p>}
             <p className="text-xs">{amountMode==="max"?"Ao atingir o mínimo, calcula o maior Pix que cabe na disponibilidade e no teto diário, reservando 3% ou R$ 0,50 de tarifa. A prévia acima é só uma conferência; a tarifa real será verificada antes de cada envio.":"O saque fixo só dispara se houver saldo para o valor mais a tarifa autorizada, além do mínimo escolhido."}</p>
-            <label className="block text-xs" htmlFor="h2-pix-cap">Teto diário (R$)</label><input id="h2-pix-cap" value={cap} onChange={e=>setCap(e.target.value)} inputMode="decimal" className="w-full rounded border border-gray-700 bg-gray-950 p-2"/>
+            <label className="block text-xs" htmlFor="h2-pix-cap">Teto diário (R$), incluindo tarifas (até R$ 3.000,00)</label><input id="h2-pix-cap" value={cap} onChange={e=>setCap(e.target.value)} inputMode="decimal" className="w-full rounded border border-gray-700 bg-gray-950 p-2"/>
+            <p className="text-xs text-gray-300">Cada Pix é limitado a R$ 1.000,00. O modo máximo pode dividir o saldo em novos saques, respeitando a espera oficial, a conciliação e o teto diário.</p>
             <div className="space-y-2">
-              {!o.newDestination?<button type="button" disabled={mutation.isPending||Date.parse(o.expiresAt)<=clock||!minValid||!Number.isSafeInteger(capNumber)||capNumber<o.totalCents||capNumber>100000} onClick={()=>configure("auto")} className="w-full rounded-lg bg-emerald-700 px-4 py-3 font-semibold text-white disabled:opacity-50 sm:w-auto">Ativar saque automático</button>:<p role="status" className="text-sm text-amber-200">A instituição informou que o destino é novo. A rotina de envio automático só está disponível para destinos já utilizados e conferidos.</p>}
+              {!o.newDestination?<button type="button" disabled={mutation.isPending||Date.parse(o.expiresAt)<=clock||!minValid||!Number.isSafeInteger(capNumber)||capNumber<o.totalCents||capNumber>EXECUTION_MAX_DAILY_CENTS} onClick={()=>configure("auto")} className="w-full rounded-lg bg-emerald-700 px-4 py-3 font-semibold text-white disabled:opacity-50 sm:w-auto">Ativar saque automático</button>:<p role="status" className="text-sm text-amber-200">A instituição informou que o destino é novo. A rotina de envio automático só está disponível para destinos já utilizados e conferidos.</p>}
               <details className="space-y-2 rounded border border-gray-700 p-2">
                 <summary className="cursor-pointer text-sm text-gray-300">Outras opções de saque</summary>
                 <p className="text-xs text-amber-200">Enviar agora solicita um Pix real, sujeito à aprovação e conferências da ValidraPay. Não compartilhe códigos.</p>
                 <div className="flex flex-wrap gap-2">
           <button type="button" disabled={mutation.isPending||Date.parse(o.expiresAt)<=clock} onClick={()=>{if(window.confirm("Confirmar solicitação REAL de Pix de "+brl(o.amountCents)+" para "+o.recipient.name+", total "+brl(o.totalCents)+"?"))mutation.mutate({action:"confirm",...base});}} className="rounded bg-emerald-700 px-3 py-2 font-medium text-white disabled:opacity-50">Enviar Pix agora</button>
-                  <button type="button" disabled={mutation.isPending||Date.parse(o.expiresAt)<=clock||!minValid||!Number.isSafeInteger(capNumber)||capNumber<o.totalCents||capNumber>100000} onClick={()=>configure("prepare")} className="rounded border border-sky-600 px-3 py-2">Preparar automaticamente (confirmar cada Pix)</button>
+                  <button type="button" disabled={mutation.isPending||Date.parse(o.expiresAt)<=clock||!minValid||!Number.isSafeInteger(capNumber)||capNumber<o.totalCents||capNumber>EXECUTION_MAX_DAILY_CENTS} onClick={()=>configure("prepare")} className="rounded border border-sky-600 px-3 py-2">Preparar automaticamente (confirmar cada Pix)</button>
                 </div>
               </details>
           <button type="button" disabled={mutation.isPending} onClick={()=>mutation.mutate({action:"cancel",id:o.id})} className="ml-2 rounded border border-gray-600 px-3 py-2">Cancelar preparação</button>
             </div>
-            <p className="text-xs text-gray-400">O primeiro envio para um novo destino exige confirmação individual. Solicitação automática não concede mandato: a instituição decide se exige aprovação e verifica saldo e limites. Rotinas rearmam após leitura abaixo do mínimo; no modo máximo, um saque limitado pode continuar em outro dia depois de liquidado. Reinício exige nova autorização. Pausar não cancela ordem já em envio.</p>
+            <p className="text-xs text-gray-400">O primeiro envio para um novo destino exige confirmação individual. Solicitação automática não concede mandato: a instituição decide se exige aprovação e verifica saldo e limites. Rotinas rearmam após leitura abaixo do mínimo; no modo máximo, um Pix de R$ 1.000,00 pode ser seguido de outro no mesmo dia após liquidação, leitura atualizada e espera oficial, dentro do teto diário. Saldo residual limitado pelo teto pode continuar em outro dia. Reinício exige nova autorização. Pausar não cancela ordem já em envio.</p>
           </div>
         </>}
       </div>}

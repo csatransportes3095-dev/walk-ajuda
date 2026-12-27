@@ -1,5 +1,5 @@
 import {afterEach,describe,expect,it,vi} from "vitest";
-import {authorizeExecutionSnapshot,authorizeOrder,classifyExecution,executionEnabled,estimatedSweepFee,maximumSweepAmount,recipientDigest,submitExecution,observeExecution} from "./validraFinanceExecution";
+import {authorizeExecutionSnapshot,authorizeOrder,classifyExecution,executionEnabled,estimatedSweepFee,maximumSweepAmount,dailyHardCap,perPixHardCap,recipientDigest,submitExecution,observeExecution} from "./validraFinanceExecution";
 import {previewCredentials} from "./validraFinanceDestinationPreview";
 import type {FinanceSnapshot} from "../shared/validraFinanceView";
 import type {FinanceDestinationPreview} from "../shared/validraFinanceDestinationPreview";
@@ -14,16 +14,24 @@ const credentials=previewCredentials({VALIDRA_FINANCE_API_KEY:"vpk_live_"+"A".re
 afterEach(()=>vi.unstubAllEnvs());
 describe("H2 real execution contract with fixture transport only",()=>{
  it("calculates the maximum Pix in cents without exceeding availability, fee or daily cap",()=>{
-  for(const [available,cap,expected] of [[80000,100000,77669],[2014,100000,1955],[1500,100000,1450],[550,100000,500],[549,100000,0],[100000,10000,9708],[100000,550,500],[100000,549,0]]){
+  for(const [available,cap,expected] of [[80000,100000,77669],[2014,100000,1955],[1500,100000,1450],[550,100000,500],[549,100000,0],[100000,10000,9708],[100000,550,500],[100000,549,0],[300000,300000,100000],[102999,300000,99999],[300000,197000,100000],[300000,94000,91262]]){
     const amount=maximumSweepAmount(available,cap);
     expect(amount).toBe(expected);
     if(amount){
-      expect(amount+estimatedSweepFee(amount)).toBeLessThanOrEqual(Math.min(available,cap,100000));
-      expect(amount+1+estimatedSweepFee(amount+1)).toBeGreaterThan(Math.min(available,cap,100000));
+      expect(amount).toBeLessThanOrEqual(perPixHardCap);
+      expect(amount+estimatedSweepFee(amount)).toBeLessThanOrEqual(Math.min(available,cap,dailyHardCap));
+      if(amount<perPixHardCap)expect(amount+1+estimatedSweepFee(amount+1)).toBeGreaterThan(Math.min(available,cap,dailyHardCap));
     }
   }
   expect(maximumSweepAmount(NaN,100000)).toBe(0);
   expect(maximumSweepAmount(100000,-1)).toBe(0);
+ });
+ it("accepts a full R$1000 Pix plus its fee, but never a larger Pix",()=>{
+  const funded={...s,balance:{kind:"account_balance" as const,availableCents:400000,blockedCents:0,reportedAt:stamp}};
+  const full={...p,amountCents:100000,feeCents:3000,totalCents:103000};
+  expect(()=>authorizeOrder(funded,full,100000,now,true,false,5000)).not.toThrow();
+  expect(()=>authorizeOrder(funded,{...full,amountCents:100001,totalCents:103001},100001,now,true,false,5000)).toThrow("invalid_preview");
+  expect(dailyHardCap).toBe(300000);expect(perPixHardCap).toBe(100000);
  });
  it("honors the authorized editable threshold without removing the known-destination check",()=>{
   const low={...s,balance:{kind:"account_balance" as const,availableCents:2014,blockedCents:0,reportedAt:stamp}};

@@ -160,6 +160,34 @@ describe.skipIf(!process.env.VALIDRA_DESTINATION_TEST_DATABASE_URL)("real execut
   await expect(changeFinanceExecution({...action,generation:reauthorized.editableLimits!.generation},d)).rejects.toThrow("policy_changed");
   expect(d.submit).toHaveBeenCalledTimes(1);
  });
+ it("splits a maximum sweep at R$1000 per Pix, stops at R$3000 daily including fees, and never overlaps or retries an order",async()=>{
+  available=400000;
+  const d=deps(),initial=(await changeFinanceExecution({action:"prepare",revision,amountCents:500},d)).order!;
+  const action={action:"configure" as const,id:initial.id,confirmationHash:initial.confirmationHash,totalCents:initial.totalCents,confirmed:true as const,mode:"auto" as const,amountMode:"max" as const,thresholdCents:5000,dailyCapCents:300000};
+  await expect(changeFinanceExecution({...action,dailyCapCents:300001},d)).rejects.toThrow("daily_cap");
+  await changeFinanceExecution(action,d);
+  const amounts=[100000,100000,91262],totals=[103000,103000,94000];
+  for(let i=0;i<amounts.length;i++){
+    const created=time,providerId="pay_"+String(i+1).repeat(32),endToEndId="E"+String(i+1).repeat(31);
+    d.submit.mockResolvedValueOnce({state:"processing",providerId,endToEndId:null,observedMs:time,createdMs:created,reason:null,retryAfterMs:60000});
+    await Promise.all([tickFinanceExecution(d),tickFinanceExecution(d)]);
+    expect(d.submit).toHaveBeenCalledTimes(i+1);
+    expect((await getFinanceExecutionView(d)).order).toMatchObject({amountCents:amounts[i],totalCents:totals[i],state:"processing"});
+    await tickFinanceExecution(d);expect(d.submit).toHaveBeenCalledTimes(i+1);
+    time+=61000;available-=totals[i];
+    d.observe.mockResolvedValueOnce({state:"settled",providerId,endToEndId,observedMs:time,createdMs:created,reason:null,retryAfterMs:60000});
+    await tickFinanceExecution(d);expect(d.submit).toHaveBeenCalledTimes(i+1);
+    expect((await getFinanceExecutionView(d)).order).toBeNull();
+    time+=300000;
+  }
+  await tickFinanceExecution(d);expect(d.submit).toHaveBeenCalledTimes(3);
+  const end=await getFinanceExecutionView(d);
+  expect(end.orders.filter(r=>r.state==="settled").reduce((sum,r)=>sum+r.totalCents,0)).toBe(300000);
+  const limits=end.editableLimits!;
+  expect(limits.dailyCapCents).toBe(300000);
+  await expect(changeFinanceExecution({action:"adjust_limits",generation:limits.generation,settledOrderId:limits.settledOrderId,thresholdCents:5000,dailyCapCents:300001,confirmed:true},d)).rejects.toThrow("invalid_preview");
+  expect(d.submit).toHaveBeenCalledTimes(3);
+ });
  it("waits for a fixed Pix plus its fee rather than pausing when the configured minimum is reached",async()=>{
   const d=deps(),o=(await changeFinanceExecution({action:"prepare",revision,amountCents:10000},d)).order!;
   const view=await changeFinanceExecution({action:"configure",id:o.id,confirmationHash:o.confirmationHash,totalCents:o.totalCents,confirmed:true,mode:"auto",dailyCapCents:20000,amountMode:"fixed",thresholdCents:1500},d);

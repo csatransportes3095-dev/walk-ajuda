@@ -1,14 +1,15 @@
 import {createHash,createHmac} from "node:crypto";
 import {z} from "zod";
 import type {FinanceSnapshot} from "../shared/validraFinanceView";
-import type {ExecutionRecipient} from "../shared/validraFinanceExecution";
+import {EXECUTION_MAX_DAILY_CENTS,EXECUTION_MAX_PIX_CENTS,type ExecutionRecipient} from "../shared/validraFinanceExecution";
 import type {FinanceDestinationPreview} from "../shared/validraFinanceDestinationPreview";
 import type {previewCredentials} from "./validraFinanceDestinationPreview";
 const origin="https://app.validrapay.com";
 const path="/v1/payouts";
 const hash=(s:string)=>createHash("sha256").update(s,"utf8").digest("hex");
 export const executionEnabled=(env:NodeJS.ProcessEnv=process.env)=>env.VALIDRA_FINANCE_EXECUTION_ENABLED==="true";
-export const dailyHardCap=100000;
+export const dailyHardCap=EXECUTION_MAX_DAILY_CENTS;
+export const perPixHardCap=EXECUTION_MAX_PIX_CENTS;
 export const threshold=10000;
 const validCents=(v:number)=>Number.isSafeInteger(v)&&v>=0;
 // Estimate conservatively in integer cents. The official preview must confirm
@@ -17,7 +18,7 @@ export const estimatedSweepFee=(amountCents:number)=>Math.max(50,Math.ceil(amoun
 export function maximumSweepAmount(availableCents:number,remainingDailyCents:number){
   if(!validCents(availableCents)||!validCents(remainingDailyCents))return 0;
   const budget=Math.min(availableCents,remainingDailyCents,dailyHardCap);
-  let low=0,high=Math.min(100000,budget);
+  let low=0,high=Math.min(perPixHardCap,budget);
   while(low<high){
     const mid=Math.floor((low+high+1)/2);
     if(mid+estimatedSweepFee(mid)<=budget)low=mid;else high=mid-1;
@@ -44,7 +45,7 @@ export function authorizeExecutionSnapshot(s:FinanceSnapshot,now:number){
 }
 export function authorizeOrder(s:FinanceSnapshot,p:FinanceDestinationPreview,maxSendableCents:number|null,now:number,automatic:boolean,newDestination=true,minimum=threshold){
   const available=authorizeExecutionSnapshot(s,now),expiry=Date.parse(p.expiresAt);
-  if(!Number.isFinite(expiry)||expiry<=now||expiry>now+605000||p.payoutEnabled!==false||!validCents(p.amountCents)||p.amountCents<500||p.amountCents>100000||!validCents(p.feeCents)||p.totalCents!==p.amountCents+p.feeCents||p.withinLimits!==true)throw Error("invalid_preview");
+  if(!Number.isFinite(expiry)||expiry<=now||expiry>now+605000||p.payoutEnabled!==false||!validCents(p.amountCents)||p.amountCents<500||p.amountCents>perPixHardCap||!validCents(p.feeCents)||p.totalCents!==p.amountCents+p.feeCents||p.withinLimits!==true)throw Error("invalid_preview");
   if(available<p.totalCents||p.balanceCoversFee===false||maxSendableCents!==null&&(!validCents(maxSendableCents)||maxSendableCents<p.amountCents))throw Error("insufficient_or_limit");
   if(s.role==="holder"&&(p.balanceCoversFee!==true||maxSendableCents===null))throw Error("institution_balance");
   if(s.role==="representative"&&p.balanceCoversFee!==null)throw Error("role_mismatch");
@@ -78,7 +79,7 @@ async function readJson(r:Response){
   finally{await reader.cancel().catch(()=>undefined);reader.releaseLock();}
 }
 export async function submitExecution(input:{providerPreviewId:string;id:string;expected:Expected;credentials:Credentials},transport:typeof fetch=fetch,now:()=>number=Date.now):Promise<Observation>{
-  if(!executionEnabled()||!/^pvw_[a-f0-9]{32}$/.test(input.providerPreviewId)||!/^[a-zA-Z0-9_-]{8,100}$/.test(input.id)||!validCents(input.expected.amountCents)||input.expected.amountCents<500||input.expected.amountCents>100000)throw Error("execution_disabled_or_invalid");
+  if(!executionEnabled()||!/^pvw_[a-f0-9]{32}$/.test(input.providerPreviewId)||!/^[a-zA-Z0-9_-]{8,100}$/.test(input.id)||!validCents(input.expected.amountCents)||input.expected.amountCents<500||input.expected.amountCents>perPixHardCap)throw Error("execution_disabled_or_invalid");
   const body=JSON.stringify({preview_id:input.providerPreviewId,amount:decimal(input.expected.amountCents)}),idem="h2-pay-"+input.id,t=Math.floor(now()/1000);
   const signature="t="+t+",v1="+createHmac("sha256",input.credentials.secret).update([t,"POST",path,idem,hash(body)].join(".")).digest("hex");
   // One submission only. Uncertain outcome is never interpreted as a refusal.

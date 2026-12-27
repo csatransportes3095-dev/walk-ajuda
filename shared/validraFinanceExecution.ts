@@ -1,3 +1,6 @@
+// Local ceilings: the provider may impose lower limits. Pix amount excludes fees; daily budget includes them.
+export const EXECUTION_MAX_PIX_CENTS=100000;
+export const EXECUTION_MAX_DAILY_CENTS=300000;
 export type ExecutionMode="off"|"prepare"|"auto";
 export type ExecutionAmountMode="fixed"|"max";
 export type ExecutionState="prepared"|"submitting"|"pending_approval"|"processing"|"settled"|"refused"|"review"|"expired"|"cancelled";
