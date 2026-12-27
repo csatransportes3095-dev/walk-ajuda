@@ -21,9 +21,19 @@ export async function upsertSpreadsheetGoalInTransaction(tx: any, data: InsertSp
   // Callers use READ COMMITTED; the account lock serializes goal creation.
   // This read must not lock the entire goals table when (userId, month) is unindexed.
   const existing: { id: number }[] = await tx.select({ id: spreadsheetGoals.id }).from(spreadsheetGoals).where(where);
-  // Update by primary keys while preserving all legitimate legacy rows and tenant scope.
-  return existing.length
-    ? tx.update(spreadsheetGoals).set(data).where(and(where, inArray(spreadsheetGoals.id, existing.map(row => row.id))))
+  // A manual deletion or bulk cleanup can race the nonlocking lookup.
+  // Revalidate each candidate with an exact primary-key lock in ascending order.
+  // Missing/moved rows must not count as successful updates. No unindexed locking scan.
+  const lockedIds: number[] = [];
+  for (const id of existing.map(row => row.id).sort((a, b) => a - b)) {
+    const [current] = await tx.select({ id: spreadsheetGoals.id }).from(spreadsheetGoals)
+      .where(and(eq(spreadsheetGoals.id, id), where)).limit(1).for("update");
+    if (current) lockedIds.push(current.id);
+  }
+  // Preserve legitimate legacy rows; if all candidates disappeared, the authorized
+  // create/update is now a new insert. Locked rows cannot disappear before commit.
+  return lockedIds.length
+    ? tx.update(spreadsheetGoals).set(data).where(and(where, inArray(spreadsheetGoals.id, lockedIds)))
     : tx.insert(spreadsheetGoals).values(data);
 }
 

@@ -215,4 +215,47 @@ describe.skipIf(!process.env.H2_DRIVER_ATOMIC_DB_URL)("H2 Driver: actual MySQL t
       { userId: 202, month: "2027-03", monthlyGoal: "1500.00" },
     ]);
   }, 15000);
+
+  it.each([false, true])("revalidates deleted goals before confirming (remaining legacy row: %s)", async (keepLegacyRow) => {
+    const month = keepLegacyRow ? "2027-05" : "2027-04";
+    const initial = { userId: 101, month, dailyGoal: "0.00", weeklyGoal: "0.00", monthlyGoal: "700.00" };
+    await upsertSpreadsheetGoal(db, initial);
+    const first = (await sql("SELECT id FROM spreadsheetGoals WHERE userId=? AND month=?", [101, month]))[0].id;
+    if (keepLegacyRow) await sql("INSERT INTO spreadsheetGoals (userId,month,dailyGoal,weeklyGoal,monthlyGoal) VALUES (101,?,0,0,800)", [month]);
+    const id = await action("goal", { month, dailyGoal: 0, weeklyGoal: 0, monthlyGoal: 1600 });
+    // Commit deletion only after the separate confirmation is genuinely waiting on the PK.
+    // Under READ COMMITTED the earlier plain SELECT still sees the last committed row.
+    const conn = await pool.getConnection();
+    let confirmation: Promise<any> | undefined;
+    let committed = false;
+    try {
+      await conn.beginTransaction();
+      await conn.execute("DELETE FROM spreadsheetGoals WHERE id=?", [first]);
+      confirmation = executeAtomicFinanceAction(ctx(), id);
+      // Attach a handler immediately: cleanup will still await and assert the original promise.
+      confirmation.catch(() => {});
+      const deadline = Date.now() + 5000;
+      let waiting = false;
+      while (Date.now() < deadline) {
+        const locks = await sql("SELECT COUNT(*) AS n FROM performance_schema.data_locks WHERE OBJECT_SCHEMA=DATABASE() AND OBJECT_NAME='spreadsheetGoals' AND INDEX_NAME='PRIMARY' AND LOCK_STATUS='WAITING'");
+        if (Number(locks[0].n) > 0) { waiting = true; break; }
+        await new Promise(resolve => setTimeout(resolve, 25));
+      }
+      expect(waiting).toBe(true);
+      await conn.commit();
+      committed = true;
+      const result = await confirmation;
+      expect(result.status).toBe("CONCLUIDA");
+      expect(await state(id)).toBe("CONCLUIDA");
+      const records = await sql("SELECT id,monthlyGoal FROM spreadsheetGoals WHERE userId=? AND month=?", [101, month]);
+      expect(records).toHaveLength(1);
+      expect(records[0].id).not.toBe(first);
+      expect(records[0].monthlyGoal).toBe("1600.00");
+      expect(await sql("SELECT eventType FROM h2AssistantAudit WHERE actionId=?", [id])).toEqual([{ eventType: "ACAO_CONCLUIDA" }]);
+    } finally {
+      if (!committed) await conn.rollback();
+      conn.release();
+      if (confirmation) await Promise.allSettled([confirmation]);
+    }
+  }, 15000);
 });
