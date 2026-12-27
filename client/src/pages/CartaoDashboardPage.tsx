@@ -44,7 +44,7 @@ const CORES = [
 const fmt=(cents:number)=>new Intl.NumberFormat("pt-BR",{style:"currency",currency:"BRL"}).format(cents/100);
 const date=(value:string|null)=>value?value.split("-").reverse().join("/"):"Não informado";
 const surface="min-w-0 rounded-2xl border border-slate-700/80 bg-slate-900/80 p-4";
-export default function DashboardPage(){
+export default function DashboardPage({onLogout}:{onLogout?:()=>void}={}){
  const [,navigate]=useLocation();
  const [showAdd,setShowAdd]=useState(false),[hidden,setHidden]=useState(false),[search,setSearch]=useState(""),[sort,setSort]=useState("name");
  const [smartTab,setSmartTab]=useState<SmartTab>("smart");
@@ -52,7 +52,7 @@ export default function DashboardPage(){
  const utils=trpc.useUtils();
  const {data:user}=trpc.cartoes.auth.me.useQuery(undefined,{retry:false});
  const query=trpc.cartoes.cartoes.list.useQuery(undefined,{refetchOnWindowFocus:true});
- const logout=trpc.cartoes.auth.logout.useMutation({onSuccess:()=>utils.cartoes.auth.me.invalidate(),onError:e=>toast.error(e.message)});
+ const logout=trpc.cartoes.auth.logout.useMutation({onSuccess:()=>{if(onLogout)onLogout();else void utils.cartoes.auth.me.invalidate()},onError:e=>toast.error(e.message)});
  const cards=(query.data??[]).map(c=>normalizeCard(c)).filter((c):c is Card=>c!==null);
  const invalid=(query.data?.length??0)-cards.length;
  const summary=summarize(cards);
