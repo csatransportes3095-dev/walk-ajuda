@@ -19,6 +19,7 @@ import { ensureRegistrationReviewSchema, registerNewCustomerForReview, approveRe
 import { reconcileRegistrationReviewNotices } from "./customerRegistrationNotice";
 import { migrateCustomerLoginHistory } from "./customerLoginHistorySchema";
 import { requireCustomerSession } from "./customerSession";
+import { canReuseCustomerSessionAfterSiteCode } from "./siteAccessCustomerContinuity";
 import { customerPasswordRouter } from "./routers/customerPassword";
 import { router } from "./_core/trpc";
 
@@ -212,6 +213,26 @@ describe.skipIf(!testUrl)("Customer session policy — isolated MySQL and real O
     await expect(requireCustomerSession(token, phone)).rejects.toMatchObject({ code: "UNAUTHORIZED" });
   });
 
+  it("reuses only a live OTP customer session with the same verified site email, without extending it", async () => {
+    await admin().updateSessionPolicy({ hours: 48 });
+    const { token }=await login();
+    const before=await session(token);
+    await clock(epoch+25*hour);
+    expect(await canReuseCustomerSessionAfterSiteCode(isolated.db,token,email)).toBe(true);
+    expect(await canReuseCustomerSessionAfterSiteCode(isolated.db,token,"other@example.test")).toBe(false);
+    expect(await canReuseCustomerSessionAfterSiteCode(isolated.db,"invalid",email)).toBe(false);
+    expect(await session(token)).toEqual(before);
+    await clock(epoch+48*hour);
+    expect(await canReuseCustomerSessionAfterSiteCode(isolated.db,token,email)).toBe(false);
+  });
+  it("does not reuse a blocked or revoked customer token even when the email matches",async()=>{
+    const {token}=await login();
+    await query("UPDATE customers SET blocked=1 WHERE id=101");
+    expect(await canReuseCustomerSessionAfterSiteCode(isolated.db,token,email)).toBe(false);
+    await query("UPDATE customers SET blocked=0 WHERE id=101");
+    await revokeCustomerOtpSession(isolated.db,token);
+    expect(await canReuseCustomerSessionAfterSiteCode(isolated.db,token,email)).toBe(false);
+  });
   it("renews both expirations on valid checkSession without creating a new login", async () => {
     await admin().updateSessionPolicy({ hours: 48 }); const { token } = await login();
     const before = await session(token), caller = combinedRouter.createCaller(context());

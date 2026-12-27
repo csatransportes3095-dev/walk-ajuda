@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { SITE_CODE_LENGTH, SITE_CODE_ALPHABET, SITE_ACCESS_LIFETIME_MS, normalizeSiteCode, validSiteCode, displaySiteCode, siteAccessReturnPath } from '../shared/siteAccessCodePolicy';
-import { clearSiteCustomerState, closeSiteAccessSession, SITE_LOGOUT_PENDING, SITE_HAD_CUSTOMER, siteCustomerLogoutDetected, siteSessionDeadlineExpired } from '../client/src/lib/siteAccessSessionClient';
+import { clearSiteCustomerState, closeSiteAccessSession, finishSiteAccessVerification, SITE_LOGOUT_PENDING, SITE_HAD_CUSTOMER, siteCustomerLogoutDetected, siteSessionDeadlineExpired } from '../client/src/lib/siteAccessSessionClient';
 function storage(){const values=new Map<string,string>();return {getItem:(key:string)=>values.get(key)??null,setItem:(key:string,value:string)=>values.set(key,value),removeItem:(key:string)=>{values.delete(key);}};}
 beforeEach(()=>{vi.stubGlobal('localStorage',storage());vi.stubGlobal('sessionStorage',storage());vi.stubGlobal('window',{dispatchEvent:vi.fn()});});
 afterEach(()=>{vi.unstubAllGlobals();vi.restoreAllMocks();});
@@ -25,6 +25,25 @@ describe('site session logout and absolute expiry',()=>{
     sessionStorage.setItem(SITE_HAD_CUSTOMER,'1');sessionStorage.setItem('admin_preference','keep');
     clearSiteCustomerState();expect(localStorage.getItem('cp_token')).toBeNull();expect(localStorage.getItem('walk_access_granted')).toBeNull();
     expect(localStorage.getItem('admin_token')).toBe('keep-or-clear');expect(localStorage.getItem('saved_draft')).toBe('keep-or-clear');expect(sessionStorage.getItem('admin_preference')).toBe('keep');
+  });
+  it('keeps only the same customer bearer explicitly revalidated by the server',()=>{
+    localStorage.setItem('cp_token','existing');sessionStorage.setItem(SITE_HAD_CUSTOMER,'1');
+    finishSiteAccessVerification('existing',true);
+    expect(localStorage.getItem('cp_token')).toBe('existing');
+    expect(sessionStorage.getItem(SITE_HAD_CUSTOMER)).toBeNull();
+  });
+  it.each([false,undefined,'true'])('does not reuse an unconfirmed customer bearer: %s',value=>{
+    localStorage.setItem('cp_token','existing');
+    finishSiteAccessVerification('existing',value);
+    expect(localStorage.getItem('cp_token')).toBeNull();
+  });
+  it('never reuses a replaced token or a token with a pending explicit logout',()=>{
+    localStorage.setItem('cp_token','new');finishSiteAccessVerification('old',true);
+    expect(localStorage.getItem('cp_token')).toBeNull();
+    localStorage.setItem('cp_token','existing');localStorage.setItem(SITE_LOGOUT_PENDING,'1');
+    finishSiteAccessVerification('existing',true);
+    expect(localStorage.getItem('cp_token')).toBeNull();
+    expect(localStorage.getItem(SITE_LOGOUT_PENDING)).toBe('1');
   });
   it('calls the server logout and only then clears the pending marker',async()=>{
     localStorage.setItem('cp_token','test-bearer');const fetcher=vi.fn().mockResolvedValue({ok:true});

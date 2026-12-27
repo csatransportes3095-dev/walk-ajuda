@@ -39,7 +39,7 @@ const server=http.createServer(async(req,res)=>{
   if(req.url==='/api/site-access/verify'){
     let raw='';for await(const chunk of req)raw+=chunk;const body=JSON.parse(raw);state.verified++;
     if(body.code!=='012345')return json(401,{});
-    state.authorized=true;state.expiresAt=Date.now()+86400000;return json(200,{ok:true,expiresAt:state.expiresAt});
+    state.authorized=true;state.expiresAt=Date.now()+86400000;return json(200,{ok:true,expiresAt:state.expiresAt,customerSessionReusable:body.email==='authorized@example.test'&&body.customerToken==='test-customer-token'});
   }
   if(req.url==='/api/site-access/logout'){state.loggedOut++;if(state.logoutStatus===200)state.authorized=false;return json(state.logoutStatus,{ok:state.logoutStatus===200});}
   if(req.url==='/api/trpc/customerPassword.logout')return json(200,{result:{data:{json:{success:true}}}});
@@ -85,6 +85,32 @@ try {
   });
   await test('absolute deadline closes the open page without waiting for a refresh',async page=>{
     state.expiresAt=Date.now()+1800;await page.goto(origin+'/protected');await page.locator('#protected').waitFor();await page.waitForURL('**/site-access?*');assert.equal(await page.locator('#protected').count(),0);
+  });
+  await test('site expiry challenges the browser without discarding the current customer login',async page=>{
+    await page.goto(origin+'/protected');await page.locator('#protected').waitFor();
+    await page.evaluate(()=>localStorage.setItem('cp_token','test-customer-token'));
+    state.authorized=false;
+    await page.reload();await page.waitForURL('**/site-access?*');
+    assert.equal(await page.evaluate(()=>localStorage.getItem('cp_token')),'test-customer-token');
+    assert.equal(await page.locator('#protected').count(),0);
+    await page.getByLabel('E-mail autorizado').fill('authorized@example.test');
+    await page.getByRole('button',{name:'Enviar código',exact:true}).click();
+    await page.getByLabel('Código de 6 números').fill('012345');
+    await page.getByRole('button',{name:'Confirmar e entrar',exact:true}).click();
+    await page.waitForURL('**/protected');await page.locator('#protected').waitFor();
+    assert.equal(await page.evaluate(()=>localStorage.getItem('cp_token')),'test-customer-token');
+    assert.equal(state.loggedOut,0);
+  });
+  await test('a fresh site verification for a different identity clears the old customer login',async page=>{
+    await page.goto(origin+'/protected');await page.locator('#protected').waitFor();
+    await page.evaluate(()=>localStorage.setItem('cp_token','test-customer-token'));
+    state.authorized=false;await page.reload();await page.waitForURL('**/site-access?*');
+    await page.getByLabel('E-mail autorizado').fill('other@example.test');
+    await page.getByRole('button',{name:'Enviar código',exact:true}).click();
+    await page.getByLabel('Código de 6 números').fill('012345');
+    await page.getByRole('button',{name:'Confirmar e entrar',exact:true}).click();
+    await page.waitForURL('**/protected');await page.locator('#protected').waitFor();
+    assert.equal(await page.evaluate(()=>localStorage.getItem('cp_token')),null);
   });
   await test('mail verification works in browsers missing AbortSignal.timeout',async(page,context)=>{
     await context.addInitScript(()=>Object.defineProperty(AbortSignal,'timeout',{value:undefined,configurable:true,writable:true}));

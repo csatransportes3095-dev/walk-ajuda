@@ -1,0 +1,60 @@
+name: H2 login continuity validation
+on:
+  pull_request:
+    branches: [fix/h2ads-proxy-failover-20261213]
+    paths:
+      - 'client/src/components/CustomerOtpSiteGate.tsx'
+      - 'client/src/components/SiteAccessSessionBoundary.tsx'
+      - 'client/src/lib/siteAccessSessionClient.ts'
+      - 'client/src/pages/SiteAccess.tsx'
+      - 'server/siteAccess*.ts'
+      - 'server/customerSessionPolicyMysql.test.ts'
+      - 'scripts/test-site-access-own-browser.mjs'
+      - '.github/workflows/h2-login-continuity-validation.yml'
+permissions:
+  contents: read
+jobs:
+  session-continuity:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      TZ: UTC
+      SITE_UI_TOOLS: /tmp/h2-site-ui
+    services:
+      mysql:
+        image: mysql:8.4
+        env:
+          MYSQL_ROOT_PASSWORD: isolated-session-policy-test
+          MYSQL_DATABASE: h2_customer_session_policy_test
+        ports: ['3306:3306']
+        options: >-
+          --health-cmd="mysqladmin ping -h 127.0.0.1 -pisolated-session-policy-test"
+          --health-interval=10s --health-timeout=5s --health-retries=12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Install locked application and isolated browser tools
+        run: |
+          npm install -g pnpm@10.4.1
+          pnpm install --frozen-lockfile
+          npm install --prefix /tmp/h2-site-ui --no-package-lock playwright@1.58.2
+          /tmp/h2-site-ui/node_modules/.bin/playwright install --with-deps chromium
+      - name: Validate exact expiry, actual MySQL OTP continuity and existing security policy
+        env:
+          CUSTOMER_SESSION_POLICY_TEST_DB_URL: mysql://root:isolated-session-policy-test@127.0.0.1:3306/h2_customer_session_policy_test
+        run: pnpm exec vitest run server/siteAccessOwnPolicy.test.ts server/siteAccessGateway.http.test.ts server/customerSessionPolicy.test.ts server/customerSessionPolicyMysql.test.ts server/customerSessionBridgeExpiry.test.ts server/customerSessionRefreshRegression.test.ts server/customerOtpCutoverRoutes.test.ts
+      - name: Build without deployment and run browser regression
+        run: |
+          pnpm build
+          node scripts/test-site-access-own-browser.mjs
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: h2-login-continuity-browser-results
+          path: /tmp/site-own-browser-evidence
+          retention-days: 3
+          if-no-files-found: ignore
