@@ -1,10 +1,11 @@
-import { useState } from "react";
-import { useLocation } from "wouter";
-import { trpc } from "@/lib/trpc";
-import { toast } from "sonner";
-import { Plus, LogOut, AlertTriangle, ChevronRight, TrendingUp, CheckCircle, Repeat, Wallet, ShoppingCart } from "lucide-react";
-
-import { BandeiraLogoPequena } from "@/components/BandeiraLogo";
+import {useState} from "react";
+import {useLocation} from "wouter";
+import {trpc} from "@/lib/trpc";
+import {toast} from "sonner";
+import {Plus,LogOut,AlertTriangle,ChevronRight,Wallet,ShoppingCart,CreditCard,Eye,EyeOff,Search,ChartPie,CalendarDays} from "lucide-react";
+import {BandeiraLogoPequena} from "@/components/BandeiraLogo";
+import CardsSmartPanel from "@/components/cartoes/CardsSmartPanel";
+import {normalizeCard,overdue,summarize,type Card} from "@shared/cardPlanning";
 
 const GRADIENTS: Record<string, string> = {
   purple: "linear-gradient(135deg, #5b21b6 0%, #7c3aed 45%, #a855f7 100%)",
@@ -39,288 +40,85 @@ const CORES = [
   { id: "indigo", bg: "linear-gradient(135deg,#3730a3,#6366f1)" },
 ];
 
-function fmt(v: number) {
-  return new Intl.NumberFormat("pt-BR", { style: "currency", currency: "BRL" }).format(v || 0);
-}
 
-
-export default function DashboardPage() {
-  const [, navigate] = useLocation();
-  const [showAdd, setShowAdd] = useState(false);
-  const utils = trpc.useUtils();
-
-  const { data: user } = trpc.cartoes.auth.me.useQuery(undefined, { retry: false });
-  const { data: cartoes = [], isLoading } = trpc.cartoes.cartoes.list.useQuery(undefined, { refetchOnWindowFocus: true });
-  const logoutMutation = trpc.cartoes.auth.logout.useMutation({
-    onSuccess: () => utils.cartoes.auth.me.invalidate(),
-  });
-
-  const nome = ((user as any)?.name || "Usuário").split(" ")[0];
-  // Exibe alerta somente quando não existe pagamento real integral registrado para a mesma fatura.
-  const faturaTemPagamentoIntegral = (card: any, invoice: any) =>
-    (card.pagamentosFaturas || []).some((pagamento: any) =>
-      Number(pagamento.invoiceId) === Number(invoice.id) && Number(pagamento.totalPago || 0) >= Number(invoice.remainingAmount || 0)
-    );
-  const alertas = cartoes.flatMap((c: any) =>
-    ((c.faturasVencidas || []) as any[])
-      .filter((invoice) => !faturaTemPagamentoIntegral(c, invoice))
-      .map((invoice) => ({ card: c, invoice }))
-  );
-  const totalFatura = cartoes.reduce((total: number, c: any) => {
-    const invoiceIds = new Set<number>();
-    let subtotal = 0;
-    for (const invoice of (c.faturasVencidas || []) as any[]) {
-      if (faturaTemPagamentoIntegral(c, invoice)) continue;
-      if (!invoiceIds.has(Number(invoice.id))) {
-        subtotal += Number(invoice.remainingAmount || 0);
-        invoiceIds.add(Number(invoice.id));
-      }
-    }
-    const current = c.faturaAtualInvoice;
-    if (current && current.status !== "PAGA" && !invoiceIds.has(Number(current.id))) {
-      subtotal += Number(current.remainingAmount || 0);
-    }
-    return total + subtotal;
-  }, 0);
-
-  return (
-    <div style={{
-      minHeight: "100dvh",
-      background: "linear-gradient(180deg, #0a0a0f 0%, #0d0a1a 100%)",
-      fontFamily: "'Inter', 'Roboto', sans-serif",
-      paddingBottom: 100,
-    }}>
-      {/* Header */}
-      <div style={{
-        background: "rgba(255,255,255,0.03)",
-        backdropFilter: "blur(20px)",
-        borderBottom: "1px solid rgba(255,255,255,0.06)",
-        padding: "16px 20px",
-        display: "flex", alignItems: "center", justifyContent: "space-between",
-      }}>
-        <div>
-          <div style={{ fontSize: 12, color: "rgba(255,255,255,0.4)", fontWeight: 500 }}>Olá, {nome} 👋</div>
-          <div style={{ fontSize: 22, fontWeight: 800, color: "#fff", letterSpacing: -0.5 }}>Meus Cartões</div>
-        </div>
-        <div style={{ display: "flex", gap: 10, alignItems: "center" }}>
-          {alertas.length > 0 && (
-            <div style={{ position: "relative" }}>
-              <div style={{ width: 40, height: 40, borderRadius: 12, background: "rgba(239,68,68,0.15)", border: "1px solid rgba(239,68,68,0.3)", display: "flex", alignItems: "center", justifyContent: "center" }}>
-                <AlertTriangle size={18} color="#ef4444" />
-              </div>
-              <div style={{ position: "absolute", top: -4, right: -4, width: 18, height: 18, borderRadius: 9, background: "#ef4444", display: "flex", alignItems: "center", justifyContent: "center", fontSize: 10, color: "#fff", fontWeight: 800 }}>{alertas.length}</div>
-            </div>
-          )}
-          <button onClick={() => { if (confirm("Sair da conta?")) logoutMutation.mutate(); }}
-            style={{ width: 40, height: 40, borderRadius: 12, background: "rgba(255,255,255,0.06)", border: "1px solid rgba(255,255,255,0.08)", cursor: "pointer", display: "flex", alignItems: "center", justifyContent: "center" }}>
-            <LogOut size={17} color="rgba(255,255,255,0.5)" />
-          </button>
-        </div>
-      </div>
-
-      {/* Resumo total */}
-      {cartoes.length > 0 && (
-        <div style={{ padding: "20px 20px 0" }}>
-          <div style={{
-            background: "linear-gradient(135deg, rgba(124,58,237,0.2) 0%, rgba(59,130,246,0.15) 100%)",
-            border: "1px solid rgba(124,58,237,0.25)",
-            borderRadius: 20,
-            padding: "18px 20px",
-            display: "flex", alignItems: "center", justifyContent: "space-between",
-          }}>
-            <div>
-              <div style={{ fontSize: 12, color: "rgba(255,255,255,0.4)", fontWeight: 500, marginBottom: 4 }}>Total em faturas abertas</div>
-              <div style={{ fontSize: 28, fontWeight: 800, color: "#fff", letterSpacing: -1 }}>{fmt(totalFatura)}</div>
-              <div style={{ fontSize: 12, color: "rgba(255,255,255,0.35)", marginTop: 2 }}>{cartoes.length} cartão{cartoes.length !== 1 ? "ões" : ""} cadastrado{cartoes.length !== 1 ? "s" : ""}</div>
-            </div>
-            <div style={{ width: 52, height: 52, borderRadius: 16, background: "linear-gradient(135deg, #7c3aed, #3b82f6)", display: "flex", alignItems: "center", justifyContent: "center", boxShadow: "0 8px 24px rgba(124,58,237,0.4)" }}>
-              <Wallet size={24} color="#fff" />
-            </div>
-          </div>
-        </div>
-      )}
-
-      {/* Alertas */}
-      {alertas.length > 0 && (
-        <div style={{ padding: "16px 20px 0" }}>
-          {alertas.map(({ card, invoice }: any) => (
-            <div key={`${card.id}-${invoice.id}`} onClick={() => navigate(`/cartoes/cartao/${card.id}`)}
-              style={{ display: "flex", alignItems: "center", gap: 12, background: "rgba(239,68,68,0.1)", border: "1px solid rgba(239,68,68,0.25)", borderRadius: 16, padding: "12px 14px", marginBottom: 8, cursor: "pointer" }}>
-              <div style={{ width: 38, height: 38, borderRadius: 12, background: "rgba(239,68,68,0.2)", display: "flex", alignItems: "center", justifyContent: "center", flexShrink: 0 }}>
-                <AlertTriangle size={18} color="#ef4444" />
-              </div>
-              <div style={{ flex: 1, minWidth: 0 }}>
-                <div style={{ fontSize: 14, fontWeight: 700, color: "#ef4444", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{card.nome}</div>
-                <div style={{ fontSize: 12, color: "rgba(239,68,68,0.7)" }}>Fatura vencida em {new Date(String(invoice.dueDate) + "T12:00:00").toLocaleDateString("pt-BR")}</div>
-              </div>
-              <div style={{ fontSize: 15, fontWeight: 800, color: "#ef4444", flexShrink: 0 }}>{fmt(Number(invoice.remainingAmount || 0))}</div>
-            </div>
-          ))}
-        </div>
-      )}
-
-      {/* Lista de cartões */}
-      <div style={{ padding: "20px 20px 0" }}>
-        <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", marginBottom: 16 }}>
-          <span style={{ fontSize: 14, fontWeight: 700, color: "rgba(255,255,255,0.5)", textTransform: "uppercase", letterSpacing: 0.8 }}>
-            {cartoes.length > 0 ? "Seus cartões" : "Nenhum cartão"}
-          </span>
-          {cartoes.length > 0 && <span style={{ fontSize: 11, color: "rgba(255,255,255,0.3)" }}>Toque para gerenciar</span>}
-        </div>
-
-        {isLoading ? (
-          [1, 2].map(i => (
-            <div key={i} style={{ height: 180, borderRadius: 24, background: "rgba(255,255,255,0.05)", marginBottom: 16, animation: "pulse 1.5s infinite" }} />
-          ))
-        ) : cartoes.length === 0 ? (
-          <div style={{ textAlign: "center", padding: "56px 24px", background: "rgba(255,255,255,0.03)", borderRadius: 24, border: "1px solid rgba(255,255,255,0.06)" }}>
-            <div style={{ fontSize: 48, marginBottom: 16 }}>💳</div>
-            <div style={{ fontSize: 20, fontWeight: 800, color: "#fff", marginBottom: 8 }}>Nenhum cartão ainda</div>
-            <div style={{ fontSize: 14, color: "rgba(255,255,255,0.4)", marginBottom: 28, lineHeight: 1.6 }}>Adicione seu primeiro cartão para começar a controlar seus gastos</div>
-            <button onClick={() => setShowAdd(true)} style={{ height: 48, padding: "0 28px", borderRadius: 14, border: "none", background: "linear-gradient(135deg, #7c3aed, #3b82f6)", color: "#fff", fontSize: 15, fontWeight: 700, cursor: "pointer", fontFamily: "inherit", boxShadow: "0 8px 24px rgba(124,58,237,0.4)" }}>
-              + Adicionar Cartão
-            </button>
-          </div>
-        ) : (
-          cartoes.map((c) => {
-            const grad = GRADIENTS[c.corCartao] || GRADIENTS.purple;
-            const shadow = SHADOWS[c.corCartao] || SHADOWS.purple;
-            const faturaEmAtrasoInfo = (c as any).faturaEmAtraso as { valor: number; diasAtraso: number; invoiceId?: number } | null;
-            const atrasoQuitadoRegistrado = faturaEmAtrasoInfo && faturaTemPagamentoIntegral(c, {
-              id: faturaEmAtrasoInfo.invoiceId,
-              remainingAmount: faturaEmAtrasoInfo.valor,
-            });
-            const emAtraso = !atrasoQuitadoRegistrado && faturaEmAtrasoInfo ? Number(faturaEmAtrasoInfo.valor ?? 0) : 0;
-            const faturaDoMes = Number((c as any).faturaAtual ?? 0);
-            const mesSeguinte = Number((c as any).proximaFatura ?? 0);
-            const limite = Number(c.limiteTotal ?? 0);
-            const disponivel = Number((c as any).limiteDisponivel ?? 0);
-            const pct = Number((c as any).pctLimite ?? 0);
-            const invoiceAtual = (c as any).faturaAtualInvoice;
-            // Mesma leitura do detalhe: uma baixa antiga não reduz o saldo visual da fatura.
-            // Apenas pagamentos reais registrados em cc_pagamentos são descontados na apresentação.
-            const faturaAtualOriginal = Number(invoiceAtual?.originalAmount ?? faturaDoMes);
-            const faturaAtualPagamentosRegistrados = Number(invoiceAtual?.paidAmount ?? 0);
-            const faturaAtualBaixasAntigas = Number(invoiceAtual?.legacyPaidAmount ?? 0);
-            const faturaAbertaExibida = invoiceAtual && faturaAtualBaixasAntigas > 0
-              ? Math.max(0, faturaAtualOriginal - faturaAtualPagamentosRegistrados)
-              : faturaDoMes;
-            const statusAtual = invoiceAtual?.status ?? "ABERTA";
-            const temAtraso = emAtraso > 0;
-
-            return (
-              <div key={c.id} onClick={() => navigate(`/cartoes/cartao/${c.id}`)}
-                style={{ background: grad, borderRadius: 24, padding: "22px 20px", marginBottom: 16, boxShadow: shadow, cursor: "pointer", position: "relative", overflow: "hidden", userSelect: "none", WebkitTapHighlightColor: "transparent" }}
-                onTouchStart={e => (e.currentTarget.style.transform = "scale(0.98)")}
-                onTouchEnd={e => (e.currentTarget.style.transform = "scale(1)")}>
-
-                {/* Decoração glassmorphism */}
-                <div style={{ position: "absolute", top: -40, right: -40, width: 140, height: 140, borderRadius: 70, background: "rgba(255,255,255,0.12)" }} />
-                <div style={{ position: "absolute", bottom: -30, left: -10, width: 100, height: 100, borderRadius: 50, background: "rgba(255,255,255,0.07)" }} />
-                <div style={{ position: "absolute", top: 0, left: 0, right: 0, bottom: 0, background: "linear-gradient(135deg, rgba(255,255,255,0.12) 0%, rgba(255,255,255,0.02) 50%, transparent 100%)", borderRadius: 24 }} />
-
-
-                <div style={{ position: "relative" }}>
-                  {/* Cabeçalho do cartão */}
-                  <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", marginBottom: 20 }}>
-                    <div>
-                      <div style={{ fontSize: 10, color: "rgba(255,255,255,0.55)", fontWeight: 600, textTransform: "uppercase", letterSpacing: 1.2, marginBottom: 4 }}>Cartão de Crédito</div>
-                      <div style={{ fontSize: 22, fontWeight: 800, color: "#fff", letterSpacing: -0.5 }}>{c.nome}</div>
-                    {((c as any).banco || (c as any).bandeira) && (
-                      <div style={{ fontSize: 11, color: "rgba(255,255,255,0.5)", marginTop: 2 }}>
-                        {(c as any).banco}{(c as any).banco && (c as any).bandeira ? ' · ' : ''}{(c as any).bandeira ? (c as any).bandeira.charAt(0).toUpperCase() + (c as any).bandeira.slice(1) : ''}
-                      </div>
-                    )}
-                    </div>
-                    <div style={{
-                      padding: "6px 12px", borderRadius: 50, fontSize: 11, fontWeight: 700,
-                      background: temAtraso ? "rgba(239,68,68,0.9)" : statusAtual === "VENCE_HOJE" ? "rgba(245,158,11,0.9)" : statusAtual === "A_VENCER" ? "rgba(245,158,11,0.9)" : "rgba(255,255,255,0.15)",
-                      color: "#fff", backdropFilter: "blur(8px)",
-                    }}>
-                      {temAtraso ? "⚠ VENCIDO" : statusAtual === "PAGA" ? "✓ PAGA" : statusAtual === "VENCE_HOJE" ? "⚠ VENCE HOJE" : statusAtual === "A_VENCER" ? "A VENCER" : (c as any).fechamentoDia ? `Fecha ${(c as any).fechamentoDia} · Vence ${c.vencimentoDia}` : `Vence dia ${c.vencimentoDia}`}
-                    </div>
-                  </div>
-
-
-
-                  {/* 4 métricas */}
-                  <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 8, marginBottom: 16 }}>
-                    {[
-                      { label: temAtraso ? "Em Atraso" : "Fatura do Mês", value: fmt(temAtraso ? emAtraso : faturaAbertaExibida), icon: <TrendingUp size={10} />, highlight: true, red: temAtraso },
-                      { label: temAtraso ? "Fatura Atual" : "Mês Seguinte", value: fmt(temAtraso ? faturaAbertaExibida : mesSeguinte), icon: <Repeat size={10} />, highlight: false, red: false },
-                      { label: "Limite Total", value: fmt(limite), icon: null, highlight: false, red: false },
-                      { label: "Disponível", value: fmt(disponivel), icon: <CheckCircle size={10} />, highlight: disponivel < limite * 0.2, red: false },
-                    ].map((item, i) => (
-                      <div key={i} style={{ background: "rgba(0,0,0,0.25)", backdropFilter: "blur(8px)", borderRadius: 12, padding: "8px 10px" }}>
-                        <div style={{ fontSize: 9, color: "rgba(255,255,255,0.45)", textTransform: "uppercase", letterSpacing: 0.6, marginBottom: 3, display: "flex", alignItems: "center", gap: 4 }}>
-                          {item.icon}{item.label}
-                        </div>
-                        <div style={{ fontSize: 13, fontWeight: 800, color: (item as any).red ? "#ef4444" : item.highlight ? "#fca5a5" : "#fff", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>{item.value}</div>
-                      </div>
-                    ))}
-                  </div>
-
-                  {/* Barra de progresso + bandeira */}
-                  <div>
-                    <div style={{ display: "flex", justifyContent: "space-between", marginBottom: 6 }}>
-                      <span style={{ fontSize: 11, color: "rgba(255,255,255,0.5)" }}>{pct.toFixed(0)}% do limite usado</span>
-                      <ChevronRight size={14} color="rgba(255,255,255,0.4)" />
-                    </div>
-                    <div style={{ height: 5, borderRadius: 3, background: "rgba(255,255,255,0.15)", overflow: "hidden" }}>
-                      <div style={{ height: "100%", width: `${Math.min(pct, 100)}%`, borderRadius: 3, background: pct >= 90 ? "#ef4444" : pct >= 70 ? "#f59e0b" : "rgba(255,255,255,0.8)", transition: "width 600ms ease" }} />
-                    </div>
-                    {/* Logo da bandeira abaixo da barra */}
-                    {(c as any).bandeira && (
-                      <div style={{ display: "flex", justifyContent: "flex-end", marginTop: 10 }}>
-                        <BandeiraLogoPequena bandeira={(c as any).bandeira} style={{ position: "static", display: "inline-flex" }} />
-                      </div>
-                    )}
-                  </div>
-                </div>
-              </div>
-            );
-          })
-        )}
-      </div>
-
-      {/* Bottom Nav */}
-      <div style={{ position: "fixed", bottom: 0, left: 0, right: 0, background: "rgba(10,10,15,0.97)", backdropFilter: "blur(20px)", WebkitBackdropFilter: "blur(20px)", borderTop: "1px solid rgba(255,255,255,0.06)", paddingBottom: "env(safe-area-inset-bottom, 0px)", zIndex: 50 }}>
-        <div style={{ display: "flex", alignItems: "center", gap: 6, padding: "8px 10px" }}>
-          {/* Cartões */}
-          <div style={{ flex: 1, background: "linear-gradient(135deg, #7c3aed, #3b82f6)", borderRadius: 14, padding: "10px 8px", display: "flex", flexDirection: "column", alignItems: "center", gap: 4, boxShadow: "0 4px 16px rgba(124,58,237,0.4)", minWidth: 0 }}>
-            <span style={{ fontSize: 20 }}>💳</span>
-            <div style={{ fontSize: 11, fontWeight: 700, color: "#fff", textAlign: "center" }}>Cartões</div>
-            <div style={{ fontSize: 9, color: "rgba(255,255,255,0.6)", textAlign: "center" }}>{cartoes.length} cadastr.</div>
-          </div>
-          {/* Despesas */}
-          <div onClick={() => navigate("/cartoes/despesas")}
-            style={{ flex: 1, background: "rgba(255,255,255,0.05)", border: "1px solid rgba(255,255,255,0.08)", borderRadius: 14, padding: "10px 8px", display: "flex", flexDirection: "column", alignItems: "center", gap: 4, cursor: "pointer", WebkitTapHighlightColor: "transparent", minWidth: 0 }}
-            onTouchStart={e => (e.currentTarget.style.background = "rgba(255,255,255,0.1)")}
-            onTouchEnd={e => (e.currentTarget.style.background = "rgba(255,255,255,0.05)")}>
-            <span style={{ fontSize: 20 }}>📊</span>
-            <div style={{ fontSize: 11, fontWeight: 700, color: "rgba(255,255,255,0.8)", textAlign: "center" }}>Despesas</div>
-            <div style={{ fontSize: 9, color: "rgba(255,255,255,0.4)", textAlign: "center" }}>Controle fixo</div>
-          </div>
-          {/* Mercado */}
-          <div onClick={() => navigate("/cartoes/mercado")}
-            style={{ flex: 1, background: "rgba(255,255,255,0.05)", border: "1px solid rgba(255,255,255,0.08)", borderRadius: 14, padding: "10px 8px", display: "flex", flexDirection: "column", alignItems: "center", gap: 4, cursor: "pointer", WebkitTapHighlightColor: "transparent", minWidth: 0 }}
-            onTouchStart={e => (e.currentTarget.style.background = "rgba(255,255,255,0.1)")}
-            onTouchEnd={e => (e.currentTarget.style.background = "rgba(255,255,255,0.05)")}>
-            <ShoppingCart size={20} color="#fbbf24" />
-            <div style={{ fontSize: 11, fontWeight: 700, color: "rgba(255,255,255,0.8)", textAlign: "center" }}>Mercado</div>
-            <div style={{ fontSize: 9, color: "rgba(255,255,255,0.4)", textAlign: "center" }}>Lista</div>
-          </div>
-          {/* Botão + */}
-          <button onClick={() => setShowAdd(true)}
-            style={{ width: 48, height: 68, borderRadius: 14, background: "linear-gradient(135deg, #7c3aed, #3b82f6)", border: "none", cursor: "pointer", display: "flex", alignItems: "center", justifyContent: "center", boxShadow: "0 4px 16px rgba(124,58,237,0.5)", flexShrink: 0 }}>
-            <Plus size={22} color="#fff" />
-          </button>
-        </div>
-      </div>
-
-      {showAdd && <CartaoBottomSheet onClose={() => setShowAdd(false)} onSuccess={() => { setShowAdd(false); utils.cartoes.cartoes.list.invalidate(); toast.success("Cartão adicionado!"); }} />}
+const fmt=(cents:number)=>new Intl.NumberFormat("pt-BR",{style:"currency",currency:"BRL"}).format(cents/100);
+const date=(value:string|null)=>value?value.split("-").reverse().join("/"):"Não informado";
+const surface="min-w-0 rounded-2xl border border-slate-700/80 bg-slate-900/80 p-4";
+export default function DashboardPage(){
+ const [,navigate]=useLocation();
+ const [showAdd,setShowAdd]=useState(false),[hidden,setHidden]=useState(false),[search,setSearch]=useState(""),[sort,setSort]=useState("name");
+ const utils=trpc.useUtils();
+ const {data:user}=trpc.cartoes.auth.me.useQuery(undefined,{retry:false});
+ const query=trpc.cartoes.cartoes.list.useQuery(undefined,{refetchOnWindowFocus:true});
+ const logout=trpc.cartoes.auth.logout.useMutation({onSuccess:()=>utils.cartoes.auth.me.invalidate(),onError:e=>toast.error(e.message)});
+ const cards=(query.data??[]).map(c=>normalizeCard(c)).filter((c):c is Card=>c!==null);
+ const invalid=(query.data?.length??0)-cards.length;
+ const summary=summarize(cards);
+ const alerts=cards.flatMap(card=>overdue(card).map(invoice=>({card,invoice})));
+ const filtered=cards.filter(c=>(c.name+" "+c.bank+" "+c.brand).toLocaleLowerCase("pt-BR").includes(search.trim().toLocaleLowerCase("pt-BR"))).sort((a,b)=>sort==="limit"?(b.available??-Infinity)-(a.available??-Infinity)||a.id-b.id:sort==="due"?(a.current?.due??"9999").localeCompare(b.current?.due??"9999")||a.id-b.id:a.name.localeCompare(b.name,"pt-BR"));
+ const money=(n:number|null)=>hidden?"••••":n===null?"Não informado":fmt(n);
+ const openCard=(id:number)=>navigate("/cartoes/cartao/"+id);
+ const name=String((user as {name?:string}|undefined)?.name??"").split(" ")[0];
+ return <main className="min-h-[100dvh] bg-[#080e19] text-white" style={{paddingBottom:"calc(100px + env(safe-area-inset-bottom, 0px))"}}>
+  <div className="mx-auto max-w-7xl px-3 pt-4 sm:px-6 sm:pt-6">
+   <header className="mb-5 flex flex-wrap items-center justify-between gap-3">
+    <div className="flex min-w-0 items-center gap-3"><div className="flex h-12 w-12 shrink-0 items-center justify-center rounded-2xl bg-emerald-950 text-emerald-300"><CreditCard size={25}/></div><div className="min-w-0"><p className="text-xs font-semibold tracking-widest text-emerald-300">H2 COLOMBIANO</p><h1 className="text-2xl font-bold tracking-tight">Cartões PRO</h1><p className="text-sm text-slate-300">{name?"Olá, "+name+" · ":""}Sua central de crédito</p></div></div>
+    <div className="flex flex-wrap items-center gap-2">
+     <button type="button" aria-label={hidden?"Mostrar valores financeiros":"Ocultar valores financeiros"} aria-pressed={hidden} onClick={()=>setHidden(v=>!v)} className="flex h-11 w-11 items-center justify-center rounded-xl border border-slate-600 bg-slate-900 text-slate-200">{hidden?<EyeOff size={20}/>:<Eye size={20}/>}</button>
+     <button type="button" onClick={()=>navigate("/gastos")} className="min-h-11 rounded-xl border border-slate-600 px-3 text-sm font-semibold text-slate-200">Planilha</button>
+     <button type="button" aria-label="Sair da conta" disabled={logout.isPending} onClick={()=>{if(window.confirm("Sair da conta?"))logout.mutate()}} className="flex h-11 w-11 items-center justify-center rounded-xl border border-slate-600 bg-slate-900"><LogOut size={20}/></button>
     </div>
-  );
+   </header>
+   {query.isError?<div role="alert" className={surface+" space-y-3"}><p className="text-amber-200">Não foi possível atualizar seus cartões. Nenhum valor foi presumido.</p><button type="button" onClick={()=>void query.refetch()} className="min-h-11 rounded-xl bg-emerald-700 px-4 font-semibold">Tentar novamente</button></div>:query.isLoading?<p role="status" className={surface}>Carregando cartões e faturas…</p>:<>
+    {invalid>0&&<p className="mb-3 text-sm text-amber-200">Alguns registros não puderam ser interpretados. Confira antes de tomar decisões.</p>}
+    {cards.length>0&&<>
+     <section aria-label="Resumo financeiro dos cartões" className={surface+" mb-4 space-y-4 bg-gradient-to-br from-slate-900 to-[#102b34]"}>
+      <div className="flex items-start justify-between gap-2"><div className="min-w-0"><p className="text-sm text-slate-300">Faturas atuais e vencidas</p><p className="break-words text-3xl font-bold tabular-nums sm:text-4xl">{money(summary.current+summary.due)}</p><p className="mt-1 text-xs text-slate-300">Valores registrados no H2 · {cards.length} cartão(ões)</p></div><Wallet className="shrink-0 text-emerald-300" size={26}/></div>
+      <div className="grid grid-cols-2 gap-2 lg:grid-cols-4">
+       {[{label:"Limite total cadastrado",value:summary.unknown?null:summary.total},{label:"Limite disponível somado",value:summary.unknown?null:summary.available},{label:"Compromissos em faturas",value:summary.committed},{label:"Faturas vencidas",value:summary.due}].map((m,i)=><div key={m.label} className="min-w-0 rounded-xl border border-slate-600/70 bg-slate-950/60 p-3"><p className="text-xs leading-snug text-slate-300">{m.label}</p><p className={"mt-1 break-words text-base font-bold tabular-nums sm:text-xl "+(i===3&&summary.due>0?"text-rose-300":i===1?"text-emerald-300":"text-white")}>{money(m.value)}</p></div>)}
+      </div>
+      {!hidden&&summary.unknown===0&&summary.total>0&&<div><div className="mb-1 flex flex-wrap justify-between gap-1 text-sm text-slate-300"><span>Limite comprometido</span><strong>{((summary.total-summary.available)/summary.total*100).toFixed(1).replace(".",",")}%</strong></div><div className="h-2 overflow-hidden rounded-full bg-slate-700"><div className="h-2 rounded-full bg-emerald-400" style={{width:Math.max(0,Math.min(100,(summary.total-summary.available)/summary.total*100))+"%"}}/></div></div>}
+      <p className="text-xs text-slate-300">Limites são dados cadastrados e não constituem saldo bancário nem garantia de aprovação. A soma não é um limite único utilizável.</p>
+      {summary.review>0&&<p className="text-xs text-amber-200">{summary.review} cartão(ões) com dados ou baixas históricas a conferir.</p>}
+     </section>
+     {alerts.length>0&&<section aria-label="Faturas vencidas" className="mb-4 space-y-2"><h2 className="text-base font-semibold text-rose-200">Faturas que precisam de atenção</h2>{alerts.map(({card,invoice})=><button type="button" key={card.id+":"+invoice.id} onClick={()=>openCard(card.id)} className="flex min-h-14 w-full items-center gap-3 rounded-xl border border-rose-800 bg-rose-950/40 p-3 text-left"><AlertTriangle size={22} className="shrink-0 text-rose-300"/><span className="min-w-0 flex-1"><span className="block break-words font-semibold">{card.name}</span><span className="block text-sm text-rose-200">Venceu em {date(invoice.due)}</span></span><span className="font-semibold tabular-nums text-rose-200">{money(invoice.remaining)}</span><ChevronRight className="shrink-0" size={16}/></button>)}</section>}
+    </>}
+    <div className="grid items-start gap-4 lg:grid-cols-[minmax(0,1fr)_minmax(0,1fr)]">
+     <section className="min-w-0 space-y-3" aria-label="Meus cartões">
+      <div className="flex flex-wrap items-center justify-between gap-2"><h2 className="text-xl font-bold">Meus cartões</h2><button type="button" onClick={()=>setShowAdd(true)} className="inline-flex min-h-11 items-center gap-2 rounded-xl bg-emerald-700 px-4 text-sm font-semibold"><Plus size={19}/> Novo cartão</button></div>
+      {cards.length===0?<div className={surface+" space-y-3"}><CreditCard size={32} className="text-slate-300"/><p className="font-semibold">Nenhum cartão cadastrado</p><p className="text-sm text-slate-300">Cadastre um cartão para organizar suas faturas e simular compras.</p></div>:<>
+       <div className="flex flex-wrap gap-2"><label className="flex min-h-11 min-w-[140px] flex-1 items-center gap-2 rounded-xl border border-slate-700 bg-slate-900 px-3"><Search size={17} className="shrink-0 text-slate-400"/><input aria-label="Pesquisar cartões" placeholder="Buscar cartão" value={search} onChange={e=>setSearch(e.target.value)} className="min-w-0 flex-1 bg-transparent py-2 text-base outline-none"/></label><select aria-label="Ordenar cartões" value={sort} onChange={e=>setSort(e.target.value)} className="min-h-11 max-w-full rounded-xl border border-slate-700 bg-slate-900 px-2 text-sm"><option value="name">Nome</option><option value="due">Vencimento</option>{!hidden&&<option value="limit">Limite disponível</option>}</select></div>
+       {filtered.length===0&&<p className={surface+" text-sm text-slate-300"}>Nenhum cartão encontrado.</p>}
+       {filtered.map(card=>{
+        const past=overdue(card).reduce((s,i)=>s+i.remaining,0);
+        const percent=card.total&&card.available!==null?(card.total-card.available)/card.total*100:null;
+        const status=past>0?"Vencida":card.current?.status==="PAGA"&&card.current.remaining===0?"Quitada no H2":card.current?.status==="VENCE_HOJE"?"Vence hoje":card.current?.status==="A_VENCER"?"A vencer":"Fatura atual";
+        return <button type="button" key={card.id} onClick={()=>openCard(card.id)} className="block w-full min-w-0 rounded-2xl p-4 text-left text-white shadow-lg focus-visible:outline-2 focus-visible:outline-emerald-300" style={{background:GRADIENTS[card.color]??GRADIENTS.purple}}>
+         <div className="flex flex-wrap items-start justify-between gap-2"><div className="min-w-0 flex-1"><p className="break-words text-xl font-bold">{card.name}</p><p className="break-words text-sm text-white/90">{card.bank||"Cartão cadastrado"}</p></div><span className="rounded-lg bg-black/35 px-2 py-1 text-xs font-semibold">{status}</span></div>
+         <div className="my-3 grid grid-cols-2 gap-2">
+          {[{label:past>0?"Total vencido":"Fatura atual",value:past>0?past:card.current?.remaining??null},{label:"Disponível",value:card.available},{label:"Próxima fatura",value:card.next?.remaining??null},{label:"Limite total",value:card.total}].map(m=><div key={m.label} className="min-w-0 rounded-xl bg-black/35 p-2.5"><p className="text-xs leading-snug text-white/95">{m.label}</p><p className="mt-1 break-words text-base font-bold tabular-nums">{money(m.value)}</p></div>)}
+         </div>
+         {!hidden&&percent!==null&&<div className="mb-3"><p className="mb-1 text-xs text-white/95">{percent.toFixed(0)}% comprometido</p><div className="h-1.5 overflow-hidden rounded-full bg-black/35"><div className="h-full rounded-full bg-white" style={{width:Math.max(0,Math.min(100,percent))+"%"}}/></div></div>}
+         {card.review&&<p className="mb-2 rounded-lg bg-black/35 p-2 text-xs">Dados ou baixas antigas a conferir</p>}
+         <div className="flex flex-wrap items-center justify-between gap-2 text-sm"><span>Vence: {date(card.current?.due??null)}</span><span className="inline-flex items-center gap-1 font-semibold">Ver detalhes <ChevronRight size={16}/></span>{card.brand&&<BandeiraLogoPequena bandeira={card.brand} style={{position:"static",display:"inline-flex"}}/>}</div>
+        </button>;
+       })}
+      </>}
+     </section>
+     {cards.length>0&&(hidden?<section className={surface+" text-sm text-slate-300"}>Valores ocultos. Mostre os valores no cabeçalho para usar a inteligência de compras.</section>:<CardsSmartPanel cards={cards} onOpenCard={openCard}/>)}
+    </div>
+   </>}
+  </div>
+  <nav aria-label="Navegação de cartões" className="fixed inset-x-0 bottom-0 z-50 border-t border-slate-700 bg-slate-950/95" style={{paddingBottom:"env(safe-area-inset-bottom, 0px)"}}>
+   <div className="mx-auto grid max-w-xl grid-cols-4 gap-1 p-2">
+    <button type="button" aria-current="page" className="flex min-h-12 flex-col items-center justify-center gap-1 rounded-xl bg-slate-800 text-xs font-semibold text-emerald-300" onClick={()=>window.scrollTo({top:0,behavior:"auto"})}><CreditCard size={21}/>Cartões</button>
+    <button type="button" className="flex min-h-12 flex-col items-center justify-center gap-1 rounded-xl text-xs font-semibold text-slate-200" onClick={()=>navigate("/cartoes/despesas")}><ChartPie size={21}/>Despesas</button>
+    <button type="button" className="flex min-h-12 flex-col items-center justify-center gap-1 rounded-xl text-xs font-semibold text-slate-200" onClick={()=>navigate("/cartoes/mercado")}><ShoppingCart size={21}/>Mercado</button>
+    <button type="button" className="flex min-h-12 flex-col items-center justify-center gap-1 rounded-xl bg-emerald-700 text-xs font-semibold text-white" onClick={()=>setShowAdd(true)}><Plus size={21}/>Novo</button>
+   </div>
+  </nav>
+  {showAdd&&<CartaoBottomSheet onClose={()=>setShowAdd(false)} onSuccess={()=>{setShowAdd(false);void utils.cartoes.cartoes.list.invalidate();toast.success("Cartão adicionado!")}}/>}
+ </main>;
 }
 
 function CartaoBottomSheet({ onClose, onSuccess }: { onClose: () => void; onSuccess: () => void }) {
@@ -348,7 +146,7 @@ function CartaoBottomSheet({ onClose, onSuccess }: { onClose: () => void; onSucc
     <div style={{ position: "fixed", inset: 0, zIndex: 100, display: "flex", alignItems: "flex-end" }}
       onClick={e => e.target === e.currentTarget && onClose()}>
       <div style={{ position: "absolute", inset: 0, background: "rgba(0,0,0,0.7)", backdropFilter: "blur(4px)" }} onClick={onClose} />
-      <div style={{ position: "relative", width: "100%", background: "#0f0f1a", borderRadius: "24px 24px 0 0", border: "1px solid rgba(255,255,255,0.08)", borderBottom: "none", maxHeight: "90dvh", overflowY: "auto", animation: "slideUp 300ms ease" }}>
+      <div style={{ position: "relative", width: "100%", background: "#0f0f1a", borderRadius: "24px 24px 0 0", border: "1px solid rgba(255,255,255,0.08)", borderBottom: "none", maxHeight: "90dvh", overflowY: "auto", paddingBottom: "env(safe-area-inset-bottom, 0px)", animation: "slideUp 300ms ease" }}>
         <style>{`@keyframes slideUp{from{transform:translateY(100%)}to{transform:translateY(0)}}`}</style>
         <div style={{ width: 40, height: 4, borderRadius: 2, background: "rgba(255,255,255,0.2)", margin: "14px auto 0" }} />
         <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", padding: "16px 20px 8px" }}>
@@ -359,7 +157,7 @@ function CartaoBottomSheet({ onClose, onSuccess }: { onClose: () => void; onSucc
           <DField label="NOME DO CARTÃO">
             <input value={nome} onChange={e => setNome(e.target.value)} placeholder="Ex: Nubank, Bradesco Gold" style={dInput} />
           </DField>
-          <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr 1fr", gap: 10 }}>
+          <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(min(120px, 100%), 1fr))", gap: 10 }}>
             <DField label="DIA VENCIMENTO">
               <input value={dia} onChange={e => setDia(e.target.value.replace(/\D/g, "").slice(0, 2))} placeholder="Ex: 15" inputMode="numeric" style={dInput} />
             </DField>
@@ -386,9 +184,9 @@ function CartaoBottomSheet({ onClose, onSuccess }: { onClose: () => void; onSucc
             </DField>
           </div>
           <DField label="COR DO CARTÃO">
-            <div style={{ display: "grid", gridTemplateColumns: "repeat(8, 1fr)", gap: 8 }}>
+            <div style={{ display: "grid", gridTemplateColumns: "repeat(4, minmax(0, 1fr))", gap: 8 }}>
               {CORES.map(c => (
-                <button key={c.id} onClick={() => setCor(c.id)} style={{ height: 36, borderRadius: 10, background: c.bg, border: cor === c.id ? "3px solid #fff" : "3px solid transparent", cursor: "pointer", transition: "transform 150ms", boxShadow: cor === c.id ? "0 0 12px rgba(255,255,255,0.3)" : "none" }} />
+                <button key={c.id} type="button" aria-label={"Cor " + c.id} aria-pressed={cor === c.id} onClick={() => setCor(c.id)} style={{ height: 36, borderRadius: 10, background: c.bg, border: cor === c.id ? "3px solid #fff" : "3px solid transparent", cursor: "pointer", transition: "transform 150ms", boxShadow: cor === c.id ? "0 0 12px rgba(255,255,255,0.3)" : "none" }} />
               ))}
             </div>
           </DField>

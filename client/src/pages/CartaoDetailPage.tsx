@@ -355,12 +355,9 @@ export default function CartaoDetailPage() {
   const faturaFechadaValor = Number(faturaFechadaInfo?.valor ?? 0);
 
   const pagamentosOrdenados = [...pagamentos].sort((a: any, b: any) => new Date(b.dataPagamento).getTime() - new Date(a.dataPagamento).getTime());
-  // Se existe pagamento registrado para a mesma fatura vencida, não oferecer nova cobrança enquanto a API concilia o status.
-  const faturaEmAtrasoComPagamentoRegistrado = isFaturaEmAtraso && pagamentos.some((pagamento: any) =>
-    Number(pagamento.invoiceId) === faturaEmAtrasoInvoiceId && Number(pagamento.valorPago || 0) >= faturaEmAtrasoValor
-  );
-  // Um aviso vencido com pagamento integral já registrado não pode permanecer visível ou permitir pagamento duplicado.
-  const mostrarFaturaEmAtraso = isFaturaEmAtraso && !faturaEmAtrasoComPagamentoRegistrado;
+  // remainingAmount já desconta os pagamentos; comparar pagamento passado com saldo residual
+  // ocultava uma fatura parcialmente quitada. Não recalcular a quitação no cliente.
+  const mostrarFaturaEmAtraso = isFaturaEmAtraso;
   const parcelamentosAtivos = parcelamentos.filter((p: any) => p.parcelasRestantes > 0);
 
   // Agrupa gastos: parcelados por parcelamentoId, avulsos separados
@@ -564,7 +561,7 @@ export default function CartaoDetailPage() {
       )}
 
       {/* ── Banner: Fatura Fechada Aguardando Pagamento (sistema antigo — fallback) ── */}
-      {!mostrarFaturaEmAtraso && !faturaEmAtrasoComPagamentoRegistrado && isFaturaFechada && faturaFechadaValor > 0 && (
+      {!mostrarFaturaEmAtraso && isFaturaFechada && faturaFechadaValor > 0 && (
         <div style={{ margin: "12px 16px 0", background: "rgba(245,158,11,0.1)", borderRadius: 16, padding: "14px 16px", border: "1px solid rgba(245,158,11,0.3)", display: "flex", flexDirection: "column", gap: 8 }}>
           <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
             <div style={{ width: 36, height: 36, borderRadius: 18, background: "#FF9800", display: "flex", alignItems: "center", justifyContent: "center", flexShrink: 0 }}>
@@ -588,7 +585,7 @@ export default function CartaoDetailPage() {
       )}
 
       {/* ── Botão Paguei (quando não há fatura em atraso) ── */}
-      {!mostrarFaturaEmAtraso && !faturaEmAtrasoComPagamentoRegistrado && (
+      {!mostrarFaturaEmAtraso && (
         <div style={{ padding: "12px 16px 0" }}>
           <button onClick={() => setShowPagar(true)}
             style={{ width: "100%", height: 52, borderRadius: 14, border: "none", background: isFaturaFechada ? "#E65100" : `linear-gradient(135deg, ${accent}, ${accent}cc)`, color: "#fff", fontSize: 16, fontWeight: 700, cursor: "pointer", fontFamily: "'Roboto',sans-serif", display: "flex", alignItems: "center", justifyContent: "center", gap: 8, boxShadow: `0 4px 16px ${isFaturaFechada ? "#E6510055" : accent + "55"}` }}>
