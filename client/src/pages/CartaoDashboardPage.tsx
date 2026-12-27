@@ -1,8 +1,8 @@
-import {useState} from "react";
+import {useMemo,useState} from "react";
 import {useLocation} from "wouter";
 import {trpc} from "@/lib/trpc";
 import {toast} from "sonner";
-import {Plus,LogOut,AlertTriangle,ChevronRight,Wallet,ShoppingCart,CreditCard,Eye,EyeOff,Search,ChartPie,CalendarDays,BrainCircuit,BarChart3} from "lucide-react";
+import {Plus,LogOut,AlertTriangle,ChevronRight,Wallet,ShoppingCart,CreditCard,Eye,EyeOff,Search,ChartPie,CalendarDays,BrainCircuit,BarChart3,RefreshCw} from "lucide-react";
 import {BandeiraLogoPequena} from "@/components/BandeiraLogo";
 import CardsSmartPanel,{type SmartTab} from "@/components/cartoes/CardsSmartPanel";
 import {normalizeCard,overdue,summarize,type Card} from "@shared/cardPlanning";
@@ -51,11 +51,15 @@ export default function DashboardPage({onLogout}:{onLogout?:()=>void}={}){
  const jumpTo=(tab:SmartTab)=>{setSmartTab(tab);document.getElementById("h2-smart-tools")?.scrollIntoView({block:"start",behavior:"auto"})};
  const utils=trpc.useUtils();
  const {data:user}=trpc.cartoes.auth.me.useQuery(undefined,{retry:false});
- const query=trpc.cartoes.cartoes.list.useQuery(undefined,{refetchOnWindowFocus:true});
+ const catalog=trpc.cartoes.cartoes.catalog.useQuery(undefined,{staleTime:15000,refetchOnWindowFocus:true});
+ // Separate metadata from the heavy query; simultaneous tRPC queries share a response.
+ const query=trpc.cartoes.cartoes.list.useQuery(undefined,{enabled:catalog.isSuccess||catalog.isError,staleTime:15000,refetchOnWindowFocus:true});
+ const waiting=catalog.isPending||query.isPending;
+ const refresh=()=>{void catalog.refetch();void query.refetch()};
  const logout=trpc.cartoes.auth.logout.useMutation({onSuccess:()=>{if(onLogout)onLogout();else void utils.cartoes.auth.me.invalidate()},onError:e=>toast.error(e.message)});
- const cards=(query.data??[]).map(c=>normalizeCard(c)).filter((c):c is Card=>c!==null);
+ const cards=useMemo(()=>(query.data??[]).map(c=>normalizeCard(c)).filter((c):c is Card=>c!==null),[query.data]);
  const invalid=(query.data?.length??0)-cards.length;
- const summary=summarize(cards);
+ const summary=useMemo(()=>summarize(cards),[cards]);
  const alerts=cards.flatMap(card=>overdue(card).map(invoice=>({card,invoice})));
  const filtered=cards.filter(c=>(c.name+" "+c.bank+" "+c.brand).toLocaleLowerCase("pt-BR").includes(search.trim().toLocaleLowerCase("pt-BR"))).sort((a,b)=>sort==="limit"?(b.available??-Infinity)-(a.available??-Infinity)||a.id-b.id:sort==="due"?(a.current?.due??"9999").localeCompare(b.current?.due??"9999")||a.id-b.id:a.name.localeCompare(b.name,"pt-BR"));
  const money=(n:number|null)=>hidden?"••••":n===null?"Não informado":fmt(n);
@@ -67,11 +71,21 @@ export default function DashboardPage({onLogout}:{onLogout?:()=>void}={}){
     <div className="flex min-w-0 items-center gap-3"><div className="flex h-12 w-12 shrink-0 items-center justify-center rounded-2xl bg-emerald-950 text-emerald-300"><CreditCard size={25}/></div><div className="min-w-0 [overflow-wrap:anywhere]"><p className="text-xs font-semibold tracking-widest text-emerald-300">H2 COLOMBIANO</p><h1 className="text-2xl font-bold tracking-tight">Cartões PRO</h1><p className="text-sm text-slate-300">{name?"Olá, "+name+" · ":""}Sua central de crédito</p></div></div>
     <div className="flex flex-wrap items-center gap-2">
      <button type="button" aria-label={hidden?"Mostrar valores financeiros":"Ocultar valores financeiros"} aria-pressed={hidden} onClick={()=>{setHidden(!hidden);if(!hidden&&sort==="limit")setSort("name")}} className="flex h-11 w-11 items-center justify-center rounded-xl border border-slate-600 bg-slate-900 text-slate-200">{hidden?<EyeOff size={20}/>:<Eye size={20}/>}</button>
+     <button type="button" aria-label="Atualizar cartões" disabled={catalog.isFetching||query.isFetching} onClick={refresh} className="flex h-11 w-11 items-center justify-center rounded-xl border border-slate-600 bg-slate-900 disabled:opacity-50"><RefreshCw size={19} className={query.isFetching?"animate-spin":""}/></button>
      <button type="button" onClick={()=>navigate("/gastos")} className="min-h-11 rounded-xl border border-slate-600 px-3 text-sm font-semibold text-slate-200">Planilha</button>
      <button type="button" aria-label="Sair da conta" disabled={logout.isPending} onClick={()=>{if(window.confirm("Sair da conta?"))logout.mutate()}} className="flex h-11 w-11 items-center justify-center rounded-xl border border-slate-600 bg-slate-900"><LogOut size={20}/></button>
     </div>
    </header>
-   {query.isError?<div role="alert" className={surface+" space-y-3"}><p className="text-amber-200">Não foi possível atualizar seus cartões. Nenhum valor foi presumido.</p><button type="button" onClick={()=>void query.refetch()} className="min-h-11 rounded-xl bg-emerald-700 px-4 font-semibold">Tentar novamente</button></div>:query.isLoading?<p role="status" className={surface}>Carregando cartões e faturas…</p>:<>
+   {query.isError||waiting?<div className="space-y-3">
+     <div role={query.isError?"alert":"status"} className={surface+" space-y-2"}>
+       <p className={query.isError?"text-amber-200":"text-slate-200"}>{query.isError?"Não foi possível atualizar seus cartões. Nenhum valor foi presumido.":"Atualizando saldos e faturas…"}</p>
+       {query.isError?<button type="button" onClick={refresh} className="min-h-11 rounded-xl bg-emerald-700 px-4 font-semibold">Tentar novamente</button>:<div className="h-1.5 rounded-full bg-slate-700 overflow-hidden"><div className="h-full w-1/3 rounded-full bg-emerald-400 animate-pulse"/></div>}
+     </div>
+     {(catalog.data??[]).map(card=><button key={card.id} type="button" onClick={()=>openCard(card.id)} className={surface+" flex w-full items-center gap-3 text-left"}>
+       <CreditCard size={26} className="shrink-0 text-emerald-300"/><span className="min-w-0 flex-1"><strong className="block [overflow-wrap:anywhere]">{card.nome}</strong><span className="block text-xs text-slate-300">{card.banco||"Cartão cadastrado"}</span><span className="text-xs text-slate-400">Saldos não confirmados</span></span><ChevronRight size={18} className="shrink-0"/>
+     </button>)}
+    </div>:<>
+    {query.isFetching&&<p role="status" className="mb-3 text-xs text-slate-300">Atualizando valores · exibindo a última consulta desta sessão.</p>}
     {invalid>0&&<p className="mb-3 text-sm text-amber-200">Alguns registros não puderam ser interpretados. Confira antes de tomar decisões.</p>}
     {cards.length>0&&<>
      <section aria-label="Resumo financeiro dos cartões" className={surface+" mb-4 space-y-4 bg-gradient-to-br from-slate-900 to-[#102b34]"}>
@@ -121,7 +135,7 @@ export default function DashboardPage({onLogout}:{onLogout?:()=>void}={}){
     <button type="button" className="flex min-h-12 flex-col items-center justify-center gap-1 rounded-xl bg-emerald-700 text-xs font-semibold text-white" onClick={()=>setShowAdd(true)}><Plus size={21}/>Novo</button>
    </div>
   </nav>
-  {showAdd&&<CartaoBottomSheet onClose={()=>setShowAdd(false)} onSuccess={()=>{setShowAdd(false);void utils.cartoes.cartoes.list.invalidate();toast.success("Cartão adicionado!")}}/>}
+  {showAdd&&<CartaoBottomSheet onClose={()=>setShowAdd(false)} onSuccess={()=>{setShowAdd(false);void utils.cartoes.cartoes.catalog.invalidate();void utils.cartoes.cartoes.list.invalidate();toast.success("Cartão adicionado!")}}/>}
  </main>;
 }
 
