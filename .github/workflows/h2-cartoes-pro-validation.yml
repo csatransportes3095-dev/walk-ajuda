@@ -8,6 +8,7 @@ on:
       - 'server/cardPlanning.test.ts'
       - 'server/cartao*.ts'
       - 'server/cardsBilling.ts'
+      - 'server/cardsBillingScoped.mysql.test.ts'
       - 'server/routers/cartoes.ts'
       - 'client/src/pages/Cartao*.tsx'
       - 'client/src/components/cartoes/**'
@@ -70,3 +71,32 @@ jobs:
           path: h2-cards-visual-artifacts/
           if-no-files-found: ignore
           retention-days: 7
+  mysql-billing:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      TZ: UTC
+    services:
+      mysql:
+        image: mysql:8.4
+        env:
+          MYSQL_ROOT_PASSWORD: isolated-cards-performance
+          MYSQL_DATABASE: h2_cards_performance_test
+        ports: ['3306:3306']
+        options: >-
+          --health-cmd="mysqladmin ping -h 127.0.0.1 -pisolated-cards-performance"
+          --health-interval=10s --health-timeout=5s --health-retries=12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - name: Real isolated MySQL parity and query budget
+        env:
+          H2_CARDS_PERFORMANCE_DB_URL: mysql://root:isolated-cards-performance@127.0.0.1:3306/h2_cards_performance_test
+        run: pnpm exec vitest run server/cardsBillingScoped.mysql.test.ts

@@ -451,6 +451,18 @@ export async function getCardInvoiceSnapshot(card: CardBillingConfig, includeCur
       FROM cc_gastos WHERE cartaoId = ${config.id} GROUP BY invoiceId`);
     const payments = await scopedRows(tx, sql`SELECT invoiceId, ROUND(COALESCE(SUM(valorPago), 0), 2) AS paidAmount,
       MAX(dataPagamento) AS lastPaidAt FROM cc_pagamentos WHERE cartaoId = ${config.id} AND invoiceId IS NOT NULL GROUP BY invoiceId`);
+    // Invalid cross-card links must not silently change a customer's balance.
+    // Do not inspect or repair another customer's financial records here.
+    const ownedIds = new Set(rows.map(row => Number(row.id)));
+    if (payments.some(row => !ownedIds.has(Number(row.invoiceId))) ||
+        expenses.some(row => row.invoiceId !== null && !ownedIds.has(Number(row.invoiceId))))
+      throw new Error("Vínculo de fatura inconsistente; requer conferência");
+    const foreignLinks = await scopedRows(tx, sql`SELECT f.id FROM cc_faturas f
+      WHERE f.cartaoId = ${config.id} AND (
+        EXISTS (SELECT 1 FROM cc_gastos g WHERE g.invoiceId = f.id AND g.cartaoId <> f.cartaoId)
+        OR EXISTS (SELECT 1 FROM cc_pagamentos p WHERE p.invoiceId = f.id AND p.cartaoId <> f.cartaoId)
+      ) LIMIT 1`);
+    if (foreignLinks.length) throw new Error("Vínculo de fatura inconsistente; requer conferência");
     const expenseById = new Map(expenses.filter(e => e.invoiceId !== null).map(e => [Number(e.invoiceId), e]));
     const paymentById = new Map(payments.map(p => [Number(p.invoiceId), p]));
     const now = new Date();
