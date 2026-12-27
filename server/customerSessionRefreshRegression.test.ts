@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import fs from 'node:fs';
+import { beginCustomerActivityRenewal, finishCustomerActivityRenewal } from '../client/src/lib/customerSessionActivity';
 
 describe('sessao persistente do cliente', () => {
   it('refresh da home nao apaga a sessao', () => {
@@ -44,9 +45,26 @@ describe('sessao persistente do cliente', () => {
     const gate=fs.readFileSync('client/src/components/CustomerOtpSiteGate.tsx','utf8');
     expect(gate).toContain('{ token, renew: false }');
     expect(gate).toContain('event.isTrusted');
-    expect(gate).toContain('useRef<{token:string;at:number}|null>(null)');
-    expect(gate).toContain('lastActivityCheck.current?.token===token&&now-lastActivityCheck.current.at<5*60*1000');
+    expect(gate).toContain('useRef<CustomerActivityRenewal|null>(null)');
+    expect(gate).toContain('beginCustomerActivityRenewal(lastActivityCheck.current,token,Date.now())');
+    expect(gate).toContain('finishCustomerActivityRenewal(lastActivityCheck.current,attempt,false,Date.now())');
     expect(gate).toContain('checkSession.fetch({token,renew:true},{staleTime:0})');
+  });
+
+  it('renova na primeira interacao, limita sucessos e permite retry curto apos falha',()=>{
+    const first=beginCustomerActivityRenewal(null,'token',1000)!;
+    expect(first).not.toBeNull();
+    expect(beginCustomerActivityRenewal(first,'token',1001)).toBeNull();
+    const failed=finishCustomerActivityRenewal(first,first,false,2000)!;
+    expect(beginCustomerActivityRenewal(failed,'token',16999)).toBeNull();
+    const retry=beginCustomerActivityRenewal(failed,'token',17000)!;
+    expect(retry).not.toBeNull();
+    const success=finishCustomerActivityRenewal(retry,retry,true,18000)!;
+    expect(beginCustomerActivityRenewal(success,'token',317999)).toBeNull();
+    expect(beginCustomerActivityRenewal(success,'token',318000)).not.toBeNull();
+    const replacement=beginCustomerActivityRenewal(retry,'new-token',17001)!;
+    expect(finishCustomerActivityRenewal(replacement,retry,false,18000)).toBe(replacement);
+    expect(beginCustomerActivityRenewal(null,'',1000)).toBeNull();
   });
 
   it('emprestimos aceita a sessao central do cliente', () => {

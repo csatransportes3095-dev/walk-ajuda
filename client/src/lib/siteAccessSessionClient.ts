@@ -154,8 +154,13 @@ export function mayDiscardCustomerForVerification(marker:string,attemptReceipt:s
 // verification finished last. A nonempty rejected credential, however, must
 // not be cleared by a superseded attempt. Return to explicit identification.
 export function siteContinuityDisposition(snapshot:string,receipt:string,customerToken:string,reusable:unknown,marker:string,attemptReceipt:string):'retry'|'identify'|'accept'{
-  if(typeof reusable!=='boolean'||!currentSiteVerificationResult(snapshot,receipt))return 'retry';
+  if(typeof reusable!=='boolean'||snapshot!==siteVerificationGeneration()||activeSiteVerifications().length>0)return 'retry';
   if(customerToken!== (localStorage.getItem('cp_token')||''))return 'retry';
+  if(!/^[a-f0-9]{64}$/.test(receipt))return 'retry';
+  // A response may have installed a server cookie even when its tab closed
+  // before recording the receipt. A stable mismatch must offer a fresh
+  // identity check, never an endless retry or an unverified token deletion.
+  if(!currentSiteVerificationResult(snapshot,receipt))return 'identify';
   if(customerToken&&reusable===false&&!mayDiscardCustomerForVerification(marker,attemptReceipt,receipt))return 'identify';
   return 'accept';
 }

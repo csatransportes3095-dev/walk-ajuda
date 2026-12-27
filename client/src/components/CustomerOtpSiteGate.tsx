@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { trpc } from "@/lib/trpc";
+import { beginCustomerActivityRenewal, finishCustomerActivityRenewal, type CustomerActivityRenewal } from "@/lib/customerSessionActivity";
 import { useLocation } from "wouter";
 import { CustomerOtpLogin, type CustomerOtpResult } from "./CustomerOtpLogin";
 
@@ -7,7 +8,7 @@ export function CustomerOtpSiteGate({ children }: { children: React.ReactNode })
   const [token, setToken] = useState(() => localStorage.getItem("cp_token") || "");
   const [confirmedToken,setConfirmedToken] = useState("");
   const [, navigate] = useLocation();
-  const lastActivityCheck=useRef<{token:string;at:number}|null>(null);
+  const lastActivityCheck=useRef<CustomerActivityRenewal|null>(null);
   const utils=trpc.useUtils();
   const session = trpc.customerPassword.checkSession.useQuery(
     { token, renew: false },
@@ -69,14 +70,21 @@ export function CustomerOtpSiteGate({ children }: { children: React.ReactNode })
     if(!token||session.data?.valid!==true||confirmedToken!==token)return;
     const onActivity=(event:Event)=>{
       if(!event.isTrusted||document.visibilityState!=="visible"||localStorage.getItem("cp_token")!==token)return;
-      const now=Date.now();
-      if(lastActivityCheck.current?.token===token&&now-lastActivityCheck.current.at<5*60*1000)return;
-      lastActivityCheck.current={token,at:now};
+      const attempt=beginCustomerActivityRenewal(lastActivityCheck.current,token,Date.now());
+      if(!attempt)return;
+      lastActivityCheck.current=attempt;
       // Use a separate query key for explicit renewal; focus, mount, retry
       // and reconnect of the passive query remain read-only.
       void utils.customerPassword.checkSession.fetch({token,renew:true},{staleTime:0})
-        .then(()=>{if(localStorage.getItem("cp_token")===token)void session.refetch();})
-        .catch(()=>{/* A transient renewal failure must not clear the session. */});
+        .then(result=>{
+          lastActivityCheck.current=finishCustomerActivityRenewal(lastActivityCheck.current,attempt,result.valid===true,Date.now());
+          if(localStorage.getItem("cp_token")===token)void session.refetch();
+        })
+        .catch(()=>{
+          // Retry on subsequent trusted activity after a short backoff,
+          // not the full success cooldown. Never clear the customer here.
+          lastActivityCheck.current=finishCustomerActivityRenewal(lastActivityCheck.current,attempt,false,Date.now());
+        });
     };
     window.addEventListener("pointerdown",onActivity,{passive:true});
     window.addEventListener("keydown",onActivity);

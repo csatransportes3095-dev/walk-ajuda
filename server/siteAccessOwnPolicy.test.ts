@@ -203,6 +203,20 @@ describe('site session logout and absolute expiry',()=>{
     expect(siteContinuityDisposition(snapshot,a,'replacement',true,second,b)).toBe('accept');
     expect(siteContinuityDisposition(snapshot,a,'',false,first,a)).toBe('retry');
   });
+  it('recovers from a lost verification response without deleting the existing bearer',()=>{
+    vi.useFakeTimers();
+    try{
+      const initial=beginSiteVerification(),oldReceipt='a'.repeat(64),serverReceipt='b'.repeat(64);
+      expect(completeSiteVerification(initial,oldReceipt)).toBe(true);
+      const abandoned=beginSiteVerification();
+      localStorage.setItem('cp_token','replacement');
+      expect(siteContinuityDisposition(siteVerificationGeneration(),serverReceipt,'replacement',false,initial,oldReceipt)).toBe('retry');
+      vi.advanceTimersByTime(60_000);
+      expect(siteContinuityDisposition(siteVerificationGeneration(),serverReceipt,'replacement',false,abandoned,oldReceipt)).toBe('identify');
+      expect(siteContinuityDisposition(siteVerificationGeneration(),serverReceipt,'replacement',true,abandoned,oldReceipt)).toBe('identify');
+      expect(localStorage.getItem('cp_token')).toBe('replacement');
+    }finally{vi.useRealTimers();}
+  });
   it('a legacy pending logout without proof never revokes a replacement customer credential',async()=>{
     localStorage.setItem(SITE_LOGOUT_PENDING,'legacy-marker');
     localStorage.setItem('cp_token','replacement');
