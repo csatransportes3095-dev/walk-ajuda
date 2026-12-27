@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { trpc } from "@/lib/trpc";
 import { useLocation } from "wouter";
 import { CustomerOtpLogin, type CustomerOtpResult } from "./CustomerOtpLogin";
@@ -7,6 +7,7 @@ export function CustomerOtpSiteGate({ children }: { children: React.ReactNode })
   const [token, setToken] = useState(() => localStorage.getItem("cp_token") || "");
   const [confirmedToken,setConfirmedToken] = useState("");
   const [, navigate] = useLocation();
+  const lastActivityCheck=useRef(Date.now());
   const session = trpc.customerPassword.checkSession.useQuery(
     { token },
     { enabled: !!token, retry: 1, refetchOnWindowFocus: true, staleTime: 0 },
@@ -17,28 +18,68 @@ export function CustomerOtpSiteGate({ children }: { children: React.ReactNode })
   );
 
   useEffect(() => {
+    // Same-origin tabs and browser back/forward use the current credential.
+    const sync = () => {
+      const current=localStorage.getItem("cp_token")||"";
+      setToken(previous=>previous===current?previous:current);
+      setConfirmedToken(previous=>previous===current?previous:"");
+    };
+    const onStorage=(event:StorageEvent)=>{if(event.key==="cp_token"||event.key===null)sync();};
+    window.addEventListener("storage",onStorage);
+    window.addEventListener("pageshow",sync);
+    window.addEventListener("focus",sync);
+    return ()=>{
+      window.removeEventListener("storage",onStorage);
+      window.removeEventListener("pageshow",sync);
+      window.removeEventListener("focus",sync);
+    };
+  }, []);
+
+  useEffect(() => {
     if (!session.data || session.data.valid !== false) return;
+    // A delayed invalid response for an old token cannot erase a newer login.
+    const current=localStorage.getItem("cp_token")||"";
+    if(current!==token){setConfirmedToken("");setToken(current);return;}
     localStorage.removeItem("cp_token");
     localStorage.removeItem("walk_client_phone");
     setConfirmedToken("");
     setToken("");
-  }, [session.data]);
+  }, [session.data,token]);
 
   // A valid OTP session is the only source for the phone passed to the site.
   // Do not mount Home.tsx until its legacy read-only phone hint is synchronized.
   useEffect(() => {
-    if (!session.data?.valid || !session.data.phone || !token) return;
+    if (!session.data?.valid || !session.data.phone || !token || localStorage.getItem("cp_token")!==token) return;
     localStorage.setItem("walk_client_phone",session.data.phone);
     setConfirmedToken(token);
   }, [session.data,token]);
 
   useEffect(() => {
-    if (!session.data?.valid || !session.data.profileUpdateRequired) return;
+    if (!session.data?.valid || !session.data.profileUpdateRequired || localStorage.getItem("cp_token")!==token) return;
     localStorage.setItem("customer_update_token", token);
     localStorage.setItem("customer_update_phone_hint", session.data.phone);
     if (window.location.pathname === "/bot") sessionStorage.setItem("h2_customer_return_to", "/bot");
     if (window.location.pathname !== "/atualizarcadastro") navigate("/atualizarcadastro");
   }, [session.data, token, navigate]);
+
+  // Renew through the existing checkSession only on actual visible
+  // interaction, throttled to one request per five minutes.
+  useEffect(()=>{
+    if(!token||session.data?.valid!==true||confirmedToken!==token)return;
+    const onActivity=()=>{
+      if(document.visibilityState!=="visible"||localStorage.getItem("cp_token")!==token)return;
+      const now=Date.now();
+      if(now-lastActivityCheck.current<5*60*1000)return;
+      lastActivityCheck.current=now;
+      void session.refetch();
+    };
+    window.addEventListener("pointerdown",onActivity,{passive:true});
+    window.addEventListener("keydown",onActivity);
+    return ()=>{
+      window.removeEventListener("pointerdown",onActivity);
+      window.removeEventListener("keydown",onActivity);
+    };
+  },[token,confirmedToken,session.data?.valid,session.refetch]);
 
   async function authenticated(value: CustomerOtpResult) {
     localStorage.setItem("walk_client_phone",value.phone);

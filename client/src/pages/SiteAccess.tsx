@@ -1,4 +1,5 @@
 import React, { useEffect, useState } from 'react';
+import { closeSiteAccessSession, finishSiteAccessVerification, SITE_LOGOUT_PENDING } from '@/lib/siteAccessSessionClient';
 import { normalizeSiteCode, validSiteCode, siteAccessReturnPath, SITE_ACCESS_DENIED_CODE, SITE_ACCESS_DENIED_MESSAGE } from '@shared/siteAccessCodePolicy';
 
 export default function SiteAccess() {
@@ -41,14 +42,20 @@ export default function SiteAccess() {
     if(!validSiteCode(normalized)){setMessage('Digite os 6 números do código recebido.');return;}
     setBusy(true);setMessage('');
     try {
+      // Do not turn an unfinished explicit logout into a new authorization.
+      if(localStorage.getItem(SITE_LOGOUT_PENDING)){
+        await closeSiteAccessSession(localStorage.getItem('cp_token')||'');
+      }
+      const customerToken=localStorage.getItem('cp_token')||'';
       const response=await fetch('/api/site-access/verify',{
         method:'POST',credentials:'same-origin',headers:{'Content-Type':'application/json'},
-        body:JSON.stringify({email,code:normalized}),signal:AbortSignal.timeout(20000),
+        body:JSON.stringify({email,code:normalized,...(customerToken?{customerToken}:{})}),signal:AbortSignal.timeout(20000),
       });
       const result=await response.json().catch(()=>({}));
       if(response.status===429){setRemaining(Math.max(1,Number(result.retryAfter)||60));setMessage('Limite de tentativas de verificação. Aguarde antes de tentar novamente.');return;}
       if(!response.ok){setMessage(response.status===401?'Código inválido, expirado, já utilizado ou e-mail sem autorização ativa.':'Verificação indisponível. Aguarde e tente novamente.');return;}
-      try{localStorage.removeItem('h2_site_logout_pending');sessionStorage.removeItem('h2_site_had_customer_session');}catch{}
+      if(result.ok!==true){setMessage('Não foi possível confirmar o acesso. Tente novamente.');return;}
+      finishSiteAccessVerification(customerToken,result.customerSessionReusable);
       window.location.replace(next);
     }catch{setMessage('Falha de conexão durante a verificação. Tente novamente em instantes.');}
     finally{setBusy(false);}

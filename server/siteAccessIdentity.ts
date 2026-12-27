@@ -7,6 +7,7 @@ import { getDb } from './db';
 import { getAdminJwtSecret } from './adminJwt';
 import { ensureOwnSiteCodeStore, takeOwnSiteLimit, isOwnSiteEmailAuthorized, reserveOwnSiteCode, finishOwnSiteCodeDelivery, consumeOwnSiteCode, readOwnSiteSession, revokeOwnSiteSession, ownSiteErrorCode } from './siteAccessOwnCodes';
 import { deliverOwnSiteCode } from './siteAccessCodeDelivery';
+import { canReuseCustomerSessionAfterSiteCode } from './siteAccessCustomerContinuity';
 import { SITE_CODE_LENGTH, SITE_CODE_RESEND_SECONDS, SITE_ACCESS_DENIED_CODE, SITE_ACCESS_DENIED_MESSAGE, normalizeSiteCode, validSiteCode } from '../shared/siteAccessCodePolicy';
 
 const COOKIE='h2_site_auth';
@@ -114,8 +115,12 @@ export function registerSiteIdentity(app:Express,deps:SiteIdentityDependencies=d
       if(waitEmail)return limited(res,waitEmail);
       const session=await consumeOwnSiteCode(db,email,code,now);
       if(!session)return wrong();
-      res.cookie(COOKIE,session.token,{httpOnly:true,secure:process.env.NODE_ENV==='production',sameSite:'lax',path:'/',maxAge:session.expiresAt-now});
-      return res.json({ok:true,expiresAt:session.expiresAt});
+      // Never create a customer login from a site-only code. Revalidate
+      // the existing bearer against the newly verified email, read-only.
+      const customerToken=req.body?.customerToken;
+      const customerSessionReusable=await canReuseCustomerSessionAfterSiteCode(db,customerToken,email);
+      res.cookie(COOKIE,session.token,{httpOnly:true,secure:process.env.NODE_ENV==='production',sameSite:'lax',path:'/',maxAge:Math.max(0,session.expiresAt-deps.now())});
+      return res.json({ok:true,expiresAt:session.expiresAt,...(customerToken?{customerSessionReusable}:{})});
     }catch(error){return failure(res,error,'verify',requestId);}
   });
 

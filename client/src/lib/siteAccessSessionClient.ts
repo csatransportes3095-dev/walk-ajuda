@@ -33,3 +33,13 @@ export async function closeSiteAccessSession(customerToken:string,fetcher:typeof
   try{localStorage.removeItem(SITE_LOGOUT_PENDING);localStorage.setItem('h2_site_logout_at',String(Date.now()));}catch{}
   window.dispatchEvent(new Event(SITE_LOGOUT_EVENT));
 }
+
+// A site challenge is not customer logout. Reuse only the same bearer
+// independently matched by the server to the newly verified email.
+export function finishSiteAccessVerification(customerToken:string, customerSessionReusable:unknown):void {
+  const current=localStorage.getItem('cp_token')||'';
+  if(!customerToken||current!==customerToken||customerSessionReusable!==true||localStorage.getItem(SITE_LOGOUT_PENDING)){
+    clearSiteCustomerState();
+  }
+  sessionStorage.removeItem(SITE_HAD_CUSTOMER);
+}

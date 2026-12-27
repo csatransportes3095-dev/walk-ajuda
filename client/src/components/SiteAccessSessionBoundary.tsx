@@ -17,10 +17,13 @@ export default function SiteAccessSessionBoundary({children,onClear}:{children:R
   const active=useRef(true);
   useEffect(()=>{active.current=true;return()=>{active.current=false;};},[]);
   const redirect=useCallback(()=>{
-    clearSiteCustomerState();onClear();
+    // Automatic site authorization expiry is not customer logout. The fresh
+    // challenge verifies the existing customer token before reusing it.
+    onClear();
     const next=siteAccessReturnPath(window.location.pathname+window.location.search);
     window.location.replace('/site-access?next='+encodeURIComponent(next));
   },[onClear]);
+  const redirectAfterLogout=useCallback(()=>{clearSiteCustomerState();redirect();},[redirect]);
   const logout=useCallback(async()=>{
     if(closing.current)return;
     closing.current=true;setView({phase:'closing',required:true,expiresAt:null});
@@ -28,10 +31,10 @@ export default function SiteAccessSessionBoundary({children,onClear}:{children:R
       let token=lastToken.current;
       try{token=localStorage.getItem('cp_token')||token;}catch{}
       await closeSiteAccessSession(token);
-      redirect();
+      redirectAfterLogout();
     }catch{if(active.current)setView({phase:'error',required:true,expiresAt:null});}
     finally{closing.current=false;}
-  },[redirect]);
+  },[redirectAfterLogout]);
   const check=useCallback(async()=>{
     if(excluded||checking.current||closing.current)return;
     try{if(localStorage.getItem(SITE_LOGOUT_PENDING)){await logout();return;}}catch{}
@@ -69,11 +72,11 @@ export default function SiteAccessSessionBoundary({children,onClear}:{children:R
       if(siteSessionDeadlineExpired(view.expiresAt))redirect();
     };
     sync();const timer=window.setInterval(sync,500);
-    const onStorage=(event:StorageEvent)=>{if(event.key==='h2_site_logout_at'){redirect();}else sync();};
+    const onStorage=(event:StorageEvent)=>{if(event.key==='h2_site_logout_at'){redirectAfterLogout();}else sync();};
     window.addEventListener('storage',onStorage);
-    window.addEventListener(SITE_LOGOUT_EVENT,redirect);
-    return()=>{window.clearInterval(timer);window.removeEventListener('storage',onStorage);window.removeEventListener(SITE_LOGOUT_EVENT,redirect);};
-  },[excluded,view,logout,redirect]);
+    window.addEventListener(SITE_LOGOUT_EVENT,redirectAfterLogout);
+    return()=>{window.clearInterval(timer);window.removeEventListener('storage',onStorage);window.removeEventListener(SITE_LOGOUT_EVENT,redirectAfterLogout);};
+  },[excluded,view,logout,redirect,redirectAfterLogout]);
   if(excluded)return <>{children}</>;
   if(view.phase!=='ready')return <div className="fixed inset-0 z-[100000] flex flex-col items-center justify-center gap-4 bg-[#070b18] p-6 text-center text-white">
     <p>{view.phase==='error'?'Não foi possível confirmar a segurança do acesso.':view.phase==='closing'?'Encerrando acesso com segurança...':'Verificando autorização...'}</p>
