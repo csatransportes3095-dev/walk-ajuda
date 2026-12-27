@@ -256,7 +256,8 @@ export async function getAssistantAction(ctx: AssistantUserContext, actionId: nu
 export async function cancelAssistantAction(ctx: AssistantUserContext, actionId: number) {
   const action = await getAssistantAction(ctx, actionId);
   if (action.status !== "PENDENTE") throw new Error("Esta ação já foi processada.");
-  await ctx.db.update(h2AssistantActions).set({ status: "CANCELADA", cancelledAt: new Date() }).where(and(eq(h2AssistantActions.id, actionId), eq(h2AssistantActions.userId, ctx.userId), eq(h2AssistantActions.status, "PENDENTE")));
+  const updated = await ctx.db.update(h2AssistantActions).set({ status: "CANCELADA", cancelledAt: new Date() }).where(and(eq(h2AssistantActions.id, actionId), eq(h2AssistantActions.userId, ctx.userId), eq(h2AssistantActions.status, "PENDENTE")));
+  if (!updated[0]?.affectedRows) throw new Error("Esta ação já foi processada.");
   await writeAssistantAudit(ctx, "PREVIA_CANCELADA", action.toolName, { actionId }, { conversationId: action.conversationId, actionId, correlationId: action.idempotencyKey });
   return { success: true };
 }

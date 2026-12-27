@@ -1,6 +1,6 @@
 import { and, eq } from "drizzle-orm";
 import { privateClients } from "../../drizzle/schema";
-import { createEarning, createExpense, createGoal } from "../db";
+import { executeAtomicFinanceAction, isAtomicFinanceAction } from "./atomic-finance";
 import { createPrivateAppointment, createPrivateQuote } from "../private-transport/service";
 import {
   completeAssistantAction,
@@ -226,22 +226,20 @@ function parsePayload(raw: string | null): SupportedPayload {
 }
 
 export async function executeConfirmedAction(ctx: AssistantUserContext, actionId: number) {
+  const action = await getAssistantAction(ctx, actionId);
+  if (isAtomicFinanceAction(action.actionType)) return executeAtomicFinanceAction(ctx, actionId);
   const transition = await markAssistantActionRunning(ctx, actionId);
   if (transition.alreadyCompleted) return { actionId, status: "CONCLUIDA", alreadyCompleted: true };
 
   try {
     const payload = parsePayload(transition.action.payloadJson);
     let result: unknown;
-    if (payload.kind === "earning") {
-      result = await createEarning({ userId: ctx.userId, date: payload.data.date, [payload.data.field]: String(payload.data.amount) } as any);
-    } else if (payload.kind === "expense") {
-      result = await createExpense({ userId: ctx.userId, date: payload.data.date, [payload.data.field]: String(payload.data.amount) } as any);
-    } else if (payload.kind === "goal") {
-      result = await createGoal({ userId: ctx.userId, ...payload.data, dailyGoal: String(payload.data.dailyGoal), weeklyGoal: String(payload.data.weeklyGoal), monthlyGoal: String(payload.data.monthlyGoal) } as any);
-    } else if (payload.kind === "appointment") {
+    if (payload.kind === "appointment") {
       result = await createPrivateAppointment(privateUser(ctx), payload.data as any);
-    } else {
+    } else if (payload.kind === "quote") {
       result = await createPrivateQuote(privateUser(ctx), payload.data as any);
+    } else {
+      throw new Error("Tipo de ação financeira inválido.");
     }
     await completeAssistantAction(ctx, actionId, result);
     return { actionId, status: "CONCLUIDA", message: "Ação confirmada e registrada com sucesso.", result };

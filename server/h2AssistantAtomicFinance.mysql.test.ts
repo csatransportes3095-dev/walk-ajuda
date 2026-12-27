@@ -1,0 +1,117 @@
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { createPool, type Pool } from "mysql2/promise";
+import { drizzle } from "drizzle-orm/mysql2";
+import { executeAtomicFinanceAction } from "./h2-assistant/atomic-finance";
+
+const fixtureUrl = "mysql://root:isolated-h2-driver@127.0.0.1:3306/h2_driver_atomic_test";
+let pool: Pool;
+let db: any;
+let sequence = 0;
+const client = { id: 101, name: null, phone: null, cpf: null };
+const ctx = (userId = 101, executor = db) => ({ db: executor, userId, client: { ...client, id: userId } });
+async function sql(statement: string, args: any[] = []) { return (await pool.execute(statement, args))[0] as any; }
+async function action(kind: "earning" | "expense" | "goal", data: any, options: { userId?: number; status?: string; expired?: boolean } = {}) {
+  const key = "synthetic-" + ++sequence;
+  const result = await sql("INSERT INTO h2AssistantActions (userId, actionType, toolName, status, summary, payloadJson, idempotencyKey, expiresAt) VALUES (?,?,?,?,?,?,?,?)",
+    [options.userId ?? 101, "CREATE_" + kind.toUpperCase(), "test", options.status ?? "PENDENTE", "synthetic", JSON.stringify({ kind, data }), key, new Date(Date.now() + (options.expired ? -60000 : 600000))]);
+  return Number(result.insertId);
+}
+const earning = (amount: number) => ({ date: "2026-12-27", field: "uber", amount });
+const expense = (amount: number) => ({ date: "2026-12-27", field: "fuel", amount });
+async function state(id: number) { return (await sql("SELECT status FROM h2AssistantActions WHERE id=?", [id]))[0].status; }
+async function count(table: "spreadsheetEarnings" | "spreadsheetExpenses" | "spreadsheetGoals", userId = 101) { return Number((await sql("SELECT COUNT(*) AS n FROM " + table + " WHERE userId=?", [userId]))[0].n); }
+
+describe.skipIf(!process.env.H2_DRIVER_ATOMIC_DB_URL)("H2 Driver: actual MySQL transaction with disposable synthetic data", () => {
+  beforeAll(async () => {
+    if (process.env.H2_DRIVER_ATOMIC_DB_URL !== fixtureUrl) throw Error("Disposable fixture database required");
+    pool = createPool({ host: "127.0.0.1", port: 3306, user: "root", password: "isolated-h2-driver", database: "h2_driver_atomic_test", timezone: "Z", connectionLimit: 10 });
+    db = drizzle(pool);
+    await sql("CREATE TABLE spreadsheetClients (id INT PRIMARY KEY) ENGINE=InnoDB");
+    await sql("INSERT INTO spreadsheetClients VALUES (101),(202)");
+    await sql("CREATE TABLE spreadsheetEarnings (id INT AUTO_INCREMENT PRIMARY KEY, userId INT NOT NULL, date VARCHAR(10) NOT NULL, uber DECIMAL(10,2) DEFAULT 0, ninetynine DECIMAL(10,2) DEFAULT 0, indrive DECIMAL(10,2) DEFAULT 0, particular DECIMAL(10,2) DEFAULT 0, deliveries DECIMAL(10,2) DEFAULT 0, tips DECIMAL(10,2) DEFAULT 0, otherEarnings DECIMAL(10,2) DEFAULT 0, createdAt TIMESTAMP DEFAULT CURRENT_TIMESTAMP, updatedAt TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP) ENGINE=InnoDB");
+    await sql("CREATE TABLE spreadsheetExpenses (id INT AUTO_INCREMENT PRIMARY KEY, userId INT NOT NULL, date VARCHAR(10) NOT NULL, fuel DECIMAL(10,2) DEFAULT 0, carRental DECIMAL(10,2) DEFAULT 0, maintenance DECIMAL(10,2) DEFAULT 0, oilChange DECIMAL(10,2) DEFAULT 0, washing DECIMAL(10,2) DEFAULT 0, insurance DECIMAL(10,2) DEFAULT 0, internetPhone DECIMAL(10,2) DEFAULT 0, food DECIMAL(10,2) DEFAULT 0, parking DECIMAL(10,2) DEFAULT 0, tolls DECIMAL(10,2) DEFAULT 0, financing DECIMAL(10,2) DEFAULT 0, fines DECIMAL(10,2) DEFAULT 0, accessories DECIMAL(10,2) DEFAULT 0, otherExpenses DECIMAL(10,2) DEFAULT 0, createdAt TIMESTAMP DEFAULT CURRENT_TIMESTAMP, updatedAt TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP) ENGINE=InnoDB");
+    await sql("CREATE TABLE spreadsheetGoals (id INT AUTO_INCREMENT PRIMARY KEY, userId INT NOT NULL, month VARCHAR(7) NOT NULL, dailyGoal DECIMAL(10,2), weeklyGoal DECIMAL(10,2), monthlyGoal DECIMAL(10,2), createdAt TIMESTAMP DEFAULT CURRENT_TIMESTAMP, updatedAt TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP, KEY(userId,month)) ENGINE=InnoDB");
+    await sql("CREATE TABLE h2AssistantActions (id INT AUTO_INCREMENT PRIMARY KEY, userId INT NOT NULL, conversationId INT NULL, actionType VARCHAR(40) NOT NULL, toolName VARCHAR(96) NOT NULL, riskLevel VARCHAR(24) DEFAULT 'NORMAL', status VARCHAR(24) NOT NULL, summary TEXT NOT NULL, payloadJson TEXT NOT NULL, resultJson TEXT NULL, idempotencyKey VARCHAR(96) NOT NULL UNIQUE, expiresAt TIMESTAMP NOT NULL, confirmedAt TIMESTAMP NULL, completedAt TIMESTAMP NULL, cancelledAt TIMESTAMP NULL, createdAt TIMESTAMP DEFAULT CURRENT_TIMESTAMP, updatedAt TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP) ENGINE=InnoDB");
+    await sql("CREATE TABLE h2AssistantAudit (id INT AUTO_INCREMENT PRIMARY KEY, userId INT NOT NULL, conversationId INT NULL, actionId INT NULL, eventType VARCHAR(64) NOT NULL, toolName VARCHAR(96), correlationId VARCHAR(96) NOT NULL, detailJson TEXT, createdAt TIMESTAMP DEFAULT CURRENT_TIMESTAMP) ENGINE=InnoDB");
+  }, 60000);
+  afterAll(async () => { await pool?.end(); });
+
+  it("commits one earning and its audit even with 50 concurrent confirmations", async () => {
+    const id = await action("earning", earning(80.01));
+    const before = await count("spreadsheetEarnings");
+    const outcomes = await Promise.all(Array.from({ length: 50 }, () => executeAtomicFinanceAction(ctx(), id)));
+    expect(outcomes.filter(r => !r.alreadyCompleted)).toHaveLength(1);
+    expect(outcomes.every(r => r.status === "CONCLUIDA")).toBe(true);
+    expect(await count("spreadsheetEarnings")).toBe(before + 1);
+    expect(await state(id)).toBe("CONCLUIDA");
+    expect((await sql("SELECT uber FROM spreadsheetEarnings ORDER BY id DESC LIMIT 1"))[0].uber).toBe("80.01");
+    expect(Number((await sql("SELECT COUNT(*) AS n FROM h2AssistantAudit WHERE actionId=?", [id]))[0].n)).toBe(1);
+  }, 30000);
+
+  it("preserves distinct legitimate expenses on the same date and category", async () => {
+    const a = await action("expense", expense(7)), b = await action("expense", expense(10));
+    await executeAtomicFinanceAction(ctx(), a); await executeAtomicFinanceAction(ctx(), b);
+    await executeAtomicFinanceAction(ctx(), b);
+    expect(await count("spreadsheetExpenses")).toBe(2);
+    expect((await sql("SELECT SUM(fuel) AS total FROM spreadsheetExpenses WHERE userId=101"))[0].total).toBe("17.00");
+  });
+
+  it("rolls back expense, state and audit together when audit fails, then safely retries the same preview", async () => {
+    const id = await action("expense", expense(13.37));
+    const before = await count("spreadsheetExpenses");
+    await sql("CREATE TRIGGER synthetic_audit_failure BEFORE INSERT ON h2AssistantAudit FOR EACH ROW SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='fixture audit failure'");
+    try { await expect(executeAtomicFinanceAction(ctx(), id)).rejects.toThrow("mesma prévia"); }
+    finally { await sql("DROP TRIGGER synthetic_audit_failure"); }
+    expect(await count("spreadsheetExpenses")).toBe(before);
+    expect(await state(id)).toBe("PENDENTE");
+    await executeAtomicFinanceAction(ctx(), id);
+    expect(await count("spreadsheetExpenses")).toBe(before + 1);
+    expect(await state(id)).toBe("CONCLUIDA");
+  });
+
+  it("recovers the persisted completion when the response after real COMMIT is lost", async () => {
+    const id = await action("earning", earning(25));
+    const before = await count("spreadsheetEarnings");
+    const wrapper = { select: db.select.bind(db), transaction: async (fn: any) => { await db.transaction(fn); throw Error("fixture lost response"); } };
+    const result = await executeAtomicFinanceAction(ctx(101, wrapper), id);
+    expect(result.alreadyCompleted).toBe(true);
+    expect(await count("spreadsheetEarnings")).toBe(before + 1);
+    await executeAtomicFinanceAction(ctx(), id);
+    expect(await count("spreadsheetEarnings")).toBe(before + 1);
+  });
+
+  it("rejects foreign, expired, cancelled and legacy uncertain actions without new records", async () => {
+    const before = await count("spreadsheetEarnings");
+    const foreign = await action("earning", earning(2), { userId: 202 });
+    await expect(executeAtomicFinanceAction(ctx(), foreign)).rejects.toThrow("não encontrada");
+    const expired = await action("earning", earning(2), { expired: true });
+    await expect(executeAtomicFinanceAction(ctx(), expired)).rejects.toThrow("expirou");
+    expect(await state(expired)).toBe("EXPIRADA");
+    for (const status of ["CANCELADA", "PROCESSANDO", "FALHOU"]) {
+      const id = await action("earning", earning(2), { status });
+      await expect(executeAtomicFinanceAction(ctx(), id)).rejects.toThrow("não pode ser confirmada");
+      expect(await state(id)).toBe(status);
+    }
+    expect(await count("spreadsheetEarnings")).toBe(before);
+    expect(await count("spreadsheetEarnings", 202)).toBe(0);
+  });
+
+  it("rejects invalid date, category and sub-cent values without changing the preview", async () => {
+    const before = await count("spreadsheetExpenses");
+    for (const data of [{ ...expense(1), date: "2026-02-30" }, { ...expense(1), field: "userId" }, expense(0.001)]) {
+      const id = await action("expense", data);
+      await expect(executeAtomicFinanceAction(ctx(), id)).rejects.toThrow("inválid");
+      expect(await state(id)).toBe("PENDENTE");
+    }
+    expect(await count("spreadsheetExpenses")).toBe(before);
+  });
+
+  it("updates goals with one confirmed row for the same month", async () => {
+    const a = await action("goal", { month: "2026-12", dailyGoal: 0, weeklyGoal: 0, monthlyGoal: 1000 });
+    const b = await action("goal", { month: "2026-12", dailyGoal: 0, weeklyGoal: 0, monthlyGoal: 1500 });
+    await executeAtomicFinanceAction(ctx(), a);
+    await executeAtomicFinanceAction(ctx(), b);
+    expect(await count("spreadsheetGoals")).toBe(1);
+    expect((await sql("SELECT monthlyGoal FROM spreadsheetGoals WHERE userId=101"))[0].monthlyGoal).toBe("1500.00");
+  });
+});
