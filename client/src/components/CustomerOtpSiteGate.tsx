@@ -7,7 +7,7 @@ export function CustomerOtpSiteGate({ children }: { children: React.ReactNode })
   const [token, setToken] = useState(() => localStorage.getItem("cp_token") || "");
   const [confirmedToken,setConfirmedToken] = useState("");
   const [, navigate] = useLocation();
-  const lastActivityCheck=useRef(Date.now());
+  const lastActivityCheck=useRef<{token:string;at:number}|null>(null);
   const utils=trpc.useUtils();
   const session = trpc.customerPassword.checkSession.useQuery(
     { token, renew: false },
@@ -70,8 +70,8 @@ export function CustomerOtpSiteGate({ children }: { children: React.ReactNode })
     const onActivity=(event:Event)=>{
       if(!event.isTrusted||document.visibilityState!=="visible"||localStorage.getItem("cp_token")!==token)return;
       const now=Date.now();
-      if(now-lastActivityCheck.current<5*60*1000)return;
-      lastActivityCheck.current=now;
+      if(lastActivityCheck.current?.token===token&&now-lastActivityCheck.current.at<5*60*1000)return;
+      lastActivityCheck.current={token,at:now};
       // Use a separate query key for explicit renewal; focus, mount, retry
       // and reconnect of the passive query remain read-only.
       void utils.customerPassword.checkSession.fetch({token,renew:true},{staleTime:0})

@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { closeSiteAccessSession, finishSiteAccessVerification, revokeLateSiteVerification, siteLogoutGeneration, siteLogoutInterrupted, SITE_LOGOUT_PENDING, SITE_LATE_REVOCATION } from '@/lib/siteAccessSessionClient';
+import { closeSiteAccessSession, finishSiteAccessVerification, revokeLateSiteVerification, siteLogoutGeneration, siteLogoutInterrupted, siteVerificationGeneration, beginSiteVerification, completeSiteVerification, abandonSiteVerification, currentSiteVerificationResult, SITE_LOGOUT_PENDING, SITE_LATE_REVOCATION } from '@/lib/siteAccessSessionClient';
 import { normalizeSiteCode, validSiteCode, siteAccessReturnPath, SITE_ACCESS_DENIED_CODE, SITE_ACCESS_DENIED_MESSAGE } from '@shared/siteAccessCodePolicy';
 
 export default function SiteAccess() {
@@ -42,6 +42,7 @@ export default function SiteAccess() {
     const normalized=normalizeSiteCode(code);
     if(!validSiteCode(normalized)){setMessage('Digite os 6 números do código recebido.');return;}
     setBusy(true);setMessage('');
+    let marker='';
     try {
       // Do not turn an unfinished explicit logout into a new authorization.
       if(localStorage.getItem(SITE_LOGOUT_PENDING)){
@@ -51,6 +52,7 @@ export default function SiteAccess() {
       if(pendingReceipt)await revokeLateSiteVerification(pendingReceipt);
       const customerToken=localStorage.getItem('cp_token')||'';
       const generation=siteLogoutGeneration();
+      marker=beginSiteVerification();
       const response=await fetch('/api/site-access/verify',{
         method:'POST',credentials:'same-origin',headers:{'Content-Type':'application/json'},
         body:JSON.stringify({email,code:normalized,...(customerToken?{customerToken}:{})}),signal:AbortSignal.timeout(20000),
@@ -62,14 +64,15 @@ export default function SiteAccess() {
       if(typeof result.verificationReceipt!=='string'||!/^[a-f0-9]{64}$/.test(result.verificationReceipt)){
         setMessage('Não foi possível confirmar a autorização recebida. Tente novamente.');return;
       }
+      const currentVerification=completeSiteVerification(marker,result.verificationReceipt);
       continuation.current={generation,receipt:result.verificationReceipt,customerToken};
-      if(finishSiteAccessVerification(customerToken,result.customerSessionReusable,generation)){window.location.replace(next);return;}
+      if(currentVerification&&finishSiteAccessVerification(customerToken,result.customerSessionReusable,generation)){window.location.replace(next);return;}
       // The site code has succeeded, but the credential changed in another tab.
       // Retry against the new cookie, never reuse the consumed OTP.
       setStage('continue');
       await continueVerification();
     }catch{setMessage('Falha de conexão durante a verificação. Tente novamente em instantes.');}
-    finally{setBusy(false);}
+    finally{if(marker)abandonSiteVerification(marker);setBusy(false);}
   }
   async function discardInterruptedVerification():Promise<boolean>{
     const attempt=continuation.current;
@@ -88,6 +91,7 @@ export default function SiteAccess() {
     const attempt=continuation.current;
     if(!attempt){setStage('email');setCode('');return;}
     const current=localStorage.getItem('cp_token')||'';
+    const siteSnapshot=siteVerificationGeneration();
     const response=await fetch('/api/site-access/session',{
       method:'POST',credentials:'same-origin',cache:'no-store',
       headers:{'Content-Type':'application/json'},body:JSON.stringify({customerToken:current}),
@@ -95,10 +99,14 @@ export default function SiteAccess() {
     });
     const result=await response.json().catch(()=>({}));
     if(await discardInterruptedVerification())return;
+    if(siteSnapshot!==siteVerificationGeneration()){
+      setMessage('Não foi possível confirmar a sessão atual. Tente novamente sem solicitar outro código.');return;
+    }
     if(response.status===401||response.status===403){
       setStage('email');setCode('');setMessage('A autorização do site mudou. Confirme o acesso novamente.');return;
     }
     if(!response.ok||result.ok!==true||typeof result.customerSessionReusable!=='boolean'||
+       !currentSiteVerificationResult(siteSnapshot,result.verificationReceipt)||
        !finishSiteAccessVerification(current,result.customerSessionReusable,attempt.generation)){
       setMessage('Não foi possível confirmar a sessão atual. Tente novamente sem solicitar outro código.');return;
     }

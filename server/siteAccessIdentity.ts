@@ -153,10 +153,11 @@ export function registerSiteIdentity(app:Express,deps:SiteIdentityDependencies=d
       const result=await db.execute(sql`SELECT mode FROM siteAccessConfig WHERE id=1 LIMIT 1`);
       const mode=(result[0] as unknown as {mode:string}[])[0]?.mode;
       if(mode!=='restricted')return res.status(403).json({ok:false});
-      const session=await readOwnSiteSession(db,tokenFrom(req),deps.now());
+      const token=tokenFrom(req);
+      const session=await readOwnSiteSession(db,token,deps.now());
       if(!session)return res.status(401).json({ok:false});
       const customerSessionReusable=await canReuseCustomerSessionAfterSiteCode(db,req.body?.customerToken,session.email);
-      return res.json({ok:true,customerSessionReusable});
+      return res.json({ok:true,customerSessionReusable,verificationReceipt:siteVerificationReceipt(token)});
     }catch(error){return failure(res,error,'continuity',randomBytes(8).toString('hex'));}
   });
   app.post('/api/site-access/logout',async(req,res)=>{
@@ -173,6 +174,9 @@ export function registerSiteIdentity(app:Express,deps:SiteIdentityDependencies=d
         if(!token||siteVerificationReceipt(token)!==receipt)return res.json({ok:true});
       }
       await revokeOwnSiteSession(db,token,deps.now());
+      // Receipt-based cleanup is server-side only. A delayed Set-Cookie
+      // deletion would otherwise erase a newer cookie in the browser.
+      if(receipt!==undefined)return res.json({ok:true});
       res.clearCookie(COOKIE,{path:'/',httpOnly:true,secure:process.env.NODE_ENV==='production',sameSite:'lax'});
       return res.json({ok:true});
     }catch(error){return failure(res,error,'logout',randomBytes(8).toString('hex'));}
