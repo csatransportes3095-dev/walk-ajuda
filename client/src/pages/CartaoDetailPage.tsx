@@ -855,7 +855,7 @@ export default function CartaoDetailPage() {
 
       {/* ── Modais ── */}
       {showGasto && <GastoSheet accent={accent} cartaoId={id} onClose={() => setShowGasto(false)} onSuccess={() => { setShowGasto(false); void utils.cartoes.cartoes.get.invalidate({ id }); utils.cartoes.cartoes.list.invalidate(); utils.cartoes.gastos.list.invalidate({ cartaoId: id }); utils.cartoes.parcelamentos.list.invalidate({ cartaoId: id }); toast.success("Gasto adicionado!"); }} />}
-      {showPagar && !cartaoFetching && invoiceParaPagamento && <PagarSheet accent={accent} cartaoId={id} faturaAtual={Number(invoiceParaPagamento.remainingAmount ?? 0)} invoiceId={Number(invoiceParaPagamento.id ?? 0)} competencia={competenciaLabel(invoiceParaPagamento.competencia)} isFaturaEmAtraso={pagamentoEhAtrasado} onClose={() => { setShowPagar(false); if (requestedPaymentInvoiceId) navigate(`/cartoes/cartao/${id}`); }} onSuccess={async (data: any) => { setShowPagar(false); await Promise.all([utils.cartoes.cartoes.get.invalidate({ id }), utils.cartoes.cartoes.list.invalidate(), utils.cartoes.pagamentos.list.invalidate({ cartaoId: id }), utils.cartoes.gastos.list.invalidate({ cartaoId: id }), utils.cartoes.parcelamentos.list.invalidate({ cartaoId: id })]); if (data?.parcelasMarcadas > 0) { toast.success(`Pagamento registrado! ${data.parcelasMarcadas} parcela(s) baixada(s) da fatura.`); } else { toast.success("Pagamento registrado!"); } }} />}
+      {showPagar && invoiceParaPagamento && <PagarSheet key={Number(invoiceParaPagamento.id)} refreshing={cartaoFetching} accent={accent} cartaoId={id} faturaAtual={Number(invoiceParaPagamento.remainingAmount ?? 0)} invoiceId={Number(invoiceParaPagamento.id ?? 0)} competencia={competenciaLabel(invoiceParaPagamento.competencia)} isFaturaEmAtraso={pagamentoEhAtrasado} onClose={() => { setShowPagar(false); if (requestedPaymentInvoiceId) navigate(`/cartoes/cartao/${id}`); }} onSuccess={async (data: any) => { setShowPagar(false); await Promise.all([utils.cartoes.cartoes.get.invalidate({ id }), utils.cartoes.cartoes.list.invalidate(), utils.cartoes.pagamentos.list.invalidate({ cartaoId: id }), utils.cartoes.gastos.list.invalidate({ cartaoId: id }), utils.cartoes.parcelamentos.list.invalidate({ cartaoId: id })]); if (data?.parcelasMarcadas > 0) { toast.success(`Pagamento registrado! ${data.parcelasMarcadas} parcela(s) baixada(s) da fatura.`); } else { toast.success("Pagamento registrado!"); } }} />}
       {showEdit && <EditCartaoSheet cartao={cartao} accent={accent} onClose={() => setShowEdit(false)} onSuccess={() => { setShowEdit(false); void utils.cartoes.cartoes.catalog.invalidate(); void utils.cartoes.cartoes.get.invalidate({ id }); utils.cartoes.cartoes.list.invalidate(); toast.success("Cartão atualizado!"); }} />}
       {editarGastoData && (
         <EditarGastoSheet
@@ -1068,13 +1068,14 @@ function GastoSheet({ accent, cartaoId, onClose, onSuccess }: { accent: string; 
   );
 }
 
-function PagarSheet({ accent, cartaoId, faturaAtual, invoiceId, competencia, isFaturaEmAtraso, onClose, onSuccess }: { accent: string; cartaoId: number; faturaAtual: number; invoiceId: number; competencia: string; isFaturaEmAtraso?: boolean; onClose: () => void; onSuccess: (data?: any) => void }) {
+function PagarSheet({ accent, cartaoId, faturaAtual, invoiceId, competencia, isFaturaEmAtraso, refreshing, onClose, onSuccess }: { accent: string; cartaoId: number; faturaAtual: number; invoiceId: number; competencia: string; isFaturaEmAtraso?: boolean; refreshing: boolean; onClose: () => void; onSuccess: (data?: any) => void }) {
   const [valor, setValor] = useState(faturaAtual > 0 ? faturaAtual.toFixed(2).replace(".", ",") : "");
   const [data, setData] = useState(new Date().toISOString().split("T")[0]);
   const [obs, setObs] = useState("");
   const mut = trpc.cartoes.pagamentos.pagar.useMutation({ onSuccess: (data) => onSuccess(data), onError: e => toast.error(e.message) });
 
   const submit = () => {
+    if (refreshing) return;
     const v = parseFloat(valor.replace(",", "."));
     if (!v || v <= 0) return toast.error("Valor inválido");
     if (!invoiceId) return toast.error("Fatura ainda não foi preparada. Atualize a página e tente novamente.");
@@ -1096,9 +1097,9 @@ function PagarSheet({ accent, cartaoId, faturaAtual, invoiceId, competencia, isF
       <Field label="OBSERVAÇÃO (opcional)">
         <input value={obs} onChange={e => setObs(e.target.value)} placeholder="Ex: Pagamento mínimo, débito automático..." style={iStyle(accent)} onFocus={e => (e.target.style.borderColor = accent)} onBlur={e => (e.target.style.borderColor = "#E7E0EC")} />
       </Field>
-      <button onClick={submit} disabled={mut.isPending}
-        style={{ width: "100%", height: 50, borderRadius: 50, border: "none", background: mut.isPending ? "#CAC4D0" : "#2E7D32", color: "#fff", fontSize: 16, fontWeight: 700, cursor: mut.isPending ? "not-allowed" : "pointer", fontFamily: "'Roboto',sans-serif", marginTop: 4 }}>
-        {mut.isPending ? "Registrando..." : "Confirmar Pagamento"}
+      <button onClick={submit} disabled={mut.isPending || refreshing}
+        style={{ width: "100%", height: 50, borderRadius: 50, border: "none", background: mut.isPending || refreshing ? "#CAC4D0" : "#2E7D32", color: "#fff", fontSize: 16, fontWeight: 700, cursor: mut.isPending || refreshing ? "not-allowed" : "pointer", fontFamily: "'Roboto',sans-serif", marginTop: 4 }}>
+        {mut.isPending ? "Registrando..." : refreshing ? "Atualizando fatura..." : "Confirmar Pagamento"}
       </button>
     </Sheet>
   );

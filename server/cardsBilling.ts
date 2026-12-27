@@ -373,16 +373,45 @@ async function backfillScopedCycles(tx: SqlExecutor, card: CardBillingConfig) {
         AND id IN (${sql.join(group.map(row => sql`${row.id}`), sql`, `)})`);
   }
 }
-async function linkScopedLegacyPayments(tx: SqlExecutor, invoice: any, cardId: number) {
-  const groups = await scopedRows(tx, sql`SELECT DATE_FORMAT(data, '%Y-%m-%d %H:%i') AS paidMinute, ROUND(SUM(valor), 2) AS amount
-    FROM cc_gastos WHERE cartaoId = ${cardId} AND invoiceId = ${Number(invoice.id)} AND paga = 1 AND dataOriginal IS NOT NULL
-    GROUP BY DATE_FORMAT(data, '%Y-%m-%d %H:%i')`);
-  for (const group of groups) {
-    const candidates = await scopedRows(tx, sql`SELECT id FROM cc_pagamentos
-      WHERE cartaoId = ${cardId} AND invoiceId IS NULL AND ROUND(valorPago, 2) = ${Number(group.amount || 0)}
-      AND DATE_FORMAT(dataPagamento, '%Y-%m-%d %H:%i') = ${group.paidMinute} ORDER BY id ASC LIMIT 2`);
-    if (candidates.length === 1) await tx.execute(sql`UPDATE cc_pagamentos SET invoiceId = ${Number(invoice.id)}
-      WHERE id = ${Number(candidates[0].id)} AND cartaoId = ${cardId} AND invoiceId IS NULL`);
+async function linkScopedLegacyPayments(tx: SqlExecutor, invoices: any[], cardId: number) {
+  // Two grouped reads for the exceptional legacy case, instead of queries
+  // per invoice and per paid minute. The original unique-candidate rule and
+  // invoice order are preserved, including ambiguous matches.
+  const unlinked = await scopedRows(tx, sql`SELECT id, DATE_FORMAT(dataPagamento, '%Y-%m-%d %H:%i') AS paidMinute,
+    ROUND(valorPago, 2) AS amount FROM cc_pagamentos WHERE cartaoId = ${cardId} AND invoiceId IS NULL ORDER BY id ASC FOR UPDATE`);
+  if (!unlinked.length) return;
+  const groups = await scopedRows(tx, sql`SELECT invoiceId, DATE_FORMAT(data, '%Y-%m-%d %H:%i') AS paidMinute, ROUND(SUM(valor), 2) AS amount
+    FROM cc_gastos WHERE cartaoId = ${cardId} AND invoiceId IS NOT NULL AND paga = 1 AND dataOriginal IS NOT NULL
+    GROUP BY invoiceId, DATE_FORMAT(data, '%Y-%m-%d %H:%i')`);
+  const key = (row: any) => JSON.stringify([String(row.paidMinute), Math.round(Number(row.amount || 0) * 100)]);
+  const candidates = new Map<string, number[]>();
+  for (const row of unlinked) {
+    const k = key(row), ids = candidates.get(k) ?? [];
+    ids.push(Number(row.id)); candidates.set(k, ids);
+  }
+  const byInvoice = new Map<number, any[]>();
+  for (const row of groups) {
+    const id = Number(row.invoiceId), items = byInvoice.get(id) ?? [];
+    items.push(row); byInvoice.set(id, items);
+  }
+  const seen = new Set<number>(), matches: {paymentId:number;invoiceId:number}[] = [];
+  for (const invoice of invoices) {
+    const invoiceId = Number(invoice.id);
+    if (seen.has(invoiceId)) continue;
+    seen.add(invoiceId);
+    for (const group of byInvoice.get(invoiceId) ?? []) {
+      const k = key(group), ids = candidates.get(k);
+      if (ids?.length === 1) {
+        matches.push({ paymentId: ids[0], invoiceId });
+        candidates.delete(k);
+      }
+    }
+  }
+  for (const group of chunks(matches)) {
+    await tx.execute(sql`UPDATE cc_pagamentos SET invoiceId = CASE id
+      ${sql.join(group.map(row => sql`WHEN ${row.paymentId} THEN ${row.invoiceId}`), sql` `)} ELSE invoiceId END
+      WHERE cartaoId = ${cardId} AND invoiceId IS NULL
+        AND id IN (${sql.join(group.map(row => sql`${row.paymentId}`), sql`, `)})`);
   }
 }
 
@@ -434,14 +463,7 @@ export async function getCardInvoiceSnapshot(card: CardBillingConfig, includeCur
       await tx.execute(sql`UPDATE cc_gastos SET invoiceId = ${cases} WHERE cartaoId = ${config.id}
         AND cicloFatura IN (${sql.join(group.map(competence => sql`${competence}`), sql`, `)})`);
     }
-    const unlinked = await scopedRows(tx, sql`SELECT id FROM cc_pagamentos WHERE cartaoId = ${config.id} AND invoiceId IS NULL LIMIT 1`);
-    if (unlinked.length) {
-      const seen = new Set<number>();
-      for (const invoice of [...existingCompetences.map(c => invoiceByCompetence.get(c)), ...rows]) {
-        const id = Number(invoice.id);
-        if (!seen.has(id)) { seen.add(id); await linkScopedLegacyPayments(tx, invoice, config.id); }
-      }
-    }
+    await linkScopedLegacyPayments(tx, [...existingCompetences.map(c => invoiceByCompetence.get(c)), ...rows], config.id);
     const expenses = await scopedRows(tx, sql`SELECT invoiceId,
       ROUND(COALESCE(SUM(valor), 0), 2) AS originalAmount,
       ROUND(COALESCE(SUM(CASE WHEN paga = 1 THEN valor ELSE 0 END), 0), 2) AS paidExpenseAmount,

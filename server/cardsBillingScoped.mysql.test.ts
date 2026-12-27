@@ -99,7 +99,9 @@ describe.skipIf(!process.env.H2_CARDS_PERFORMANCE_DB_URL)("Scoped billing snapsh
     const other=(await rows("SELECT id FROM cc_faturas WHERE cartaoId=1 AND competencia='2026-06'"))[0];
     await rows("UPDATE cc_gastos SET paga=1,dataOriginal=data,data='2026-07-06 15:16:00' WHERE invoiceId=?",[other.id]);
     await rows("INSERT INTO cc_pagamentos (cartaoId,invoiceId,valorPago,dataPagamento) VALUES (1,NULL,150,'2026-07-06 15:16:01'),(1,NULL,150,'2026-07-06 15:16:02')");
+    state.queries=[];
     const second=await getCardInvoiceSnapshot(card,true,reference);
+    expect(state.queries.length).toBeLessThanOrEqual(14);
     expect(second.invoices.find((i:any)=>i.id===other.id)).toMatchObject({paidAmount:"0.00",legacyPaidAmount:"150.00"});
     expect(await rows("SELECT id FROM cc_pagamentos WHERE cartaoId=1 AND invoiceId IS NULL")).toHaveLength(2);
   });
