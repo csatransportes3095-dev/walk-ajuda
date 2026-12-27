@@ -71,7 +71,8 @@ try{
   await search.fill("");
   await page.getByRole("button",{name:"Simular compra",exact:true}).click();
   await page.getByLabel("Valor total da compra (R$)",{exact:true}).fill("1500");
-  await page.getByLabel("Parcelamento",{exact:true}).selectOption("6");
+  await page.getByRole("combobox",{name:"Parcelamento",exact:true}).selectOption("6");
+  assert.equal(await page.getByRole("combobox",{name:"Parcelamento",exact:true}).inputValue(),"6");
   await page.getByText("Maior prazo entre opções elegíveis",{exact:true}).waitFor();
   await page.getByText("Impacto simulado · Cartão A",{exact:true}).waitFor();
   assert.match(await page.getByRole("region",{name:"Inteligência de cartões"}).innerText(),/Limite insuficiente/);

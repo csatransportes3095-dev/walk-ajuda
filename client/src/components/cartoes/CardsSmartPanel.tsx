@@ -37,7 +37,7 @@ export default function CardsSmartPanel({cards,onOpenCard,tab,onTabChange}:{card
   {tab==="smart"&&<div className="space-y-4">
    <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
     <label className="text-sm font-medium text-slate-200">Valor total da compra (R$)<input className={input} inputMode="decimal" placeholder="1500,00" value={value} onChange={e=>{setValue(e.target.value);setSelected(null)}} aria-invalid={!!value&&(total===null||total<=0)}/></label>
-    <label className="text-sm font-medium text-slate-200">Parcelamento<select className={input} value={count} onChange={e=>{setCount(e.target.value);setSelected(null)}}>{Array.from({length:48},(_,i)=><option key={i} value={i+1}>{i===0?"À vista no cartão":(i+1)+"x"}</option>)}</select></label>
+    <label className="text-sm font-medium text-slate-200">Parcelamento<select aria-label="Parcelamento" className={input} value={count} onChange={e=>{setCount(e.target.value);setSelected(null)}}>{Array.from({length:48},(_,i)=><option key={i} value={i+1}>{i===0?"À vista no cartão":(i+1)+"x"}</option>)}</select></label>
     <label className="text-sm font-medium text-slate-200">Data prevista da compra<input className={input} type="date" min={today} value={purchase} onChange={e=>{setPurchase(e.target.value);setSelected(null)}}/></label>
     <label className="text-sm font-medium text-slate-200">Preço à vista (opcional)<input className={input} inputMode="decimal" placeholder="Comparar desconto" value={cash} onChange={e=>setCash(e.target.value)} aria-invalid={!!cash&&(cashValue===null||cashValue<=0)}/></label>
    </div>
