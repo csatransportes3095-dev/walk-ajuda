@@ -135,7 +135,7 @@ describe.skipIf(!process.env.VALIDRA_DESTINATION_TEST_DATABASE_URL)("real execut
   time+=61000;available=14;
   await tickFinanceExecution(d);
   const settled=await getFinanceExecutionView(d),limits=settled.editableLimits!;
-  expect(settled.orders[0].state).toBe("settled");expect(limits).toMatchObject({thresholdCents:1500,dailyCapCents:2000,needsReauthorization:false});
+  expect(settled.orders.some(r=>r.id===limits?.settledOrderId&&r.state==="settled")).toBe(true);expect(limits).toMatchObject({thresholdCents:1500,dailyCapCents:2000,needsReauthorization:false});
   const counts=[d.snapshot.mock.calls.length,d.preview.mock.calls.length,d.submit.mock.calls.length];
   const action={action:"adjust_limits" as const,generation:limits.generation,settledOrderId:limits.settledOrderId,thresholdCents:10000,dailyCapCents:20000,confirmed:true as const};
   const updated=await changeFinanceExecution(action,d);
