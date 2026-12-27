@@ -3,8 +3,10 @@ export const SITE_LOGOUT_PENDING='h2_site_logout_pending';
 export const SITE_HAD_CUSTOMER='h2_site_had_customer_session';
 export const SITE_LOGOUT_EVENT='h2-site-access-logout';
 export const SITE_LOGOUT_GENERATION='h2_site_logout_generation';
-const SITE_LOGOUT_FINGERPRINT='h2_site_logout_fingerprint';
+const LEGACY_SITE_LOGOUT_FINGERPRINT='h2_site_logout_fingerprint';
 export const SITE_VERIFICATION_GENERATION='h2_site_verification_generation';
+const SITE_VERIFICATION_LATEST='h2_site_verification_latest';
+const SITE_VERIFICATION_PENDING_PREFIX='h2_site_verification_pending:';
 export const SITE_LATE_REVOCATION='h2_site_late_revocation';
 export const SITE_CUSTOMER_RESET='h2_site_customer_reset';
 const SITE_RESET_SEEN='h2_site_customer_reset_seen';
@@ -48,79 +50,104 @@ async function logoutFingerprint(token:string):Promise<string>{
     return Array.from(new Uint8Array(hash),byte=>byte.toString(16).padStart(2,'0')).join('');
   }catch{return '';}
 }
+type PendingLogout={generation:string;fingerprint:string};
+function parsePendingLogout(value:string):PendingLogout|null{
+  try{
+    const record=JSON.parse(value) as PendingLogout;
+    if(typeof record.generation!=='string'||!record.generation||typeof record.fingerprint!=='string')return null;
+    if(record.fingerprint&&!/^[a-f0-9]{64}$/.test(record.fingerprint))return null;
+    return record;
+  }catch{return null;}
+}
 export async function closeSiteAccessSession(customerToken:string,fetcher:typeof fetch=fetch):Promise<void> {
-  let generation=localStorage.getItem(SITE_LOGOUT_PENDING)||'';
+  const observed=localStorage.getItem(SITE_LOGOUT_PENDING)||'';
+  const observedGeneration=siteLogoutGeneration();
+  // Compute proof BEFORE publication. Other tabs see either no operation or
+  // a complete, immutable generation + proof, never an uninitialized logout.
+  const fingerprint=await logoutFingerprint(customerToken);
+  let pending=localStorage.getItem(SITE_LOGOUT_PENDING)||'';
+  if(observed&&pending!==observed)return;
+  if(!pending&&observedGeneration!==siteLogoutGeneration())return;
   let original=customerToken;
-  if(!generation){
-    generation=Date.now().toString(36)+'-'+Math.random().toString(36).slice(2);
+  if(!pending){
+    if(original&&!fingerprint)throw new Error('SITE_LOGOUT_PROOF_UNAVAILABLE');
+    const generation=Date.now().toString(36)+'-'+Math.random().toString(36).slice(2);
+    pending=JSON.stringify({generation,fingerprint});
     localStorage.setItem(SITE_LOGOUT_GENERATION,generation);
-    localStorage.removeItem(SITE_LOGOUT_FINGERPRINT);
-    localStorage.setItem(SITE_LOGOUT_PENDING,generation);
-    const fingerprint=await logoutFingerprint(original);
-    if(fingerprint&&localStorage.getItem(SITE_LOGOUT_PENDING)===generation)
-      localStorage.setItem(SITE_LOGOUT_FINGERPRINT,generation+':'+fingerprint);
+    localStorage.setItem(SITE_LOGOUT_PENDING,pending);
   }else{
-    const fingerprint=await logoutFingerprint(original);
-    if(!fingerprint||localStorage.getItem(SITE_LOGOUT_FINGERPRINT)!==generation+':'+fingerprint)
-      original='';
+    const record=parsePendingLogout(pending);
+    // Old clients published a numeric marker without reliable proof. Never
+    // treat the currently installed bearer as the original in that case.
+    if(!record||!fingerprint||record.fingerprint!==fingerprint)original='';
   }
-  // A concurrently completed retry may already have closed the original site.
-  if(localStorage.getItem(SITE_LOGOUT_PENDING)!==generation)return;
-  // Never send a newer customer's credential when retrying an older logout.
-  // If the original is unavailable, retry only outer-site revocation.
+  if(localStorage.getItem(SITE_LOGOUT_PENDING)!==pending)return;
   if(original) {
     await fetcher('/api/trpc/customerPassword.logout',{
       method:'POST',credentials:'same-origin',headers:{'Content-Type':'application/json'},
       body:JSON.stringify({json:{token:original}}),signal:AbortSignal.timeout(10000),
     }).catch(()=>undefined);
   }
-  if(localStorage.getItem(SITE_LOGOUT_PENDING)!==generation)return;
+  if(localStorage.getItem(SITE_LOGOUT_PENDING)!==pending)return;
   const response=await fetcher('/api/site-access/logout',{
     method:'POST',credentials:'same-origin',headers:{'Content-Type':'application/json'},body:'{}',signal:AbortSignal.timeout(15000),
   });
   if(!response.ok)throw new Error('SITE_LOGOUT_NOT_CONFIRMED');
-  // Do not complete a superseded logout or erase its replacement credential.
-  if(localStorage.getItem(SITE_LOGOUT_PENDING)!==generation)return;
+  if(localStorage.getItem(SITE_LOGOUT_PENDING)!==pending)return;
   const current=localStorage.getItem('cp_token')||'';
   if(!current||(original&&current===original))clearSiteCustomerState();
-  localStorage.removeItem(SITE_LOGOUT_FINGERPRINT);
+  localStorage.removeItem(LEGACY_SITE_LOGOUT_FINGERPRINT);
   localStorage.setItem('h2_site_logout_at',String(Date.now()));
   localStorage.removeItem(SITE_LOGOUT_PENDING);
   window.dispatchEvent(new Event(SITE_LOGOUT_EVENT));
 }
 
-// The site cookie is shared across tabs but HTTP responses can be delayed.
+// Each in-flight verification has its own key: finishing A cannot remove B.
+// Keep cookie revision separate from in-flight attempts, and identify the
+// latest attempt independently from response ordering.
+function activeSiteVerifications():string[]{
+  const now=Date.now(),active:string[]=[],expired:string[]=[];
+  for(let i=0;i<localStorage.length;i++){
+    const key=localStorage.key(i);
+    if(!key?.startsWith(SITE_VERIFICATION_PENDING_PREFIX))continue;
+    const marker=key.slice(SITE_VERIFICATION_PENDING_PREFIX.length);
+    const started=Number(localStorage.getItem(key));
+    if(!Number.isFinite(started)||now-started>=60_000)expired.push(key);
+    else active.push(marker);
+  }
+  for(const key of expired)localStorage.removeItem(key);
+  return active.sort();
+}
 export function siteVerificationGeneration():string {
-  return localStorage.getItem(SITE_VERIFICATION_GENERATION)||'';
+  return JSON.stringify([localStorage.getItem(SITE_VERIFICATION_GENERATION)||'',localStorage.getItem(SITE_VERIFICATION_LATEST)||'',activeSiteVerifications()]);
 }
 export function beginSiteVerification():string {
-  const marker='pending:'+Date.now().toString(36)+'-'+Math.random().toString(36).slice(2);
-  localStorage.setItem(SITE_VERIFICATION_GENERATION,marker);
+  const now=Date.now(),marker=now.toString(36)+'-'+Math.random().toString(36).slice(2);
+  localStorage.setItem(SITE_VERIFICATION_PENDING_PREFIX+marker,String(now));
+  localStorage.setItem(SITE_VERIFICATION_LATEST,marker);
+  activeSiteVerifications();
   return marker;
 }
 export function completeSiteVerification(marker:string,receipt:string):boolean {
-  const current=siteVerificationGeneration();
-  const own=current===marker;
-  // Every successful cookie issuance invalidates continuity responses already
-  // in flight. Only a non-superseded verification may use its direct result.
-  localStorage.setItem(SITE_VERIFICATION_GENERATION,own?'done:'+receipt:'changed:'+receipt);
-  return own;
+  // A completed response changes the cookie even if its attempt was older.
+  // Only remove its own pending key, not a different verification's marker.
+  localStorage.setItem(SITE_VERIFICATION_GENERATION,'receipt:'+receipt);
+  localStorage.removeItem(SITE_VERIFICATION_PENDING_PREFIX+marker);
+  return localStorage.getItem(SITE_VERIFICATION_LATEST)===marker&&activeSiteVerifications().length===0;
 }
 export function abandonSiteVerification(marker:string):void {
-  if(siteVerificationGeneration()===marker)
-    localStorage.setItem(SITE_VERIFICATION_GENERATION,'changed:'+marker);
+  localStorage.removeItem(SITE_VERIFICATION_PENDING_PREFIX+marker);
 }
 export function currentSiteVerificationResult(snapshot:string,receipt:string):boolean {
-  if(snapshot!==siteVerificationGeneration())return false;
-  // An abandoned tab must not permanently block continuation. After the
-  // verification request's 20s timeout plus a grace period, an unchanged
-  // marker may be rechecked against the current server-authorized cookie.
-  if(snapshot.startsWith('pending:')){
-    const started=parseInt(snapshot.slice(8).split('-')[0],36);
-    if(!Number.isFinite(started)||Date.now()-started<60_000)return false;
-  }
+  if(snapshot!==siteVerificationGeneration()||activeSiteVerifications().length>0)return false;
   if(!/^[a-f0-9]{64}$/.test(receipt))return false;
-  return !snapshot.startsWith('done:')||snapshot==='done:'+receipt;
+  const revision=localStorage.getItem(SITE_VERIFICATION_GENERATION)||'';
+  // Abandoned/old-client markers can be rechecked against the authoritative
+  // server cookie; a known cookie revision must match the actual receipt.
+  return !revision.startsWith('receipt:')||revision==='receipt:'+receipt;
+}
+export function mayDiscardCustomerForVerification(marker:string,attemptReceipt:string,resultReceipt:string):boolean{
+  return localStorage.getItem(SITE_VERIFICATION_LATEST)===marker&&attemptReceipt===resultReceipt&&activeSiteVerifications().length===0;
 }
 
 // A site challenge is not customer logout. Reuse only the same bearer

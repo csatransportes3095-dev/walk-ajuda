@@ -1,8 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { SITE_CODE_LENGTH, SITE_CODE_ALPHABET, SITE_ACCESS_LIFETIME_MS, normalizeSiteCode, validSiteCode, displaySiteCode, siteAccessReturnPath } from '../shared/siteAccessCodePolicy';
-import { clearSiteCustomerState, closeSiteAccessSession, finishSiteAccessVerification, synchronizeSiteCustomerReset, SITE_CUSTOMER_RESET, siteLogoutGeneration, siteLogoutInterrupted, siteVerificationGeneration, beginSiteVerification, completeSiteVerification, abandonSiteVerification, currentSiteVerificationResult, revokeLateSiteVerification, SITE_LATE_REVOCATION, SITE_LOGOUT_PENDING, SITE_HAD_CUSTOMER, siteCustomerLogoutDetected, siteSessionDeadlineExpired } from '../client/src/lib/siteAccessSessionClient';
-function storage(){const values=new Map<string,string>();return {getItem:(key:string)=>values.get(key)??null,setItem:(key:string,value:string)=>values.set(key,value),removeItem:(key:string)=>{values.delete(key);}};}
+import { clearSiteCustomerState, closeSiteAccessSession, finishSiteAccessVerification, synchronizeSiteCustomerReset, SITE_CUSTOMER_RESET, siteLogoutGeneration, siteLogoutInterrupted, siteVerificationGeneration, beginSiteVerification, completeSiteVerification, abandonSiteVerification, currentSiteVerificationResult, mayDiscardCustomerForVerification, revokeLateSiteVerification, SITE_LATE_REVOCATION, SITE_LOGOUT_PENDING, SITE_HAD_CUSTOMER, siteCustomerLogoutDetected, siteSessionDeadlineExpired } from '../client/src/lib/siteAccessSessionClient';
+function storage(){const values=new Map<string,string>();return {get length(){return values.size;},key:(index:number)=>Array.from(values.keys())[index]??null,getItem:(key:string)=>values.get(key)??null,setItem:(key:string,value:string)=>values.set(key,value),removeItem:(key:string)=>{values.delete(key);}};}
 beforeEach(()=>{vi.stubGlobal('localStorage',storage());vi.stubGlobal('sessionStorage',storage());vi.stubGlobal('window',{dispatchEvent:vi.fn()});});
 afterEach(()=>{vi.unstubAllGlobals();vi.restoreAllMocks();});
 describe('own site code presentation',()=>{
@@ -136,18 +136,56 @@ describe('site session logout and absolute expiry',()=>{
   it('recovers continuation when a verification tab was abandoned',()=>{
     vi.useFakeTimers();
     try{
-      const marker=beginSiteVerification(),receipt='a'.repeat(64);
-      expect(currentSiteVerificationResult(marker,receipt)).toBe(false);
+      beginSiteVerification();const receipt='a'.repeat(64);
+      expect(currentSiteVerificationResult(siteVerificationGeneration(),receipt)).toBe(false);
       vi.advanceTimersByTime(60_000);
-      expect(currentSiteVerificationResult(marker,receipt)).toBe(true);
+      expect(currentSiteVerificationResult(siteVerificationGeneration(),receipt)).toBe(true);
     }finally{vi.useRealTimers();}
   });
   it('a superseded verification cannot use its direct response',()=>{
     const first=beginSiteVerification(),second=beginSiteVerification();
-    expect(completeSiteVerification(second,'b'.repeat(64))).toBe(true);
+    expect(completeSiteVerification(second,'b'.repeat(64))).toBe(false);
+    expect(currentSiteVerificationResult(siteVerificationGeneration(),'b'.repeat(64))).toBe(false);
     expect(completeSiteVerification(first,'a'.repeat(64))).toBe(false);
-    const next=beginSiteVerification();abandonSiteVerification(next);
-    expect(siteVerificationGeneration()).not.toBe(next);
+    expect(mayDiscardCustomerForVerification(first,'a'.repeat(64),'a'.repeat(64))).toBe(false);
+    expect(mayDiscardCustomerForVerification(second,'b'.repeat(64),'a'.repeat(64))).toBe(false);
+    const next=beginSiteVerification();const snapshot=siteVerificationGeneration();
+    abandonSiteVerification(next);
+    expect(siteVerificationGeneration()).not.toBe(snapshot);
+  });
+  it('publishes logout proof atomically before another tab can retry',async()=>{
+    const nativeCrypto=globalThis.crypto;
+    let release!:()=>void,entered!:()=>void;
+    const gate=new Promise<void>(resolve=>{release=resolve;});
+    const started=new Promise<void>(resolve=>{entered=resolve;});
+    let calls=0;
+    vi.stubGlobal('crypto',{subtle:{digest:async(algorithm:string,data:BufferSource)=>{
+      if(++calls===1){entered();await gate;}
+      return nativeCrypto.subtle.digest(algorithm,data);
+    }}});
+    localStorage.setItem('cp_token','original');
+    const first=vi.fn().mockResolvedValue({ok:true});
+    const second=vi.fn().mockResolvedValue({ok:true});
+    const pending=closeSiteAccessSession('original',first);
+    try{
+      await started;
+      expect(localStorage.getItem(SITE_LOGOUT_PENDING)).toBeNull();
+      await closeSiteAccessSession('original',second);
+      expect(second.mock.calls.map(c=>c[0])).toEqual(['/api/trpc/customerPassword.logout','/api/site-access/logout']);
+    }finally{release();await pending;}
+    expect(first).not.toHaveBeenCalled();
+    expect(localStorage.getItem('cp_token')).toBeNull();
+    expect(localStorage.getItem(SITE_LOGOUT_PENDING)).toBeNull();
+  });
+  it('keeps B pending when older verification A completes first',()=>{
+    const first=beginSiteVerification(),second=beginSiteVerification();
+    const a='a'.repeat(64),b='b'.repeat(64);
+    expect(completeSiteVerification(first,a)).toBe(false);
+    expect(currentSiteVerificationResult(siteVerificationGeneration(),a)).toBe(false);
+    expect(mayDiscardCustomerForVerification(first,a,a)).toBe(false);
+    expect(completeSiteVerification(second,b)).toBe(true);
+    expect(currentSiteVerificationResult(siteVerificationGeneration(),b)).toBe(true);
+    expect(mayDiscardCustomerForVerification(second,b,b)).toBe(true);
   });
   it('calls the server logout and only then clears the pending marker',async()=>{
     localStorage.setItem('cp_token','test-bearer');const fetcher=vi.fn().mockResolvedValue({ok:true});

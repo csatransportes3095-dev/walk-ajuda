@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { closeSiteAccessSession, finishSiteAccessVerification, revokeLateSiteVerification, siteLogoutGeneration, siteLogoutInterrupted, siteVerificationGeneration, beginSiteVerification, completeSiteVerification, abandonSiteVerification, currentSiteVerificationResult, SITE_LOGOUT_PENDING, SITE_LATE_REVOCATION } from '@/lib/siteAccessSessionClient';
+import { closeSiteAccessSession, finishSiteAccessVerification, revokeLateSiteVerification, siteLogoutGeneration, siteLogoutInterrupted, siteVerificationGeneration, beginSiteVerification, completeSiteVerification, abandonSiteVerification, currentSiteVerificationResult, mayDiscardCustomerForVerification, SITE_LOGOUT_PENDING, SITE_LATE_REVOCATION } from '@/lib/siteAccessSessionClient';
 import { normalizeSiteCode, validSiteCode, siteAccessReturnPath, SITE_ACCESS_DENIED_CODE, SITE_ACCESS_DENIED_MESSAGE } from '@shared/siteAccessCodePolicy';
 
 export default function SiteAccess() {
@@ -9,7 +9,7 @@ export default function SiteAccess() {
   const [busy,setBusy]=useState(false);
   const [message,setMessage]=useState('');
   const [remaining,setRemaining]=useState(0);
-  const continuation=useRef<{generation:string;receipt:string;customerToken:string}|null>(null);
+  const continuation=useRef<{generation:string;receipt:string;customerToken:string;marker:string}|null>(null);
   const next=siteAccessReturnPath(new URLSearchParams(window.location.search).get('next'));
   useEffect(()=>{
     if(remaining<=0)return;
@@ -65,7 +65,7 @@ export default function SiteAccess() {
         setMessage('Não foi possível confirmar a autorização recebida. Tente novamente.');return;
       }
       const currentVerification=completeSiteVerification(marker,result.verificationReceipt);
-      continuation.current={generation,receipt:result.verificationReceipt,customerToken};
+      continuation.current={generation,receipt:result.verificationReceipt,customerToken,marker};
       if(currentVerification&&finishSiteAccessVerification(customerToken,result.customerSessionReusable,generation)){window.location.replace(next);return;}
       // The site code has succeeded, but the credential changed in another tab.
       // Retry against the new cookie, never reuse the consumed OTP.
@@ -107,6 +107,7 @@ export default function SiteAccess() {
     }
     if(!response.ok||result.ok!==true||typeof result.customerSessionReusable!=='boolean'||
        !currentSiteVerificationResult(siteSnapshot,result.verificationReceipt)||
+       (result.customerSessionReusable===false&&!mayDiscardCustomerForVerification(attempt.marker,attempt.receipt,result.verificationReceipt))||
        !finishSiteAccessVerification(current,result.customerSessionReusable,attempt.generation)){
       setMessage('Não foi possível confirmar a sessão atual. Tente novamente sem solicitar outro código.');return;
     }
