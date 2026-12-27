@@ -12,7 +12,7 @@ export type CardInput = {
 };
 export type Invoice = {
   id: number; competence: string; closing: string | null; due: string | null;
-  remaining: number; status: string; review: boolean;
+  remaining: number; legacy: number; status: string; review: boolean;
 };
 export type Card = {
   id: number; name: string; bank: string; color: string; brand: string;
@@ -65,7 +65,8 @@ function asInvoice(raw: InvoiceInput): Invoice | null {
   if(id===null||remaining===null||remaining<0)return null;
   const due=isoDay(raw.dueDate),closing=isoDay(raw.closingDate),status=String(raw.status??"");
   const competence=typeof raw.competencia==="string" && /^\d{4}-(0[1-9]|1[0-2])$/.test(raw.competencia)?raw.competencia:"";
-  return {id,remaining,due,closing,competence,status,review:!due||!closing||!competence||!["ABERTA","A_VENCER","VENCE_HOJE","VENCIDA","PAGA"].includes(status)||(status==="PAGA"&&remaining>0)||Number(raw.requiresReview??0)>0||(cents(raw.legacyPaidAmount)??0)>0};
+  const legacy=Math.max(0,cents(raw.legacyPaidAmount)??0);
+  return {id,remaining,legacy,due,closing,competence,status,review:!due||!closing||!competence||!["ABERTA","A_VENCER","VENCE_HOJE","VENCIDA","PAGA"].includes(status)||(status==="PAGA"&&remaining>0)||Number(raw.requiresReview??0)>0||(cents(raw.legacyPaidAmount)??0)>0};
 }
 export function normalizeCard(raw: CardInput): Card | null {
   if(!raw||typeof raw!=="object")return null;
@@ -77,10 +78,10 @@ export function normalizeCard(raw: CardInput): Card | null {
     const next=asInvoice(entry);
     if(!next){review=true;continue;}
     const old=byId.get(next.id);
-    if(old&&(old.remaining!==next.remaining||old.status!==next.status||old.due!==next.due||old.closing!==next.closing)){
+    if(old&&(old.remaining!==next.remaining||old.status!==next.status||old.due!==next.due||old.closing!==next.closing||old.legacy!==next.legacy)){
       // Conflicting snapshots must not suppress a possible outstanding balance.
       const chosen=old.remaining>next.remaining?old:next;
-      byId.set(next.id,{...chosen,status:old.status==="VENCIDA"||next.status==="VENCIDA"?"VENCIDA":chosen.status,review:true});review=true;
+      byId.set(next.id,{...chosen,legacy:Math.max(old.legacy,next.legacy),status:old.status==="VENCIDA"||next.status==="VENCIDA"?"VENCIDA":chosen.status,review:true});review=true;
     }else byId.set(next.id,{...next,review:next.review||!!old?.review});
   }
   const invoices=[...byId.values()].sort((a,b)=>(a.due??"9999").localeCompare(b.due??"9999")||a.id-b.id);
@@ -92,17 +93,18 @@ export function normalizeCard(raw: CardInput): Card | null {
 }
 export function overdue(card: Card): Invoice[] {return card.invoices.filter(i=>i.remaining>0&&i.status==="VENCIDA");}
 export function summarize(cards: readonly Card[]) {
-  let total=0,available=0,committed=0,due=0,current=0,unknown=0,review=0;
+  let total=0,available=0,committed=0,due=0,current=0,unknown=0,review=0,legacy=0;
   for(const card of cards){
     if(card.total!==null)total+=card.total;
     if(card.available!==null)available+=card.available;
     if(card.total===null||card.available===null)unknown++;
     if(card.review)review++;
     committed+=card.invoices.reduce((n,i)=>n+i.remaining,0);
+    legacy+=card.invoices.reduce((n,i)=>n+i.legacy,0);
     const past=overdue(card);due+=past.reduce((n,i)=>n+i.remaining,0);
     if(card.current&&!past.some(i=>i.id===card.current?.id))current+=card.current.remaining;
   }
-  return {total,available,committed,due,current,unknown,review};
+  return {total,available,committed,due,current,unknown,review,legacy};
 }
 export function splitCents(total: number,count: number): number[] {
   if(!Number.isSafeInteger(total)||total<=0||!Number.isInteger(count)||count<1||count>48||total<count)return [];
@@ -133,7 +135,8 @@ export function planPurchase(cards: readonly Card[],total: number,count: number,
     }
     const firstDue=schedule[0]?.due??null,remaining=card.available===null?null:card.available-total;
     const days=firstDue?diffDays(firstDue,purchase):null;
-    const fit=remaining!==null&&remaining<0?"insufficient":card.review||remaining===null||schedule.length!==parts.length||days===null||days<0||overdue(card).length>0?"review":"fit";
+    const repeatedCycle=new Set(schedule.map(p=>p.competence)).size!==schedule.length;
+    const fit=remaining!==null&&remaining<0?"insufficient":card.review||remaining===null||schedule.length!==parts.length||repeatedCycle||days===null||days<0||overdue(card).length>0?"review":"fit";
     return {card,parts:schedule,firstDue,days,remaining,fit};
   });
   const order={fit:0,review:1,insufficient:2};
@@ -176,7 +179,9 @@ export function calendar(cards:readonly Card[],today:string):AgendaEvent[]{
       if(invoice.due&&invoice.remaining>0)add(card,invoice.due,"due",invoice.remaining,false);
     }
     if(!card.closingDay||!card.dueDay)continue;
-    for(let i=0;i<4;i++){
+    // Include the preceding cycle: a closing on the last day of the prior
+    // month can yield a best-buy date today, on the first of this month.
+    for(let i=-1;i<4;i++){
       const month=monthDay(today.slice(0,7),1,i).slice(0,7);
       const cycle=cycleFor(card,month+"-01");
       if(!cycle)continue;

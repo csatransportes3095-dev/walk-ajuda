@@ -11,6 +11,7 @@ on:
       - 'server/routers/cartoes.ts'
       - 'client/src/pages/Cartao*.tsx'
       - 'client/src/components/cartoes/**'
+      - 'scripts/h2-cartoes-visual-smoke.mjs'
       - '.github/workflows/h2-cartoes-pro-validation.yml'
 permissions:
   contents: read
@@ -32,3 +33,34 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - name: Planning and existing installment regression
         run: pnpm exec vitest run server/cardPlanning.test.ts server/cartaoInstallmentSchedule.test.ts server/cartaoRetroactivePurchase.test.ts
+  visual-fixture:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - name: Install disposable Chromium test tooling
+        run: |
+          npm install --prefix "$RUNNER_TEMP/h2-cards-browser" --no-save --ignore-scripts playwright@1.56.1
+          "$RUNNER_TEMP/h2-cards-browser/node_modules/.bin/playwright" install --with-deps chromium
+      - name: Browser checks with synthetic cards, no real session
+        run: |
+          cp scripts/h2-cartoes-visual-smoke.mjs "$RUNNER_TEMP/h2-cards-browser/smoke.mjs"
+          node "$RUNNER_TEMP/h2-cards-browser/smoke.mjs"
+      - name: Save synthetic screenshots
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: h2-cartoes-visual-screens
+          path: h2-cards-visual-artifacts/
+          if-no-files-found: ignore
+          retention-days: 7

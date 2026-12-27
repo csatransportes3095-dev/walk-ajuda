@@ -25,6 +25,23 @@ describe("H2 Cartões PRO: planejamento somente leitura",()=>{
   const c=normalizeCard({...raw,invoices:[{...current,legacyPaidAmount:200},next],faturaAtualInvoice:{...current,legacyPaidAmount:200}})!;
   expect(c.review).toBe(true);expect(c.current?.remaining).toBe(40000);
  });
+ it("keeps legacy amounts visible separately even when the registered balance is zero",()=>{
+  const legacy={...current,remainingAmount:0,legacyPaidAmount:400,status:"PAGA"};
+  const c=normalizeCard({...raw,invoices:[legacy,next],faturaAtualInvoice:legacy})!;
+  expect(c.current?.legacy).toBe(40000);
+  expect(summarize([c])).toMatchObject({current:0,committed:20000,legacy:40000,review:1});
+  expect(planPurchase([c],10000,1,today,today)[0].fit).toBe("review");
+ });
+ it("includes the best-buy date immediately after the previous month ends",()=>{
+  const c=normalizeCard({...raw,fechamentoDia:31,vencimentoDia:5,invoices:[],faturaAtualInvoice:null,proximaFaturaInvoice:null})!;
+  expect(calendar([c],"2027-01-01")).toContainEqual(expect.objectContaining({date:"2027-01-01",kind:"buy",estimated:true}));
+ });
+ it("does not highlight a plan with repeated installment cycles in short months",()=>{
+  const c=normalizeCard({...raw,fechamentoDia:30,vencimentoDia:5,invoices:[],faturaAtualInvoice:{...next,competencia:"2027-02",closingDate:"2027-02-28",dueDate:"2027-03-05"},proximaFaturaInvoice:null})!;
+  const p=planPurchase([c],10000,2,"2027-01-31","2027-01-01")[0];
+  expect(p.parts.map(x=>x.competence)).toEqual(["2027-02","2027-02"]);
+  expect(p.fit).toBe("review");
+ });
  it("splits cents exactly including residual cents",()=>{
   expect(splitCents(10000,3)).toEqual([3334,3333,3333]);
   for(let n=1;n<=48;n++)expect(splitCents(123456,n).reduce((a,b)=>a+b,0)).toBe(123456);
