@@ -114,6 +114,36 @@ describe("Derived customer login expiry", () => {
     expect(result.cookie).toBeUndefined();
   });
 
+  it("rejects blocked IP before issuing any card cookie", async () => {
+    state.isIpBlocked.mockResolvedValue(true);
+    const result = await prepareCardSession();
+    expect(result.status).toBe(403);
+    expect(result.cookie).toBeUndefined();
+    expect(state.verified).not.toHaveBeenCalled();
+  });
+
+  it("rejects a different customer identity even when the phone matches", async () => {
+    state.findCustomer.mockResolvedValue({ id: 20, phone, name: "Outra conta", blocked: 0 });
+    const result = await prepareCardSession();
+    expect(result.status).toBe(401);
+    expect(result.cookie).toBeUndefined();
+  });
+
+  it("does not issue a cookie for a blocked customer", async () => {
+    state.findCustomer.mockResolvedValue({ id: 19, phone, name: "Cliente", blocked: 1 });
+    const result = await prepareCardSession();
+    expect(result.status).toBe(403);
+    expect(result.cookie).toBeUndefined();
+  });
+
+  it("preserves the mandatory profile completion gate", async () => {
+    state.profileState.mockResolvedValue({ pending: true, effectiveFields: ["cpf"] });
+    const result = await prepareCardSession();
+    expect(result.status).toBe(409);
+    expect(result.body.code).toBe("PROFILE_INCOMPLETE");
+    expect(result.cookie).toBeUndefined();
+  });
+
   it("preserves the legacy 30-day cookie without consulting OTP proof", async () => {
     state.otpMode.mockReturnValue(false);
     const result = await prepareCardSession();

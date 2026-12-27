@@ -12,6 +12,8 @@ on:
       - 'client/src/pages/Cartao*.tsx'
       - 'client/src/components/cartoes/**'
       - 'scripts/h2-cartoes-visual-smoke.mjs'
+      - 'scripts/h2-cartoes-session-smoke.mjs'
+      - 'server/customerSessionBridgeExpiry.test.ts'
       - '.github/workflows/h2-cartoes-pro-validation.yml'
 permissions:
   contents: read
@@ -32,7 +34,7 @@ jobs:
           cache: pnpm
       - run: pnpm install --frozen-lockfile
       - name: Planning and existing installment regression
-        run: pnpm exec vitest run server/cardPlanning.test.ts server/cartaoInstallmentSchedule.test.ts server/cartaoRetroactivePurchase.test.ts
+        run: pnpm exec vitest run server/cardPlanning.test.ts server/cartaoInstallmentSchedule.test.ts server/cartaoRetroactivePurchase.test.ts server/customerSessionBridgeExpiry.test.ts server/customerSessionRefreshRegression.test.ts
   visual-fixture:
     runs-on: ubuntu-24.04
     timeout-minutes: 15
@@ -56,6 +58,10 @@ jobs:
         run: |
           cp scripts/h2-cartoes-visual-smoke.mjs "$RUNNER_TEMP/h2-cards-browser/smoke.mjs"
           node "$RUNNER_TEMP/h2-cards-browser/smoke.mjs"
+      - name: Verify automatic access and logout with actual route and synthetic sessions
+        run: |
+          cp scripts/h2-cartoes-session-smoke.mjs "$RUNNER_TEMP/h2-cards-browser/session.mjs"
+          node "$RUNNER_TEMP/h2-cards-browser/session.mjs"
       - name: Save synthetic screenshots
         if: always()
         uses: actions/upload-artifact@v4
