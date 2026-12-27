@@ -46,11 +46,11 @@ const server=http.createServer(async(req,res)=>{
     return json(state.requestStatus,body);
   }
   if(req.url==='/api/site-access/verify'){
-    let raw='';for await(const chunk of req)raw+=chunk;const body=JSON.parse(raw);state.verified++;
-    if(state.verifyWait)await state.verifyWait;
+    let raw='';for await(const chunk of req)raw+=chunk;const body=JSON.parse(raw);const verificationId=++state.verified;
+    const gate=state.verifyWait;if(gate)await gate;
     if(state.verifyStatus!==200)return json(state.verifyStatus,{ok:false});
     if(body.code!=='012345')return json(401,{});
-    state.verifiedEmail=body.email;state.receipt=String(state.verified).padStart(64,'0');state.authorized=true;state.expiresAt=Date.now()+86400000;return json(200,{ok:true,expiresAt:state.expiresAt,verificationReceipt:state.receipt,customerSessionReusable:body.email==='authorized@example.test'&&['test-customer-token','new-customer-token'].includes(body.customerToken)});
+    state.verifiedEmail=body.email;state.receipt=String(verificationId).padStart(64,'0');state.authorized=true;state.expiresAt=Date.now()+86400000;return json(200,{ok:true,expiresAt:state.expiresAt,verificationReceipt:state.receipt,customerSessionReusable:body.email==='authorized@example.test'&&['test-customer-token','new-customer-token'].includes(body.customerToken)});
   }
   if(req.url==='/api/site-access/logout'){
     let raw='';for await(const chunk of req)raw+=chunk;const body=JSON.parse(raw||'{}');
@@ -255,6 +255,31 @@ try {
     await page.getByRole('button',{name:'Confirmar sessão atual',exact:true}).click();
     await page.waitForURL('**/protected');
     assert.equal(await page.evaluate(()=>localStorage.getItem('cp_token')),'new-customer-token');
+  });
+  await test('site-only visitors recover after two verifications complete out of order',async(page,context)=>{
+    const firstInput=await codeForm(page);await firstInput.fill('012345');
+    const second=await context.newPage();await second.goto(origin+'/site-access?next=/protected');
+    await second.getByLabel('E-mail autorizado').fill('other@example.test');
+    await second.getByRole('button',{name:'Enviar código',exact:true}).click();
+    await second.getByLabel('Código de 6 números').fill('012345');
+    let release;state.verifyWait=new Promise(resolve=>{release=resolve;});
+    try{
+      const req=page.waitForRequest(r=>r.url()===origin+'/api/site-access/verify');
+      await page.getByRole('button',{name:'Confirmar e entrar',exact:true}).click();await req;
+      await page.waitForFunction(()=>localStorage.getItem('h2_site_verification_latest')!==null);
+      // Wait for server acceptance before letting a different request bypass the gate.
+      const deadline=Date.now()+5000;
+      while(state.verified!==1&&Date.now()<deadline)await new Promise(resolve=>setTimeout(resolve,10));
+      assert.equal(state.verified,1);
+      state.verifyWait=null;
+      await second.getByRole('button',{name:'Confirmar e entrar',exact:true}).click();
+      await second.getByText('Não foi possível confirmar a sessão atual. Tente novamente sem solicitar outro código.',{exact:true}).waitFor();
+    }finally{release();}
+    await page.waitForURL('**/protected');await page.locator('#protected').waitFor();
+    await second.getByRole('button',{name:'Confirmar sessão atual',exact:true}).click();
+    await second.waitForURL('**/protected');await second.locator('#protected').waitFor();
+    assert.equal(await page.evaluate(()=>localStorage.getItem('cp_token')),null);
+    assert.equal(state.verified,2);assert.equal(state.loggedOut,0);
   });
   await test('mail verification works in browsers missing AbortSignal.timeout',async(page,context)=>{
     await context.addInitScript(()=>Object.defineProperty(AbortSignal,'timeout',{value:undefined,configurable:true,writable:true}));

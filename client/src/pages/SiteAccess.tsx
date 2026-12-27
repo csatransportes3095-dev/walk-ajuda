@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { closeSiteAccessSession, finishSiteAccessVerification, revokeLateSiteVerification, siteLogoutGeneration, siteLogoutInterrupted, siteVerificationGeneration, beginSiteVerification, completeSiteVerification, abandonSiteVerification, currentSiteVerificationResult, mayDiscardCustomerForVerification, SITE_LOGOUT_PENDING, SITE_LATE_REVOCATION } from '@/lib/siteAccessSessionClient';
+import { closeSiteAccessSession, finishSiteAccessVerification, revokeLateSiteVerification, siteLogoutGeneration, siteLogoutInterrupted, siteVerificationGeneration, beginSiteVerification, completeSiteVerification, abandonSiteVerification, siteContinuityDisposition, SITE_LOGOUT_PENDING, SITE_LATE_REVOCATION } from '@/lib/siteAccessSessionClient';
 import { normalizeSiteCode, validSiteCode, siteAccessReturnPath, SITE_ACCESS_DENIED_CODE, SITE_ACCESS_DENIED_MESSAGE } from '@shared/siteAccessCodePolicy';
 
 export default function SiteAccess() {
@@ -105,10 +105,16 @@ export default function SiteAccess() {
     if(response.status===401||response.status===403){
       setStage('email');setCode('');setMessage('A autorização do site mudou. Confirme o acesso novamente.');return;
     }
-    if(!response.ok||result.ok!==true||typeof result.customerSessionReusable!=='boolean'||
-       !currentSiteVerificationResult(siteSnapshot,result.verificationReceipt)||
-       (result.customerSessionReusable===false&&!mayDiscardCustomerForVerification(attempt.marker,attempt.receipt,result.verificationReceipt))||
-       !finishSiteAccessVerification(current,result.customerSessionReusable,attempt.generation)){
+    const disposition=response.ok&&result.ok===true
+      ?siteContinuityDisposition(siteSnapshot,result.verificationReceipt,current,result.customerSessionReusable,attempt.marker,attempt.receipt)
+      :'retry';
+    if(disposition==='identify'){
+      continuation.current=null;
+      setStage('email');setCode('');
+      setMessage('Outra verificação alterou o acesso. Seu login foi preservado. Confirme novamente o e-mail.');
+      return;
+    }
+    if(disposition!=='accept'||!finishSiteAccessVerification(current,result.customerSessionReusable,attempt.generation)){
       setMessage('Não foi possível confirmar a sessão atual. Tente novamente sem solicitar outro código.');return;
     }
     window.location.replace(next);

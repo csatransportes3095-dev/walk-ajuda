@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { SITE_CODE_LENGTH, SITE_CODE_ALPHABET, SITE_ACCESS_LIFETIME_MS, normalizeSiteCode, validSiteCode, displaySiteCode, siteAccessReturnPath } from '../shared/siteAccessCodePolicy';
-import { clearSiteCustomerState, closeSiteAccessSession, finishSiteAccessVerification, synchronizeSiteCustomerReset, SITE_CUSTOMER_RESET, siteLogoutGeneration, siteLogoutInterrupted, siteVerificationGeneration, beginSiteVerification, completeSiteVerification, abandonSiteVerification, currentSiteVerificationResult, mayDiscardCustomerForVerification, revokeLateSiteVerification, SITE_LATE_REVOCATION, SITE_LOGOUT_PENDING, SITE_HAD_CUSTOMER, siteCustomerLogoutDetected, siteSessionDeadlineExpired } from '../client/src/lib/siteAccessSessionClient';
+import { clearSiteCustomerState, closeSiteAccessSession, finishSiteAccessVerification, synchronizeSiteCustomerReset, SITE_CUSTOMER_RESET, siteLogoutGeneration, siteLogoutInterrupted, siteVerificationGeneration, beginSiteVerification, completeSiteVerification, abandonSiteVerification, currentSiteVerificationResult, mayDiscardCustomerForVerification, siteContinuityDisposition, revokeLateSiteVerification, SITE_LATE_REVOCATION, SITE_LOGOUT_PENDING, SITE_HAD_CUSTOMER, siteCustomerLogoutDetected, siteSessionDeadlineExpired } from '../client/src/lib/siteAccessSessionClient';
 function storage(){const values=new Map<string,string>();return {get length(){return values.size;},key:(index:number)=>Array.from(values.keys())[index]??null,getItem:(key:string)=>values.get(key)??null,setItem:(key:string,value:string)=>values.set(key,value),removeItem:(key:string)=>{values.delete(key);}};}
 beforeEach(()=>{vi.stubGlobal('localStorage',storage());vi.stubGlobal('sessionStorage',storage());vi.stubGlobal('window',{dispatchEvent:vi.fn()});});
 afterEach(()=>{vi.unstubAllGlobals();vi.restoreAllMocks();});
@@ -186,6 +186,31 @@ describe('site session logout and absolute expiry',()=>{
     expect(completeSiteVerification(second,b)).toBe(true);
     expect(currentSiteVerificationResult(siteVerificationGeneration(),b)).toBe(true);
     expect(mayDiscardCustomerForVerification(second,b,b)).toBe(true);
+  });
+  it('allows site-only access after out-of-order verification but preserves a mismatched customer bearer',()=>{
+    const first=beginSiteVerification(),second=beginSiteVerification();
+    const a='a'.repeat(64),b='b'.repeat(64);
+    expect(completeSiteVerification(second,b)).toBe(false);
+    expect(siteContinuityDisposition(siteVerificationGeneration(),b,'',false,second,b)).toBe('retry');
+    expect(completeSiteVerification(first,a)).toBe(false);
+    const snapshot=siteVerificationGeneration();
+    expect(siteContinuityDisposition(snapshot,a,'',false,first,a)).toBe('accept');
+    expect(siteContinuityDisposition(snapshot,a,'',false,second,b)).toBe('accept');
+    localStorage.setItem('cp_token','replacement');
+    expect(siteContinuityDisposition(snapshot,a,'replacement',false,first,a)).toBe('identify');
+    expect(siteContinuityDisposition(snapshot,a,'replacement',false,second,b)).toBe('identify');
+    expect(localStorage.getItem('cp_token')).toBe('replacement');
+    expect(siteContinuityDisposition(snapshot,a,'replacement',true,second,b)).toBe('accept');
+    expect(siteContinuityDisposition(snapshot,a,'',false,first,a)).toBe('retry');
+  });
+  it('a legacy pending logout without proof never revokes a replacement customer credential',async()=>{
+    localStorage.setItem(SITE_LOGOUT_PENDING,'legacy-marker');
+    localStorage.setItem('cp_token','replacement');
+    const fetcher=vi.fn().mockResolvedValue({ok:true});
+    await closeSiteAccessSession('replacement',fetcher);
+    expect(fetcher.mock.calls.map(c=>c[0])).toEqual(['/api/site-access/logout']);
+    expect(localStorage.getItem('cp_token')).toBe('replacement');
+    expect(localStorage.getItem(SITE_LOGOUT_PENDING)).toBeNull();
   });
   it('calls the server logout and only then clears the pending marker',async()=>{
     localStorage.setItem('cp_token','test-bearer');const fetcher=vi.fn().mockResolvedValue({ok:true});

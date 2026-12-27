@@ -150,6 +150,16 @@ export function mayDiscardCustomerForVerification(marker:string,attemptReceipt:s
   return localStorage.getItem(SITE_VERIFICATION_LATEST)===marker&&attemptReceipt===resultReceipt&&activeSiteVerifications().length===0;
 }
 
+// A settled cookie can authorize site-only access even when an older
+// verification finished last. A nonempty rejected credential, however, must
+// not be cleared by a superseded attempt. Return to explicit identification.
+export function siteContinuityDisposition(snapshot:string,receipt:string,customerToken:string,reusable:unknown,marker:string,attemptReceipt:string):'retry'|'identify'|'accept'{
+  if(typeof reusable!=='boolean'||!currentSiteVerificationResult(snapshot,receipt))return 'retry';
+  if(customerToken!== (localStorage.getItem('cp_token')||''))return 'retry';
+  if(customerToken&&reusable===false&&!mayDiscardCustomerForVerification(marker,attemptReceipt,receipt))return 'identify';
+  return 'accept';
+}
+
 // A site challenge is not customer logout. Reuse only the same bearer
 // independently matched by the server to the newly verified email.
 export function finishSiteAccessVerification(customerToken:string, customerSessionReusable:unknown, generation=siteLogoutGeneration()):boolean {
