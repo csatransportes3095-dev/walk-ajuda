@@ -15,7 +15,7 @@ permissions:
   contents: read
 jobs:
   session-continuity:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 20
     env:
       TZ: UTC
@@ -29,6 +29,15 @@ jobs:
         ports: ['3306:3306']
         options: >-
           --health-cmd="mysqladmin ping -h 127.0.0.1 -pisolated-session-policy-test"
+          --health-interval=10s --health-timeout=5s --health-retries=12
+      site-mysql:
+        image: mysql:8.4
+        env:
+          MYSQL_ROOT_PASSWORD: isolated-site-code-test
+          MYSQL_DATABASE: h2_site_code_test
+        ports: ['33306:3306']
+        options: >-
+          --health-cmd="mysqladmin ping -h 127.0.0.1 -pisolated-site-code-test"
           --health-interval=10s --health-timeout=5s --health-retries=12
     steps:
       - uses: actions/checkout@v4
@@ -46,7 +55,8 @@ jobs:
       - name: Validate exact expiry, actual MySQL OTP continuity and existing security policy
         env:
           CUSTOMER_SESSION_POLICY_TEST_DB_URL: mysql://root:isolated-session-policy-test@127.0.0.1:3306/h2_customer_session_policy_test
-        run: pnpm exec vitest run server/siteAccessOwnPolicy.test.ts server/siteAccessGateway.http.test.ts server/customerSessionPolicy.test.ts server/customerSessionPolicyMysql.test.ts server/customerSessionBridgeExpiry.test.ts server/customerSessionRefreshRegression.test.ts server/customerOtpCutoverRoutes.test.ts
+          SITE_CODE_TEST_DB_URL: mysql://root:isolated-site-code-test@127.0.0.1:33306/h2_site_code_test
+        run: pnpm exec vitest run server/siteAccessOwnCodes.mysql.test.ts server/siteAccessOwnPolicy.test.ts server/siteAccessGateway.http.test.ts server/customerSessionPolicy.test.ts server/customerSessionPolicyMysql.test.ts server/customerSessionBridgeExpiry.test.ts server/customerSessionRefreshRegression.test.ts server/customerOtpCutoverRoutes.test.ts
       - name: Build without deployment and run browser regression
         run: |
           pnpm build

@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { SITE_CODE_LENGTH, SITE_CODE_ALPHABET, SITE_ACCESS_LIFETIME_MS, normalizeSiteCode, validSiteCode, displaySiteCode, siteAccessReturnPath } from '../shared/siteAccessCodePolicy';
-import { clearSiteCustomerState, closeSiteAccessSession, finishSiteAccessVerification, SITE_LOGOUT_PENDING, SITE_HAD_CUSTOMER, siteCustomerLogoutDetected, siteSessionDeadlineExpired } from '../client/src/lib/siteAccessSessionClient';
+import { clearSiteCustomerState, closeSiteAccessSession, finishSiteAccessVerification, synchronizeSiteCustomerReset, SITE_CUSTOMER_RESET, SITE_LOGOUT_PENDING, SITE_HAD_CUSTOMER, siteCustomerLogoutDetected, siteSessionDeadlineExpired } from '../client/src/lib/siteAccessSessionClient';
 function storage(){const values=new Map<string,string>();return {getItem:(key:string)=>values.get(key)??null,setItem:(key:string,value:string)=>values.set(key,value),removeItem:(key:string)=>{values.delete(key);}};}
 beforeEach(()=>{vi.stubGlobal('localStorage',storage());vi.stubGlobal('sessionStorage',storage());vi.stubGlobal('window',{dispatchEvent:vi.fn()});});
 afterEach(()=>{vi.unstubAllGlobals();vi.restoreAllMocks();});
@@ -32,18 +32,41 @@ describe('site session logout and absolute expiry',()=>{
     expect(localStorage.getItem('cp_token')).toBe('existing');
     expect(sessionStorage.getItem(SITE_HAD_CUSTOMER)).toBeNull();
   });
-  it.each([false,undefined,'true'])('does not reuse an unconfirmed customer bearer: %s',value=>{
+  it('clears only a credential explicitly rejected by the server',()=>{
     localStorage.setItem('cp_token','existing');
-    finishSiteAccessVerification('existing',value);
+    expect(finishSiteAccessVerification('existing',false)).toBe(true);
     expect(localStorage.getItem('cp_token')).toBeNull();
+    expect(localStorage.getItem(SITE_CUSTOMER_RESET)).toMatch(/^done:/);
+    expect(synchronizeSiteCustomerReset()).toBe('reset');
+    expect(synchronizeSiteCustomerReset()).toBe('none');
   });
-  it('never reuses a replaced token or a token with a pending explicit logout',()=>{
-    localStorage.setItem('cp_token','new');finishSiteAccessVerification('old',true);
-    expect(localStorage.getItem('cp_token')).toBeNull();
+  it.each([undefined,'true',null])('preserves credentials for inconclusive validation: %s',value=>{
+    localStorage.setItem('cp_token','existing');
+    expect(finishSiteAccessVerification('existing',value)).toBe(false);
+    expect(localStorage.getItem('cp_token')).toBe('existing');
+  });
+  it('preserves a newer token even when the request had no token',()=>{
+    localStorage.setItem('cp_token','new');
+    expect(finishSiteAccessVerification('old',true)).toBe(false);
+    expect(finishSiteAccessVerification('',undefined)).toBe(false);
+    expect(localStorage.getItem('cp_token')).toBe('new');
+  });
+  it('never completes verification over pending explicit logout',()=>{
     localStorage.setItem('cp_token','existing');localStorage.setItem(SITE_LOGOUT_PENDING,'1');
-    finishSiteAccessVerification('existing',true);
-    expect(localStorage.getItem('cp_token')).toBeNull();
+    expect(finishSiteAccessVerification('existing',true)).toBe(false);
+    expect(localStorage.getItem('cp_token')).toBe('existing');
     expect(localStorage.getItem(SITE_LOGOUT_PENDING)).toBe('1');
+  });
+  it('consumes verification-driven reset per tab instead of triggering logout',()=>{
+    sessionStorage.setItem(SITE_HAD_CUSTOMER,'1');
+    localStorage.setItem(SITE_CUSTOMER_RESET,'pending:generation');
+    expect(synchronizeSiteCustomerReset()).toBe('pending');
+    localStorage.setItem(SITE_CUSTOMER_RESET,'done:generation');
+    expect(synchronizeSiteCustomerReset()).toBe('reset');
+    expect(sessionStorage.getItem(SITE_HAD_CUSTOMER)).toBeNull();
+    expect(synchronizeSiteCustomerReset()).toBe('none');
+    sessionStorage.setItem(SITE_HAD_CUSTOMER,'1');
+    expect(siteCustomerLogoutDetected('later-token','',true)).toBe(true);
   });
   it('calls the server logout and only then clears the pending marker',async()=>{
     localStorage.setItem('cp_token','test-bearer');const fetcher=vi.fn().mockResolvedValue({ok:true});

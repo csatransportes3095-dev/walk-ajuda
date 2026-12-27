@@ -5,6 +5,9 @@ import { request as httpRequest, type Server } from 'node:http';
 import express from 'express';
 import { parse as cookies } from 'cookie';
 import { createHmac } from 'node:crypto';
+// Real MySQL site-code ledger and HTTP; customer lookup is controlled here.
+const continuity=vi.hoisted(()=>({check:vi.fn()}));
+vi.mock('./siteAccessCustomerContinuity',()=>({canReuseCustomerSessionAfterSiteCode:continuity.check}));
 import { registerSiteIdentity } from './siteAccessIdentity';
 import { createSiteAccessGateway } from './siteAccessGateway';
 import { ensureOwnSiteCodeStore, reserveOwnSiteCode, finishOwnSiteCodeDelivery, consumeOwnSiteCode, readOwnSiteSession, ownCodeFingerprint, generateOwnSiteCode } from './siteAccessOwnCodes';
@@ -52,7 +55,7 @@ describe.skipIf(!url)('own site codes: isolated MySQL, actual HTTP routes and ga
     port=(server.address() as import('node:net').AddressInfo).port;
   },30000);
   beforeEach(async()=>{
-    now=Date.now();available=true;
+    now=Date.now();available=true;continuity.check.mockReset().mockResolvedValue(false);
     for(const table of ['siteAccessSessionsV2','siteAccessCodeLedgerV2','siteAccessLimitsV2','siteAccessEntries','siteAccessConfig'])await query('DELETE FROM '+table);
     await query("INSERT INTO siteAccessConfig VALUES (1,'restricted')");
     await query("INSERT INTO siteAccessEntries (id,email,status,sessionVersion,expiresAt,customerId,displayName) VALUES (1,?,'active',1,NULL,NULL,'Somente autorizado'),(2,?,'active',1,NULL,NULL,'Segundo'),(3,'suspended@example.test','suspended',1,NULL,NULL,'Suspenso'),(4,'expired@example.test','active',1,?,NULL,'Vencido')",[email,other,new Date(now-60000)]);
@@ -64,6 +67,35 @@ describe.skipIf(!url)('own site codes: isolated MySQL, actual HTTP routes and ga
     expect((await session(cookie)).body.authorized).toBe(true);
     expect((await call('/private-probe',{}, {cookie},'GET')).status).toBe(200);
     expect(await query("SHOW TABLES LIKE 'customers'")).toHaveLength(0);
+  });
+  it('keeps the code unconsumed when customer lookup fails and allows retry',async()=>{
+    const code=await issue(),customerToken='h2otp_'+'a'.repeat(64);
+    continuity.check.mockRejectedValueOnce(new Error('synthetic lookup outage'));
+    const failed=await call('/api/site-access/verify',{email,code,customerToken});
+    expect(failed.status).toBe(503);
+    expect(failed.headers['set-cookie']).toBeUndefined();
+    expect(await query('SELECT * FROM siteAccessSessionsV2')).toHaveLength(0);
+    expect((await query('SELECT consumedAt FROM siteAccessCodeLedgerV2'))[0].consumedAt).toBeNull();
+    continuity.check.mockResolvedValue(true);
+    const retried=await call('/api/site-access/verify',{email,code,customerToken});
+    expect(retried.status).toBe(200);
+    expect(retried.body.customerSessionReusable).toBe(true);
+  });
+  it('revalidates replacement tokens only with a current authorized site cookie',async()=>{
+    const {cookie}=await login(),customerToken='h2otp_'+'b'.repeat(64);
+    continuity.check.mockClear().mockResolvedValue(true);
+    expect((await call('/api/site-access/session',{customerToken})).status).toBe(401);
+    expect(continuity.check).not.toHaveBeenCalled();
+    const allowed=await call('/api/site-access/session',{customerToken},{cookie});
+    expect(allowed.status).toBe(200);
+    expect(allowed.body).toEqual({ok:true,customerSessionReusable:true});
+    expect(continuity.check).toHaveBeenCalledWith(db,customerToken,email);
+    expect(allowed.headers['set-cookie']).toBeUndefined();
+    continuity.check.mockRejectedValueOnce(new Error('synthetic lookup outage'));
+    expect((await call('/api/site-access/session',{customerToken},{cookie})).status).toBe(503);
+    expect((await session(cookie)).body.authorized).toBe(true);
+    now+=SITE_ACCESS_LIFETIME_MS;
+    expect((await call('/api/site-access/session',{customerToken},{cookie})).status).toBe(401);
   });
   it('normalizes authorized emails before lookup without requiring a customerId',async()=>{
     await issue(' AUTHORIZED@EXAMPLE.TEST ');expect(delivery.mock.calls[0][0]).toBe(email);
