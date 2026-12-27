@@ -14,3 +14,5 @@
 - Testes unitários focados: `pnpm exec vitest run server/cardPlanning.test.ts server/cartaoInstallmentSchedule.test.ts server/cartaoRetroactivePurchase.test.ts`. Build: `pnpm build`. A revisão visual autenticada deve verificar viewport de 320/360/390/768/1280px, teclado, valores longos, falha de rede, zero cartões, alertas e navegação. Os testes não substituem revisão de dados reais.
 - Não há alteração de schema, migrations ou permissões. Rollback: reverter esta PR ou restaurar o SHA de produção anterior, após confirmar compatibilidade e autorização de deploy; nenhuma reversão de registro financeiro necessária por este diff.
 - Não modificar /gastos, ValidraPay, checkout, H2 Finance ou serviços Render. Não fazer merge/deploy nesta etapa sem autorização específica.
+
+- Complemento: acesso direto às três ferramentas, projeção com saldo anterior explícito, soma de vencimentos no mesmo dia e radar de coincidências exatas em lançamentos avulsos de um cartão. Radar não declara fraude nem realiza exclusões/estornos. Não considera parcelas como duplicidades. Ainda não detecta cobranças recorrentes externas ou estornos ausentes sem dados bancários.

@@ -6,7 +6,7 @@ const date=(d:string)=>d.split("-").reverse().join("/");
 const month=(m:string)=>m.slice(5)+"/"+m.slice(0,4);
 const panel="rounded-2xl border border-slate-700/80 bg-slate-900/80 p-4 min-w-0";
 const input="mt-1 min-h-11 w-full min-w-0 rounded-xl border border-slate-600 bg-slate-950 px-3 py-2 text-base text-white focus-visible:outline-2 focus-visible:outline-emerald-400";
-type Tab="smart"|"agenda"|"forecast";
+export type SmartTab="smart"|"agenda"|"forecast";
 function Projection({cards,today,parts=[]}:{cards:readonly Card[];today:string;parts?:readonly PlannedPart[]}){
  const result=projectMonths(cards,today,parts);
  const max=Math.max(1,...result.months.map(m=>m.existing+m.simulated));
@@ -18,21 +18,22 @@ function Projection({cards,today,parts=[]}:{cards:readonly Card[];today:string;p
     {m.simulated>0&&<p className="text-xs text-emerald-300">+ {brl(m.simulated)} da compra simulada</p>}
   </div>)}
   {result.outside>0&&<p className="text-xs text-amber-200">Compromissos após os 12 meses exibidos: {brl(result.outside)}.</p>}
+  {result.prior>0&&<p className="text-xs text-amber-200">Saldo pendente de meses anteriores: {brl(result.prior)} (fora das barras).</p>}
   {result.undated>0&&<p className="text-xs text-amber-200">Faturas sem vencimento válido: {brl(result.undated)}. Confira os dados.</p>}
   <p className="text-xs leading-relaxed text-slate-300">Projeção das faturas cadastradas pelo mês de vencimento; não inclui compras futuras desconhecidas, juros, renda ou despesas de outros módulos. Não é um extrato bancário.</p>
  </div>;
 }
-export default function CardsSmartPanel({cards,onOpenCard}:{cards:readonly Card[];onOpenCard:(id:number)=>void}){
- const [tab,setTab]=useState<Tab>("smart"),[value,setValue]=useState(""),[count,setCount]=useState("1"),[cash,setCash]=useState(""),[purchase,setPurchase]=useState(todaySP),[selected,setSelected]=useState<number|null>(null);
+export default function CardsSmartPanel({cards,onOpenCard,tab,onTabChange}:{cards:readonly Card[];onOpenCard:(id:number)=>void;tab:SmartTab;onTabChange:(tab:SmartTab)=>void}){
+ const [value,setValue]=useState(""),[count,setCount]=useState("1"),[cash,setCash]=useState(""),[purchase,setPurchase]=useState(todaySP),[selected,setSelected]=useState<number|null>(null);
  const today=todaySP(),total=parseMoney(value),cashValue=parseMoney(cash);
  const options=total!==null?planPurchase(cards,total,Number(count),purchase,today):[];
  const chosen=options.find(o=>o.card.id===selected)??options.find(o=>o.fit==="fit")??options[0];
  const recommended=options.find(o=>o.fit==="fit");
  const events=calendar(cards,today);
  const tabs=[{id:"smart" as const,icon:BrainCircuit,label:"Smart Card"},{id:"agenda" as const,icon:CalendarDays,label:"Agenda"},{id:"forecast" as const,icon:ChartColumnIncreasing,label:"12 meses"}];
- return <section className={panel+" space-y-4"} aria-label="Inteligência de cartões">
+ return <section id="h2-smart-tools" className={panel+" space-y-4 scroll-mt-4"} aria-label="Inteligência de cartões">
   <div><p className="text-xs font-semibold tracking-widest text-emerald-300">H2 INTELIGÊNCIA</p><h2 className="text-xl font-bold text-white">Planeje antes de comprar</h2><p className="mt-1 text-sm text-slate-300">Simule compras, compare prazos e antecipe as próximas faturas.</p></div>
-  <div className="grid grid-cols-3 gap-1 rounded-xl bg-slate-950 p-1">{tabs.map(({id,icon:Icon,label})=><button key={id} type="button" aria-pressed={tab===id} onClick={()=>setTab(id)} className={"flex min-h-12 min-w-0 flex-col items-center justify-center gap-1 rounded-lg px-1 py-2 text-xs font-semibold focus-visible:outline-2 focus-visible:outline-emerald-300 "+(tab===id?"bg-slate-700 text-emerald-200":"text-slate-300")}><Icon size={19}/>{label}</button>)}</div>
+  <div className="grid grid-cols-3 gap-1 rounded-xl bg-slate-950 p-1">{tabs.map(({id,icon:Icon,label})=><button key={id} type="button" aria-pressed={tab===id} onClick={()=>onTabChange(id)} className={"flex min-h-12 min-w-0 flex-col items-center justify-center gap-1 rounded-lg px-1 py-2 text-xs font-semibold focus-visible:outline-2 focus-visible:outline-emerald-300 "+(tab===id?"bg-slate-700 text-emerald-200":"text-slate-300")}><Icon size={19}/>{label}</button>)}</div>
   {tab==="smart"&&<div className="space-y-4">
    <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
     <label className="text-sm font-medium text-slate-200">Valor total da compra (R$)<input className={input} inputMode="decimal" placeholder="1500,00" value={value} onChange={e=>{setValue(e.target.value);setSelected(null)}} aria-invalid={!!value&&(total===null||total<=0)}/></label>

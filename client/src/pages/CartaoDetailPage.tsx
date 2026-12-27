@@ -4,6 +4,7 @@ import { trpc } from "@/lib/trpc";
 import { toast } from "sonner";
 import { ArrowLeft, Plus, Trash2, Edit3, CheckCircle, ShoppingBag, Calendar, TrendingUp, AlertTriangle, CreditCard, Repeat, X, ChevronDown, Pencil, ChevronRight } from "lucide-react";
 import { BandeiraLogo } from "@/components/BandeiraLogo";
+import {duplicateCharges} from "@shared/cardPlanning";
 
 const GRADIENTS: Record<string, string> = {
   purple: "linear-gradient(135deg, #6750A4 0%, #9C27B0 100%)",
@@ -213,7 +214,7 @@ export default function CartaoDetailPage() {
   const [tab, setTab] = useState<"gastos" | "pagamentos" | "parcelamentos">("gastos");
 
   const { data: cartao, isLoading: cartaoLoading, refetch: refetchCartao } = trpc.cartoes.cartoes.get.useQuery({ id }, { enabled: !!id, refetchOnWindowFocus: true });
-  const { data: gastos = [] } = trpc.cartoes.gastos.list.useQuery({ cartaoId: id }, { enabled: !!id });
+  const { data: gastos = [], isLoading: gastosLoading, isError: gastosError } = trpc.cartoes.gastos.list.useQuery({ cartaoId: id }, { enabled: !!id });
   const { data: pagamentos = [] } = trpc.cartoes.pagamentos.list.useQuery({ cartaoId: id }, { enabled: !!id });
   const { data: parcelamentos = [] } = trpc.cartoes.parcelamentos.list.useQuery({ cartaoId: id }, { enabled: !!id });
   const { data: categoriasList = [] } = trpc.cartoes.categorias.list.useQuery();
@@ -428,6 +429,7 @@ export default function CartaoDetailPage() {
   })();
 
   const totalItensGastos = parcelamentoIds.length + gastosAvulsos.length;
+  const possibleDuplicates=gastosError?[]:duplicateCharges(gastos);
 
   return (
     <div style={{ minHeight: "100dvh", background: "linear-gradient(180deg, #0a0a0f 0%, #0d0a1a 100%)", fontFamily: "'Inter', 'Roboto',sans-serif", paddingBottom: 100 }}>
@@ -473,7 +475,7 @@ export default function CartaoDetailPage() {
           )}
 
           {/* 6 métricas claras */}
-          <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 8, marginBottom: 16 }}>
+          <div style={{ display: "grid", gridTemplateColumns: "repeat(2,minmax(0,1fr))", gap: 8, marginBottom: 16 }}>
             {[
               { label: "Total à Vista",    value: fmt(totalAVista),    color: "#fff",                                           icon: <ShoppingBag size={11} />,  hint: "Compras avulsas" },
               { label: "Total Parcelado",  value: fmt(totalParcelado), color: "#fff",                                           icon: <Repeat size={11} />,       hint: "Todas as parcelas" },
@@ -488,7 +490,7 @@ export default function CartaoDetailPage() {
                 </div>
                 <div style={{ minWidth: 0 }}>
                   <div style={{ fontSize: 9, color: "rgba(255,255,255,0.55)", textTransform: "uppercase", letterSpacing: 0.4, marginBottom: 2 }}>{item.label}</div>
-                  <div style={{ fontSize: 13, fontWeight: 700, color: item.color, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>{item.value}</div>
+                  <div style={{ fontSize: 14, fontWeight: 700, color: item.color, overflowWrap: "anywhere" }}>{item.value}</div>
                   {(item as any).hint && <div style={{ fontSize: 8, color: "rgba(255,255,255,0.4)", marginTop: 1 }}>{(item as any).hint}</div>}
                 </div>
               </div>
@@ -614,6 +616,11 @@ export default function CartaoDetailPage() {
         />
       )}
 
+      <details className="mx-4 mt-4 rounded-2xl border border-slate-700 bg-slate-900 p-4 text-white">
+        <summary className="min-h-8 cursor-pointer font-semibold">Radar de cobranças · {gastosError?"indisponível":gastosLoading?"carregando":possibleDuplicates.length+" grupo(s) para conferir"}</summary>
+        <p className="mt-2 text-sm leading-relaxed text-slate-300">Compara lançamentos avulsos do mesmo cartão por descrição, data original e valor. Compras iguais podem ser legítimas; nenhum lançamento é excluído ou estornado automaticamente.</p>
+        {gastosError?<p role="alert" className="mt-2 text-sm text-amber-200">Não foi possível verificar os lançamentos.</p>:gastosLoading?<p role="status" className="mt-2 text-sm text-slate-300">Consultando lançamentos…</p>:possibleDuplicates.length===0?<p className="mt-2 text-sm text-emerald-200">Nenhuma coincidência exata encontrada nos dados analisados.</p>:<div className="mt-3 space-y-2">{possibleDuplicates.map(group=><div key={group.ids.join(":")} className="rounded-xl border border-amber-600/50 p-3"><p className="break-words font-semibold">{group.description}</p><p className="mt-1 text-sm text-amber-200">{group.ids.length} lançamentos de {fmt(group.amount/100)} em {group.date.split("-").reverse().join("/")}</p><p className="mt-1 break-words text-xs text-slate-300">Registros H2: {group.ids.join(", ")}. Compare com a fatura do emissor.</p></div>)}</div>}
+      </details>
       {/* ── Tabs ── */}
       <div style={{ padding: "16px 16px 0" }}>
         <div style={{ display: "flex", background: "rgba(255,255,255,0.05)", borderRadius: 50, padding: 4, boxShadow: "0 1px 4px rgba(0,0,0,0.08)", gap: 2 }}>

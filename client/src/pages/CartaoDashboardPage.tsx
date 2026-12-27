@@ -2,9 +2,9 @@ import {useState} from "react";
 import {useLocation} from "wouter";
 import {trpc} from "@/lib/trpc";
 import {toast} from "sonner";
-import {Plus,LogOut,AlertTriangle,ChevronRight,Wallet,ShoppingCart,CreditCard,Eye,EyeOff,Search,ChartPie,CalendarDays} from "lucide-react";
+import {Plus,LogOut,AlertTriangle,ChevronRight,Wallet,ShoppingCart,CreditCard,Eye,EyeOff,Search,ChartPie,CalendarDays,BrainCircuit,BarChart3} from "lucide-react";
 import {BandeiraLogoPequena} from "@/components/BandeiraLogo";
-import CardsSmartPanel from "@/components/cartoes/CardsSmartPanel";
+import CardsSmartPanel,{type SmartTab} from "@/components/cartoes/CardsSmartPanel";
 import {normalizeCard,overdue,summarize,type Card} from "@shared/cardPlanning";
 
 const GRADIENTS: Record<string, string> = {
@@ -47,6 +47,8 @@ const surface="min-w-0 rounded-2xl border border-slate-700/80 bg-slate-900/80 p-
 export default function DashboardPage(){
  const [,navigate]=useLocation();
  const [showAdd,setShowAdd]=useState(false),[hidden,setHidden]=useState(false),[search,setSearch]=useState(""),[sort,setSort]=useState("name");
+ const [smartTab,setSmartTab]=useState<SmartTab>("smart");
+ const jumpTo=(tab:SmartTab)=>{setSmartTab(tab);document.getElementById("h2-smart-tools")?.scrollIntoView({block:"start",behavior:"auto"})};
  const utils=trpc.useUtils();
  const {data:user}=trpc.cartoes.auth.me.useQuery(undefined,{retry:false});
  const query=trpc.cartoes.cartoes.list.useQuery(undefined,{refetchOnWindowFocus:true});
@@ -64,7 +66,7 @@ export default function DashboardPage(){
    <header className="mb-5 flex flex-wrap items-center justify-between gap-3">
     <div className="flex min-w-0 items-center gap-3"><div className="flex h-12 w-12 shrink-0 items-center justify-center rounded-2xl bg-emerald-950 text-emerald-300"><CreditCard size={25}/></div><div className="min-w-0"><p className="text-xs font-semibold tracking-widest text-emerald-300">H2 COLOMBIANO</p><h1 className="text-2xl font-bold tracking-tight">Cartões PRO</h1><p className="text-sm text-slate-300">{name?"Olá, "+name+" · ":""}Sua central de crédito</p></div></div>
     <div className="flex flex-wrap items-center gap-2">
-     <button type="button" aria-label={hidden?"Mostrar valores financeiros":"Ocultar valores financeiros"} aria-pressed={hidden} onClick={()=>setHidden(v=>!v)} className="flex h-11 w-11 items-center justify-center rounded-xl border border-slate-600 bg-slate-900 text-slate-200">{hidden?<EyeOff size={20}/>:<Eye size={20}/>}</button>
+     <button type="button" aria-label={hidden?"Mostrar valores financeiros":"Ocultar valores financeiros"} aria-pressed={hidden} onClick={()=>{setHidden(!hidden);if(!hidden&&sort==="limit")setSort("name")}} className="flex h-11 w-11 items-center justify-center rounded-xl border border-slate-600 bg-slate-900 text-slate-200">{hidden?<EyeOff size={20}/>:<Eye size={20}/>}</button>
      <button type="button" onClick={()=>navigate("/gastos")} className="min-h-11 rounded-xl border border-slate-600 px-3 text-sm font-semibold text-slate-200">Planilha</button>
      <button type="button" aria-label="Sair da conta" disabled={logout.isPending} onClick={()=>{if(window.confirm("Sair da conta?"))logout.mutate()}} className="flex h-11 w-11 items-center justify-center rounded-xl border border-slate-600 bg-slate-900"><LogOut size={20}/></button>
     </div>
@@ -81,6 +83,7 @@ export default function DashboardPage(){
       <p className="text-xs text-slate-300">Limites são dados cadastrados e não constituem saldo bancário nem garantia de aprovação. A soma não é um limite único utilizável.</p>
       {summary.review>0&&<p className="text-xs text-amber-200">{summary.review} cartão(ões) com dados ou baixas históricas a conferir.</p>}
      </section>
+     {!hidden&&<div className="mb-4 grid grid-cols-3 gap-2" aria-label="Acesso rápido à inteligência">{([{id:"smart",label:"Simular compra",icon:BrainCircuit},{id:"agenda",label:"Agenda",icon:CalendarDays},{id:"forecast",label:"Ver 12 meses",icon:BarChart3}] as const).map(({id,label,icon:Icon})=><button key={id} type="button" onClick={()=>jumpTo(id)} className="flex min-h-16 min-w-0 flex-col items-center justify-center gap-1 rounded-xl border border-slate-700 bg-slate-900 p-2 text-center text-xs font-semibold text-emerald-200 focus-visible:outline-2 focus-visible:outline-emerald-300"><Icon size={21}/>{label}</button>)}</div>}
      {alerts.length>0&&<section aria-label="Faturas vencidas" className="mb-4 space-y-2"><h2 className="text-base font-semibold text-rose-200">Faturas que precisam de atenção</h2>{alerts.map(({card,invoice})=><button type="button" key={card.id+":"+invoice.id} onClick={()=>openCard(card.id)} className="flex min-h-14 w-full items-center gap-3 rounded-xl border border-rose-800 bg-rose-950/40 p-3 text-left"><AlertTriangle size={22} className="shrink-0 text-rose-300"/><span className="min-w-0 flex-1"><span className="block break-words font-semibold">{card.name}</span><span className="block text-sm text-rose-200">Venceu em {date(invoice.due)}</span></span><span className="font-semibold tabular-nums text-rose-200">{money(invoice.remaining)}</span><ChevronRight className="shrink-0" size={16}/></button>)}</section>}
     </>}
     <div className="grid items-start gap-4 lg:grid-cols-[minmax(0,1fr)_minmax(0,1fr)]">
@@ -105,7 +108,7 @@ export default function DashboardPage(){
        })}
       </>}
      </section>
-     {cards.length>0&&(hidden?<section className={surface+" text-sm text-slate-300"}>Valores ocultos. Mostre os valores no cabeçalho para usar a inteligência de compras.</section>:<CardsSmartPanel cards={cards} onOpenCard={openCard}/>)}
+     {cards.length>0&&(hidden?<section className={surface+" text-sm text-slate-300"}>Valores ocultos. Mostre os valores no cabeçalho para usar a inteligência de compras.</section>:<CardsSmartPanel cards={cards} onOpenCard={openCard} tab={smartTab} onTabChange={setSmartTab}/>)}
     </div>
    </>}
   </div>

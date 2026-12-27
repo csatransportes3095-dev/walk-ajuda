@@ -56,9 +56,11 @@ function dayNumber(value: unknown): number | null {
   return Number.isInteger(n)&&n>=1&&n<=31?n:null;
 }
 function positiveId(value: unknown): number | null {
+  if(typeof value!=="number"&&(typeof value!=="string"||!/^\d+$/.test(value)))return null;
   const n=Number(value);return Number.isSafeInteger(n)&&n>0?n:null;
 }
 function asInvoice(raw: InvoiceInput): Invoice | null {
+  if(!raw||typeof raw!=="object")return null;
   const id=positiveId(raw.id),remaining=cents(raw.remainingAmount);
   if(id===null||remaining===null||remaining<0)return null;
   const due=isoDay(raw.dueDate),closing=isoDay(raw.closingDate),status=String(raw.status??"");
@@ -66,9 +68,10 @@ function asInvoice(raw: InvoiceInput): Invoice | null {
   return {id,remaining,due,closing,competence,status,review:!due||!closing||!competence||!["ABERTA","A_VENCER","VENCE_HOJE","VENCIDA","PAGA"].includes(status)||(status==="PAGA"&&remaining>0)||Number(raw.requiresReview??0)>0||(cents(raw.legacyPaidAmount)??0)>0};
 }
 export function normalizeCard(raw: CardInput): Card | null {
+  if(!raw||typeof raw!=="object")return null;
   const id=positiveId(raw.id);if(id===null)return null;
   const byId=new Map<number,Invoice>();
-  const all=[...(raw.invoices??[]),raw.faturaAtualInvoice,raw.proximaFaturaInvoice,...(raw.faturasVencidas??[])].filter((x):x is InvoiceInput=>!!x);
+  const all=[...(Array.isArray(raw.invoices)?raw.invoices:[]),raw.faturaAtualInvoice,raw.proximaFaturaInvoice,...(Array.isArray(raw.faturasVencidas)?raw.faturasVencidas:[])].filter((x):x is InvoiceInput=>!!x);
   let review=!Array.isArray(raw.invoices);
   for(const entry of all){
     const next=asInvoice(entry);
@@ -137,22 +140,23 @@ export function planPurchase(cards: readonly Card[],total: number,count: number,
   return results.sort((a,b)=>order[a.fit]-order[b.fit]||(b.days??-1)-(a.days??-1)||(b.remaining??-Infinity)-(a.remaining??-Infinity)||a.card.id-b.card.id);
 }
 export function projectMonths(cards: readonly Card[],today:string,parts:readonly PlannedPart[]=[]){
-  if(isoDay(today)!==today)return {months:[],outside:0,undated:0};
+  if(isoDay(today)!==today)return {months:[],outside:0,undated:0,prior:0};
   const start=today.slice(0,7);
   const months=Array.from({length:12},(_,i)=>({month:monthDay(start,1,i).slice(0,7),existing:0,simulated:0}));
   const byMonth=new Map(months.map(m=>[m.month,m]));
-  let outside=0,undated=0;
+  let outside=0,undated=0,prior=0;
   for(const card of cards)for(const invoice of card.invoices){
     if(invoice.remaining<=0)continue;
     if(!invoice.due){undated+=invoice.remaining;continue;}
     const month=byMonth.get(invoice.due.slice(0,7));
     if(month)month.existing+=invoice.remaining;
     else if(invoice.due>=today)outside+=invoice.remaining;
+    else prior+=invoice.remaining;
   }
   for(const part of parts){
     const month=byMonth.get(part.due.slice(0,7));if(month)month.simulated+=part.amount;else outside+=part.amount;
   }
-  return {months,outside,undated};
+  return {months,outside,undated,prior};
 }
 export type AgendaEvent={cardId:number;name:string;date:string;kind:"closing"|"due"|"buy";amount:number|null;estimated:boolean};
 export function calendar(cards:readonly Card[],today:string):AgendaEvent[]{
@@ -163,7 +167,8 @@ export function calendar(cards:readonly Card[],today:string):AgendaEvent[]{
     const key=card.id+":"+date+":"+kind;
     const old=events.get(key);
     if(old&&!old.estimated&&estimated)return;
-    events.set(key,{cardId:card.id,name:card.name,date,kind,amount,estimated});
+    const grouped=kind==="due"&&old?.amount!==null&&old?.amount!==undefined&&amount!==null?old.amount+amount:amount;
+    events.set(key,{cardId:card.id,name:card.name,date,kind,amount:grouped,estimated});
   };
   for(const card of cards){
     for(const invoice of card.invoices){
@@ -180,4 +185,24 @@ export function calendar(cards:readonly Card[],today:string):AgendaEvent[]{
     }
   }
   return [...events.values()].sort((a,b)=>a.date.localeCompare(b.date)||a.cardId-b.cardId||a.kind.localeCompare(b.kind));
+}
+
+export type ChargeInput={id?:unknown;descricao?:unknown;valor?:unknown;data?:unknown;dataOriginal?:unknown;paga?:unknown;parcelamentoId?:unknown;numeroParcela?:unknown};
+export type ChargeCandidate={ids:number[];description:string;date:string;amount:number};
+// Within one card, report exact duplicate candidates only. An identical purchase can be legitimate.
+// Exclude installment rows and paid legacy rows without a reliable original purchase date.
+export function duplicateCharges(charges:readonly ChargeInput[]):ChargeCandidate[]{
+  const groups=new Map<string,ChargeCandidate>(),seen=new Set<number>();
+  for(const raw of charges){
+    const id=positiveId(raw.id),amount=cents(raw.valor),description=typeof raw.descricao==="string"?raw.descricao.trim():"";
+    if(id===null||seen.has(id)||amount===null||amount<=0||!description||positiveId(raw.parcelamentoId)!==null||positiveId(raw.numeroParcela)!==null)continue;
+    const original=isoDay(raw.dataOriginal);
+    const date=original??(Number(raw.paga)===1?null:isoDay(raw.data));
+    if(!date)continue;
+    seen.add(id);
+    const key=JSON.stringify([description.normalize("NFKC").toLocaleLowerCase("pt-BR").replace(/\s+/g," "),date,amount]);
+    const old=groups.get(key);
+    if(old)old.ids.push(id);else groups.set(key,{ids:[id],description,date,amount});
+  }
+  return [...groups.values()].filter(g=>g.ids.length>1).sort((a,b)=>b.date.localeCompare(a.date)||a.ids[0]-b.ids[0]);
 }

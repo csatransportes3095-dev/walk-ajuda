@@ -1,5 +1,5 @@
 import {describe,expect,it} from "vitest";
-import {calendar,normalizeCard,overdue,parseMoney,planPurchase,projectMonths,splitCents,summarize,todaySP,isoDay,type CardInput} from "../shared/cardPlanning";
+import {calendar,duplicateCharges,normalizeCard,overdue,parseMoney,planPurchase,projectMonths,splitCents,summarize,todaySP,isoDay,type CardInput} from "../shared/cardPlanning";
 const today="2026-12-27";
 const current={id:11,competencia:"2026-12",closingDate:"2026-12-28",dueDate:"2027-01-05",remainingAmount:"400.00",status:"ABERTA"};
 const old={id:10,competencia:"2026-11",closingDate:"2026-11-28",dueDate:"2026-12-05",remainingAmount:"400.00",status:"VENCIDA",paidAmount:600};
@@ -56,6 +56,20 @@ describe("H2 Cartões PRO: planejamento somente leitura",()=>{
  it("does not predict past purchases or dates outside one year",()=>{
   expect(planPurchase([card()],100,1,"2026-12-26",today)).toEqual([]);
   expect(planPurchase([card()],100,1,"2028-01-01",today)).toEqual([]);
+ });
+ it("adds two distinct invoices with the same due date without overwriting their balances",()=>{
+  const c=normalizeCard({...raw,invoices:[current,next,{...current,id:30,remainingAmount:50}]})!;
+  expect(calendar([c],today).find(e=>e.kind==="due"&&e.date==="2027-01-05")?.amount).toBe(45000);
+ });
+ it("separates balances from months before the projection and later installments",()=>{
+  const c=normalizeCard({...raw,invoices:[current,next,{...old,dueDate:"2026-11-05"},{...next,id:40,dueDate:"2028-02-05",remainingAmount:77}]})!;
+  const p=projectMonths([c],today);
+  expect(p.prior).toBe(40000);expect(p.outside).toBe(7700);
+ });
+ it("finds only plausible duplicate charges, not duplicate API rows or installments",()=>{
+  const purchase={descricao:"Mercado",valor:"20.00",data:"2026-12-26",paga:0};
+  const list=[{...purchase,id:1},{...purchase,id:1},{...purchase,id:2,descricao:" mercado "},{...purchase,id:3,parcelamentoId:5},{...purchase,id:4,paga:1},{...purchase,id:5,data:"2026-12-25"},{...purchase,id:6,valor:"21.00"}];
+  expect(duplicateCharges(list)).toEqual([{ids:[1,2],description:"Mercado",date:"2026-12-26",amount:2000}]);
  });
  it("produces a dated agenda and labels estimated dates",()=>{
   const a=calendar([card()],today);
