@@ -59,9 +59,9 @@ describe.skipIf(!process.env.H2_DRIVER_ATOMIC_DB_URL)("H2 Driver: actual MySQL t
   it("rolls back expense, state and audit together when audit fails, then safely retries the same preview", async () => {
     const id = await action("expense", expense(13.37));
     const before = await count("spreadsheetExpenses");
-    await sql("CREATE TRIGGER synthetic_audit_failure BEFORE INSERT ON h2AssistantAudit FOR EACH ROW SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='fixture audit failure'");
+    await pool.query("CREATE TRIGGER synthetic_audit_failure BEFORE INSERT ON h2AssistantAudit FOR EACH ROW SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='fixture audit failure'");
     try { await expect(executeAtomicFinanceAction(ctx(), id)).rejects.toThrow("mesma prévia"); }
-    finally { await sql("DROP TRIGGER synthetic_audit_failure"); }
+    finally { await pool.query("DROP TRIGGER synthetic_audit_failure"); }
     expect(await count("spreadsheetExpenses")).toBe(before);
     expect(await state(id)).toBe("PENDENTE");
     await executeAtomicFinanceAction(ctx(), id);
