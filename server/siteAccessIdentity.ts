@@ -113,12 +113,13 @@ export function registerSiteIdentity(app:Express,deps:SiteIdentityDependencies=d
       if(waitNetwork)return limited(res,waitNetwork);
       const waitEmail=await takeOwnSiteLimit(db,'verify-email:'+email,10,15*60_000,now);
       if(waitEmail)return limited(res,waitEmail);
-      const session=await consumeOwnSiteCode(db,email,code,now);
-      if(!session)return wrong();
-      // Never create a customer login from a site-only code. Revalidate
-      // the existing bearer against the newly verified email, read-only.
+      // Check before consuming the one-time code: transient lookup failures
+      // return 503 without discarding the code or any existing customer bearer.
+      // No reusability result is disclosed until the site OTP succeeds.
       const customerToken=req.body?.customerToken;
       const customerSessionReusable=await canReuseCustomerSessionAfterSiteCode(db,customerToken,email);
+      const session=await consumeOwnSiteCode(db,email,code,deps.now());
+      if(!session)return wrong();
       res.cookie(COOKIE,session.token,{httpOnly:true,secure:process.env.NODE_ENV==='production',sameSite:'lax',path:'/',maxAge:Math.max(0,session.expiresAt-deps.now())});
       return res.json({ok:true,expiresAt:session.expiresAt,...(customerToken?{customerSessionReusable}:{})});
     }catch(error){return failure(res,error,'verify',requestId);}
@@ -137,6 +138,24 @@ export function registerSiteIdentity(app:Express,deps:SiteIdentityDependencies=d
       const session=await readOwnSiteSession(db,tokenFrom(req),deps.now());
       return res.json({required:true,authorized:!!session,expiresAt:session?.expiresAt??null});
     }catch(error){console.error('[SiteCode] session code='+ownSiteErrorCode(error));return res.status(503).json({required:true,authorized:false});}
+  });
+  // Recheck a newer bearer if another tab logged in while the site OTP
+  // request was in flight. This endpoint never issues credentials or extends
+  // either session; the current opaque cookie must still be authorized.
+  app.post('/api/site-access/session',async(req,res)=>{
+    noStore(res);
+    if(!isSameOriginSiteRequest(req))return res.status(403).json({error:'Origem não autorizada.'});
+    try{
+      if(process.env.H2_SITE_ACCESS_ENFORCE!=='true')return res.status(403).json({ok:false});
+      const db=await deps.db();if(!db)throw new Error('DATABASE_UNAVAILABLE');
+      const result=await db.execute(sql`SELECT mode FROM siteAccessConfig WHERE id=1 LIMIT 1`);
+      const mode=(result[0] as unknown as {mode:string}[])[0]?.mode;
+      if(mode!=='restricted')return res.status(403).json({ok:false});
+      const session=await readOwnSiteSession(db,tokenFrom(req),deps.now());
+      if(!session)return res.status(401).json({ok:false});
+      const customerSessionReusable=await canReuseCustomerSessionAfterSiteCode(db,req.body?.customerToken,session.email);
+      return res.json({ok:true,customerSessionReusable});
+    }catch(error){return failure(res,error,'continuity',randomBytes(8).toString('hex'));}
   });
   app.post('/api/site-access/logout',async(req,res)=>{
     noStore(res);
