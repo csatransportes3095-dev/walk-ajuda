@@ -133,6 +133,15 @@ describe('site session logout and absolute expiry',()=>{
     expect(currentSiteVerificationResult(snapshot,first)).toBe(false);
     expect(currentSiteVerificationResult(siteVerificationGeneration(),second)).toBe(true);
   });
+  it('recovers continuation when a verification tab was abandoned',()=>{
+    vi.useFakeTimers();
+    try{
+      const marker=beginSiteVerification(),receipt='a'.repeat(64);
+      expect(currentSiteVerificationResult(marker,receipt)).toBe(false);
+      vi.advanceTimersByTime(60_000);
+      expect(currentSiteVerificationResult(marker,receipt)).toBe(true);
+    }finally{vi.useRealTimers();}
+  });
   it('a superseded verification cannot use its direct response',()=>{
     const first=beginSiteVerification(),second=beginSiteVerification();
     expect(completeSiteVerification(second,'b'.repeat(64))).toBe(true);

@@ -226,7 +226,10 @@ try {
   await test('stale continuity cannot clear a token after another tab verifies a new identity',async(page,context)=>{
     await page.goto(origin+'/protected');await page.locator('#protected').waitFor();
     await page.evaluate(()=>localStorage.setItem('cp_token','old-token'));
-    const input=await codeForm(page);await input.fill('012345');
+    state.authorized=false;await page.goto(origin+'/site-access?next=/protected');
+    await page.getByLabel('E-mail autorizado').fill('other@example.test');
+    await page.getByRole('button',{name:'Enviar código',exact:true}).click();
+    await page.getByLabel('Código de 6 números').fill('012345');
     let releaseVerify,releaseContinuity;
     state.verifyWait=new Promise(resolve=>{releaseVerify=resolve;});
     state.continuityWait=new Promise(resolve=>{releaseContinuity=resolve;});
@@ -236,9 +239,9 @@ try {
       const other=await context.newPage();await other.goto(origin+'/site-access?next=/protected');
       await other.evaluate(()=>localStorage.setItem('cp_token','new-customer-token'));
       // Force the direct response to require continuity and capture an old site identity.
-      state.verifiedEmail=null;
       const continuityRequest=page.waitForRequest(r=>r.url()===origin+'/api/site-access/session'&&r.method()==='POST');
       releaseVerify();await continuityRequest;
+      assert.equal(state.verifiedEmail,'other@example.test');
       // The first request's result is held while a fresh site authorization is installed.
       await other.getByLabel('E-mail autorizado').fill('authorized@example.test');
       await other.getByRole('button',{name:'Enviar código',exact:true}).click();

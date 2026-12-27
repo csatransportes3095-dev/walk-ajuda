@@ -111,7 +111,14 @@ export function abandonSiteVerification(marker:string):void {
     localStorage.setItem(SITE_VERIFICATION_GENERATION,'changed:'+marker);
 }
 export function currentSiteVerificationResult(snapshot:string,receipt:string):boolean {
-  if(snapshot!==siteVerificationGeneration()||snapshot.startsWith('pending:'))return false;
+  if(snapshot!==siteVerificationGeneration())return false;
+  // An abandoned tab must not permanently block continuation. After the
+  // verification request's 20s timeout plus a grace period, an unchanged
+  // marker may be rechecked against the current server-authorized cookie.
+  if(snapshot.startsWith('pending:')){
+    const started=parseInt(snapshot.slice(8).split('-')[0],36);
+    if(!Number.isFinite(started)||Date.now()-started<60_000)return false;
+  }
   if(!/^[a-f0-9]{64}$/.test(receipt))return false;
   return !snapshot.startsWith('done:')||snapshot==='done:'+receipt;
 }
