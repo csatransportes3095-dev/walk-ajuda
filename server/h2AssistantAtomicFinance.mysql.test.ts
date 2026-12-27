@@ -1,8 +1,13 @@
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { createPool, type Pool } from "mysql2/promise";
 import { drizzle } from "drizzle-orm/mysql2";
 import { executeAtomicFinanceAction, cancelAtomicFinanceAction } from "./h2-assistant/atomic-finance";
 import { requireInnoDBTables, upsertSpreadsheetGoalInTransaction, upsertSpreadsheetGoal } from "./spreadsheet-goal-store";
+import { getDb } from "./db";
+import { restoreSpreadsheetClientBackup } from "./spreadsheetClientBackup";
+
+// Exercise the real restore entry point without access to the application database.
+vi.mock("./db", () => ({ getDb: vi.fn() }));
 
 const fixtureUrl = "mysql://root:isolated-h2-driver@127.0.0.1:3306/h2_driver_atomic_test";
 let pool: Pool;
@@ -27,10 +32,13 @@ describe.skipIf(!process.env.H2_DRIVER_ATOMIC_DB_URL)("H2 Driver: actual MySQL t
     if (process.env.H2_DRIVER_ATOMIC_DB_URL !== fixtureUrl) throw Error("Disposable fixture database required");
     pool = createPool({ host: "127.0.0.1", port: 3306, user: "root", password: "isolated-h2-driver", database: "h2_driver_atomic_test", timezone: "Z", connectionLimit: 10 });
     db = drizzle(pool);
+    vi.mocked(getDb).mockResolvedValue(db);
     await sql("CREATE TABLE spreadsheetClients (id INT PRIMARY KEY) ENGINE=InnoDB");
     await sql("INSERT INTO spreadsheetClients VALUES (101),(202)");
     await sql("CREATE TABLE spreadsheetEarnings (id INT AUTO_INCREMENT PRIMARY KEY, userId INT NOT NULL, date VARCHAR(10) NOT NULL, uber DECIMAL(10,2) DEFAULT 0, ninetynine DECIMAL(10,2) DEFAULT 0, indrive DECIMAL(10,2) DEFAULT 0, particular DECIMAL(10,2) DEFAULT 0, deliveries DECIMAL(10,2) DEFAULT 0, tips DECIMAL(10,2) DEFAULT 0, otherEarnings DECIMAL(10,2) DEFAULT 0, createdAt TIMESTAMP DEFAULT CURRENT_TIMESTAMP, updatedAt TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP) ENGINE=InnoDB");
     await sql("CREATE TABLE spreadsheetExpenses (id INT AUTO_INCREMENT PRIMARY KEY, userId INT NOT NULL, date VARCHAR(10) NOT NULL, fuel DECIMAL(10,2) DEFAULT 0, carRental DECIMAL(10,2) DEFAULT 0, maintenance DECIMAL(10,2) DEFAULT 0, oilChange DECIMAL(10,2) DEFAULT 0, washing DECIMAL(10,2) DEFAULT 0, insurance DECIMAL(10,2) DEFAULT 0, internetPhone DECIMAL(10,2) DEFAULT 0, food DECIMAL(10,2) DEFAULT 0, parking DECIMAL(10,2) DEFAULT 0, tolls DECIMAL(10,2) DEFAULT 0, financing DECIMAL(10,2) DEFAULT 0, fines DECIMAL(10,2) DEFAULT 0, accessories DECIMAL(10,2) DEFAULT 0, otherExpenses DECIMAL(10,2) DEFAULT 0, createdAt TIMESTAMP DEFAULT CURRENT_TIMESTAMP, updatedAt TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP) ENGINE=InnoDB");
+    await sql("CREATE TABLE spreadsheetOperational (id INT AUTO_INCREMENT PRIMARY KEY, userId INT NOT NULL, date VARCHAR(10) NOT NULL, kmInitial DECIMAL(10,2) DEFAULT 0, kmFinal DECIMAL(10,2) DEFAULT 0, timeInitial VARCHAR(5), timeFinal VARCHAR(5), rideCount INT DEFAULT 0, ridesUber INT DEFAULT 0, rides99 INT DEFAULT 0, ridesIndrive INT DEFAULT 0, ridesParticular INT DEFAULT 0, ridesDeliveries INT DEFAULT 0, createdAt TIMESTAMP DEFAULT CURRENT_TIMESTAMP, updatedAt TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP) ENGINE=InnoDB");
+    await sql("CREATE TABLE spreadsheetVehicleConfig (id INT AUTO_INCREMENT PRIMARY KEY, userId INT NOT NULL UNIQUE, vehicleName VARCHAR(100), kmPerLiter DECIMAL(8,2), fuelPricePerLiter DECIMAL(8,2), tankCapacityLiters DECIMAL(8,2), minRatePerKm DECIMAL(8,2), minRatePerMin DECIMAL(8,2), createdAt TIMESTAMP DEFAULT CURRENT_TIMESTAMP, updatedAt TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP) ENGINE=InnoDB");
     await sql("CREATE TABLE spreadsheetGoals (id INT AUTO_INCREMENT PRIMARY KEY, userId INT NOT NULL, month VARCHAR(7) NOT NULL, dailyGoal DECIMAL(10,2), weeklyGoal DECIMAL(10,2), monthlyGoal DECIMAL(10,2), createdAt TIMESTAMP DEFAULT CURRENT_TIMESTAMP, updatedAt TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP) ENGINE=InnoDB");
     await sql("CREATE TABLE h2AssistantActions (id INT AUTO_INCREMENT PRIMARY KEY, userId INT NOT NULL, conversationId INT NULL, actionType VARCHAR(40) NOT NULL, toolName VARCHAR(96) NOT NULL, riskLevel VARCHAR(24) DEFAULT 'NORMAL', status VARCHAR(24) NOT NULL, summary TEXT NOT NULL, payloadJson TEXT NOT NULL, resultJson TEXT NULL, idempotencyKey VARCHAR(96) NOT NULL UNIQUE, expiresAt TIMESTAMP NOT NULL, confirmedAt TIMESTAMP NULL, completedAt TIMESTAMP NULL, cancelledAt TIMESTAMP NULL, createdAt TIMESTAMP DEFAULT CURRENT_TIMESTAMP, updatedAt TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP) ENGINE=InnoDB");
     await sql("CREATE TABLE h2AssistantAudit (id INT AUTO_INCREMENT PRIMARY KEY, userId INT NOT NULL, conversationId INT NULL, actionId INT NULL, eventType VARCHAR(64) NOT NULL, toolName VARCHAR(96), correlationId VARCHAR(96) NOT NULL, detailJson TEXT, createdAt TIMESTAMP DEFAULT CURRENT_TIMESTAMP) ENGINE=InnoDB");
@@ -256,6 +264,65 @@ describe.skipIf(!process.env.H2_DRIVER_ATOMIC_DB_URL)("H2 Driver: actual MySQL t
       if (!committed) await conn.rollback();
       conn.release();
       if (confirmation) await Promise.allSettled([confirmation]);
+    }
+  }, 15000);
+
+  it("serializes real backup replacement before a concurrent assistant confirmation, with no duplicate month", async () => {
+    // Only synthetic account 101 is restored. Account 202 must remain unchanged.
+    const month = "2027-06";
+    const oldGoal = { userId: 101, month, dailyGoal: "0.00", weeklyGoal: "0.00", monthlyGoal: "900.00" };
+    await upsertSpreadsheetGoal(db, oldGoal);
+    await upsertSpreadsheetGoal(db, { ...oldGoal, userId: 202, monthlyGoal: "777.00" });
+    const payload = JSON.stringify({ format: "h2-spreadsheet-backup", version: 1, data: {
+      earnings: [{ date: "2027-06-01", uber: "12.34" }],
+      expenses: [{ date: "2027-06-01", fuel: "3.21" }],
+      operational: [{ date: "2027-06-01", rideCount: 1 }],
+      goals: [{ month, monthlyGoal: "1100.00" }],
+      vehicleConfig: { vehicleName: "Synthetic", kmPerLiter: "10" },
+    } });
+    const actionId = await action("goal", { month, dailyGoal: 0, weeklyGoal: 0, monthlyGoal: 1700 });
+    let signalReady!: () => void;
+    let release!: () => void;
+    const ready = new Promise<void>(resolve => { signalReady = resolve; });
+    const gate = new Promise<void>(resolve => { release = resolve; });
+    // Pause the genuine restore immediately before COMMIT, retaining its real locks.
+    vi.mocked(getDb).mockResolvedValueOnce({
+      transaction: (fn: any, config: any) => db.transaction(async (tx: any) => {
+        const result = await fn(tx);
+        signalReady();
+        await gate;
+        return result;
+      }, config),
+    } as any);
+    const restore = restoreSpreadsheetClientBackup(101, payload);
+    let confirmation: Promise<any> | undefined;
+    try {
+      await Promise.race([ready, restore.then(() => { throw Error("Restore committed before gate"); })]);
+      confirmation = executeAtomicFinanceAction(ctx(), actionId);
+      confirmation.catch(() => {});
+      // The actual blocked record must be the account, not a stale goal ID.
+      const deadline = Date.now() + 5000;
+      let waiting = false;
+      while (Date.now() < deadline) {
+        const locks = await sql("SELECT COUNT(*) AS n FROM performance_schema.data_locks WHERE OBJECT_SCHEMA=DATABASE() AND OBJECT_NAME='spreadsheetClients' AND INDEX_NAME='PRIMARY' AND LOCK_STATUS='WAITING'");
+        if (Number(locks[0].n) > 0) { waiting = true; break; }
+        await new Promise(resolve => setTimeout(resolve, 25));
+      }
+      expect(waiting).toBe(true);
+      release();
+      const restored = await restore;
+      expect(restored.restored).toEqual({ earnings: 1, expenses: 1, operational: 1, goals: 1, vehicleConfig: 1 });
+      expect((await confirmation).status).toBe("CONCLUIDA");
+      expect(await state(actionId)).toBe("CONCLUIDA");
+      expect(await sql("SELECT userId,monthlyGoal FROM spreadsheetGoals WHERE month=? ORDER BY userId", [month])).toEqual([
+        { userId: 101, monthlyGoal: "1700.00" }, { userId: 202, monthlyGoal: "777.00" },
+      ]);
+      expect(await sql("SELECT uber FROM spreadsheetEarnings WHERE userId=101")).toEqual([{ uber: "12.34" }]);
+      expect(await sql("SELECT fuel FROM spreadsheetExpenses WHERE userId=101")).toEqual([{ fuel: "3.21" }]);
+      expect(await sql("SELECT eventType FROM h2AssistantAudit WHERE actionId=?", [actionId])).toEqual([{ eventType: "ACAO_CONCLUIDA" }]);
+    } finally {
+      release();
+      await Promise.allSettled([restore, ...(confirmation ? [confirmation] : [])]);
     }
   }, 15000);
 });
