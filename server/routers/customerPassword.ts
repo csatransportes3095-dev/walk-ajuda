@@ -640,7 +640,7 @@ export const customerPasswordRouter = router({
     }),
 
   checkSession: publicProcedure
-    .input(z.object({ token: z.string() }))
+    .input(z.object({ token: z.string(), renew: z.boolean().optional().default(true) }))
     .query(async ({ input }): Promise<{
       valid: false;
       reason: 'missing' | 'expired' | 'blocked';
@@ -665,7 +665,10 @@ export const customerPasswordRouter = router({
       const cleanToken = input.token.trim();
       if (!cleanToken) return { valid: false, reason: 'missing' as const };
       if (isCustomerOtpModeEnabled()) {
-        const verified = await renewVerifiedCustomerOtpSession(db, cleanToken);
+        // Passive browser validation must not extend an inactive session.
+        const verified = input.renew
+          ? await renewVerifiedCustomerOtpSession(db, cleanToken)
+          : await getVerifiedCustomerOtpSession(db, cleanToken);
         if (!verified) return { valid: false, reason: 'expired' as const };
         return { valid: true, source: 'customer' as const, phone: verified.phone, ...getProfileUpdateMeta(verified) };
       }
@@ -704,7 +707,7 @@ export const customerPasswordRouter = router({
       try {
         const newExpiry = new Date(Date.now() + SESSION_DURATION_MS);
         const diff = newExpiry.getTime() - new Date(session.expiresAt).getTime();
-        if (diff > 24 * 60 * 60 * 1000) {
+        if (input.renew && diff > 24 * 60 * 60 * 1000) {
           if (source === 'customer') {
             await db.update(customerPasswordSessions).set({ expiresAt: newExpiry, lastAccessAt: new Date() })
               .where(eq(customerPasswordSessions.token, cleanToken));

@@ -40,6 +40,14 @@ describe('sessao persistente do cliente', () => {
     expect(spreadsheet).toContain('if (!db) throw new TRPCError');
   });
 
+  it('consultas automaticas do gate OTP nao renovam; interacao explicita usa outra chave',()=>{
+    const gate=fs.readFileSync('client/src/components/CustomerOtpSiteGate.tsx','utf8');
+    expect(gate).toContain('{ token, renew: false }');
+    expect(gate).toContain('event.isTrusted');
+    expect(gate).toContain('now-lastActivityCheck.current<5*60*1000');
+    expect(gate).toContain('checkSession.fetch({token,renew:true},{staleTime:0})');
+  });
+
   it('emprestimos aceita a sessao central do cliente', () => {
     const loans = fs.readFileSync('server/routers/loans.ts', 'utf8');
     expect(loans).toContain('FROM customerPasswordSessions');

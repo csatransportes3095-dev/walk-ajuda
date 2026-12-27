@@ -8,8 +8,9 @@ export function CustomerOtpSiteGate({ children }: { children: React.ReactNode })
   const [confirmedToken,setConfirmedToken] = useState("");
   const [, navigate] = useLocation();
   const lastActivityCheck=useRef(Date.now());
+  const utils=trpc.useUtils();
   const session = trpc.customerPassword.checkSession.useQuery(
-    { token },
+    { token, renew: false },
     { enabled: !!token, retry: 1, refetchOnWindowFocus: true, staleTime: 0 },
   );
   const route = trpc.spreadsheet.checkRouteAccess.useQuery(
@@ -66,12 +67,16 @@ export function CustomerOtpSiteGate({ children }: { children: React.ReactNode })
   // interaction, throttled to one request per five minutes.
   useEffect(()=>{
     if(!token||session.data?.valid!==true||confirmedToken!==token)return;
-    const onActivity=()=>{
-      if(document.visibilityState!=="visible"||localStorage.getItem("cp_token")!==token)return;
+    const onActivity=(event:Event)=>{
+      if(!event.isTrusted||document.visibilityState!=="visible"||localStorage.getItem("cp_token")!==token)return;
       const now=Date.now();
       if(now-lastActivityCheck.current<5*60*1000)return;
       lastActivityCheck.current=now;
-      void session.refetch();
+      // Use a separate query key for explicit renewal; focus, mount, retry
+      // and reconnect of the passive query remain read-only.
+      void utils.customerPassword.checkSession.fetch({token,renew:true},{staleTime:0})
+        .then(()=>{if(localStorage.getItem("cp_token")===token)void session.refetch();})
+        .catch(()=>{/* A transient renewal failure must not clear the session. */});
     };
     window.addEventListener("pointerdown",onActivity,{passive:true});
     window.addEventListener("keydown",onActivity);
@@ -79,7 +84,7 @@ export function CustomerOtpSiteGate({ children }: { children: React.ReactNode })
       window.removeEventListener("pointerdown",onActivity);
       window.removeEventListener("keydown",onActivity);
     };
-  },[token,confirmedToken,session.data?.valid,session.refetch]);
+  },[token,confirmedToken,session.data?.valid,session.refetch,utils]);
 
   async function authenticated(value: CustomerOtpResult) {
     localStorage.setItem("walk_client_phone",value.phone);

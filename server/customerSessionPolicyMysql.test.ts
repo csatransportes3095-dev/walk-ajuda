@@ -233,6 +233,31 @@ describe.skipIf(!testUrl)("Customer session policy — isolated MySQL and real O
     await revokeCustomerOtpSession(isolated.db,token);
     expect(await canReuseCustomerSessionAfterSiteCode(isolated.db,token,email)).toBe(false);
   });
+  it("validates passive focus checks without extending the session; renews only on explicit request", async () => {
+    await admin().updateSessionPolicy({hours:48});
+    const {token}=await login();
+    const before=await session(token),caller=combinedRouter.createCaller(context()).customerPassword;
+    for(const offset of [hour,24*hour,47*hour]){
+      await clock(epoch+offset);
+      expect(await caller.checkSession({token,renew:false})).toMatchObject({valid:true,phone});
+      expect(await session(token)).toEqual(before);
+    }
+    expect(await caller.checkSession({token,renew:true})).toMatchObject({valid:true,phone});
+    expect((await session(token))?.otpExpiryMs).toBe(epoch+95*hour);
+    await clock(epoch+95*hour);
+    expect(await caller.checkSession({token,renew:false})).toMatchObject({valid:false});
+    expect(await caller.checkSession({token,renew:true})).toMatchObject({valid:false});
+  });
+
+  it("a temporary customer continuity lookup outage is propagated, not mistaken for invalidity",async()=>{
+    const {token}=await login();
+    const before=await session(token);
+    const unavailable={execute:async()=>{throw new Error("synthetic lookup outage");}};
+    await expect(canReuseCustomerSessionAfterSiteCode(unavailable,token,email)).rejects.toThrow();
+    expect(await session(token)).toEqual(before);
+    expect(await canReuseCustomerSessionAfterSiteCode(isolated.db,token,email)).toBe(true);
+  });
+
   it("renews both expirations on valid checkSession without creating a new login", async () => {
     await admin().updateSessionPolicy({ hours: 48 }); const { token } = await login();
     const before = await session(token), caller = combinedRouter.createCaller(context());
