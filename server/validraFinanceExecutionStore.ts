@@ -8,7 +8,7 @@ import {previewCredentials,type OfficialOrderPreview} from "./validraFinanceDest
 import {readValidraFinanceSnapshot} from "./validraFinanceReadRoute";
 import {approvalDigest,authorizeExecutionSnapshot,authorizeOrder,currentAvailability,dailyHardCap,estimatedSweepFee,maximumSweepAmount,executionEnabled,observeExecution,recipientDigest,submitExecution,threshold,type Observation} from "./validraFinanceExecution";
 import type {FinanceDestinationPreview} from "../shared/validraFinanceDestinationPreview";
-import type {ExecutionAction,ExecutionAmountMode,ExecutionMode,ExecutionOrder,ExecutionRecipient,ExecutionState,ExecutionView} from "../shared/validraFinanceExecution";
+import type {EditableExecutionLimits,ExecutionAction,ExecutionAmountMode,ExecutionMode,ExecutionOrder,ExecutionRecipient,ExecutionState,ExecutionView} from "../shared/validraFinanceExecution";
 type DB=NonNullable<Awaited<ReturnType<typeof getDb>>>;
 type Policy={amount_mode:ExecutionAmountMode;threshold_cents:number;configured_ms:number;mode:ExecutionMode;boot:string|null;revision:string|null;credential_tag:string|null;recipient_hash:string|null;ispb:string|null;amount_cents:number;fee_cap:number;daily_cap:number;armed:number;message:string|null;generation:string|null};
 type Row={id:string;state:ExecutionState;revision:string;credential_tag:string;preview_id:string;ispb:string;recipient_json:string;recipient_hash:string;confirmation_hash:string;ownership:"own"|"third_party";new_destination:number;amount_cents:number;fee_cents:number;total_cents:number;within_limits:number;bank_balance:number|null;max_sendable:number|null;expires_ms:number;created_ms:number;submitted_ms:number|null;source:"manual"|"auto";provider_id:string|null;end_to_end_id:string|null;observed_ms:number|null;provider_created_ms:number|null;reason:string|null;next_ms:number;claim:string|null};
@@ -20,7 +20,7 @@ const num=(v:unknown)=>Number(v);
 const cents=(v:unknown)=>Number.isSafeInteger(v)&&Number(v)>=0;
 const iso=(n:number)=>new Date(Number(n)).toISOString();
 const rows=<T>(raw:unknown)=>raw as T[];
-const empty=(message:string|null=null):ExecutionView=>({available:false,mode:"off",restartRequired:false,amountCents:null,amountMode:"fixed",thresholdCents:threshold,dailyCapCents:null,armed:false,nextPrepareAt:null,order:null,orders:[],message});
+const empty=(message:string|null=null):ExecutionView=>({available:false,mode:"off",restartRequired:false,amountCents:null,amountMode:"fixed",thresholdCents:threshold,dailyCapCents:null,armed:false,editableLimits:null,nextPrepareAt:null,order:null,orders:[],message});
 async function database(){const db=await getDb();if(!db)throw Error("unavailable");await ensureFinanceExecutionStorage(db);return db;}
 export async function ensureFinanceExecutionStorage(db:DB){
   await ensureDestinationStorage(db);
@@ -91,20 +91,51 @@ function view(r:Row):ExecutionOrder{
 }
 function expected(r:Row){return {recipientHash:r.recipient_hash,amountCents:num(r.amount_cents),feeCents:num(r.fee_cents),ownership:r.ownership,submittedMs:num(r.submitted_ms),lastObservedMs:r.observed_ms===null?null:num(r.observed_ms),providerId:r.provider_id};}
 function policyMatches(p:Policy,r:Row){return p.boot===boot&&p.generation!==null&&p.revision===r.revision&&p.credential_tag===r.credential_tag&&p.recipient_hash===r.recipient_hash&&p.ispb===r.ispb&&amountMatches(p,num(r.amount_cents))&&num(r.fee_cents)<=feeLimit(p,num(r.amount_cents));}
+// This path edits an existing, explicitly authorized maximum-sweep policy.
+// It never obtains a payment preview or sends a payment. Require a locally
+// reconciled receipt for the same policy and beneficiary, and no pending order.
+async function editableLimits(tx:Tx,p:Policy,candidate:{revision:string|null;sealed_candidate:string|null}):Promise<EditableExecutionLimits|null>{
+  if(!safe()||p.mode!=="auto"||p.amount_mode!=="max"||!p.generation||!p.revision||!p.recipient_hash||!p.ispb||!p.credential_tag||!candidate.sealed_candidate||candidate.revision!==p.revision||previewCredentials()?.tag!==p.credential_tag||p.message!==null&&p.message!=="reauthorize_required"||!cents(num(p.daily_cap))||num(p.daily_cap)<550||num(p.daily_cap)>dailyHardCap)return null;
+  const [result]=await tx.execute(sql`SELECT * FROM validra_finance_execution_orders WHERE state='settled' AND source='auto' AND new_destination=0 AND created_ms>=${p.configured_ms} AND revision=${p.revision} AND credential_tag=${p.credential_tag} AND recipient_hash=${p.recipient_hash} AND ispb=${p.ispb} AND provider_id IS NOT NULL AND end_to_end_id IS NOT NULL ORDER BY submitted_ms DESC LIMIT 1`);
+  const r=rows<Row>(result)[0];
+  if(!r||!r.end_to_end_id||!/^E[A-Za-z0-9]{31}$/.test(r.end_to_end_id)||!r.provider_id||!/^pay_[a-f0-9]{32}$/.test(r.provider_id)||r.observed_ms===null)return null;
+  const receipt=toPreview(r);
+  if(recipientDigest(receipt.recipient,receipt.ownership)!==p.recipient_hash||!amountMatches(p,receipt.amountCents)||receipt.feeCents>feeLimit(p,receipt.amountCents))return null;
+  return {generation:p.generation,settledOrderId:r.id,recipient:receipt.recipient,thresholdCents:p.threshold_cents,dailyCapCents:num(p.daily_cap),needsReauthorization:p.boot!==boot};
+}
+async function adjustLimits(action:Extract<ExecutionAction,{action:"adjust_limits"}>,deps:Deps){
+  if(!safe())throw Error("disabled");
+  if(action.confirmed!==true||!cents(action.thresholdCents)||action.thresholdCents<550||action.thresholdCents>100000||!cents(action.dailyCapCents)||action.dailyCapCents<550||action.dailyCapCents>dailyHardCap)throw Error("invalid_preview");
+  const db=await database();
+  await db.transaction(async tx=>{
+    const {candidate,policy}=await lock(tx);await expire(tx,deps.now());
+    if(await unresolved(tx))throw Error("busy");
+    const current=await editableLimits(tx,policy,candidate);
+    if(!current||current.generation!==action.generation||current.settledOrderId!==action.settledOrderId)throw Error("policy_changed");
+    const generation=randomUUID();
+    // Preserve the original cycle timestamp and arming state: editing must
+    // never manufacture a new threshold crossing or reset daily consumption.
+    // A restart requires this explicit reauthorization and a fresh read before
+    // the existing worker can rearm or create another order.
+    await tx.execute(sql`UPDATE validra_finance_execution_preferences SET generation=${generation},threshold_cents=${action.thresholdCents} WHERE id=1 AND generation=${current.generation}`);
+    await tx.execute(sql`UPDATE validra_finance_execution_policy SET generation=${generation},boot=${boot},daily_cap=${action.dailyCapCents},armed=${current.needsReauthorization?0:Number(Boolean(policy.armed))},message=NULL WHERE id=1`);
+  });
+}
 function safeError(e:unknown){const s=e instanceof Error?e.message:"";return ["disabled","unavailable","busy","destination_changed","not_configured","invalid_preview","permissions_or_balance","history_pending","insufficient_or_limit","institution_balance","role_mismatch","automatic_authority","confirmation_mismatch","daily_cap","preview_expired","preview_wait","policy_changed","cancel_forbidden"].includes(s)?s:"unavailable";}
 export async function getFinanceExecutionView(deps:Deps=defaultDeps):Promise<ExecutionView>{
   if(!executionEnabled())return empty("disabled");
   if(!safe())return empty("unavailable");
   const db=await database();return db.transaction(async tx=>{
-    const {policy}=await lock(tx);const now=deps.now();await expire(tx,now);
+    const {candidate,policy}=await lock(tx);const now=deps.now();await expire(tx,now);
     const active=await unresolved(tx);
+    const limits=active?null:await editableLimits(tx,policy,candidate);
     const [gates]=await tx.execute(sql`SELECT next_ms FROM validra_finance_destination_preview_gate WHERE id=1`);
     const [refusals]=await tx.execute(sql`SELECT COALESCE(MAX(next_ms),0) AS next_ms FROM validra_finance_execution_orders WHERE state='refused'`);
     const gateMs=num(rows<{next_ms:unknown}>(gates)[0]?.next_ms),refusalMs=num(rows<{next_ms:unknown}>(refusals)[0]?.next_ms);
     if(!cents(gateMs)||!cents(refusalMs))throw Error("unavailable");
     const next=Math.max(gateMs,refusalMs);
     const [r]=await tx.execute(sql`SELECT * FROM validra_finance_execution_orders ORDER BY created_ms DESC,id DESC LIMIT 15`);
-    return {available:true,mode:policy.boot===boot?policy.mode:"off",restartRequired:policy.mode!=="off"&&policy.boot!==boot,amountCents:policy.amount_mode==="max"?null:num(policy.amount_cents)||null,amountMode:policy.amount_mode,thresholdCents:minimumForPolicy(policy),dailyCapCents:num(policy.daily_cap)||null,armed:policy.boot===boot&&Boolean(policy.armed),nextPrepareAt:next>now?iso(next):null,order:active?view(active):null,orders:rows<Row>(r).map(view),message:policy.message};
+    return {available:true,mode:policy.boot===boot?policy.mode:"off",restartRequired:policy.mode!=="off"&&policy.boot!==boot,amountCents:policy.amount_mode==="max"?null:num(policy.amount_cents)||null,amountMode:policy.amount_mode,thresholdCents:minimumForPolicy(policy),dailyCapCents:num(policy.daily_cap)||null,armed:policy.boot===boot&&Boolean(policy.armed),editableLimits:limits,nextPrepareAt:next>now?iso(next):null,order:active?view(active):null,orders:rows<Row>(r).map(view),message:policy.message};
   });
 }
 async function prepare(revision:string,amountCents:number,deps:Deps,automaticPolicy:Policy|null=null){
@@ -238,6 +269,7 @@ export async function changeFinanceExecution(action:ExecutionAction,deps:Deps=de
   if(action.action==="prepare")await prepare(action.revision,action.amountCents,deps);
   else if(action.action==="confirm")await confirm(action,deps);
   else if(action.action==="configure")await configure(action,deps);
+  else if(action.action==="adjust_limits")await adjustLimits(action,deps);
   else{
     const db=await database();
     await db.transaction(async tx=>{
@@ -260,8 +292,14 @@ export async function tickFinanceExecution(deps:Deps=defaultDeps){
   const policy=await db.transaction(async tx=>{
     const {candidate,policy:p}=await lock(tx);await expire(tx,deps.now());
     if(p.mode==="off")return null;
-    if(p.boot!==boot||p.revision!==candidate.revision||!candidate.sealed_candidate||p.credential_tag!==previewCredentials()?.tag){
+    if(p.revision!==candidate.revision||!candidate.sealed_candidate||p.credential_tag!==previewCredentials()?.tag){
       await tx.execute(sql`UPDATE validra_finance_execution_policy SET mode='off',armed=0,message='reauthorize_required' WHERE id=1`);return null;
+    }
+    if(p.boot!==boot){
+      // Effective mode remains off (boot mismatch). Keep the prior mode only
+      // as authorization metadata; an eligible settled policy can be explicitly
+      // reauthorized without funding a new verification payment preview.
+      await tx.execute(sql`UPDATE validra_finance_execution_policy SET armed=0,message='reauthorize_required' WHERE id=1`);return null;
     }
     if(await unresolved(tx))return null;
     let previous:{state:ExecutionState;submitted_ms:number;observed_ms:number|null;next_ms:number}|undefined;

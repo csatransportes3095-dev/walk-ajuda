@@ -1,11 +1,31 @@
 import {useEffect,useState,type ReactNode} from "react";
 import {useQuery,useMutation,useQueryClient} from "@tanstack/react-query";
-import type {ExecutionAction,ExecutionAmountMode,ExecutionView,ExecutionState} from "@shared/validraFinanceExecution";
+import type {EditableExecutionLimits,ExecutionAction,ExecutionAmountMode,ExecutionView,ExecutionState} from "@shared/validraFinanceExecution";
 const path="/api/admin/validra-finance/execution";
 const brl=(v:number)=>new Intl.NumberFormat("pt-BR",{style:"currency",currency:"BRL"}).format(v/100);
 const labels:Record<ExecutionState,string>={prepared:"Aguardando confirmação",submitting:"Solicitação em envio",pending_approval:"Aguardando aprovação bancária",processing:"Processando na instituição",settled:"Liquidado",refused:"Recusado pela instituição — rotina pausada",review:"Revisão obrigatória — novos envios bloqueados",expired:"Prévia vencida",cancelled:"Preparação cancelada"};
-const errors:Record<string,string>={disabled:"Execução não liberada no servidor.",busy:"Existe uma operação não concluída.",preview_wait:"Respeite a espera da consulta oficial (até cinco minutos ou prazo informado pela instituição).",invalid_preview:"A prévia oficial não confirmou as condições. Confira a conta e o portal.",automatic_authority:"Solicitações automáticas exigem um destino já utilizado, conferido e autorizado. Faça a primeira solicitação com confirmação individual.",permissions_or_balance:"Não há leitura atual suficiente para preparar o Pix. Use Atualizar leitura na central financeira e aguarde a resposta da instituição.",history_pending:"Há Pix pendentes ou o histórico bancário está indisponível. Confira a central financeira antes de preparar outro Pix.",insufficient_or_limit:"Valor, tarifa ou limites não confirmados.",institution_balance:"Saldo institucional não confirmado.",daily_cap:"Teto diário local excedido.",destination_changed:"Destino ou credencial mudou. Refaça a prévia.",confirmation_mismatch:"A confirmação não corresponde à ordem atual.",preview_expired:"Prévia vencida.",unavailable:"Não foi possível confirmar o resultado. Atualize antes de tentar novamente."};
+const errors:Record<string,string>={disabled:"Execução não liberada no servidor.",busy:"Existe uma operação não concluída.",preview_wait:"Respeite a espera da consulta oficial (até cinco minutos ou prazo informado pela instituição).",invalid_preview:"A prévia oficial não confirmou as condições. Confira a conta e o portal.",automatic_authority:"Solicitações automáticas exigem um destino já utilizado, conferido e autorizado. Faça a primeira solicitação com confirmação individual.",permissions_or_balance:"Não há leitura atual suficiente para preparar o Pix. Use Atualizar leitura na central financeira e aguarde a resposta da instituição.",history_pending:"Há Pix pendentes ou o histórico bancário está indisponível. Confira a central financeira antes de preparar outro Pix.",insufficient_or_limit:"Disponibilidade insuficiente para o valor e a tarifa ou limite não confirmado.",policy_changed:"A configuração mudou ou o destino ainda não tem uma liquidação conciliada elegível. Atualize o controle.",institution_balance:"Saldo institucional não confirmado.",daily_cap:"Teto diário local excedido.",destination_changed:"Destino ou credencial mudou. Refaça a prévia.",confirmation_mismatch:"A confirmação não corresponde à ordem atual.",preview_expired:"Prévia vencida.",unavailable:"Não foi possível confirmar o resultado. Atualize antes de tentar novamente."};
 const executionKey=["validra-finance-execution"] as const;
+function EditExecutionLimits({limits,busy,onSave}:{limits:EditableExecutionLimits;busy:boolean;onSave:(action:ExecutionAction)=>void}){
+  const [minimum,setMinimum]=useState(String(limits.thresholdCents/100).replace(".",","));
+  const [cap,setCap]=useState(String(limits.dailyCapCents/100).replace(".",","));
+  const parse=(v:string)=>/^\d{1,4}([,.]\d{1,2})?$/.test(v.trim())?Math.round(Number(v.replace(",","."))*100):NaN;
+  const min=parse(minimum),daily=parse(cap);
+  const valid=(n:number)=>Number.isSafeInteger(n)&&n>=550&&n<=100000;
+  return <div className="space-y-3 rounded-lg border border-emerald-700 p-3">
+    <p className="font-semibold text-white">Alterar saldo mínimo e teto diário</p>
+    <p className="text-xs text-gray-300">Mesmo destino já conferido e liquidado: {limits.recipient.name} · {limits.recipient.documentMasked} · {limits.recipient.institutionName}. Não é necessário ter saldo para editar.</p>
+    <label className="block text-sm text-gray-300" htmlFor="h2-edit-minimum">Saldo mínimo para sacar (R$)</label>
+    <input id="h2-edit-minimum" value={minimum} onChange={e=>setMinimum(e.target.value)} inputMode="decimal" disabled={busy} aria-invalid={!valid(min)} className="w-full rounded border border-gray-700 bg-gray-950 p-2 text-white"/>
+    <label className="block text-sm text-gray-300" htmlFor="h2-edit-daily">Teto diário (R$), incluindo tarifas</label>
+    <input id="h2-edit-daily" value={cap} onChange={e=>setCap(e.target.value)} inputMode="decimal" disabled={busy} aria-invalid={!valid(daily)} className="w-full rounded border border-gray-700 bg-gray-950 p-2 text-white"/>
+    {(!valid(min)||!valid(daily))&&<p className="text-xs text-amber-200">Informe valores de R$ 5,50 a R$ 1.000,00.</p>}
+    <button type="button" disabled={busy||!valid(min)||!valid(daily)||!limits.needsReauthorization&&min===limits.thresholdCents&&daily===limits.dailyCapCents} onClick={()=>{
+      if(window.confirm("AUTORIZO solicitações Pix reais recorrentes do máximo disponível após tarifa de 3% (mínimo R$ 0,50) para "+limits.recipient.name+" ("+limits.recipient.documentMasked+"); saldo mínimo "+brl(min)+"; teto diário incluindo tarifas "+brl(daily)+". Confirmo que tenho autorização. A rotina poderá solicitar Pix reais quando as condições forem atendidas; a instituição continua exigindo suas verificações e eventuais aprovações."))onSave({action:"adjust_limits",generation:limits.generation,settledOrderId:limits.settledOrderId,thresholdCents:min,dailyCapCents:daily,confirmed:true});
+    }} className="rounded-lg bg-emerald-700 px-4 py-3 text-sm font-semibold text-white disabled:opacity-50">{limits.needsReauthorization?"Salvar e reautorizar saque automático":"Salvar novos limites"}</button>
+    <p className="text-xs text-gray-400">Salvar não cria um Pix. A consulta oficial e a conciliação continuam obrigatórias para cada saque.</p>
+  </div>;
+}
 export function useFinanceExecutionView(){
   return useQuery({queryKey:executionKey,queryFn:async({signal}):Promise<ExecutionView>=>{
     const r=await fetch(path,{credentials:"same-origin",cache:"no-store",signal});if(!r.ok)throw Error("unavailable");return r.json();
@@ -42,9 +62,12 @@ export function ValidraFinanceExecutionPanel({query,revision,amountCents,amountC
     <p className="text-base font-semibold text-white">Execução Pix · H2 Finance</p>
     {!d?<div className="space-y-2"><p className="text-sm text-gray-300">{query.isError?"Não foi possível consultar o controle Pix.":"Carregando controle Pix…"}</p>{query.isError&&<button type="button" onClick={()=>void query.refetch()} className="rounded border border-gray-600 px-3 py-2 text-sm text-white">Atualizar controle</button>}</div>:!d.available?<p className="text-sm text-amber-200">{d.message==="disabled"?"Execução Pix desativada no servidor.":"Controle Pix temporariamente indisponível."} Use a consulta avulsa abaixo, se necessário.</p>:<>
       <p className="text-sm text-gray-200">Rotina: {d.mode==="auto"?"Solicitações Pix automáticas autorizadas no H2":d.mode==="prepare"?"Preparação automática — confirmar cada Pix":"Pausada"}. {d.mode!=="off"?" "+(d.amountMode==="max"?"Máximo disponível após tarifa":"Valor fixo "+brl(d.amountCents??0))+" · saldo mínimo "+brl(d.thresholdCents??10000)+" · teto diário "+brl(d.dailyCapCents??0)+".":""}</p>
-      {d.restartRequired&&<p className="text-xs text-amber-200">Servidor reiniciado: confirme uma nova prévia para reativar a rotina.</p>}
+      {d.restartRequired&&<p className="text-xs text-amber-200">{d.editableLimits?"Servidor reiniciado: confira e reautorize os limites abaixo para reativar.":"Servidor reiniciado: confirme uma nova prévia para reativar a rotina."}</p>}
       {d.message&&<p className="text-xs text-amber-200">{errors[d.message]??"Rotina pausada; confira o estado das operações."}</p>}
-      {!o&&<div className="space-y-3">
+      {!o&&d.editableLimits&&<EditExecutionLimits key={d.editableLimits.generation} limits={d.editableLimits} busy={mutation.isPending} onSave={action=>mutation.mutate(action)}/>}
+      {!o&&<details open={!d.editableLimits||undefined} className="space-y-3">
+        <summary className="cursor-pointer text-sm font-semibold text-gray-300">{d.editableLimits?"Alterar modo ou conferir novamente o destino":"Configurar rotina"}</summary>
+        <div className="space-y-3">
         <fieldset disabled={mutation.isPending} className="space-y-2">
           <label className="block text-sm text-gray-300" htmlFor="h2-pix-amount-mode">Como sacar</label>
           <select id="h2-pix-amount-mode" value={amountMode} onChange={e=>setAmountMode(e.target.value==="fixed"?"fixed":"max")} className="w-full rounded-lg border border-gray-700 bg-gray-950 p-2 text-white">
@@ -57,7 +80,7 @@ export function ValidraFinanceExecutionPanel({query,revision,amountCents,amountC
         {!revision&&<p className="text-xs text-amber-200">Cadastre ou atualize a chave Pix antes de preparar.</p>}
         <button type="button" disabled={busy||waiting||!revision||amountMode==="fixed"&&amountCents===null} onClick={()=>revision&&(amountMode==="max"||amountCents!==null)&&mutation.mutate({action:"prepare",revision,amountCents:amountMode==="max"?500:amountCents!})} className="w-full rounded-lg bg-sky-700 px-4 py-3 text-sm font-semibold text-white disabled:opacity-50 sm:w-auto">{mutation.isPending?"Consultando a ValidraPay…":waiting?"Aguardando intervalo de segurança":"Configurar saque automático"}</button>
         <p className="text-xs text-gray-400">Confira o destinatário, valor e tarifa uma única vez para configurar a rotina. Nesta etapa, nenhum Pix é enviado.</p>
-      </div>}
+      </div></details>}
       <button type="button" disabled={mutation.isPending} onClick={()=>mutation.mutate({action:"pause"})} className="rounded border border-gray-600 px-3 py-2 text-sm text-white">Pausar rotina</button>
       {o&&<div className="space-y-2 rounded border border-gray-700 p-3 text-sm text-gray-200">
         <strong>{labels[o.state]}</strong>
