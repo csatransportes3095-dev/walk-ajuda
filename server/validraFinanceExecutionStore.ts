@@ -10,7 +10,7 @@ import {approvalDigest,authorizeExecutionSnapshot,authorizeOrder,currentAvailabi
 import type {FinanceDestinationPreview} from "../shared/validraFinanceDestinationPreview";
 import type {ExecutionAction,ExecutionAmountMode,ExecutionMode,ExecutionOrder,ExecutionRecipient,ExecutionState,ExecutionView} from "../shared/validraFinanceExecution";
 type DB=NonNullable<Awaited<ReturnType<typeof getDb>>>;
-type Policy={amount_mode:ExecutionAmountMode;threshold_cents:number;mode:ExecutionMode;boot:string|null;revision:string|null;credential_tag:string|null;recipient_hash:string|null;ispb:string|null;amount_cents:number;fee_cap:number;daily_cap:number;armed:number;message:string|null;generation:string|null};
+type Policy={amount_mode:ExecutionAmountMode;threshold_cents:number;configured_ms:number;mode:ExecutionMode;boot:string|null;revision:string|null;credential_tag:string|null;recipient_hash:string|null;ispb:string|null;amount_cents:number;fee_cap:number;daily_cap:number;armed:number;message:string|null;generation:string|null};
 type Row={id:string;state:ExecutionState;revision:string;credential_tag:string;preview_id:string;ispb:string;recipient_json:string;recipient_hash:string;confirmation_hash:string;ownership:"own"|"third_party";new_destination:number;amount_cents:number;fee_cents:number;total_cents:number;within_limits:number;bank_balance:number|null;max_sendable:number|null;expires_ms:number;created_ms:number;submitted_ms:number|null;source:"manual"|"auto";provider_id:string|null;end_to_end_id:string|null;observed_ms:number|null;provider_created_ms:number|null;reason:string|null;next_ms:number;claim:string|null};
 const boot=randomUUID();
 const safe=()=>executionEnabled()&&!isSystemRestoreLocked()&&!isBackupRestoreEnabled();
@@ -35,7 +35,7 @@ export async function ensureFinanceExecutionStorage(db:DB){
   // silently converted to a different amount or trigger.
   await db.execute(sql`CREATE TABLE IF NOT EXISTS validra_finance_execution_preferences (
     id INT PRIMARY KEY,generation CHAR(36) NOT NULL,
-    amount_mode VARCHAR(8) NOT NULL,threshold_cents BIGINT NOT NULL
+    amount_mode VARCHAR(8) NOT NULL,threshold_cents BIGINT NOT NULL,configured_ms BIGINT NOT NULL
   ) ENGINE=InnoDB`);
   await db.execute(sql`CREATE TABLE IF NOT EXISTS validra_finance_execution_orders (
     id CHAR(36) PRIMARY KEY,state VARCHAR(24) NOT NULL,revision CHAR(36) NOT NULL,credential_tag CHAR(64) NOT NULL,
@@ -50,15 +50,15 @@ type Tx=Parameters<Parameters<DB["transaction"]>[0]>[0];
 async function lock(tx:Tx){
   const [d]=await tx.execute(sql`SELECT revision,sealed_candidate FROM validra_finance_destination_candidate WHERE id=1 FOR UPDATE`);
   const [p]=await tx.execute(sql`SELECT * FROM validra_finance_execution_policy WHERE id=1 FOR UPDATE`);
-  const candidate=rows<{revision:string|null;sealed_candidate:string|null}>(d)[0],stored=rows<Omit<Policy,"amount_mode"|"threshold_cents">>(p)[0];
+  const candidate=rows<{revision:string|null;sealed_candidate:string|null}>(d)[0],stored=rows<Omit<Policy,"amount_mode"|"threshold_cents"|"configured_ms">>(p)[0];
   if(!candidate||!stored)throw Error("unavailable");
-  const [opts]=await tx.execute(sql`SELECT generation,amount_mode,threshold_cents FROM validra_finance_execution_preferences WHERE id=1 FOR UPDATE`);
-  const option=rows<{generation:string;amount_mode:ExecutionAmountMode;threshold_cents:number}>(opts)[0];
+  const [opts]=await tx.execute(sql`SELECT generation,amount_mode,threshold_cents,configured_ms FROM validra_finance_execution_preferences WHERE id=1 FOR UPDATE`);
+  const option=rows<{generation:string;amount_mode:ExecutionAmountMode;threshold_cents:number;configured_ms:number}>(opts)[0];
   const active=option&&option.generation===stored.generation?option:null;
   // A current-process policy without its matching authorization is invalid.
   if(stored.mode!=="off"&&stored.boot===boot&&!active)throw Error("unavailable");
-  if(active&&(!["fixed","max"].includes(active.amount_mode)||!cents(num(active.threshold_cents))||num(active.threshold_cents)<550||num(active.threshold_cents)>100000))throw Error("unavailable");
-  const policy:Policy={...stored,amount_mode:active?.amount_mode??"fixed",threshold_cents:active?num(active.threshold_cents):threshold};
+  if(active&&(!["fixed","max"].includes(active.amount_mode)||!cents(num(active.threshold_cents))||num(active.threshold_cents)<550||num(active.threshold_cents)>100000||!cents(num(active.configured_ms))))throw Error("unavailable");
+  const policy:Policy={...stored,amount_mode:active?.amount_mode??"fixed",threshold_cents:active?num(active.threshold_cents):threshold,configured_ms:active?num(active.configured_ms):0};
   return {candidate,policy};
 }
 async function expire(tx:Tx,now:number){
@@ -228,7 +228,7 @@ async function configure(action:Extract<ExecutionAction,{action:"configure"}>,de
     if(!["fixed","max"].includes(amountMode)||!cents(requestedMinimum)||requestedMinimum<550||requestedMinimum>100000)throw Error("invalid_preview");
     if(amountMode==="max"&&p.feeCents>estimatedSweepFee(p.amountCents))throw Error("invalid_preview");
     const generation=randomUUID();
-    await tx.execute(sql`INSERT INTO validra_finance_execution_preferences(id,generation,amount_mode,threshold_cents) VALUES(1,${generation},${amountMode},${requestedMinimum}) ON DUPLICATE KEY UPDATE generation=VALUES(generation),amount_mode=VALUES(amount_mode),threshold_cents=VALUES(threshold_cents)`);
+    await tx.execute(sql`INSERT INTO validra_finance_execution_preferences(id,generation,amount_mode,threshold_cents,configured_ms) VALUES(1,${generation},${amountMode},${requestedMinimum},${now}) ON DUPLICATE KEY UPDATE generation=VALUES(generation),amount_mode=VALUES(amount_mode),threshold_cents=VALUES(threshold_cents),configured_ms=VALUES(configured_ms)`);
     await tx.execute(sql`UPDATE validra_finance_execution_policy SET mode=${action.mode},boot=${boot},revision=${r.revision},credential_tag=${r.credential_tag},recipient_hash=${r.recipient_hash},ispb=${r.ispb},amount_cents=${amountMode==="max"?0:p.amountCents},fee_cap=${amountMode==="max"?0:p.feeCents},daily_cap=${action.dailyCapCents},armed=1,message=NULL,generation=${generation} WHERE id=1`);
     await tx.execute(sql`UPDATE validra_finance_execution_orders SET state='cancelled',reason='configured_policy' WHERE id=${r.id}`);
   });
@@ -264,17 +264,21 @@ export async function tickFinanceExecution(deps:Deps=defaultDeps){
       await tx.execute(sql`UPDATE validra_finance_execution_policy SET mode='off',armed=0,message='reauthorize_required' WHERE id=1`);return null;
     }
     if(await unresolved(tx))return null;
+    let previous:{state:ExecutionState;submitted_ms:number;observed_ms:number|null;next_ms:number}|undefined;
+    if(p.amount_mode==="max"&&!p.armed){
+      const [last]=await tx.execute(sql`SELECT state,submitted_ms,observed_ms,next_ms FROM validra_finance_execution_orders WHERE source='auto' AND submitted_ms IS NOT NULL AND created_ms>=${p.configured_ms} AND revision=${p.revision} AND credential_tag=${p.credential_tag} AND recipient_hash=${p.recipient_hash} ORDER BY submitted_ms DESC LIMIT 1`);
+      previous=rows<{state:ExecutionState;submitted_ms:number;observed_ms:number|null;next_ms:number}>(last)[0];
+      // Do not rearm from a balance read that predates the last known settlement.
+      if(previous&&(previous.state!=="settled"||previous.observed_ms===null||Date.parse(snapshot.balance!.reportedAt)<=num(previous.observed_ms)||Date.parse(snapshot.checkedAt)<=num(previous.next_ms)-60000))return null;
+    }
     if(available<minimumForPolicy(p)){
       if(!p.armed)await tx.execute(sql`UPDATE validra_finance_execution_policy SET armed=1,message=NULL WHERE id=1`);
       return null;
     }
-    // Preserve the one-shot threshold cycle. If a maximum sweep was capped,
-    // allow a new cycle on a later day only after the preceding order settled.
+    // A capped maximum sweep may start a new cycle the following day, after
+    // settlement and a new balance read for this exact authorization.
     if(!p.armed){
-      if(p.amount_mode!=="max")return null;
-      const [last]=await tx.execute(sql`SELECT state,submitted_ms FROM validra_finance_execution_orders WHERE source='auto' AND submitted_ms IS NOT NULL ORDER BY submitted_ms DESC LIMIT 1`);
-      const previous=rows<{state:ExecutionState;submitted_ms:number}>(last)[0];
-      if(previous?.state!=="settled"||num(previous.submitted_ms)>=dayStart(deps.now()))return null;
+      if(p.amount_mode!=="max"||!previous||num(previous.submitted_ms)>=dayStart(deps.now()))return null;
       await tx.execute(sql`UPDATE validra_finance_execution_policy SET armed=1,message=NULL WHERE id=1`);
       p.armed=1;
     }

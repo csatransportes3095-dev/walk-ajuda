@@ -34,9 +34,9 @@ export function ValidraFinanceExecutionPanel({query,revision,amountCents,amountC
   const configure=(mode:"prepare"|"auto")=>{
     if(!base||!o||!minValid||!Number.isSafeInteger(capNumber)||capNumber<o.totalCents||capNumber>100000)return;
     const description=mode==="auto"?"AUTORIZO criar solicitações reais recorrentes para o recebedor conferido, confirmo que tenho autorização para solicitá-las e entendo que podem ser liquidadas pela instituição ou exigir aprovação adicional":"AUTORIZO apenas preparar solicitações, sem enviar automaticamente";
-    const value=amountMode==="max"?"máximo disponível após tarifa de até 3% (mínimo R$ 0,50, arredondada por centavos)":("valor fixo "+brl(o.amountCents)+", tarifa máxima "+brl(o.feeCents));
+    const value=amountMode==="max"?"máximo disponível após tarifa de 3% (mínimo R$ 0,50, arredondada para cima em centavos)":("valor fixo "+brl(o.amountCents)+", tarifa máxima "+brl(o.feeCents));
     const trigger=amountMode==="fixed"?Math.max(minNumber,o.totalCents):minNumber;
-    if(window.confirm(description+" para "+o.recipient.name+" ("+o.recipient.documentMasked+"); "+value+"; teto diário total "+brl(capNumber)+"; saldo mínimo "+brl(trigger)+". A instituição continua aplicando suas regras. Nenhum Pix será enviado por este botão."))mutation.mutate({action:"configure",...base,mode,dailyCapCents:capNumber,amountMode,thresholdCents:minNumber});
+    if(window.confirm(description+" para "+o.recipient.name+" ("+o.recipient.documentMasked+"); "+value+"; teto diário total "+brl(capNumber)+"; saldo mínimo "+brl(trigger)+". A instituição continua aplicando suas regras. "+(mode==="auto"?"A rotina poderá solicitar Pix reais assim que as condições forem atendidas.":"Cada Pix ainda exigirá sua confirmação.")+""))mutation.mutate({action:"configure",...base,mode,dailyCapCents:capNumber,amountMode,thresholdCents:minNumber});
   };
   return <section className="rounded-lg border border-emerald-800/70 p-3 space-y-3" aria-label="Execução Pix no H2 Finance">
     <p className="text-base font-semibold text-white">Execução Pix · H2 Finance</p>

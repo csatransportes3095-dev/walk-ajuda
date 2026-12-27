@@ -106,6 +106,25 @@ describe.skipIf(!process.env.VALIDRA_DESTINATION_TEST_DATABASE_URL)("real execut
   expect((await getFinanceExecutionView(d)).order).toMatchObject({state:"processing",amountCents:1955,feeCents:59,totalCents:2014});
   expect(d.submit).toHaveBeenCalledTimes(1);
  });
+ it("does not rearm a capped maximum sweep on a stale settlement balance",async()=>{
+  available=80000;
+  const d=deps(),o=(await changeFinanceExecution({action:"prepare",revision,amountCents:500},d)).order!;
+  await changeFinanceExecution({action:"configure",id:o.id,confirmationHash:o.confirmationHash,totalCents:o.totalCents,confirmed:true,mode:"auto",dailyCapCents:10000,amountMode:"max",thresholdCents:1500},d);
+  await tickFinanceExecution(d);
+  expect((await getFinanceExecutionView(d)).order?.totalCents).toBe(10000);
+  const submitted=time;
+  time+=86400000;
+  d.observe.mockResolvedValueOnce({state:"settled",providerId:"pay_"+"b".repeat(32),endToEndId:"E"+"1".repeat(31),observedMs:time,createdMs:submitted,reason:null,retryAfterMs:60000});
+  await tickFinanceExecution(d);
+  expect(d.submit).toHaveBeenCalledTimes(1);
+  expect((await getFinanceExecutionView(d)).armed).toBe(false);
+  time+=61000;
+  available=70000;
+  d.submit.mockResolvedValueOnce({state:"processing",providerId:"pay_"+"c".repeat(32),endToEndId:null,observedMs:time,createdMs:time,reason:null,retryAfterMs:60000});
+  await tickFinanceExecution(d);
+  expect(d.submit).toHaveBeenCalledTimes(2);
+  expect((await getFinanceExecutionView(d)).order?.totalCents).toBe(10000);
+ });
  it("waits for a fixed Pix plus its fee rather than pausing when the configured minimum is reached",async()=>{
   const d=deps(),o=(await changeFinanceExecution({action:"prepare",revision,amountCents:10000},d)).order!;
   const view=await changeFinanceExecution({action:"configure",id:o.id,confirmationHash:o.confirmationHash,totalCents:o.totalCents,confirmed:true,mode:"auto",dailyCapCents:20000,amountMode:"fixed",thresholdCents:1500},d);
