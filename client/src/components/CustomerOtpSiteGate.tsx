@@ -1,5 +1,6 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { trpc } from "@/lib/trpc";
+import { beginCustomerActivityRenewal, finishCustomerActivityRenewal, type CustomerActivityRenewal } from "@/lib/customerSessionActivity";
 import { useLocation } from "wouter";
 import { CustomerOtpLogin, type CustomerOtpResult } from "./CustomerOtpLogin";
 
@@ -7,8 +8,10 @@ export function CustomerOtpSiteGate({ children }: { children: React.ReactNode })
   const [token, setToken] = useState(() => localStorage.getItem("cp_token") || "");
   const [confirmedToken,setConfirmedToken] = useState("");
   const [, navigate] = useLocation();
+  const lastActivityCheck=useRef<CustomerActivityRenewal|null>(null);
+  const utils=trpc.useUtils();
   const session = trpc.customerPassword.checkSession.useQuery(
-    { token },
+    { token, renew: false },
     { enabled: !!token, retry: 1, refetchOnWindowFocus: true, staleTime: 0 },
   );
   const route = trpc.spreadsheet.checkRouteAccess.useQuery(
@@ -17,28 +20,79 @@ export function CustomerOtpSiteGate({ children }: { children: React.ReactNode })
   );
 
   useEffect(() => {
+    // Same-origin tabs and browser back/forward use the current credential.
+    const sync = () => {
+      const current=localStorage.getItem("cp_token")||"";
+      setToken(previous=>previous===current?previous:current);
+      setConfirmedToken(previous=>previous===current?previous:"");
+    };
+    const onStorage=(event:StorageEvent)=>{if(event.key==="cp_token"||event.key===null)sync();};
+    window.addEventListener("storage",onStorage);
+    window.addEventListener("pageshow",sync);
+    window.addEventListener("focus",sync);
+    return ()=>{
+      window.removeEventListener("storage",onStorage);
+      window.removeEventListener("pageshow",sync);
+      window.removeEventListener("focus",sync);
+    };
+  }, []);
+
+  useEffect(() => {
     if (!session.data || session.data.valid !== false) return;
+    // A delayed invalid response for an old token cannot erase a newer login.
+    const current=localStorage.getItem("cp_token")||"";
+    if(current!==token){setConfirmedToken("");setToken(current);return;}
     localStorage.removeItem("cp_token");
     localStorage.removeItem("walk_client_phone");
     setConfirmedToken("");
     setToken("");
-  }, [session.data]);
+  }, [session.data,token]);
 
   // A valid OTP session is the only source for the phone passed to the site.
   // Do not mount Home.tsx until its legacy read-only phone hint is synchronized.
   useEffect(() => {
-    if (!session.data?.valid || !session.data.phone || !token) return;
+    if (!session.data?.valid || !session.data.phone || !token || localStorage.getItem("cp_token")!==token) return;
     localStorage.setItem("walk_client_phone",session.data.phone);
     setConfirmedToken(token);
   }, [session.data,token]);
 
   useEffect(() => {
-    if (!session.data?.valid || !session.data.profileUpdateRequired) return;
+    if (!session.data?.valid || !session.data.profileUpdateRequired || localStorage.getItem("cp_token")!==token) return;
     localStorage.setItem("customer_update_token", token);
     localStorage.setItem("customer_update_phone_hint", session.data.phone);
     if (window.location.pathname === "/bot") sessionStorage.setItem("h2_customer_return_to", "/bot");
     if (window.location.pathname !== "/atualizarcadastro") navigate("/atualizarcadastro");
   }, [session.data, token, navigate]);
+
+  // Renew through the existing checkSession only on actual visible
+  // interaction, throttled to one request per five minutes.
+  useEffect(()=>{
+    if(!token||session.data?.valid!==true||confirmedToken!==token)return;
+    const onActivity=(event:Event)=>{
+      if(!event.isTrusted||document.visibilityState!=="visible"||localStorage.getItem("cp_token")!==token)return;
+      const attempt=beginCustomerActivityRenewal(lastActivityCheck.current,token,Date.now());
+      if(!attempt)return;
+      lastActivityCheck.current=attempt;
+      // Use a separate query key for explicit renewal; focus, mount, retry
+      // and reconnect of the passive query remain read-only.
+      void utils.customerPassword.checkSession.fetch({token,renew:true},{staleTime:0})
+        .then(result=>{
+          lastActivityCheck.current=finishCustomerActivityRenewal(lastActivityCheck.current,attempt,result.valid===true,Date.now());
+          if(localStorage.getItem("cp_token")===token)void session.refetch();
+        })
+        .catch(()=>{
+          // Retry on subsequent trusted activity after a short backoff,
+          // not the full success cooldown. Never clear the customer here.
+          lastActivityCheck.current=finishCustomerActivityRenewal(lastActivityCheck.current,attempt,false,Date.now());
+        });
+    };
+    window.addEventListener("pointerdown",onActivity,{passive:true});
+    window.addEventListener("keydown",onActivity);
+    return ()=>{
+      window.removeEventListener("pointerdown",onActivity);
+      window.removeEventListener("keydown",onActivity);
+    };
+  },[token,confirmedToken,session.data?.valid,session.refetch,utils]);
 
   async function authenticated(value: CustomerOtpResult) {
     localStorage.setItem("walk_client_phone",value.phone);
