@@ -6,7 +6,7 @@ import {ensureDestinationStorage} from "./validraFinanceDestinationStore";
 import {ensurePreviewGate,validateFinanceDestination} from "./validraFinanceDestinationPreviewStore";
 import {previewCredentials,type OfficialOrderPreview} from "./validraFinanceDestinationPreview";
 import {readValidraFinanceSnapshot} from "./validraFinanceReadRoute";
-import {approvalDigest,authorizeExecutionSnapshot,authorizeOrder,currentAvailability,dailyHardCap,estimatedSweepFee,maximumSweepAmount,executionEnabled,observeExecution,recipientDigest,submitExecution,threshold,type Observation} from "./validraFinanceExecution";
+import {approvalDigest,authorizeExecutionSnapshot,authorizeOrder,currentAvailability,dailyHardCap,perPixHardCap,estimatedSweepFee,maximumSweepAmount,executionEnabled,observeExecution,recipientDigest,submitExecution,threshold,type Observation} from "./validraFinanceExecution";
 import type {FinanceDestinationPreview} from "../shared/validraFinanceDestinationPreview";
 import type {EditableExecutionLimits,ExecutionAction,ExecutionAmountMode,ExecutionMode,ExecutionOrder,ExecutionRecipient,ExecutionState,ExecutionView} from "../shared/validraFinanceExecution";
 type DB=NonNullable<Awaited<ReturnType<typeof getDb>>>;
@@ -77,7 +77,7 @@ async function enforceRefusalWait(tx:Tx,now:number){
 const dayStart=(now:number)=>Math.floor((now-3*3600000)/86400000)*86400000+3*3600000;
 function minimumForPolicy(p:Policy){return Math.max(p.threshold_cents,p.amount_mode==="fixed"?num(p.amount_cents)+num(p.fee_cap):550);}
 function feeLimit(p:Policy,amount:number){return p.amount_mode==="max"?estimatedSweepFee(amount):num(p.fee_cap);}
-function amountMatches(p:Policy,amount:number){return p.amount_mode==="max"?cents(amount)&&amount>=500&&amount<=100000:num(p.amount_cents)===amount;}
+function amountMatches(p:Policy,amount:number){return p.amount_mode==="max"?cents(amount)&&amount>=500&&amount<=perPixHardCap:num(p.amount_cents)===amount;}
 async function dayUsed(tx:Tx,now:number){
   const day=dayStart(now);
   const [r]=await tx.execute(sql`SELECT COALESCE(SUM(total_cents),0) AS used FROM validra_finance_execution_orders WHERE submitted_ms>=${day} AND submitted_ms<${day+86400000}`);
@@ -302,27 +302,27 @@ export async function tickFinanceExecution(deps:Deps=defaultDeps){
       await tx.execute(sql`UPDATE validra_finance_execution_policy SET armed=0,message='reauthorize_required' WHERE id=1`);return null;
     }
     if(await unresolved(tx))return null;
-    let previous:{state:ExecutionState;submitted_ms:number;observed_ms:number|null;next_ms:number}|undefined;
-    if(p.amount_mode==="max"&&!p.armed){
-      const [last]=await tx.execute(sql`SELECT state,submitted_ms,observed_ms,next_ms FROM validra_finance_execution_orders WHERE source='auto' AND submitted_ms IS NOT NULL AND created_ms>=${p.configured_ms} AND revision=${p.revision} AND credential_tag=${p.credential_tag} AND recipient_hash=${p.recipient_hash} ORDER BY submitted_ms DESC LIMIT 1`);
-      previous=rows<{state:ExecutionState;submitted_ms:number;observed_ms:number|null;next_ms:number}>(last)[0];
-      // Do not rearm from a balance read that predates the last known settlement.
-      if(previous&&(previous.state!=="settled"||previous.observed_ms===null||Date.parse(snapshot.balance!.reportedAt)<=num(previous.observed_ms)||Date.parse(snapshot.checkedAt)<=num(previous.next_ms)-60000))return null;
+    let previous:{state:ExecutionState;submitted_ms:number;observed_ms:number|null;next_ms:number;amount_cents:number;end_to_end_id:string|null}|undefined;
+    if(p.amount_mode==="max"){
+      const [last]=await tx.execute(sql`SELECT state,submitted_ms,observed_ms,next_ms,amount_cents,end_to_end_id FROM validra_finance_execution_orders WHERE source='auto' AND submitted_ms IS NOT NULL AND created_ms>=${p.configured_ms} AND revision=${p.revision} AND credential_tag=${p.credential_tag} AND recipient_hash=${p.recipient_hash} AND ispb=${p.ispb} ORDER BY submitted_ms DESC LIMIT 1`);
+      previous=rows<{state:ExecutionState;submitted_ms:number;observed_ms:number|null;next_ms:number;amount_cents:number;end_to_end_id:string|null}>(last)[0];
+      // Require a new balance read after settlement even after rearming.
+      if(previous&&(previous.state!=="settled"||!previous.end_to_end_id||!/^E[A-Za-z0-9]{31}$/.test(previous.end_to_end_id)||previous.observed_ms===null||Date.parse(snapshot.balance!.reportedAt)<=num(previous.observed_ms)||Date.parse(snapshot.checkedAt)<=num(previous.next_ms)-60000))return null;
     }
     if(available<minimumForPolicy(p)){
       if(!p.armed)await tx.execute(sql`UPDATE validra_finance_execution_policy SET armed=1,message=NULL WHERE id=1`);
       return null;
     }
-    // A capped maximum sweep may start a new cycle the following day, after
-    // settlement and a new balance read for this exact authorization.
-    if(!p.armed){
-      if(p.amount_mode!=="max"||!previous||num(previous.submitted_ms)>=dayStart(deps.now()))return null;
-      await tx.execute(sql`UPDATE validra_finance_execution_policy SET armed=1,message=NULL WHERE id=1`);
-      p.armed=1;
-    }
+    // Same-day continuation requires a preceding Pix at the per-send ceiling.
+    // Preserve the original threshold/day cycle otherwise.
+    if(!p.armed&&(p.amount_mode!=="max"||!previous||num(previous.submitted_ms)>=dayStart(deps.now())&&num(previous.amount_cents)!==perPixHardCap))return null;
     const remaining=Math.max(0,Math.min(dailyHardCap,num(p.daily_cap))-await dayUsed(tx,deps.now()));
     const amount=p.amount_mode==="max"?maximumSweepAmount(available,remaining):num(p.amount_cents);
     if(amount<500||amount+feeLimit(p,amount)>remaining||amount+feeLimit(p,amount)>available)return null;
+    if(!p.armed){
+      await tx.execute(sql`UPDATE validra_finance_execution_policy SET armed=1,message=NULL WHERE id=1`);
+      p.armed=1;
+    }
     return {...p,plannedAmount:amount};
   });
   if(!policy||!policy.revision)return;

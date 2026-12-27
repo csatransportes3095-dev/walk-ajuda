@@ -2,16 +2,17 @@ import express,{type Express} from "express";
 import {z} from "zod";
 import {isAdminJwtValid} from "./_core/trpc";
 import {changeFinanceExecution,financeExecutionError,getFinanceExecutionView} from "./validraFinanceExecutionStore";
-import type {ExecutionAction} from "../shared/validraFinanceExecution";
+import {EXECUTION_MAX_DAILY_CENTS,EXECUTION_MAX_PIX_CENTS,type ExecutionAction} from "../shared/validraFinanceExecution";
 const path="/api/admin/validra-finance/execution";
 const origins=new Set(["https://h2colombiano.com","https://www.h2colombiano.com","https://walk-ajuda.onrender.com"]);
-const cents=z.number().int().min(500).max(100000);
-const proof={id:z.string().uuid(),confirmationHash:z.string().regex(/^[a-f0-9]{64}$/),totalCents:z.number().int().min(500).max(100000),confirmed:z.literal(true)};
+const cents=z.number().int().min(500).max(EXECUTION_MAX_PIX_CENTS);
+const dailyCents=z.number().int().min(550).max(EXECUTION_MAX_DAILY_CENTS);
+const proof={id:z.string().uuid(),confirmationHash:z.string().regex(/^[a-f0-9]{64}$/),totalCents:z.number().int().min(500).max(EXECUTION_MAX_DAILY_CENTS),confirmed:z.literal(true)};
 const input=z.discriminatedUnion("action",[
  z.object({action:z.literal("prepare"),revision:z.string().uuid(),amountCents:cents}).strict(),
  z.object({action:z.literal("confirm"),...proof}).strict(),
- z.object({action:z.literal("configure"),...proof,mode:z.enum(["prepare","auto"]),dailyCapCents:cents,amountMode:z.enum(["fixed","max"]).optional(),thresholdCents:z.number().int().min(550).max(100000).optional()}).strict(),
- z.object({action:z.literal("adjust_limits"),generation:z.string().uuid(),settledOrderId:z.string().uuid(),thresholdCents:z.number().int().min(550).max(100000),dailyCapCents:z.number().int().min(550).max(100000),confirmed:z.literal(true)}).strict(),
+ z.object({action:z.literal("configure"),...proof,mode:z.enum(["prepare","auto"]),dailyCapCents:dailyCents,amountMode:z.enum(["fixed","max"]).optional(),thresholdCents:z.number().int().min(550).max(100000).optional()}).strict(),
+ z.object({action:z.literal("adjust_limits"),generation:z.string().uuid(),settledOrderId:z.string().uuid(),thresholdCents:z.number().int().min(550).max(100000),dailyCapCents:dailyCents,confirmed:z.literal(true)}).strict(),
  z.object({action:z.literal("pause")}).strict(),z.object({action:z.literal("cancel"),id:z.string().uuid()}).strict()
 ]);
 export function registerValidraFinanceExecutionRoute(app:Express,deps={read:getFinanceExecutionView,change:changeFinanceExecution}){
