@@ -1,0 +1,57 @@
+name: H2 Reserva Pro
+on:
+  pull_request:
+    branches: [fix/h2ads-proxy-failover-20261213]
+    paths:
+      - 'client/src/components/OrderReserve*.tsx'
+      - 'client/src/components/OrderAdditionalLoginsAdmin.tsx'
+      - 'client/src/pages/AdminOrders.tsx'
+      - 'client/src/pages/OrderTracking.tsx'
+      - 'server/orderReserve*.ts'
+      - 'server/routers.ts'
+      - 'shared/orderReserve.ts'
+      - 'drizzle/schema.ts'
+      - 'scripts/apply-order-reserve-migration.ts'
+      - 'scripts/render-start.sh'
+      - '.github/workflows/h2-reserva-pro.yml'
+permissions:
+  contents: read
+jobs:
+  reserve-integrity:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    services:
+      mysql:
+        image: mysql:8.4
+        env:
+          MYSQL_ROOT_PASSWORD: isolated-reserve
+          MYSQL_DATABASE: h2_reserve_test
+        ports: ['3306:3306']
+        options: >-
+          --health-cmd="mysqladmin ping -h 127.0.0.1 -pisolated-reserve"
+          --health-interval=10s --health-timeout=5s --health-retries=12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: npm install -g pnpm@10.4.1
+      - run: pnpm install --frozen-lockfile
+      - name: Warranty lifecycle, access isolation and existing login regressions
+        env:
+          H2_RESERVE_TEST_DB_URL: mysql://root:isolated-reserve@127.0.0.1:3306/h2_reserve_test
+        run: pnpm exec vitest run server/orderReserve.test.ts server/orderReserve.mysql.test.ts server/orderLoginVisibility.test.ts server/orderAdditionalAuthenticatorPanel.test.ts server/orderBuckets.test.ts server/deliveredOrderGuideAccess.test.ts server/adminOrdersExtraGroupsLayout.test.ts
+      - name: Verify Render preparation scripts
+        run: |
+          node --input-type=module <<'JS'
+          import fs from 'node:fs';
+          import {execFileSync} from 'node:child_process';
+          for(const match of fs.readFileSync('Dockerfile','utf8').matchAll(/&& node (scripts\/[^\s]+)/g)){
+            if(!/^scripts\/[A-Za-z0-9._/-]+\.mjs$/.test(match[1]))throw Error('Unexpected preparation path');
+            execFileSync(process.execPath,[match[1]],{stdio:'inherit'});
+          }
+          JS
+      - name: Build actual Render application without deployment
+        run: pnpm build
