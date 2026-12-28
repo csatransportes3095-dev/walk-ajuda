@@ -16,6 +16,8 @@ import { sql } from "drizzle-orm";
 import { hasRegisteredCpf } from "../shared/broadcastCpfFilter";
 import { cnhCodeSchema, clientCnhCode, globalOrderGroupSchema, resolveOrderGroupLink, loginOptionalFields, cleanLoginText } from '../shared/orderLoginPresentation';
 import { readOrderLoginDefaults, saveOrderGroupDefault, canReadOrderLoginExtras } from './orderLoginDefaults';
+import { changeOrderReserve, listOrderReserves, readOrderReserveHistory, customerReserveSummary } from './orderReserve';
+import { reserveChangeSchema, reserveStates } from '../shared/orderReserve';
 import { isAdminJwtValid } from './_core/trpc';
 import {
   listZohoUsers,
@@ -5626,7 +5628,7 @@ export const appRouter = router({
               .from(orderLoginData).where(eq(orderLoginData.registrationId, input.registrationId)).limit(1),
             db.select({ id: orderAdditionalLogins.id, loginPhone: orderAdditionalLogins.loginPhone,
               loginEmail: orderAdditionalLogins.loginEmail, loginPassword: orderAdditionalLogins.loginPassword })
-              .from(orderAdditionalLogins).where(eq(orderAdditionalLogins.registrationId, input.registrationId)),
+              .from(orderAdditionalLogins).where(sql`${orderAdditionalLogins.registrationId}=${input.registrationId} AND ${orderAdditionalLogins.reserveState} IS NULL`),
           ]);
           const filled = (item: { loginPhone?: string | null; loginEmail?: string | null; loginPassword?: string | null }) =>
             Boolean(item.loginPhone?.trim() || item.loginEmail?.trim() || item.loginPassword?.trim());
@@ -5663,7 +5665,7 @@ export const appRouter = router({
             }).from(orderLoginReleaseSettings)
               .where(eq(orderLoginReleaseSettings.registrationId, input.registrationId)).limit(1),
             db.select({ id: orderAdditionalLogins.id, releasedToClient: orderAdditionalLogins.releasedToClient })
-              .from(orderAdditionalLogins).where(eq(orderAdditionalLogins.registrationId, input.registrationId)),
+              .from(orderAdditionalLogins).where(sql`${orderAdditionalLogins.registrationId}=${input.registrationId} AND ${orderAdditionalLogins.reserveState} IS NULL`),
           ]);
           const previousKeys = previousAdditional.filter(item => item.releasedToClient === 1).map(item => String(item.id));
           const oldSetting = previousSettings[0] ?? null;
@@ -5674,11 +5676,14 @@ export const appRouter = router({
             setting: { primaryLoginReleased: number; selectionConfirmedAt: Date | null } | null,
           ) => db.transaction(async tx => {
             await tx.update(orderAdditionalLogins).set({ releasedToClient: 0 })
-              .where(eq(orderAdditionalLogins.registrationId, input.registrationId));
+              .where(drizzleSql`${orderAdditionalLogins.registrationId}=${input.registrationId} AND ${orderAdditionalLogins.reserveState} IS NULL`);
             for (const key of keys) {
-              if (key !== 'primary') await tx.update(orderAdditionalLogins)
-                .set({ releasedToClient: 1 })
-                .where(drizzleSql`${orderAdditionalLogins.registrationId} = ${input.registrationId} AND ${orderAdditionalLogins.id} = ${Number(key)}`);
+              if (key !== 'primary') {
+                const result=await tx.update(orderAdditionalLogins)
+                  .set({ releasedToClient: 1 })
+                  .where(drizzleSql`${orderAdditionalLogins.registrationId} = ${input.registrationId} AND ${orderAdditionalLogins.id} = ${Number(key)} AND ${orderAdditionalLogins.reserveState} IS NULL`);
+                if(result[0].affectedRows!==1)throw new TRPCError({code:"CONFLICT",message:"A seleção de logins mudou. Confira a entrega novamente."});
+              }
             }
             if (setting === null) {
               await tx.delete(orderLoginReleaseSettings)
@@ -8051,6 +8056,33 @@ export const appRouter = router({
 
   // â"â‚¬â"â‚¬ Dados de Login Liberado por Pedido â"â‚¬â"â‚¬â"â‚¬â"â‚¬â"â‚¬â"â‚¬â"â‚¬â"â‚¬â"â‚¬â"â‚¬â"â‚¬â"â‚¬â"â‚¬â"â‚¬â"â‚¬â"â‚¬â"â‚¬â"â‚¬â"â‚¬â"â‚¬â"â‚¬â"â‚¬â"â‚¬â"â‚¬â"â‚¬â"â‚¬â"â‚¬â"â‚¬â"â‚¬â"â‚¬â"â‚¬â"â‚¬â"â‚¬â"â‚¬â"â‚¬â"â‚¬â"â‚¬
   loginData: router({
+    reserveList: adminProcedure.input(z.object({
+      state:z.enum([...reserveStates,"all","candidates"]).default("available"),
+      search:z.string().max(120).default(""),beforeId:z.number().int().positive().optional(),
+    })).query(async({input})=>{
+      const db=await (await import("./db")).getDb();
+      if(!db)throw new TRPCError({code:"INTERNAL_SERVER_ERROR",message:"Banco indisponível."});
+      return listOrderReserves(db,input);
+    }),
+    reserveChange: adminProcedure.input(reserveChangeSchema).mutation(async({ctx,input})=>{
+      const db=await (await import("./db")).getDb();
+      if(!db)throw new TRPCError({code:"INTERNAL_SERVER_ERROR",message:"Banco indisponível."});
+      const token=parseCookieHeader(ctx.req.headers.cookie||"").admin_token,secret=getAdminJwtSecret();
+      if(!token||!secret)throw new TRPCError({code:"FORBIDDEN"});
+      const actor=jwt.verify(token,secret) as {sub?:string;role?:string};
+      if(actor.role!=="admin")throw new TRPCError({code:"FORBIDDEN"});
+      return changeOrderReserve(db,input,String(actor.sub||"admin"));
+    }),
+    reserveHistory: adminProcedure.input(z.object({registrationId:z.number().int().positive(),id:z.number().int().positive()})).query(async({input})=>{
+      const db=await (await import("./db")).getDb();
+      if(!db)throw new TRPCError({code:"INTERNAL_SERVER_ERROR",message:"Banco indisponível."});
+      return readOrderReserveHistory(db,input.registrationId,input.id);
+    }),
+    reserveSummary: publicProcedure.input(z.object({registrationId:z.number().int().positive(),customerPhone:z.string().max(32),cpToken:z.string().min(20).max(255)})).query(async({input})=>{
+      const db=await (await import("./db")).getDb();
+      if(!db)throw new TRPCError({code:"INTERNAL_SERVER_ERROR",message:"Banco indisponível."});
+      return customerReserveSummary(db,input);
+    }),
     // Preview selection before delivery. Only populated credentials count.
     getDeliverySelection: adminProcedure
       .input(z.object({ registrationId: z.number().int().positive() }))
@@ -8066,7 +8098,7 @@ export const appRouter = router({
           db.select({ id: orderAdditionalLogins.id, displayOrder: orderAdditionalLogins.displayOrder, label: orderAdditionalLogins.label,
             loginPhone: orderAdditionalLogins.loginPhone, loginEmail: orderAdditionalLogins.loginEmail,
             loginPassword: orderAdditionalLogins.loginPassword, releasedToClient: orderAdditionalLogins.releasedToClient })
-            .from(orderAdditionalLogins).where(eq(orderAdditionalLogins.registrationId, input.registrationId))
+            .from(orderAdditionalLogins).where(sql`${orderAdditionalLogins.registrationId}=${input.registrationId} AND ${orderAdditionalLogins.reserveState} IS NULL`)
             .orderBy(asc(orderAdditionalLogins.displayOrder)),
           db.select().from(orderLoginReleaseSettings).where(eq(orderLoginReleaseSettings.registrationId, input.registrationId)).limit(1),
         ]);
@@ -8189,7 +8221,8 @@ export const appRouter = router({
         const rows = await db.select({ storageKey: orderAdditionalLogins.authenticatorQrStorageKey })
           .from(orderAdditionalLogins).where(where).limit(1);
         if (!rows[0]) throw new TRPCError({ code: 'NOT_FOUND', message: 'Login adicional não encontrado.' });
-        await db.delete(orderAdditionalLogins).where(where);
+        const result=await db.delete(orderAdditionalLogins).where(and(where,sql`${orderAdditionalLogins.reserveState} IS NULL`));
+        if(result[0].affectedRows!==1)throw new TRPCError({code:"CONFLICT",message:"Reserva classificada: arquive na Central de Garantias para preservar o histórico."});
         if (rows[0].storageKey) {
           const { deleteAuthenticatorQr } = await import('./authenticatorQr');
           await deleteAuthenticatorQr(rows[0].storageKey).catch(() => {});
@@ -8463,7 +8496,7 @@ export const appRouter = router({
         const db = await getDb();
         if (!db || !(await canReadOrderLoginExtras(db, input))) return [];
         const rows = await db.select().from(orderAdditionalLogins)
-          .where(and(eq(orderAdditionalLogins.registrationId, input.registrationId), eq(orderAdditionalLogins.releasedToClient, 1)))
+          .where(and(eq(orderAdditionalLogins.registrationId, input.registrationId), eq(orderAdditionalLogins.releasedToClient, 1),sql`${orderAdditionalLogins.reserveState} IS NULL`))
           .orderBy(asc(orderAdditionalLogins.displayOrder), asc(orderAdditionalLogins.id));
         const defaults = await readOrderLoginDefaults(db);
         return rows.map(row => {
@@ -8505,6 +8538,7 @@ export const appRouter = router({
           eq(orderAdditionalLogins.registrationId, input.registrationId),
           eq(orderAdditionalLogins.id, input.id),
           eq(orderAdditionalLogins.releasedToClient, 1),
+          sql`${orderAdditionalLogins.reserveState} IS NULL`,
         )).limit(1);
         const row = rows[0];
         if (!row?.storageKey || !row.mimeType) return null;
