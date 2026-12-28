@@ -1,0 +1,46 @@
+name: H2 storefront service hub
+on:
+  pull_request:
+    branches: [fix/h2ads-proxy-failover-20261213]
+    paths:
+      - 'client/src/pages/Home.tsx'
+      - 'client/src/components/StorefrontServiceHub.tsx'
+      - 'client/src/components/StorefrontServiceHub.css'
+      - 'scripts/test-storefront-service-hub-browser.mjs'
+      - '.github/workflows/h2-storefront-service-hub.yml'
+permissions:
+  contents: read
+jobs:
+  service-hub:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: npm install -g pnpm@10.4.1
+      - run: pnpm install --frozen-lockfile
+      - name: Existing storefront and route regressions
+        run: pnpm exec vitest run server/homeRootCards.test.ts server/homePremiumOrder.test.ts server/homeOrderBotShortcut.test.ts server/storefrontHorizontalPremium.test.ts
+      - name: Build actual application
+        run: pnpm build
+      - name: Install isolated Chromium
+        run: |
+          npm install --prefix /tmp/h2-service-hub-browser --no-package-lock --no-audit --no-fund playwright@1.58.2
+          /tmp/h2-service-hub-browser/node_modules/.bin/playwright install --with-deps chromium
+      - name: Verify exact scope and real service component in Chromium
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          H2_HUB_BROWSER: /tmp/h2-service-hub-browser
+        run: node scripts/test-storefront-service-hub-browser.mjs
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: h2-service-hub-validation
+          path: artifacts/h2-service-hub
+          if-no-files-found: ignore
+          retention-days: 7

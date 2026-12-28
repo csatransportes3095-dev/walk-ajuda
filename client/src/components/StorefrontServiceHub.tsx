@@ -1,4 +1,4 @@
-import {useId} from "react";
+import {useId,useState} from "react";
 import {PackageCheck,Wallet,ChartNoAxesCombined,CreditCard,CalendarDays,ChevronRight,ArrowUpRight,type LucideIcon} from "lucide-react";
 import "./StorefrontServiceHub.css";
 
@@ -27,7 +27,7 @@ export function resolveStorefrontServiceHub(settings:Settings,schedule?:Storefro
   const confirmed=active&&schedule.status==="confirmed";
   let confirmedDate="";
   if(confirmed&&schedule.slotDate){
-    const parsed=new Date(schedule.slotDate instanceof Date?schedule.slotDate.toISOString():schedule.slotDate+"T12:00:00Z");
+    const parsed=new Date(schedule.slotDate instanceof Date?schedule.slotDate.getTime():schedule.slotDate+"T12:00:00Z");
     if(Number.isFinite(parsed.getTime()))confirmedDate=new Intl.DateTimeFormat("pt-BR",{day:"2-digit",month:"2-digit",year:"numeric",timeZone:"UTC"}).format(parsed);
   }
   const title=confirmed?"Agendamento confirmado":active?"Agendamento disponível":label("schedule","Agendamento para foto");
@@ -35,7 +35,9 @@ export function resolveStorefrontServiceHub(settings:Settings,schedule?:Storefro
   return {actions,scheduling:{title,description,logo:logo("schedule"),active,state:confirmed?"confirmed":active?"available":"waiting",href:active?"/agendar/"+schedule.token:null} as const};
 }
 function ServiceIcon({Icon,logo}:{Icon:LucideIcon;logo:string}){
-  return <span className="h2-service-hub-icon" aria-hidden="true"><Icon strokeWidth={1.85} className={logo?"h2-service-hub-glyph h2-service-hub-glyph--with-logo":"h2-service-hub-glyph"}/>{logo&&<img className="h2-service-hub-custom-logo" alt="" src={logo} loading="lazy" decoding="async" onError={event=>{event.currentTarget.hidden=true;event.currentTarget.previousElementSibling?.classList.remove("h2-service-hub-glyph--with-logo");}}/>}</span>;
+  const [failedLogo,setFailedLogo]=useState<string|null>(null);
+  const showLogo=Boolean(logo&&failedLogo!==logo);
+  return <span className="h2-service-hub-icon" aria-hidden="true"><Icon strokeWidth={1.85} className={showLogo?"h2-service-hub-glyph h2-service-hub-glyph--with-logo":"h2-service-hub-glyph"}/>{showLogo&&<img className="h2-service-hub-custom-logo" alt="" src={logo} loading="lazy" decoding="async" onError={()=>setFailedLogo(logo)}/>}</span>;
 }
 /** Only the authenticated storefront's existing five shortcuts. No data fetching or writes. */
 export function StorefrontServiceHub({settings,schedule}:{settings?:Settings;schedule?:StorefrontSchedule|null}){
