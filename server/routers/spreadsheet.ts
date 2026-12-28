@@ -10,6 +10,7 @@ import {
   createGoal, getGoalsByUserAndMonth, updateGoal, deleteGoal,
 } from "../db";
 import { getDb } from "../db";
+import { registerSpreadsheetRide, deleteSpreadsheetLedger } from "../spreadsheet-ride-store";
 import { requireCustomerSession } from "../customerSession";
 import { getVerifiedCustomerOtpSession, isCustomerOtpModeEnabled, revokeCustomerOtpSession } from "../customerOtpAccess";
 import { syncUnifiedCustomerRegistry, requireCompleteMainCustomerProfile } from "../customerIdentity";
@@ -2182,13 +2183,11 @@ export const spreadsheetRouter = router({
       const clientId = await resolveClientId(input.token);
       const db = await getDb() as any;
       if (!db) throw new TRPCError({ code: 'INTERNAL_SERVER_ERROR', message: 'Banco de dados indisponível' });
-      const { spreadsheetEarnings, spreadsheetExpenses, spreadsheetOperational, spreadsheetGoals } = await import('../../drizzle/schema');
-      const { eq } = await import('drizzle-orm');
-      await db.delete(spreadsheetEarnings).where(eq(spreadsheetEarnings.userId, clientId));
-      await db.delete(spreadsheetExpenses).where(eq(spreadsheetExpenses.userId, clientId));
-      await db.delete(spreadsheetOperational).where(eq(spreadsheetOperational.userId, clientId));
-      await db.delete(spreadsheetGoals).where(eq(spreadsheetGoals.userId, clientId));
-      return { success: true };
+      try { return await deleteSpreadsheetLedger(db,clientId); }
+      catch(error){
+        if(error instanceof TRPCError)throw error;
+        throw new TRPCError({code:"INTERNAL_SERVER_ERROR",message:"Não foi possível confirmar a exclusão. Confira os lançamentos antes de tentar novamente."});
+      }
     }),
 
   // Backup local do cliente: exporta apenas dados da própria planilha autenticada.
@@ -2222,7 +2221,7 @@ export const spreadsheetRouter = router({
     .query(async ({ input }) => {
       const clientId = await resolveClientId(input.token);
       const db = await getDb() as any;
-      if (!db) return null;
+      if (!db) throw new TRPCError({code:"INTERNAL_SERVER_ERROR",message:"Banco de dados indisponível"});
       try {
         await db.execute(`CREATE TABLE IF NOT EXISTS spreadsheetVehicleConfig (
           id INT AUTO_INCREMENT PRIMARY KEY,
@@ -2298,50 +2297,12 @@ export const spreadsheetRouter = router({
       const clientId = await resolveClientId(input.token);
       const db = await getDb() as any;
       if (!db) throw new TRPCError({ code: 'INTERNAL_SERVER_ERROR', message: 'Banco indisponível' });
-      const { spreadsheetEarnings, spreadsheetOperational } = await import('../../drizzle/schema');
-      const { eq: eqOp, and: andOp } = await import('drizzle-orm');
-
-      // 1. Atualizar ou criar registro de ganhos do dia
-      const existingEarning = await db.select().from(spreadsheetEarnings)
-        .where(andOp(eqOp(spreadsheetEarnings.userId, clientId), eqOp(spreadsheetEarnings.date, input.date))).limit(1);
-      const fare = parseFloat(input.fareValue) || 0;
-      if (existingEarning.length > 0) {
-        const current = existingEarning[0];
-        const fieldMap: Record<string, string> = { uber: 'uber', ninetynine: 'ninetynine', indrive: 'indrive', particular: 'particular', deliveries: 'deliveries' };
-        const field = fieldMap[input.platform];
-        const currentVal = parseFloat((current as any)[field] || '0');
-        await db.update(spreadsheetEarnings).set({ [field]: String(currentVal + fare), updatedAt: new Date() })
-          .where(andOp(eqOp(spreadsheetEarnings.userId, clientId), eqOp(spreadsheetEarnings.date, input.date)));
-      } else {
-        const earningData: any = { userId: clientId, date: input.date, uber: '0', ninetynine: '0', indrive: '0', particular: '0', deliveries: '0', tips: '0', otherEarnings: '0' };
-        const fieldMap: Record<string, string> = { uber: 'uber', ninetynine: 'ninetynine', indrive: 'indrive', particular: 'particular', deliveries: 'deliveries' };
-        earningData[fieldMap[input.platform]] = String(fare);
-        await db.insert(spreadsheetEarnings).values(earningData);
+      try { return await registerSpreadsheetRide(db,clientId,input); }
+      catch(error){
+        if(error instanceof TRPCError)throw error;
+        // A transport/commit failure may have committed. Never suggest
+        // blindly re-submitting a financial action.
+        throw new TRPCError({code:"INTERNAL_SERVER_ERROR",message:"Não foi possível confirmar o registro. Confira Ganhos e Operacional antes de lançar novamente."});
       }
-
-      // 2. Atualizar ou criar registro operacional do dia
-      const existingOp = await db.select().from(spreadsheetOperational)
-        .where(andOp(eqOp(spreadsheetOperational.userId, clientId), eqOp(spreadsheetOperational.date, input.date))).limit(1);
-      const rideFieldMap: Record<string, string> = { uber: 'ridesUber', ninetynine: 'rides99', indrive: 'ridesIndrive', particular: 'ridesParticular', deliveries: 'ridesDeliveries' };
-      const rideField = rideFieldMap[input.platform];
-      const totalKm = (parseFloat(input.pickupKm) || 0) + (parseFloat(input.tripKm) || 0);
-      if (existingOp.length > 0) {
-        const current = existingOp[0];
-        const currentRides = parseInt((current as any)[rideField] || '0');
-        const currentKmFinal = parseFloat((current as any).kmFinal || '0');
-        const currentRideCount = parseInt((current as any).rideCount || '0');
-        await db.update(spreadsheetOperational).set({
-          [rideField]: currentRides + 1,
-          rideCount: currentRideCount + 1,
-          kmFinal: String(currentKmFinal + totalKm),
-          updatedAt: new Date()
-        }).where(andOp(eqOp(spreadsheetOperational.userId, clientId), eqOp(spreadsheetOperational.date, input.date)));
-      } else {
-        const opData: any = { userId: clientId, date: input.date, kmInitial: '0', kmFinal: String(totalKm), ridesUber: 0, rides99: 0, ridesIndrive: 0, ridesParticular: 0, ridesDeliveries: 0, rideCount: 1 };
-        opData[rideField] = 1;
-        await db.insert(spreadsheetOperational).values(opData);
-      }
-
-      return { success: true };
     }),
 });

@@ -4,36 +4,28 @@ import confetti from 'canvas-confetti';
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
-import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import { Tabs, TabsContent } from "@/components/ui/tabs";
 import { BarChart, Bar, PieChart, Pie, Cell, XAxis, YAxis, CartesianGrid, Tooltip, Legend, ResponsiveContainer, LineChart, Line } from "recharts";
 import { trpc } from "@/lib/trpc";
-import { X, Shield, Clock, Trophy, Medal, Phone, Mail, CreditCard, CalendarDays } from "lucide-react";
+import { X, Shield, Clock, Trophy, Medal, Phone, Mail, CreditCard } from "lucide-react";
 import { ChatSidebar } from "@/components/ChatSidebar";
 import { LoansTab } from "./LoansTab";
 import { ServicosExtras } from "@/components/ServicosExtras";
 import { H2ParticularModule } from "@/components/private-transport/H2ParticularModule";
-import { DashboardModuleCard, DashboardExternalModuleCard } from "@/components/DashboardModuleCard";
+import { H2DriverModuleNav } from "@/components/H2DriverModuleNav";
+import { H2DriverEntryForm } from "@/components/H2DriverEntryForm";
+import { H2DriverHistory } from "@/components/H2DriverHistory";
+import { driverToday } from "@shared/h2DriverCockpit";
+import { H2DriverRidePanel } from "@/components/H2DriverRideAnalyzer";
 import { H2AssistantPanel, type H2AssistantNavigationTarget } from "@/components/H2AssistantPanel";
 import { SpreadsheetInsightsPanel } from "@/components/SpreadsheetInsightsPanel";
 
 const COLORS = ["#3b82f6", "#ef4444", "#10b981", "#f59e0b", "#8b5cf6", "#ec4899"];
-const DATE_COLORS = ["#ff6b6b", "#4ecdc4", "#45b7d1", "#f9ca24", "#6c5ce7", "#a29bfe", "#fd79a8", "#fdcb6e", "#6c5ce7", "#00b894"];
+const EARNING_CATEGORY_LABELS:Record<string,string>={uber:"Uber",ninetynine:"99",indrive:"InDrive",particular:"Particular",deliveries:"Entregas",tips:"Gorjetas",otherEarnings:"Outros ganhos"};
 const EXPENSE_CATEGORY_LABELS: Record<string, string> = { fuel: "Combustível", carRental: "Aluguel", maintenance: "Manutenção", oilChange: "Troca de óleo", washing: "Lavagem", insurance: "Seguro", internetPhone: "Internet/Telefone", food: "Alimentação", parking: "Estacionamento", tolls: "Pedágios", financing: "Financiamento", fines: "Multas", accessories: "Acessórios", otherExpenses: "Outros" };
 
 // Mantém o chat e o WhatsApp preservados no código; altere para true caso precise reativá-los futuramente.
 const SHOW_SPREADSHEET_LIVE_CHAT = false;
-
-const MODULE_THEMES = {
-  gastos: { base: '#4a1420', active: '#e65367', border: '#873142', icon: '#ff9aa8', glow: 'rgba(230,83,103,.33)' },
-  ganhos: { base: '#123c2c', active: '#22c77a', border: '#287455', icon: '#73e8ad', glow: 'rgba(34,199,122,.30)' },
-  operacional: { base: '#493214', active: '#d99a2b', border: '#886121', icon: '#ffd27a', glow: 'rgba(217,154,43,.30)' },
-  metas: { base: '#351c56', active: '#9d63e6', border: '#633a93', icon: '#d1b0ff', glow: 'rgba(157,99,230,.32)' },
-  graficos: { base: '#182f64', active: '#4076e6', border: '#30529a', icon: '#9cbcff', glow: 'rgba(64,118,230,.32)' },
-  emprestimos: { base: '#123f43', active: '#1bb8be', border: '#267378', icon: '#7be8e6', glow: 'rgba(27,184,190,.31)' },
-  analisador: { base: '#513017', active: '#ed8a2f', border: '#93511f', icon: '#ffc181', glow: 'rgba(237,138,47,.32)' },
-  particular: { base: '#103d56', active: '#19b9d5', border: '#287694', icon: '#89ebfb', glow: 'rgba(25,185,213,.34)' },
-  cartoes: { base: '#32205b', active: '#9861e9', border: '#60429c', icon: '#cbb0ff', glow: 'rgba(152,97,233,.34)' },
-} as const;
 
 interface Earning {
   id: string;
@@ -96,26 +88,9 @@ interface SpreadsheetPageProps {
   onLogout?: () => void;
 }
 
-// Formata o createdAt (Date ou string UTC) para hora:minuto no fuso Brasil (UTC-3)
-function formatCreatedAtTime(createdAt: string | Date | undefined | null): string | null {
-  if (!createdAt) return null;
-  try {
-    const d = new Date(createdAt);
-    if (isNaN(d.getTime())) return null;
-    // Usar Intl para respeitar o fuso do Brasil (America/Sao_Paulo)
-    return d.toLocaleTimeString('pt-BR', { timeZone: 'America/Sao_Paulo', hour: '2-digit', minute: '2-digit', hour12: false });
-  } catch {
-    return null;
-  }
-}
-
 // Data local (YYYY-MM-DD) sem risco de fuso (evita voltar 1 dia no Brasil)
 function getTodayLocalDate() {
-  const now = new Date();
-  const year = now.getFullYear();
-  const month = String(now.getMonth() + 1).padStart(2, '0');
-  const day = String(now.getDate()).padStart(2, '0');
-  return `${year}-${month}-${day}`;
+  return driverToday();
 }
 
 // ─── MODAL DE EDIÇÃO ───────────────────────────────────────────────────────────
@@ -209,22 +184,14 @@ export function SpreadsheetPage({ clientName, token: tokenProp, onLogout }: Spre
     { enabled: !!token, refetchInterval: 60000 }
   );
 
-  const [earnings, setEarnings] = useState<Earning[]>([]);
-  const [expenses, setExpenses] = useState<Expense[]>([]);
-  const [operational, setOperational] = useState<Operational[]>([]);
-  const [goals, setGoals] = useState<Goal | null>(null);
   const [newEarning, setNewEarning] = useState<Earning>({ id: "", date: getTodayLocalDate(), uber: "", ninetynine: "", indrive: "", particular: "", deliveries: "", tips: "", otherEarnings: "" });
   const [newExpense, setNewExpense] = useState<Expense>({ id: "", date: getTodayLocalDate(), fuel: "", carRental: "", maintenance: "", oilChange: "", washing: "", insurance: "", internetPhone: "", food: "", parking: "", tolls: "", financing: "", fines: "", accessories: "", otherExpenses: "" });
   const [newOperational, setNewOperational] = useState<Operational>({ id: "", date: getTodayLocalDate(), kmInitial: "", kmFinal: "", timeInitial: "", timeFinal: "", rideCount: "", ridesUber: "", rides99: "", ridesIndrive: "", ridesParticular: "", ridesDeliveries: "" });
   const [newGoal, setNewGoal] = useState<Goal>({ id: "", dailyGoal: "", weeklyGoal: "", monthlyGoal: "" });
-  const getTodayLocal = () => {
-    const now = new Date();
-    const year = now.getFullYear();
-    const month = String(now.getMonth() + 1).padStart(2, '0');
-    return `${year}-${month}`;
-  };
-  const [selectedMonth, setSelectedMonth] = useState(getTodayLocal());
+  const [selectedMonth, setSelectedMonth] = useState(() => driverToday().slice(0, 7));
   const [activeModule, setActiveModule] = useState("gastos");
+  const [operationalSaveError,setOperationalSaveError]=useState("");
+  const operationalSaveLock=useRef(false);
   const tableRef = useRef<HTMLDivElement>(null);
 
   // ─── ESTADO DOS MODAIS DE EDIÇÃO ─────────────────────────────────────────────
@@ -343,8 +310,8 @@ const { data: chatUserData } = trpc.chatUsers.getPhoneFromToken.useQuery(
   }, [token]);
 
   // Carregar dados do banco de dados usando tRPC
-  const { data: earningsData, refetch: refetchEarnings, isLoading: earningsLoading } = trpc.spreadsheet.getEarningsByMonth.useQuery({ token, month: selectedMonth }, { enabled: !!token });
-  const { data: expensesData, refetch: refetchExpenses, isLoading: expensesLoading } = trpc.spreadsheet.getExpensesByMonth.useQuery({ token, month: selectedMonth }, { enabled: !!token });
+  const { data: earningsData, isPending: earningsPending, isError: earningsFailed } = trpc.spreadsheet.getEarningsByMonth.useQuery({ token, month: selectedMonth }, { enabled: !!token });
+  const { data: expensesData, isPending: expensesPending, isError: expensesFailed } = trpc.spreadsheet.getExpensesByMonth.useQuery({ token, month: selectedMonth }, { enabled: !!token });
   // Usar o ano do mês selecionado (não fixo no ano atual)
   const selectedYear = selectedMonth.split('-')[0];
   const { data: yearlyEarningsData, refetch: refetchYearlyEarnings } = trpc.spreadsheet.getEarningsByYear.useQuery({ token, year: selectedYear }, { enabled: !!token, staleTime: 300000 });
@@ -352,117 +319,75 @@ const { data: chatUserData } = trpc.chatUsers.getPhoneFromToken.useQuery(
   const { data: operationalData, refetch: refetchOperational } = trpc.spreadsheet.getOperationalByMonth.useQuery({ token, month: selectedMonth }, { enabled: !!token });
   const { data: goalsData, refetch: refetchGoals } = trpc.spreadsheet.getGoalsByMonth.useQuery({ token, month: selectedMonth }, { enabled: !!token });
 
-  useEffect(() => {
-    if (earningsData !== undefined) setEarnings(earningsData as any);
-  }, [earningsData]);
+  // Use the query result for the selected account/month, not stale mirrored
+  // state from another month. A missing goal must not display the old goal.
+  const earnings=(earningsData??[]) as Earning[];
+  const expenses=(expensesData??[]) as Expense[];
+  const operational=(operationalData??[]) as Operational[];
+  const goals=(goalsData??null) as Goal|null;
 
-  useEffect(() => {
-    if (expensesData !== undefined) setExpenses(expensesData as any);
-  }, [expensesData]);
-
-  useEffect(() => {
-    if (operationalData) setOperational(operationalData as any);
-  }, [operationalData]);
-
-  useEffect(() => {
-    if (goalsData) setGoals(goalsData as any);
-  }, [goalsData]);
+  const driverUtils=trpc.useUtils();
+  // A successful write refreshes every cached period of this account, not
+  // only the visible month. In particular, historical entries can affect
+  // a crossing week and annual totals. A refresh failure is not a failed write.
+  const refreshEarnings=()=>Promise.allSettled([driverUtils.spreadsheet.getEarningsByMonth.invalidate({token}),driverUtils.spreadsheet.getEarningsByYear.invalidate({token})]);
+  const refreshExpenses=()=>Promise.allSettled([driverUtils.spreadsheet.getExpensesByMonth.invalidate({token}),driverUtils.spreadsheet.getExpensesByYear.invalidate({token})]);
+  const refreshOperational=()=>Promise.allSettled([driverUtils.spreadsheet.getOperationalByMonth.invalidate({token})]);
+  const refreshGoals=()=>Promise.allSettled([driverUtils.spreadsheet.getGoalsByMonth.invalidate({token})]);
+  const refreshDriverData=()=>Promise.allSettled([refreshEarnings(),refreshExpenses(),refreshOperational(),refreshGoals()]);
 
   // Mutations para salvar dados no banco
   const createEarningMutation = trpc.spreadsheet.createEarning.useMutation({
     onSuccess: async () => {
-      await refetchEarnings();
       setNewEarning({ id: "", date: getTodayLocalDate(), uber: "", ninetynine: "", indrive: "", particular: "", deliveries: "", tips: "", otherEarnings: "" });
+      await refreshEarnings();
     },
   });
 
   const createExpenseMutation = trpc.spreadsheet.createExpense.useMutation({
     onSuccess: async () => {
-      await refetchExpenses();
       setNewExpense({ id: "", date: getTodayLocalDate(), fuel: "", carRental: "", maintenance: "", oilChange: "", washing: "", insurance: "", internetPhone: "", food: "", parking: "", tolls: "", financing: "", fines: "", accessories: "", otherExpenses: "" });
+      await refreshExpenses();
     },
   });
 
   const createOperationalMutation = trpc.spreadsheet.createOperational.useMutation({
     onSuccess: async () => {
-      await refetchOperational();
       setNewOperational({ id: "", date: getTodayLocalDate(), kmInitial: "", kmFinal: "", timeInitial: "", timeFinal: "", rideCount: "", ridesUber: "", rides99: "", ridesIndrive: "", ridesParticular: "", ridesDeliveries: "" });
+      await refreshOperational();
     },
   });
 
   const createGoalMutation = trpc.spreadsheet.createGoal.useMutation({
     onSuccess: async () => {
-      await refetchGoals();
       setNewGoal({ id: "", dailyGoal: "", weeklyGoal: "", monthlyGoal: "" });
+      await refreshGoals();
     },
   });
 
   const deleteEarningMutation = trpc.spreadsheet.deleteEarning.useMutation({
-    onSuccess: () => refetchEarnings(),
+    onSuccess: () => refreshEarnings(),
   });
 
   const deleteExpenseMutation = trpc.spreadsheet.deleteExpense.useMutation({
-    onSuccess: () => refetchExpenses(),
+    onSuccess: () => refreshExpenses(),
   });
 
   const deleteOperationalMutation = trpc.spreadsheet.deleteOperational.useMutation({
-    onSuccess: () => refetchOperational(),
+    onSuccess: () => refreshOperational(),
   });
 
   const updateEarningMutation = trpc.spreadsheet.updateEarning.useMutation({
-    onSuccess: () => { refetchEarnings(); setEditingEarning(null); },
+    onSuccess: () => { setEditingEarning(null); return refreshEarnings(); },
   });
 
   const updateExpenseMutation = trpc.spreadsheet.updateExpense.useMutation({
-    onSuccess: () => { refetchExpenses(); setEditingExpense(null); },
+    onSuccess: () => { setEditingExpense(null); return refreshExpenses(); },
   });
 
   const updateOperationalMutation = trpc.spreadsheet.updateOperational.useMutation({
-    onSuccess: () => { refetchOperational(); setEditingOperational(null); },
+    onSuccess: () => { setEditingOperational(null); return refreshOperational(); },
   });
-
-  // ─── APAGAR TODOS OS DADOS ────────────────────────────────────────────────────
-  const [showDeleteAllModal, setShowDeleteAllModal] = useState(false);
-  const [isDeletingAll, setIsDeletingAll] = useState(false);
-  // Controle de datas abertas/fechadas no histórico (hoje fica sempre aberto)
-  const [openExpenseDates, setOpenExpenseDates] = useState<Set<string>>(new Set());
-  const [openEarningDates, setOpenEarningDates] = useState<Set<string>>(new Set());
-  // Controla grupos de categoria abertos dentro de cada data: chave = "date::catKey"
-  const [openExpenseCatGroups, setOpenExpenseCatGroups] = useState<Set<string>>(new Set());
-  const [openEarningCatGroups, setOpenEarningCatGroups] = useState<Set<string>>(new Set());
-  const todayLocalDate = getTodayLocalDate();
-  const toggleExpenseDate = (date: string) => setOpenExpenseDates(prev => { const n = new Set(prev); n.has(date) ? n.delete(date) : n.add(date); return n; });
-  const toggleEarningDate = (date: string) => setOpenEarningDates(prev => { const n = new Set(prev); n.has(date) ? n.delete(date) : n.add(date); return n; });
-  const toggleExpenseCatGroup = (key: string) => setOpenExpenseCatGroups(prev => { const n = new Set(prev); n.has(key) ? n.delete(key) : n.add(key); return n; });
-  const toggleEarningCatGroup = (key: string) => setOpenEarningCatGroups(prev => { const n = new Set(prev); n.has(key) ? n.delete(key) : n.add(key); return n; });
-
-  const deleteAllDataMutation = trpc.spreadsheet.deleteAllData.useMutation({
-    onSuccess: async () => {
-      // Atualiza tudo em tempo real sem recarregar a página
-      setEarnings([]);
-      setExpenses([]);
-      setOperational([]);
-      setGoals(null);
-      await Promise.all([
-        refetchEarnings(),
-        refetchExpenses(),
-        refetchYearlyEarnings(),
-        refetchYearlyExpenses(),
-        refetchOperational(),
-        refetchGoals(),
-      ]);
-      setShowDeleteAllModal(false);
-      setIsDeletingAll(false);
-    },
-    onError: () => {
-      setIsDeletingAll(false);
-    },
-  });
-
-  const handleDeleteAll = async () => {
-    setIsDeletingAll(true);
-    await deleteAllDataMutation.mutateAsync({ token });
-  };
 
   // ─── ABRIR MODAL DE EDIÇÃO ────────────────────────────────────────────────────
 
@@ -570,107 +495,27 @@ const { data: chatUserData } = trpc.chatUsers.getPhoneFromToken.useQuery(
 
   // ─── ADICIONAR ────────────────────────────────────────────────────────────────
 
-  const handleAddEarning = async () => {
-    if (!newEarning.date) return;
-    try {
-      await createEarningMutation.mutateAsync({
-        token,
-        date: newEarning.date,
-        uber: newEarning.uber || "0",
-        ninetynine: newEarning.ninetynine || "0",
-        indrive: newEarning.indrive || "0",
-        particular: newEarning.particular || "0",
-        deliveries: newEarning.deliveries || "0",
-        tips: newEarning.tips || "0",
-        otherEarnings: newEarning.otherEarnings || "0",
-      });
-      setNewEarning({ id: "", date: getTodayLocalDate(), uber: "", ninetynine: "", indrive: "", particular: "", deliveries: "", tips: "", otherEarnings: "" });
-      await refetchEarnings();
-    } catch (error) {
-      console.error("Erro ao salvar ganho:", error);
-    }
+  const handleAddEarning = async (amounts:Record<string,string>) => {
+    if(!newEarning.date||createEarningMutation.isPending)throw Error("Confira a data e aguarde o lançamento atual.");
+    await createEarningMutation.mutateAsync({token,date:newEarning.date,
+      uber:amounts.uber||"0",ninetynine:amounts.ninetynine||"0",indrive:amounts.indrive||"0",
+      particular:amounts.particular||"0",deliveries:amounts.deliveries||"0",tips:amounts.tips||"0",otherEarnings:amounts.otherEarnings||"0"});
   };
-
-  const handleAddExpense = async () => {
-    if (!newExpense.date) return;
-    const payload = {
-      fuel: newExpense.fuel || "0",
-      carRental: newExpense.carRental || "0",
-      maintenance: newExpense.maintenance || "0",
-      oilChange: newExpense.oilChange || "0",
-      washing: newExpense.washing || "0",
-      insurance: newExpense.insurance || "0",
-      internetPhone: newExpense.internetPhone || "0",
-      food: newExpense.food || "0",
-      parking: newExpense.parking || "0",
-      tolls: newExpense.tolls || "0",
-      financing: newExpense.financing || "0",
-      fines: newExpense.fines || "0",
-      accessories: newExpense.accessories || "0",
-      otherExpenses: newExpense.otherExpenses || "0",
-    };
-    try {
-      await createExpenseMutation.mutateAsync({ token, date: newExpense.date, ...payload });
-      setNewExpense({ id: "", date: getTodayLocalDate(), fuel: "", carRental: "", maintenance: "", oilChange: "", washing: "", insurance: "", internetPhone: "", food: "", parking: "", tolls: "", financing: "", fines: "", accessories: "", otherExpenses: "" });
-      await refetchExpenses();
-    } catch (error) {
-      console.error("Erro ao salvar gasto:", error);
-    }
-  };
-
-  const handleAddSingleEarning = async (key: 'uber' | 'ninetynine' | 'indrive' | 'particular' | 'deliveries' | 'tips' | 'otherEarnings') => {
-    const amount = String(newEarning[key] || '').trim();
-    if (!newEarning.date || !amount || Number(amount.replace(',', '.')) <= 0) return;
-    try {
-      await createEarningMutation.mutateAsync({
-        token,
-        date: newEarning.date,
-        uber: key === 'uber' ? amount : '0',
-        ninetynine: key === 'ninetynine' ? amount : '0',
-        indrive: key === 'indrive' ? amount : '0',
-        particular: key === 'particular' ? amount : '0',
-        deliveries: key === 'deliveries' ? amount : '0',
-        tips: key === 'tips' ? amount : '0',
-        otherEarnings: key === 'otherEarnings' ? amount : '0',
-      });
-      setNewEarning((current) => ({ ...current, [key]: '' }));
-      await refetchEarnings();
-    } catch (error) {
-      console.error('Erro ao salvar ganho:', error);
-    }
-  };
-
-  const handleAddSingleExpense = async (key: 'fuel' | 'carRental' | 'maintenance' | 'oilChange' | 'washing' | 'insurance' | 'internetPhone' | 'food' | 'parking' | 'tolls' | 'financing' | 'fines' | 'accessories' | 'otherExpenses') => {
-    const amount = String(newExpense[key] || '').trim();
-    if (!newExpense.date || !amount || Number(amount.replace(',', '.')) <= 0) return;
-    try {
-      await createExpenseMutation.mutateAsync({
-        token,
-        date: newExpense.date,
-        fuel: key === 'fuel' ? amount : '0',
-        carRental: key === 'carRental' ? amount : '0',
-        maintenance: key === 'maintenance' ? amount : '0',
-        oilChange: key === 'oilChange' ? amount : '0',
-        washing: key === 'washing' ? amount : '0',
-        insurance: key === 'insurance' ? amount : '0',
-        internetPhone: key === 'internetPhone' ? amount : '0',
-        food: key === 'food' ? amount : '0',
-        parking: key === 'parking' ? amount : '0',
-        tolls: key === 'tolls' ? amount : '0',
-        financing: key === 'financing' ? amount : '0',
-        fines: key === 'fines' ? amount : '0',
-        accessories: key === 'accessories' ? amount : '0',
-        otherExpenses: key === 'otherExpenses' ? amount : '0',
-      });
-      setNewExpense((current) => ({ ...current, [key]: '' }));
-      await refetchExpenses();
-    } catch (error) {
-      console.error('Erro ao salvar gasto:', error);
-    }
+  const handleAddExpense = async (amounts:Record<string,string>) => {
+    if(!newExpense.date||createExpenseMutation.isPending)throw Error("Confira a data e aguarde o lançamento atual.");
+    await createExpenseMutation.mutateAsync({token,date:newExpense.date,
+      fuel:amounts.fuel||"0",carRental:amounts.carRental||"0",maintenance:amounts.maintenance||"0",
+      oilChange:amounts.oilChange||"0",washing:amounts.washing||"0",insurance:amounts.insurance||"0",
+      internetPhone:amounts.internetPhone||"0",food:amounts.food||"0",parking:amounts.parking||"0",
+      tolls:amounts.tolls||"0",financing:amounts.financing||"0",fines:amounts.fines||"0",
+      accessories:amounts.accessories||"0",otherExpenses:amounts.otherExpenses||"0"});
   };
 
   const handleAddOperational = async () => {
-    if (!newOperational.date) return;
+    if(operationalSaveLock.current||createOperationalMutation.isPending)return;
+    setOperationalSaveError("");
+    if(!newOperational.date){setOperationalSaveError("Informe a data do registro.");return;}
+    operationalSaveLock.current=true;
     const payload = {
       kmInitial: newOperational.kmInitial || "0",
       kmFinal: newOperational.kmFinal || "0",
@@ -684,11 +529,9 @@ const { data: chatUserData } = trpc.chatUsers.getPhoneFromToken.useQuery(
     };
     try {
       await createOperationalMutation.mutateAsync({ token, date: newOperational.date, rideCount: 0, ...payload });
-      setNewOperational({ id: "", date: getTodayLocalDate(), kmInitial: "", kmFinal: "", timeInitial: "", timeFinal: "", rideCount: "", ridesUber: "", rides99: "", ridesIndrive: "", ridesParticular: "", ridesDeliveries: "" });
-      await refetchOperational();
     } catch (error) {
-      console.error("Erro ao salvar operacional:", error);
-    }
+      setOperationalSaveError(error instanceof Error?error.message:"Não foi possível salvar. Confira o registro e tente novamente.");
+    } finally {operationalSaveLock.current=false;}
   };
 
   const handleDeleteEarning = async (id: string) => {
@@ -726,15 +569,6 @@ const { data: chatUserData } = trpc.chatUsers.getPhoneFromToken.useQuery(
     } catch (error) {
       console.error("Erro ao salvar metas:", error);
     }
-  };
-
-  // Calcular soma de ganhos corretamente
-  const calculateEarningTotal = (earn: Earning) => {
-    return parseFloat((earn.uber as any) || '0') + parseFloat((earn.ninetynine as any) || '0') + parseFloat((earn.indrive as any) || '0') + parseFloat((earn.particular as any) || '0') + parseFloat((earn.deliveries as any) || '0') + parseFloat((earn.tips as any) || '0') + parseFloat((earn.otherEarnings as any) || '0');
-  };
-
-  const calculateExpenseTotal = (exp: Expense) => {
-    return parseFloat((exp.fuel as any) || '0') + parseFloat((exp.carRental as any) || '0') + parseFloat((exp.maintenance as any) || '0') + parseFloat((exp.oilChange as any) || '0') + parseFloat((exp.washing as any) || '0') + parseFloat((exp.insurance as any) || '0') + parseFloat((exp.internetPhone as any) || '0') + parseFloat((exp.food as any) || '0') + parseFloat((exp.parking as any) || '0') + parseFloat((exp.tolls as any) || '0') + parseFloat((exp.financing as any) || '0') + parseFloat((exp.fines as any) || '0') + parseFloat((exp.accessories as any) || '0') + parseFloat((exp.otherExpenses as any) || '0');
   };
 
   // Calcular resumo
@@ -851,7 +685,6 @@ const { data: chatUserData } = trpc.chatUsers.getPhoneFromToken.useQuery(
     });
   }, [earnings, expenses]);
 
-  const uniqueDates = useMemo(() => Array.from(new Set([...earnings.map(e => e.date), ...expenses.map(e => e.date)])).sort(), [earnings, expenses]);
 
   // ─── CAMPOS DO MODAL DE EDIÇÃO ────────────────────────────────────────────────
 
@@ -949,41 +782,7 @@ const { data: chatUserData } = trpc.chatUsers.getPhoneFromToken.useQuery(
   }
 
   return (
-    <div className="spreadsheet-premium relative min-h-screen overflow-x-hidden bg-[#050914] text-foreground p-4 pb-40 sm:p-6 sm:pb-8" style={{ backgroundImage: "radial-gradient(circle at 82% 10%, rgba(36, 86, 163, 0.17), transparent 30%), radial-gradient(circle at 14% 52%, rgba(81, 39, 122, 0.12), transparent 34%), linear-gradient(145deg, #050914 0%, #091126 48%, #070912 100%)" }}>
-      <div aria-hidden="true" className="pointer-events-none absolute -right-28 top-64 h-80 w-80 rounded-full bg-cyan-500/[.045] blur-3xl" />
-      <div aria-hidden="true" className="pointer-events-none absolute -left-24 bottom-24 h-72 w-72 rounded-full bg-violet-600/[.045] blur-3xl" />
-      {/* MODAL DE CONFIRMAÇÃO: APAGAR TODOS OS DADOS */}
-      {showDeleteAllModal && (
-        <div className="fixed inset-0 z-[9998] flex items-center justify-center bg-black/80 backdrop-blur-sm p-4">
-          <div className="w-full max-w-sm rounded-2xl p-6 flex flex-col gap-5" style={{ backgroundColor: '#0F172A', border: '2px solid rgba(249,115,22,0.4)', boxShadow: '0 0 40px rgba(249,115,22,0.15)' }}>
-            <div className="text-center">
-              <div className="text-4xl mb-3">🗑️</div>
-              <h2 className="text-xl font-black text-white mb-1">Apagar Todos os Dados?</h2>
-              <p className="text-slate-400 text-sm leading-relaxed">
-                Isso vai apagar <strong className="text-orange-400">todos os seus ganhos, gastos, registros operacionais e metas</strong> lançados na planilha.
-              </p>
-              <p className="text-red-400 text-xs font-bold mt-2 uppercase tracking-wide">Esta ação não pode ser desfeita!</p>
-            </div>
-            <div className="flex gap-3">
-              <button
-                onClick={() => setShowDeleteAllModal(false)}
-                disabled={isDeletingAll}
-                className="flex-1 py-3 rounded-xl font-bold text-sm border border-white/10 text-slate-300 hover:bg-white/5 transition-all active:scale-95 disabled:opacity-50"
-              >
-                Cancelar
-              </button>
-              <button
-                onClick={handleDeleteAll}
-                disabled={isDeletingAll}
-                className="flex-1 py-3 rounded-xl font-black text-sm text-white transition-all active:scale-95 disabled:opacity-60"
-                style={{ background: isDeletingAll ? 'rgba(239,68,68,0.4)' : 'linear-gradient(135deg, #ef4444, #dc2626)', boxShadow: isDeletingAll ? 'none' : '0 0 20px rgba(239,68,68,0.3)' }}
-              >
-                {isDeletingAll ? 'Apagando...' : '⚠️ Apagar Tudo'}
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
+    <div className="spreadsheet-premium h2-driver-layout relative min-h-screen overflow-x-hidden bg-[#09111c] text-foreground px-3 py-4 pb-28 sm:px-6 sm:py-6" data-h2-driver-layout="v2">
       {/* MODAL DE PROPAGANDA OBRIGATÓRIA */}
       {adVisible && adCampaign && (
         <div className="fixed inset-0 z-[9999] flex items-center justify-center bg-black/90 backdrop-blur-md p-2 sm:p-4">
@@ -1104,16 +903,14 @@ const { data: chatUserData } = trpc.chatUsers.getPhoneFromToken.useQuery(
           </div>
         </div>
       )}
+      <style>{` .h2-driver-layout .h2-driver-ledger-workspace { background:#101b29; border:1px solid #334155; border-radius:16px; box-shadow:none; backdrop-filter:none; } .h2-driver-layout .h2-driver-ledger-workspace::before{display:none;} .h2-driver-layout .h2-driver-ledger-workspace > .flex:first-child{background:transparent;border:0;box-shadow:none;padding:0;flex-wrap:wrap;} .h2-driver-layout .h2-driver-ledger-workspace > .flex:first-child > button{background:#67e8f9 !important;color:#0f172a;box-shadow:none;border:0;} .h2-driver-layout .h2-driver-ledger-workspace [data-slot="card"]{background:#101b29;box-shadow:none;backdrop-filter:none;} `}</style>
       <div className="spreadsheet-content relative max-w-7xl mx-auto">
         {/* Header */}
-        <div className="premium-header flex flex-col sm:flex-row sm:justify-between sm:items-center gap-4 mb-8">
+        <header className="flex flex-col gap-3 mb-4 sm:flex-row sm:items-start sm:justify-between">
           <div>
-            <div className="flex items-center gap-3">
-              <span className="h-9 w-1.5 rounded-full" style={{ background: 'var(--primary)', boxShadow: '0 0 18px 2px color-mix(in oklch, var(--primary) 60%, transparent)' }} />
-              <h1 className="text-3xl sm:text-4xl font-bold tracking-tight bg-gradient-to-r from-white to-primary/70 bg-clip-text text-transparent">Planilha de Gastos</h1>
-            </div>
-            <div className="mt-3 sm:pl-[18px]">
-              <div className="premium-client-card relative flex max-w-2xl items-center gap-3 rounded-xl border border-primary/20 bg-card/70 px-3 py-2.5 pr-[82px] shadow-sm backdrop-blur-sm">
+            <div><p className="text-xs font-semibold text-cyan-300">H2 COLOMBIANO</p><h1 className="mt-1 text-2xl font-bold tracking-tight text-white">Minha planilha</h1></div>
+            <div className="mt-3">
+              <div className="relative flex min-h-[72px] max-w-2xl items-start gap-3 rounded-xl border border-slate-700/70 bg-[#101b29] px-3 py-3 pr-[82px]">
                 {planInfo?.profilePhotoUrl ? (
                   <img
                     src={planInfo.profilePhotoUrl}
@@ -1131,11 +928,11 @@ const { data: chatUserData } = trpc.chatUsers.getPhoneFromToken.useQuery(
                 )}
                 <div className="min-w-0 flex-1">
                   <p className="truncate text-sm font-bold text-foreground">{planInfo?.clientName || clientName || 'Cliente'}</p>
-                  <div className="mt-1 grid grid-cols-1 gap-x-3 gap-y-1 text-[11px] text-muted-foreground sm:grid-cols-3">
+                  <details className="mt-1"><summary className="cursor-pointer text-xs text-slate-400">Meus dados</summary><div className="mt-2 grid grid-cols-1 gap-1 text-xs text-slate-300 break-all">
                     <span className="flex min-w-0 items-center gap-1 truncate"><Phone className="h-3 w-3 text-primary shrink-0" />{planInfo?.phone || 'Telefone não informado'}</span>
                     <span className="flex min-w-0 items-center gap-1 truncate"><CreditCard className="h-3 w-3 text-primary shrink-0" />{planInfo?.cpf || 'CPF não informado'}</span>
                     <span className="flex min-w-0 items-center gap-1 truncate"><Mail className="h-3 w-3 text-primary shrink-0" />{planInfo?.email || 'E-mail não informado'}</span>
-                  </div>
+                  </div></details>
                 </div>
                 <H2AssistantPanel
                   token={token}
@@ -1158,14 +955,7 @@ const { data: chatUserData } = trpc.chatUsers.getPhoneFromToken.useQuery(
                     if (path) window.location.assign(path);
                   }}
                   onDataChanged={() => {
-                    void Promise.all([
-                      refetchEarnings(),
-                      refetchExpenses(),
-                      refetchYearlyEarnings(),
-                      refetchYearlyExpenses(),
-                      refetchOperational(),
-                      refetchGoals(),
-                    ]);
+                    void refreshDriverData();
                   }}
                 />
               </div>
@@ -1191,15 +981,9 @@ const { data: chatUserData } = trpc.chatUsers.getPhoneFromToken.useQuery(
                 💬 Chat
               </button>
             )}
-            <button
-              onClick={() => setShowDeleteAllModal(true)}
-              className="px-3 py-1.5 rounded-lg text-xs font-bold border border-orange-500/40 text-orange-400 hover:bg-orange-500/10 hover:text-orange-300 transition-all active:scale-95"
-            >
-              🗑️ Apagar Tudo
-            </button>
             <Button onClick={onLogout} variant="outline" size="sm" className="border-red-500/40 text-red-400 hover:bg-red-500/10 hover:text-red-300">Sair</Button>
           </div>
-        </div>
+        </header>
 
         {/* Card Plano Walk Ajuda */}
         {planInfo?.expiresAt && (() => {
@@ -1210,7 +994,7 @@ const { data: chatUserData } = trpc.chatUsers.getPhoneFromToken.useQuery(
           const isExpiringSoon = diffDays <= 3 && diffDays > 0;
           const isExpired = diffMs < 0;
           return (
-            <div className={`premium-plan-card mb-6 flex items-center gap-3 px-4 py-3 rounded-xl border ${
+            <div className={`mb-4 flex items-center gap-3 px-3 py-2.5 rounded-xl border ${
               isExpired
                 ? 'bg-red-500/10 border-red-500/40'
                 : isExpiringSoon
@@ -1260,7 +1044,7 @@ const { data: chatUserData } = trpc.chatUsers.getPhoneFromToken.useQuery(
         )}
 
         {/* Banner ao vivo do Chat */}
-        {phoneFromToken && (
+        {SHOW_SPREADSHEET_LIVE_CHAT && phoneFromToken && (
           <div
             className="premium-live-card mb-6 rounded-xl px-4 py-3 flex items-center gap-3 cursor-pointer active:scale-[0.99] transition-all"
             style={{ background: 'linear-gradient(135deg, rgba(7,94,84,0.4), rgba(18,140,126,0.3))', border: '1px solid rgba(37,211,102,0.3)', boxShadow: '0 0 20px rgba(37,211,102,0.1)' }}
@@ -1285,105 +1069,15 @@ const { data: chatUserData } = trpc.chatUsers.getPhoneFromToken.useQuery(
           token={token}
           selectedMonth={selectedMonth}
           onSelectedMonthChange={setSelectedMonth}
-          onNavigate={(target) => {
-            setActiveModule(target);
-            window.requestAnimationFrame(() => document.getElementById("planilha-modulos")?.scrollIntoView({ behavior: "smooth", block: "start" }));
-          }}
           onDataChanged={async () => {
-            await Promise.all([refetchEarnings(), refetchExpenses(), refetchYearlyEarnings(), refetchYearlyExpenses(), refetchOperational(), refetchGoals()]);
+            await refreshDriverData();
           }}
         />
 
-        {/* Resumo por periodo legado (ocultado pelo painel inteligente) */}
-        <div className="premium-summary mb-8">
-          {/* Cabecalho das colunas */}
-          <div className="grid grid-cols-3 gap-2 mb-2 px-1">
-            <div className="flex items-center gap-1.5">
-              <div className="w-2.5 h-2.5 rounded-full bg-red-500 flex-shrink-0" />
-              <span className="text-xs font-extrabold text-red-100 uppercase tracking-wider drop-shadow-sm">Gastos</span>
-            </div>
-            <div className="flex items-center justify-center gap-1.5">
-              <div className="w-2.5 h-2.5 rounded-full bg-yellow-400 flex-shrink-0" />
-              <span className="text-xs font-extrabold text-yellow-100 uppercase tracking-wider drop-shadow-sm">Lucro</span>
-            </div>
-            <div className="flex items-center justify-end gap-1.5">
-              <span className="text-xs font-extrabold text-emerald-100 uppercase tracking-wider drop-shadow-sm">Ganhos</span>
-              <div className="w-2.5 h-2.5 rounded-full bg-emerald-500 flex-shrink-0" />
-            </div>
-          </div>
-
-          {/* Linhas de periodo */}
-          {[
-            { label: 'Hoje', data: summary.daily },
-            { label: 'Semanal', data: summary.weekly },
-            { label: 'Mensal', data: summary.monthly },
-            { label: 'Anual', data: summary.yearly },
-          ].map(({ label, data }) => (
-            <div key={label} className="grid grid-cols-3 gap-2 mb-2">
-              {/* Gastos */}
-<Card className="relative overflow-hidden rounded-xl p-3" style={{ background: 'linear-gradient(135deg, #450a0a 0%, #1c0606 100%)', border: '2px solid rgba(239,68,68,0.8)', boxShadow: '0 4px 16px rgba(239,68,68,0.3)' }}>
-                <p className="text-[10px] text-red-100 font-extrabold uppercase tracking-wider mb-0.5 drop-shadow-sm">{label}</p>
-                {(earningsLoading || expensesLoading) ? (
-                  <div className="h-5 w-16 bg-red-500/20 rounded animate-pulse" />
-                ) : (
-                  <p className="text-base font-extrabold text-white leading-tight drop-shadow-sm">{data.expenses.toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' })}</p>
-                )}
-              </Card>
-              {/* Lucro */}
-<Card className="relative overflow-hidden rounded-xl p-3" style={{ background: data.profit >= 0 ? 'linear-gradient(135deg, #052e16 0%, #021a0c 100%)' : 'linear-gradient(135deg, #450a0a 0%, #1c0606 100%)', border: data.profit >= 0 ? '2px solid rgba(34,197,94,0.8)' : '2px solid rgba(239,68,68,0.8)', boxShadow: data.profit >= 0 ? '0 4px 16px rgba(34,197,94,0.3)' : '0 4px 16px rgba(239,68,68,0.3)' }}>
-                <p className="text-[10px] text-yellow-100 font-extrabold uppercase tracking-wider mb-0.5 text-center drop-shadow-sm">{label}</p>
-                {(earningsLoading || expensesLoading) ? (
-                  <div className="h-5 w-16 bg-yellow-500/20 rounded animate-pulse mx-auto" />
-                ) : (
-                  <p className={`text-base font-extrabold leading-tight text-center ${
-                    data.profit >= 0 ? 'text-emerald-100' : 'text-red-100'
-                  }`}>{data.profit.toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' })}</p>
-                )}
-              </Card>
-              {/* Ganhos */}
-<Card className="relative overflow-hidden rounded-xl p-3" style={{ background: 'linear-gradient(135deg, #052e16 0%, #021a0c 100%)', border: '2px solid rgba(34,197,94,0.8)', boxShadow: '0 4px 16px rgba(34,197,94,0.3)' }}>
-                <p className="text-[10px] text-emerald-100 font-extrabold uppercase tracking-wider mb-0.5 text-right drop-shadow-sm">{label}</p>
-                {(earningsLoading || expensesLoading) ? (
-                  <div className="h-5 w-16 bg-emerald-500/20 rounded animate-pulse ml-auto" />
-                ) : (
-                  <p className="text-base font-extrabold text-white leading-tight text-right drop-shadow-sm">{data.earnings.toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' })}</p>
-                )}
-              </Card>
-            </div>
-          ))}
-        </div>
-
-        {/* Seletor de Mês */}
-        <div className="premium-month-control mb-5 max-w-md">
-          <label className="mb-2 flex items-center gap-2 text-[11px] font-bold uppercase tracking-[0.16em] text-slate-300">
-            <span className="flex h-6 w-6 items-center justify-center rounded-lg border border-blue-300/20 bg-blue-400/10 text-blue-200 shadow-[inset_0_1px_0_rgba(255,255,255,.12)]"><CalendarDays className="h-3.5 w-3.5" /></span>
-            Competência da planilha
-          </label>
-          <div className="relative overflow-hidden rounded-xl border border-blue-400/25 bg-slate-950/55 p-1 shadow-[0_10px_24px_rgba(2,8,23,.28),inset_0_1px_0_rgba(255,255,255,.09)] backdrop-blur-xl">
-            <span aria-hidden="true" className="pointer-events-none absolute inset-x-4 top-0 h-px bg-gradient-to-r from-transparent via-blue-200/45 to-transparent" />
-            <Input
-              type="month"
-              value={selectedMonth}
-              onChange={(e) => setSelectedMonth(e.target.value)}
-              className="h-11 border-0 bg-transparent px-3 font-semibold text-foreground shadow-none focus-visible:ring-2 focus-visible:ring-blue-400/45"
-            />
-          </div>
-        </div>
-
         {/* Abas */}
-        <div id="planilha-modulos" className="scroll-mt-4">
+        <div id="planilha-modulos" className="scroll-mt-4 min-w-0" data-driver-native-modules="true">
         <Tabs value={activeModule} onValueChange={setActiveModule} className="w-full">
-          <TabsList aria-label="Módulos da Planilha de Gastos" className="spreadsheet-module-strip !grid !w-full grid-cols-3 md:grid-cols-5 xl:grid-cols-9 !h-auto !items-stretch gap-2.5 sm:gap-3 bg-transparent p-0 mb-5">
-            <DashboardModuleCard value="gastos" label="Gastos" selected={activeModule === 'gastos'} theme={MODULE_THEMES.gastos} icon={<svg className="h-6 w-6" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><polyline points="23 6 13.5 15.5 8.5 10.5 1 18"/><polyline points="17 6 23 6 23 12"/></svg>} />
-            <DashboardModuleCard value="ganhos" label="Ganhos" selected={activeModule === 'ganhos'} theme={MODULE_THEMES.ganhos} icon={<svg className="h-6 w-6" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><polyline points="23 18 13.5 8.5 8.5 13.5 1 6"/><polyline points="17 18 23 18 23 12"/></svg>} />
-            <DashboardModuleCard value="operacional" label="Operacional" selected={activeModule === 'operacional'} theme={MODULE_THEMES.operacional} icon={<svg className="h-6 w-6" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/></svg>} />
-            <DashboardModuleCard value="metas" label="Metas" selected={activeModule === 'metas'} theme={MODULE_THEMES.metas} icon={<svg className="h-6 w-6" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><circle cx="12" cy="12" r="10"/><circle cx="12" cy="12" r="6"/><circle cx="12" cy="12" r="2"/></svg>} />
-            <DashboardModuleCard value="graficos" label="Gráficos" selected={activeModule === 'graficos'} theme={MODULE_THEMES.graficos} icon={<svg className="h-6 w-6" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><line x1="18" y1="20" x2="18" y2="10"/><line x1="12" y1="20" x2="12" y2="4"/><line x1="6" y1="20" x2="6" y2="14"/></svg>} />
-            <DashboardModuleCard value="emprestimos" label="Empréstimos" selected={activeModule === 'emprestimos'} theme={MODULE_THEMES.emprestimos} icon={<svg className="h-6 w-6" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><rect x="2" y="7" width="20" height="14" rx="2"/><path d="M16 7V5a2 2 0 0 0-2-2h-4a2 2 0 0 0-2 2v2"/><line x1="12" y1="12" x2="12" y2="16"/><line x1="10" y1="14" x2="14" y2="14"/></svg>} />
-            <DashboardModuleCard value="analisador" label="Analisador" badge="NOVO" selected={activeModule === 'analisador'} theme={MODULE_THEMES.analisador} icon={<svg className="h-6 w-6" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M12 2a10 10 0 1 0 10 10"/><path d="M12 6v6l4 2"/><path d="M20 2v4h-4"/></svg>} />
-            <DashboardModuleCard value="particular" label="Particular" badge="NOVO" selected={activeModule === 'particular'} theme={MODULE_THEMES.particular} icon={<svg className="h-6 w-6" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M5 17h14v-5l-2-5H7l-2 5v5Z"/><circle cx="8.5" cy="17" r="1.5"/><circle cx="15.5" cy="17" r="1.5"/><path d="M8 7V4h8v3"/></svg>} />
-            <DashboardExternalModuleCard label="Cartões" selected={false} theme={MODULE_THEMES.cartoes} onClick={() => window.location.href = '/cartoes'} icon={<svg className="h-6 w-6" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><rect x="1" y="4" width="22" height="16" rx="2" ry="2"/><line x1="1" y1="10" x2="23" y2="10"/></svg>} />
-          </TabsList>
+          <H2DriverModuleNav />
 
           {/* H2 PARTICULAR */}
           <TabsContent value="particular" className="space-y-4 animate-in fade-in-0 slide-in-from-bottom-1 duration-200">
@@ -1391,339 +1085,27 @@ const { data: chatUserData } = trpc.chatUsers.getPhoneFromToken.useQuery(
           </TabsContent>
 
           {/* Aba Gastos */}
-          <TabsContent value="gastos" className="spreadsheet-workspace space-y-4 animate-in fade-in-0 slide-in-from-bottom-1 duration-200">
-            {/* Data + botão */}
-            <div className="flex gap-3">
-              <Input
-                type="date"
-                value={newExpense.date}
-                onChange={(e) => setNewExpense({ ...newExpense, date: e.target.value })}
-                className="h-11 bg-input border-border text-foreground focus-visible:border-ring flex-1"
-              />
-              <Button onClick={handleAddExpense} className="h-11 px-5 bg-primary hover:bg-primary/90 text-primary-foreground font-semibold shadow-[0_0_16px_-4px_var(--primary)] whitespace-nowrap">Adicionar Gasto</Button>
-            </div>
+          <TabsContent value="gastos" className="spreadsheet-workspace h2-driver-ledger-workspace space-y-4 animate-in fade-in-0 slide-in-from-bottom-1 duration-200">
+            <H2DriverEntryForm kind="expense" date={newExpense.date} onDate={date=>setNewExpense(old=>({...old,date}))}
+              categories={Object.entries(EXPENSE_CATEGORY_LABELS).map(([key,label])=>({key,label,value:String(newExpense[key as keyof Expense]??""),total:expensesPending||expensesFailed?null:Number(expensesByCategory[key as keyof typeof expensesByCategory])}))}
+              onValue={(key,value)=>setNewExpense(old=>({...old,[key]:value}))} busy={createExpenseMutation.isPending} onSubmit={handleAddExpense}/>
 
-            {/* Lista unificada: categoria | input | valor lançado — mesma linha */}
-            <div className="space-y-2">
-              {[
-                { label: 'Combustível', icon: <svg className="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M3 22V8l9-6 9 6v14H3z"/><path d="M10 22v-6h4v6"/><path d="M18 8h2a1 1 0 0 1 1 1v3a1 1 0 0 1-1 1h-2"/></svg>, key: 'fuel', val: newExpense.fuel, set: (v: string) => setNewExpense({ ...newExpense, fuel: v }) },
-                { label: 'Aluguel', icon: <svg className="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M3 9l9-7 9 7v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/><polyline points="9 22 9 12 15 12 15 22"/></svg>, key: 'carRental', val: newExpense.carRental, set: (v: string) => setNewExpense({ ...newExpense, carRental: v }) },
-                { label: 'Manutenção', icon: <svg className="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M14.7 6.3a1 1 0 0 0 0 1.4l1.6 1.6a1 1 0 0 0 1.4 0l3.77-3.77a6 6 0 0 1-7.94 7.94l-6.91 6.91a2.12 2.12 0 0 1-3-3l6.91-6.91a6 6 0 0 1 7.94-7.94l-3.76 3.76z"/></svg>, key: 'maintenance', val: newExpense.maintenance, set: (v: string) => setNewExpense({ ...newExpense, maintenance: v }) },
-                { label: 'Troca de Óleo', icon: <svg className="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M12 2v6l3 3-3 3v6"/><path d="M6 12H2"/><path d="M22 12h-4"/></svg>, key: 'oilChange', val: newExpense.oilChange, set: (v: string) => setNewExpense({ ...newExpense, oilChange: v }) },
-                { label: 'Lavagem', icon: <svg className="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M12 2C6.5 2 2 6.5 2 12s4.5 10 10 10 10-4.5 10-10"/><path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"/></svg>, key: 'washing', val: newExpense.washing, set: (v: string) => setNewExpense({ ...newExpense, washing: v }) },
-                { label: 'Seguro', icon: <svg className="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>, key: 'insurance', val: newExpense.insurance, set: (v: string) => setNewExpense({ ...newExpense, insurance: v }) },
-                { label: 'Internet/Tel.', icon: <svg className="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><rect x="5" y="2" width="14" height="20" rx="2" ry="2"/><line x1="12" y1="18" x2="12.01" y2="18"/></svg>, key: 'internetPhone', val: newExpense.internetPhone, set: (v: string) => setNewExpense({ ...newExpense, internetPhone: v }) },
-                { label: 'Alimentação', icon: <svg className="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M18 8h1a4 4 0 0 1 0 8h-1"/><path d="M2 8h16v9a4 4 0 0 1-4 4H6a4 4 0 0 1-4-4V8z"/><line x1="6" y1="1" x2="6" y2="4"/><line x1="10" y1="1" x2="10" y2="4"/><line x1="14" y1="1" x2="14" y2="4"/></svg>, key: 'food', val: newExpense.food, set: (v: string) => setNewExpense({ ...newExpense, food: v }) },
-                { label: 'Estacionamento', icon: <svg className="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><rect x="3" y="3" width="18" height="18" rx="2"/><path d="M9 17V7h4a3 3 0 0 1 0 6H9"/></svg>, key: 'parking', val: newExpense.parking, set: (v: string) => setNewExpense({ ...newExpense, parking: v }) },
-                { label: 'Pedágios', icon: <svg className="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><circle cx="12" cy="12" r="10"/><line x1="12" y1="8" x2="12" y2="12"/><line x1="12" y1="16" x2="12.01" y2="16"/></svg>, key: 'tolls', val: newExpense.tolls, set: (v: string) => setNewExpense({ ...newExpense, tolls: v }) },
-                { label: 'Financiamento', icon: <svg className="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><rect x="2" y="7" width="20" height="14" rx="2"/><path d="M16 7V5a2 2 0 0 0-2-2h-4a2 2 0 0 0-2 2v2"/></svg>, key: 'financing', val: newExpense.financing, set: (v: string) => setNewExpense({ ...newExpense, financing: v }) },
-                { label: 'Multas', icon: <svg className="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><polygon points="7.86 2 16.14 2 22 7.86 22 16.14 16.14 22 7.86 22 2 16.14 2 7.86 7.86 2"/><line x1="12" y1="8" x2="12" y2="12"/><line x1="12" y1="16" x2="12.01" y2="16"/></svg>, key: 'fines', val: newExpense.fines, set: (v: string) => setNewExpense({ ...newExpense, fines: v }) },
-                { label: 'Acessórios', icon: <svg className="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.07 4.93a10 10 0 0 1 0 14.14M4.93 4.93a10 10 0 0 0 0 14.14"/></svg>, key: 'accessories', val: newExpense.accessories, set: (v: string) => setNewExpense({ ...newExpense, accessories: v }) },
-                { label: 'Outros Gastos', icon: <svg className="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><circle cx="12" cy="12" r="10"/><line x1="12" y1="8" x2="12" y2="16"/><line x1="8" y1="12" x2="16" y2="12"/></svg>, key: 'otherExpenses', val: newExpense.otherExpenses, set: (v: string) => setNewExpense({ ...newExpense, otherExpenses: v }) },
-              ].map(({ label, icon, key, val, set }) => (
-	<div key={key} className="rounded-xl px-3 py-3 transition-all active:scale-[0.98]" style={{ background: 'linear-gradient(135deg, #2d0808 0%, #180404 100%)', border: '2px solid rgba(239,68,68,0.6)', boxShadow: '0 2px 10px rgba(239,68,68,0.15)' }}>
-	                  <div className="flex items-center gap-2.5 mb-2.5">
-	                    <div className="flex items-center gap-2.5 flex-1 min-w-0">
-	                      <div className="w-9 h-9 rounded-lg bg-red-600/20 border border-red-500/30 flex items-center justify-center flex-shrink-0 text-red-400">{icon}</div>
-	                      <span className="text-sm font-bold leading-tight text-white min-w-0 break-words">{label}</span>
-	                    </div>
-	                    <Button type="button" onClick={() => handleAddSingleExpense(key as 'fuel' | 'carRental' | 'maintenance' | 'oilChange' | 'washing' | 'insurance' | 'internetPhone' | 'food' | 'parking' | 'tolls' | 'financing' | 'fines' | 'accessories' | 'otherExpenses')} disabled={!val || createExpenseMutation.isPending} className="h-9 px-3 !bg-red-600 hover:!bg-red-500 !text-white border-2 border-white/90 text-xs font-extrabold shadow-[0_3px_10px_rgba(220,38,38,0.95)] active:scale-95 transition-all disabled:!bg-red-600 disabled:!text-white disabled:!opacity-100 disabled:shadow-[0_3px_10px_rgba(220,38,38,0.75)]">{createExpenseMutation.isPending ? '...' : 'Adicionar'}</Button>
-	                  </div>
-	                  <div className="grid grid-cols-2 gap-2">
-	                    <Input
-	                      type="number"
-	                      placeholder="Digite o valor"
-	                      value={val}
-	                      onChange={(e) => set(e.target.value)}
-	                      className="h-11 min-w-0 bg-black/30 border-red-300/35 text-white placeholder:text-white/60 focus-visible:border-red-400 w-full text-center text-base font-mono"
-	                    />
-	                    <div className="h-11 min-w-0 bg-red-600/15 border border-red-400/35 rounded-lg flex items-center justify-center px-2">
-	                      <span className="text-red-300 font-bold text-base font-mono whitespace-nowrap">{(expensesByCategory[key as keyof typeof expensesByCategory] || 0).toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' })}</span>
-	                    </div>
-	                  </div>
-	                </div>
-              ))}
-            </div>
-
-            {/* Histórico de lançamentos por data */}
-            {expenses.length > 0 && (
-              <div className="space-y-2">
-                <p className="text-xs font-extrabold text-white uppercase tracking-widest px-1 drop-shadow-sm">Histórico de Lançamentos</p>
-                {uniqueDates.slice().sort((a, b) => b.localeCompare(a)).map((date, idx) => {
-                  const expsForDate = expenses.filter(exp => exp.date === date);
-                  const isToday = date === todayLocalDate;
-                  const isOpen = isToday || openExpenseDates.has(date);
-                  const totalDate = expsForDate.reduce((s, e) => s + calculateExpenseTotal(e), 0);
-                  const expCats = [
-                    { key: 'fuel', label: 'Combustível' },
-                    { key: 'carRental', label: 'Aluguel' },
-                    { key: 'maintenance', label: 'Manutenção' },
-                    { key: 'oilChange', label: 'Troca de Óleo' },
-                    { key: 'washing', label: 'Lavagem' },
-                    { key: 'insurance', label: 'Seguro' },
-                    { key: 'internetPhone', label: 'Internet/Tel.' },
-                    { key: 'food', label: 'Alimentação' },
-                    { key: 'parking', label: 'Estacionamento' },
-                    { key: 'tolls', label: 'Pedágios' },
-                    { key: 'financing', label: 'Financiamento' },
-                    { key: 'fines', label: 'Multas' },
-                    { key: 'accessories', label: 'Acessórios' },
-                    { key: 'otherExpenses', label: 'Outros Gastos' },
-                  ];
-                  return (
-<div key={date} className="overflow-hidden rounded-2xl border border-white/15 bg-slate-950/90 shadow-[0_12px_28px_rgba(2,6,23,0.45)]" style={{ borderColor: 'rgba(248,113,113,0.45)' }}>
-                      {/* Cabeçalho da data — clicavel para datas anteriores */}
-                      <button
-                        type="button"
-                        onClick={() => !isToday && toggleExpenseDate(date)}
-                        className={`w-full flex items-center justify-between px-4 py-2.5 transition-colors ${!isToday ? 'cursor-pointer hover:brightness-110 active:brightness-90' : 'cursor-default'}`}
-                        style={{ background: 'linear-gradient(135deg, rgba(30,41,59,0.98), rgba(15,23,42,0.98))', borderBottom: isOpen ? '1px solid rgba(255,255,255,0.18)' : 'none' }}
-                      >
-                        <div className="flex items-center gap-2">
-                          {!isToday && (
-                            <span className="text-xs" style={{ color: DATE_COLORS[idx % DATE_COLORS.length] }}>{isOpen ? '▼' : '►'}</span>
-                          )}
-                          <span className="font-extrabold text-sm text-white drop-shadow-sm">
-                            {formatDateLocal(date)}{isToday ? ' — Hoje' : ''}
-                          </span>
-                        </div>
-                        <span className="font-extrabold text-sm text-white">Total: R$ {totalDate.toFixed(2)}</span>
-                      </button>
-                      {/* Detalhamento agrupado por categoria — só visível quando aberto */}
-                      {isOpen && (() => {
-                        // Montar grupos: catKey -> { label, items: [{exp, value}] }
-                        const catGroupsMap: Record<string, { label: string; items: { exp: Expense; value: number }[] }> = {};
-                        for (const exp of expsForDate) {
-                          for (const cat of expCats) {
-                            const val = parseFloat((exp[cat.key as keyof Expense] as string) || '0');
-                            if (val > 0) {
-                              if (!catGroupsMap[cat.key]) catGroupsMap[cat.key] = { label: cat.label, items: [] };
-                              catGroupsMap[cat.key].items.push({ exp, value: val });
-                            }
-                          }
-                        }
-                        const catGroups = Object.entries(catGroupsMap);
-                        return (
-                          <div className="px-4 py-2 space-y-1">
-                            {catGroups.map(([catKey, group]) => {
-                              const groupKey = `${date}::${catKey}`;
-                              const catTotal = group.items.reduce((s, i) => s + i.value, 0);
-                              const count = group.items.length;
-                              // Grupos com 1 item ficam abertos por padrão; com 2+ ficam fechados
-                              const isCatOpen = count === 1 || openExpenseCatGroups.has(groupKey);
-                              return (
-                                <div key={catKey} className="overflow-hidden rounded-xl border border-white/10 bg-slate-900/55 shadow-sm">
-                                  {/* Cabeçalho do grupo de categoria */}
-                                  <button
-                                    type="button"
-                                    onClick={() => count > 1 && toggleExpenseCatGroup(groupKey)}
-                                    className={`w-full flex items-center justify-between px-3 py-2 bg-slate-800/85 transition-colors ${count > 1 ? 'cursor-pointer hover:bg-slate-700/90' : 'cursor-default'}`}
-                                  >
-                                    <div className="flex items-center gap-1.5">
-                                      {count > 1 && (
-                                        <span className="text-[10px] text-slate-200">{isCatOpen ? '▼' : '►'}</span>
-                                      )}
-                                      <span className="text-xs font-bold text-white">{group.label}</span>
-                                      {count > 1 && (
-                                        <span className="rounded-full bg-slate-700 px-1.5 py-0.5 text-[10px] text-slate-100">{count}x</span>
-                                      )}
-                                    </div>
-                                    <span className="text-xs font-bold text-red-400">R$ {catTotal.toFixed(2)}</span>
-                                  </button>
-                                  {/* Itens individuais do grupo */}
-                                  {isCatOpen && (
-                                    <div className="divide-y divide-border/20">
-                                      {group.items.map(({ exp, value }) => {
-                                        const timeStr = formatCreatedAtTime(exp.createdAt);
-                                        return (
-                                          <div key={exp.id} className="px-3 py-1.5 flex items-center justify-between gap-2">
-                                            <div className="flex items-center gap-2 flex-1">
-                                              {timeStr && (
-                                                <span className="text-xs text-slate-200 font-mono">{timeStr}</span>
-                                              )}
-                                              <span className="text-xs font-bold text-red-200">R$ {value.toFixed(2)}</span>
-                                            </div>
-                                            <div className="flex items-center gap-1 shrink-0">
-                                              <button onClick={(e) => { e.stopPropagation(); handleEditExpense(exp); }} className="rounded px-2 py-0.5 text-xs font-bold text-sky-200 hover:bg-sky-400/10 active:scale-95 transition-all">Editar</button>
-                                              <button onClick={(e) => { e.stopPropagation(); handleDeleteExpense(exp.id); }} className="text-xs font-semibold text-red-400 hover:bg-red-500/10 rounded px-2 py-0.5 active:scale-95 transition-all">Deletar</button>
-                                            </div>
-                                          </div>
-                                        );
-                                      })}
-                                    </div>
-                                  )}
-                                </div>
-                              );
-                            })}
-                          </div>
-                        );
-                      })()}
-                    </div>
-                  );
-                })}
-              </div>
-            )}
-
+            <H2DriverHistory kind="expense" rows={expenses} labels={EXPENSE_CATEGORY_LABELS} month={selectedMonth} loading={expensesPending} failed={expensesFailed}
+              busy={deleteExpenseMutation.isPending||updateExpenseMutation.isPending} onEdit={handleEditExpense} onDelete={handleDeleteExpense}/>
           </TabsContent>
 
           {/* Aba Ganhos */}
-          <TabsContent value="ganhos" className="spreadsheet-workspace space-y-4 animate-in fade-in-0 slide-in-from-bottom-1 duration-200">
-            {/* Data + botão */}
-            <div className="flex gap-3">
-              <Input
-                type="date"
-                value={newEarning.date}
-                onChange={(e) => setNewEarning({ ...newEarning, date: e.target.value })}
-                className="h-11 bg-input border-border text-foreground focus-visible:border-ring flex-1"
-              />
-              <Button onClick={handleAddEarning} className="h-11 px-5 bg-primary hover:bg-primary/90 text-primary-foreground font-semibold shadow-[0_0_16px_-4px_var(--primary)] whitespace-nowrap">Adicionar Ganho</Button>
-            </div>
+          <TabsContent value="ganhos" className="spreadsheet-workspace h2-driver-ledger-workspace space-y-4 animate-in fade-in-0 slide-in-from-bottom-1 duration-200">
+            <H2DriverEntryForm kind="earning" date={newEarning.date} onDate={date=>setNewEarning(old=>({...old,date}))}
+              categories={Object.entries(EARNING_CATEGORY_LABELS).map(([key,label])=>({key,label,value:String(newEarning[key as keyof Earning]??""),total:earningsPending||earningsFailed?null:Number(earningsByCategory[key as keyof typeof earningsByCategory])}))}
+              onValue={(key,value)=>setNewEarning(old=>({...old,[key]:value}))} busy={createEarningMutation.isPending} onSubmit={handleAddEarning}/>
 
-            {/* Lista unificada: categoria | input | valor lançado — mesma linha */}
-            <div className="space-y-2">
-              {[
-                { label: 'Uber', icon: <svg className="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M5 17H3a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11a2 2 0 0 1 2 2v3"/><rect x="9" y="11" width="14" height="10" rx="1"/><circle cx="12" cy="21" r="1"/><circle cx="20" cy="21" r="1"/></svg>, key: 'uber', val: newEarning.uber, set: (v: string) => setNewEarning({ ...newEarning, uber: v }) },
-                { label: '99', icon: <svg className="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><circle cx="12" cy="12" r="10"/><path d="M12 8v4l3 3"/></svg>, key: 'ninetynine', val: newEarning.ninetynine, set: (v: string) => setNewEarning({ ...newEarning, ninetynine: v }) },
-                { label: 'InDrive', icon: <svg className="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><polygon points="3 11 22 2 13 21 11 13 3 11"/></svg>, key: 'indrive', val: newEarning.indrive, set: (v: string) => setNewEarning({ ...newEarning, indrive: v }) },
-                { label: 'Particular', icon: <svg className="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M23 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg>, key: 'particular', val: newEarning.particular, set: (v: string) => setNewEarning({ ...newEarning, particular: v }) },
-                { label: 'Entregas', icon: <svg className="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M21 10c0 7-9 13-9 13s-9-6-9-13a9 9 0 0 1 18 0z"/><circle cx="12" cy="10" r="3"/></svg>, key: 'deliveries', val: newEarning.deliveries, set: (v: string) => setNewEarning({ ...newEarning, deliveries: v }) },
-                { label: 'Gorjetas', icon: <svg className="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><line x1="12" y1="1" x2="12" y2="23"/><path d="M17 5H9.5a3.5 3.5 0 0 0 0 7h5a3.5 3.5 0 0 1 0 7H6"/></svg>, key: 'tips', val: newEarning.tips, set: (v: string) => setNewEarning({ ...newEarning, tips: v }) },
-                { label: 'Outros Ganhos', icon: <svg className="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><circle cx="12" cy="12" r="10"/><line x1="12" y1="8" x2="12" y2="16"/><line x1="8" y1="12" x2="16" y2="12"/></svg>, key: 'otherEarnings', val: newEarning.otherEarnings, set: (v: string) => setNewEarning({ ...newEarning, otherEarnings: v }) },
-              ].map(({ label, icon, key, val, set }) => (
-	<div key={key} className="rounded-xl px-3 py-3 transition-all active:scale-[0.98]" style={{ background: 'linear-gradient(135deg, #052e16 0%, #021a0c 100%)', border: '2px solid rgba(34,197,94,0.7)', boxShadow: '0 2px 10px rgba(34,197,94,0.15)' }}>
-	                  <div className="flex items-center gap-2.5 mb-2.5">
-	                    <div className="flex items-center gap-2.5 flex-1 min-w-0">
-	                      <div className="w-9 h-9 rounded-lg bg-emerald-600/20 border border-emerald-500/30 flex items-center justify-center flex-shrink-0 text-emerald-400">{icon}</div>
-	                      <span className="text-sm font-bold leading-tight text-white min-w-0 break-words">{label}</span>
-	                    </div>
-	                    <Button type="button" onClick={() => handleAddSingleEarning(key as 'uber' | 'ninetynine' | 'indrive' | 'particular' | 'deliveries' | 'tips' | 'otherEarnings')} disabled={!val || createEarningMutation.isPending} className="h-9 px-3 !bg-emerald-600 hover:!bg-emerald-500 !text-white border-2 border-white/90 text-xs font-extrabold shadow-[0_3px_10px_rgba(5,150,105,0.95)] active:scale-95 transition-all disabled:!bg-emerald-600 disabled:!text-white disabled:!opacity-100 disabled:shadow-[0_3px_10px_rgba(5,150,105,0.75)]">{createEarningMutation.isPending ? '...' : 'Adicionar'}</Button>
-	                  </div>
-	                  <div className="grid grid-cols-2 gap-2">
-	                    <Input
-	                      type="number"
-	                      placeholder="Digite o valor"
-	                      value={val}
-	                      onChange={(e) => set(e.target.value)}
-	                      className="h-11 min-w-0 bg-black/30 border-emerald-300/35 text-white placeholder:text-white/60 focus-visible:border-emerald-400 w-full text-center text-base font-mono"
-	                    />
-	                    <div className="h-11 min-w-0 bg-emerald-600/15 border border-emerald-400/35 rounded-lg flex items-center justify-center px-2">
-	                      <span className="text-emerald-300 font-bold text-base font-mono whitespace-nowrap">{(earningsByCategory[key as keyof typeof earningsByCategory] || 0).toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' })}</span>
-	                    </div>
-	                  </div>
-	                </div>
-              ))}
-            </div>
-
-            {/* Histórico de lançamentos por data */}
-            {earnings.length > 0 && (
-              <div className="space-y-2">
-                <p className="text-xs font-extrabold text-white uppercase tracking-widest px-1 drop-shadow-sm">Histórico de Lançamentos</p>
-                {Array.from(new Set(earnings.map(e => e.date))).sort((a, b) => b.localeCompare(a)).map((date, idx) => {
-                  const earnsForDate = earnings.filter(e => e.date === date);
-                  const isToday = date === todayLocalDate;
-                  const isOpen = isToday || openEarningDates.has(date);
-                  const totalDate = earnsForDate.reduce((s, e) => s + calculateEarningTotal(e), 0);
-                  const earnCats = [
-                    { key: 'uber', label: 'Uber' },
-                    { key: 'ninetynine', label: '99' },
-                    { key: 'indrive', label: 'InDrive' },
-                    { key: 'particular', label: 'Particular' },
-                    { key: 'deliveries', label: 'Entregas' },
-                    { key: 'tips', label: 'Gorjetas' },
-                    { key: 'otherEarnings', label: 'Outros Ganhos' },
-                  ];
-                  return (
-<div key={date} className="overflow-hidden rounded-2xl border border-white/15 bg-slate-950/90 shadow-[0_12px_28px_rgba(2,6,23,0.45)]" style={{ borderColor: 'rgba(52,211,153,0.45)' }}>
-                      <button
-                        type="button"
-                        onClick={() => !isToday && toggleEarningDate(date)}
-                        className={`w-full flex items-center justify-between px-4 py-2.5 transition-colors ${!isToday ? 'cursor-pointer hover:brightness-110 active:brightness-90' : 'cursor-default'}`}
-                        style={{ background: 'linear-gradient(135deg, rgba(30,41,59,0.98), rgba(15,23,42,0.98))', borderBottom: isOpen ? '1px solid rgba(255,255,255,0.18)' : 'none' }}
-                      >
-                        <div className="flex items-center gap-2">
-                          {!isToday && (
-                            <span className="text-xs" style={{ color: DATE_COLORS[idx % DATE_COLORS.length] }}>{isOpen ? '▼' : '►'}</span>
-                          )}
-                          <span className="font-extrabold text-sm text-white drop-shadow-sm">
-                            {formatDateLocal(date)}{isToday ? ' — Hoje' : ''}
-                          </span>
-                        </div>
-                        <span className="font-extrabold text-sm text-white">Total: R$ {totalDate.toFixed(2)}</span>
-                      </button>
-                      {/* Detalhamento agrupado por categoria — só visível quando aberto */}
-                      {isOpen && (() => {
-                        const earnGroupsMap: Record<string, { label: string; items: { earn: Earning; value: number }[] }> = {};
-                        for (const earn of earnsForDate) {
-                          for (const cat of earnCats) {
-                            const val = parseFloat((earn[cat.key as keyof Earning] as string) || '0');
-                            if (val > 0) {
-                              if (!earnGroupsMap[cat.key]) earnGroupsMap[cat.key] = { label: cat.label, items: [] };
-                              earnGroupsMap[cat.key].items.push({ earn, value: val });
-                            }
-                          }
-                        }
-                        const earnGroups = Object.entries(earnGroupsMap);
-                        return (
-                          <div className="px-4 py-2 space-y-1">
-                            {earnGroups.map(([catKey, group]) => {
-                              const groupKey = `${date}::${catKey}`;
-                              const catTotal = group.items.reduce((s, i) => s + i.value, 0);
-                              const count = group.items.length;
-                              const isCatOpen = count === 1 || openEarningCatGroups.has(groupKey);
-                              return (
-                                <div key={catKey} className="overflow-hidden rounded-xl border border-white/10 bg-slate-900/55 shadow-sm">
-                                  <button
-                                    type="button"
-                                    onClick={() => count > 1 && toggleEarningCatGroup(groupKey)}
-                                    className={`w-full flex items-center justify-between px-3 py-2 bg-slate-800/85 transition-colors ${count > 1 ? 'cursor-pointer hover:bg-slate-700/90' : 'cursor-default'}`}
-                                  >
-                                    <div className="flex items-center gap-1.5">
-                                      {count > 1 && (
-                                        <span className="text-[10px] text-slate-200">{isCatOpen ? '▼' : '►'}</span>
-                                      )}
-                                      <span className="text-xs font-bold text-white">{group.label}</span>
-                                      {count > 1 && (
-                                        <span className="rounded-full bg-slate-700 px-1.5 py-0.5 text-[10px] text-slate-100">{count}x</span>
-                                      )}
-                                    </div>
-                                    <span className="text-xs font-bold text-emerald-400">R$ {catTotal.toFixed(2)}</span>
-                                  </button>
-                                  {isCatOpen && (
-                                    <div className="divide-y divide-border/20">
-                                      {group.items.map(({ earn, value }) => {
-                                        const timeStr = formatCreatedAtTime(earn.createdAt);
-                                        return (
-                                          <div key={earn.id} className="px-3 py-1.5 flex items-center justify-between gap-2">
-                                            <div className="flex items-center gap-2 flex-1">
-                                              {timeStr && (
-                                                <span className="text-xs text-slate-200 font-mono">{timeStr}</span>
-                                              )}
-                                              <span className="text-xs font-bold text-emerald-200">R$ {value.toFixed(2)}</span>
-                                            </div>
-                                            <div className="flex items-center gap-1 shrink-0">
-                                              <button onClick={(e) => { e.stopPropagation(); handleEditEarning(earn); }} className="rounded px-2 py-0.5 text-xs font-bold text-sky-200 hover:bg-sky-400/10 active:scale-95 transition-all">Editar</button>
-                                              <button onClick={(e) => { e.stopPropagation(); handleDeleteEarning(earn.id); }} className="text-xs font-semibold text-red-400 hover:bg-red-500/10 rounded px-2 py-0.5 active:scale-95 transition-all">Deletar</button>
-                                            </div>
-                                          </div>
-                                        );
-                                      })}
-                                    </div>
-                                  )}
-                                </div>
-                              );
-                            })}
-                          </div>
-                        );
-                      })()}
-                    </div>
-                  );
-                })}
-              </div>
-            )}
+            <H2DriverHistory kind="earning" rows={earnings} labels={EARNING_CATEGORY_LABELS} month={selectedMonth} loading={earningsPending} failed={earningsFailed}
+              busy={deleteEarningMutation.isPending||updateEarningMutation.isPending} onEdit={handleEditEarning} onDelete={handleDeleteEarning}/>
           </TabsContent>
 
           {/* Aba Operacional */}
-          <TabsContent value="operacional" className="spreadsheet-workspace space-y-6">
+          <TabsContent value="operacional" className="spreadsheet-workspace h2-driver-ledger-workspace space-y-6">
             <div className="flex gap-4">
               <Input
                 type="date"
@@ -1732,8 +1114,9 @@ const { data: chatUserData } = trpc.chatUsers.getPhoneFromToken.useQuery(
                 className="h-11 bg-input border-border text-foreground focus-visible:border-ring flex-1"
                 placeholder="Data"
               />
-              <Button onClick={handleAddOperational} className="h-11 px-6 bg-primary hover:bg-primary/90 text-primary-foreground font-semibold shadow-[0_0_16px_-4px_var(--primary)]">Adicionar Operacional</Button>
+              <Button onClick={handleAddOperational} disabled={createOperationalMutation.isPending} className="h-11 px-6 bg-primary hover:bg-primary/90 text-primary-foreground font-semibold shadow-[0_0_16px_-4px_var(--primary)]">{createOperationalMutation.isPending?"Salvando…":"Adicionar Operacional"}</Button>
             </div>
+            {operationalSaveError&&<p role="alert" className="rounded-lg border border-amber-300/30 bg-amber-300/5 px-3 py-2 text-sm text-amber-200">{operationalSaveError}</p>}
 
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
               <Input
@@ -1782,7 +1165,8 @@ const { data: chatUserData } = trpc.chatUsers.getPhoneFromToken.useQuery(
             {newOperational.timeInitial && newOperational.timeFinal && (() => {
               const [hi, mi] = newOperational.timeInitial.split(':').map(Number);
               const [hf, mf] = newOperational.timeFinal.split(':').map(Number);
-              const totalMin = (hf * 60 + mf) - (hi * 60 + mi);
+              const rawMinutes = (hf * 60 + mf) - (hi * 60 + mi);
+              const totalMin=rawMinutes<0?1440+rawMinutes:rawMinutes;
               if (totalMin <= 0) return null;
               const horas = Math.floor(totalMin / 60);
               const minutos = totalMin % 60;
@@ -1865,7 +1249,7 @@ const { data: chatUserData } = trpc.chatUsers.getPhoneFromToken.useQuery(
           </TabsContent>
 
           {/* Aba Metas */}
-          <TabsContent value="metas" className="spreadsheet-workspace space-y-5">
+          <TabsContent value="metas" className="spreadsheet-workspace h2-driver-ledger-workspace space-y-5">
             {/* Formulário de metas */}
             <Card className="bg-card/80 backdrop-blur border border-border/50 rounded-2xl p-5">
               <h3 className="text-sm font-semibold text-muted-foreground uppercase tracking-wide mb-3">🎯 Definir Metas</h3>
@@ -2114,7 +1498,7 @@ const { data: chatUserData } = trpc.chatUsers.getPhoneFromToken.useQuery(
           </TabsContent>
 
           {/* Aba Gráficos */}
-          <TabsContent value="graficos" className="spreadsheet-workspace space-y-6">
+          <TabsContent value="graficos" className="spreadsheet-workspace h2-driver-ledger-workspace space-y-6">
             <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
               <Card className="bg-card/80 backdrop-blur border border-primary/20 rounded-2xl p-6 shadow-lg shadow-primary/10">
                 <h3 className="text-lg font-bold mb-4">Ganhos vs Gastos</h3>
@@ -2175,9 +1559,7 @@ const { data: chatUserData } = trpc.chatUsers.getPhoneFromToken.useQuery(
             <LoansTab token={token} />
           </TabsContent>
 
-          <TabsContent value="analisador" className="spreadsheet-workspace space-y-4 animate-in fade-in-0 slide-in-from-bottom-1 duration-200">
-            <RideAnalyzerTab token={token} />
-          </TabsContent>
+          <H2DriverRidePanel key={token} active={activeModule==="analisador"} token={token} onRegistered={refreshDriverData} className="spreadsheet-workspace h2-driver-ledger-workspace space-y-4 animate-in fade-in-0 slide-in-from-bottom-1 duration-200" />
         </Tabs>
         </div>
 
@@ -2244,242 +1626,3 @@ const { data: chatUserData } = trpc.chatUsers.getPhoneFromToken.useQuery(
 }
 
 // ─── ANALISADOR DE CORRIDAS ────────────────────────────────────────────────────
-function RideAnalyzerTab({ token }: { token: string }) {
-  const today = new Date().toISOString().slice(0, 10);
-  const todayMonth = today.slice(0, 7);
-
-  // Configuração do veículo
-  const { data: vehicleConfig, refetch: refetchConfig } = trpc.spreadsheet.getVehicleConfig.useQuery({ token }, { enabled: !!token });
-  const saveConfigMut = trpc.spreadsheet.saveVehicleConfig.useMutation({ onSuccess: () => { refetchConfig(); setEditingConfig(false); } });
-  const acceptRideMut = trpc.spreadsheet.acceptRide.useMutation();
-
-  // Buscar gastos do dia para combustível
-  const { data: expensesMonth } = trpc.spreadsheet.getExpensesByMonth.useQuery({ token, month: todayMonth }, { enabled: !!token });
-  const todayExpenses = (expensesMonth || []).filter((e: any) => String(e.date).slice(0, 10) === today);
-  const todayFuel = todayExpenses.reduce((sum: number, e: any) => sum + parseFloat(e.fuel || '0'), 0);
-  const { data: operationalMonth } = trpc.spreadsheet.getOperationalByMonth.useQuery({ token, month: todayMonth }, { enabled: !!token });
-
-  // Buscar ganhos do dia para resumo
-  const { data: earningsMonth, refetch: refetchEarnings } = trpc.spreadsheet.getEarningsByMonth.useQuery({ token, month: todayMonth }, { enabled: !!token });
-  const todayEarnings = (earningsMonth || []).filter((e: any) => String(e.date).slice(0, 10) === today);
-
-  // Estado do formulário de corrida
-  const [platform, setPlatform] = useState<'uber' | 'ninetynine' | 'indrive' | 'particular' | 'deliveries'>('uber');
-  const [fareValue, setFareValue] = useState('');
-  const [pickupKm, setPickupKm] = useState('');
-  const [tripKm, setTripKm] = useState('');
-  const [analysis, setAnalysis] = useState<null | {
-    totalKm: number; fuelCost: number; operatingCost: number; realCostPerKm: number; netProfit: number; ratePerKm: number; score: number; label: string; color: string;
-  }>(null);
-  const [accepted, setAccepted] = useState(false);
-
-  // Estado de configuração do veículo
-  const [editingConfig, setEditingConfig] = useState(false);
-  const [cfgName, setCfgName] = useState('');
-  const [cfgKmL, setCfgKmL] = useState('');
-  const [cfgFuelPrice, setCfgFuelPrice] = useState('');
-  const [cfgTank, setCfgTank] = useState('');
-  const [cfgMinKm, setCfgMinKm] = useState('');
-
-  useEffect(() => {
-    if (vehicleConfig) {
-      setCfgName(vehicleConfig.vehicleName || 'Meu Veículo');
-      setCfgKmL(vehicleConfig.kmPerLiter || '10');
-      setCfgFuelPrice(vehicleConfig.fuelPricePerLiter || '6');
-      setCfgTank(vehicleConfig.tankCapacityLiters || '50');
-      setCfgMinKm(vehicleConfig.minRatePerKm || '2');
-    }
-  }, [vehicleConfig]);
-
-  const kmPerLiter = parseFloat(vehicleConfig?.kmPerLiter || '10');
-  const fuelPrice = parseFloat(vehicleConfig?.fuelPricePerLiter || '6');
-  const minRatePerKm = parseFloat(vehicleConfig?.minRatePerKm || '2');
-  const costPerKm = fuelPrice / kmPerLiter;
-  const monthKm = (operationalMonth || []).reduce((sum: number, row: any) => sum + Math.max(0, parseFloat(row.kmFinal || '0') - parseFloat(row.kmInitial || '0')), 0);
-  const otherMonthlyCosts = (expensesMonth || []).reduce((sum: number, row: any) => sum + ['carRental','maintenance','oilChange','washing','insurance','internetPhone','food','parking','tolls','financing','fines','accessories','otherExpenses'].reduce((inner, key) => inner + parseFloat(row[key] || '0'), 0), 0);
-  const historicalOtherCostPerKm = monthKm > 0 ? otherMonthlyCosts / monthKm : 0;
-  const realCostPerKm = costPerKm + historicalOtherCostPerKm;
-
-  function calcAnalysis() {
-    const fare = parseFloat(fareValue.replace(',', '.')) || 0;
-    const pkm = parseFloat(pickupKm.replace(',', '.')) || 0;
-    const tkm = parseFloat(tripKm.replace(',', '.')) || 0;
-    const totalKm = pkm + tkm;
-    if (fare <= 0 || totalKm <= 0) return;
-    const fuelCost = totalKm * costPerKm;
-    const operatingCost = totalKm * realCostPerKm;
-    const netProfit = fare - operatingCost;
-    const ratePerKm = fare / totalKm;
-    // Nota: baseada na taxa por km vs meta mínima
-    const ratio = ratePerKm / minRatePerKm;
-    let score = Math.min(100, Math.round(ratio * 70 + (netProfit > 0 ? 30 : 0)));
-    let label = 'Ruim'; let color = '#ef4444';
-    if (score >= 85) { label = 'Excelente'; color = '#10b981'; }
-    else if (score >= 70) { label = 'Boa'; color = '#22c55e'; }
-    else if (score >= 55) { label = 'Aceitável'; color = '#f59e0b'; }
-    else if (score >= 40) { label = 'Fraca'; color = '#f97316'; }
-    setAnalysis({ totalKm, fuelCost, operatingCost, realCostPerKm, netProfit, ratePerKm, score, label, color });
-    setAccepted(false);
-  }
-
-  async function handleAccept() {
-    if (!analysis) return;
-    try {
-      await acceptRideMut.mutateAsync({ token, date: today, platform, fareValue: fareValue.replace(',', '.'), pickupKm: pickupKm || '0', tripKm: tripKm || '0', note: analysis.score });
-      setAccepted(true);
-      refetchEarnings();
-      setFareValue(''); setPickupKm(''); setTripKm(''); setAnalysis(null);
-    } catch (e: any) {
-      alert(e.message || 'Erro ao registrar corrida');
-    }
-  }
-
-  const platformLabels: Record<string, string> = { uber: 'Uber', ninetynine: '99', indrive: 'InDrive', particular: 'Particular', deliveries: 'Entregas' };
-  const todayTotal = todayEarnings.reduce((sum: number, row: any) => sum + ['uber','ninetynine','indrive','particular','deliveries','tips','otherEarnings'].reduce((s, k) => s + parseFloat(row[k] || '0'), 0), 0);
-
-  return (
-    <div className="space-y-4 animate-in fade-in-0 slide-in-from-bottom-1 duration-200">
-      {/* Resumo do dia */}
-      <div className="grid grid-cols-2 gap-3">
-        <div className="bg-emerald-900/30 border border-emerald-500/30 rounded-xl p-3 text-center">
-          <p className="text-xs text-emerald-400/70 mb-1">Ganhos Hoje</p>
-          <p className="text-xl font-bold text-emerald-400">R$ {todayTotal.toFixed(2).replace('.', ',')}</p>
-        </div>
-        <div className="bg-orange-900/30 border border-orange-500/30 rounded-xl p-3 text-center">
-          <p className="text-xs text-orange-400/70 mb-1">Combustível Hoje</p>
-          <p className="text-xl font-bold text-orange-400">R$ {todayFuel.toFixed(2).replace('.', ',')}</p>
-          {todayFuel > 0 && <p className="text-[10px] text-orange-400/50">R$ {costPerKm.toFixed(2)}/km</p>}
-        </div>
-      </div>
-
-      {/* Configuração do veículo */}
-      <div className="bg-card/60 border border-border rounded-xl p-4">
-        <div className="flex items-center justify-between mb-3">
-          <h3 className="text-sm font-bold text-orange-400">🚗 {vehicleConfig?.vehicleName || 'Meu Veículo'}</h3>
-          <button onClick={() => setEditingConfig(!editingConfig)} className="text-xs text-muted-foreground hover:text-foreground border border-border rounded-lg px-2 py-1">
-            {editingConfig ? 'Cancelar' : '⚙️ Configurar'}
-          </button>
-        </div>
-        {!editingConfig ? (
-          <div className="grid grid-cols-3 gap-2 text-center">
-            <div><p className="text-xs text-muted-foreground">Consumo</p><p className="text-sm font-bold text-white">{kmPerLiter} km/L</p></div>
-            <div><p className="text-xs text-muted-foreground">Combustível</p><p className="text-sm font-bold text-white">R$ {fuelPrice.toFixed(2)}/L</p></div>
-            <div><p className="text-xs text-muted-foreground">Meta/km</p><p className="text-sm font-bold text-white">R$ {minRatePerKm.toFixed(2)}</p></div>
-          </div>
-        ) : (
-          <div className="space-y-2">
-            <input className="w-full bg-background border border-border rounded-lg px-3 py-2 text-sm" placeholder="Nome do veículo" value={cfgName} onChange={e => setCfgName(e.target.value)} />
-            <div className="grid grid-cols-2 gap-2">
-              <input className="bg-background border border-border rounded-lg px-3 py-2 text-sm" placeholder="km/L (ex: 10)" value={cfgKmL} onChange={e => setCfgKmL(e.target.value)} />
-              <input className="bg-background border border-border rounded-lg px-3 py-2 text-sm" placeholder="R$/L (ex: 6.00)" value={cfgFuelPrice} onChange={e => setCfgFuelPrice(e.target.value)} />
-              <input className="bg-background border border-border rounded-lg px-3 py-2 text-sm" placeholder="Tanque (L)" value={cfgTank} onChange={e => setCfgTank(e.target.value)} />
-              <input className="bg-background border border-border rounded-lg px-3 py-2 text-sm" placeholder="Meta R$/km (ex: 2)" value={cfgMinKm} onChange={e => setCfgMinKm(e.target.value)} />
-            </div>
-            <button
-              onClick={() => saveConfigMut.mutate({ token, vehicleName: cfgName, kmPerLiter: cfgKmL, fuelPricePerLiter: cfgFuelPrice, tankCapacityLiters: cfgTank, minRatePerKm: cfgMinKm })}
-              disabled={saveConfigMut.isPending}
-              className="w-full bg-orange-600 hover:bg-orange-500 text-white rounded-lg py-2 text-sm font-bold"
-            >
-              {saveConfigMut.isPending ? 'Salvando...' : 'Salvar Configuração'}
-            </button>
-          </div>
-        )}
-      </div>
-
-      {/* Formulário de análise */}
-      <div className="bg-card/60 border border-border rounded-xl p-4 space-y-3">
-        <h3 className="text-sm font-bold text-orange-400">🏁 Analisar Corrida</h3>
-
-        {/* Plataforma */}
-        <div className="grid grid-cols-5 gap-1">
-          {(['uber','ninetynine','indrive','particular','deliveries'] as const).map(p => (
-            <button key={p} onClick={() => setPlatform(p)}
-              className={`py-2 rounded-lg text-[10px] font-bold border transition-all ${platform === p ? 'bg-orange-500 border-orange-400 text-white' : 'bg-background border-border text-muted-foreground'}`}>
-              {platformLabels[p]}
-            </button>
-          ))}
-        </div>
-
-        {/* Campos */}
-        <div className="grid grid-cols-3 gap-2">
-          <div>
-            <label className="text-xs text-muted-foreground mb-1 block">Valor (R$)</label>
-            <input className="w-full bg-background border border-border rounded-lg px-3 py-2 text-sm" placeholder="35,00" value={fareValue} onChange={e => setFareValue(e.target.value)} />
-          </div>
-          <div>
-            <label className="text-xs text-muted-foreground mb-1 block">Busca (km)</label>
-            <input className="w-full bg-background border border-border rounded-lg px-3 py-2 text-sm" placeholder="3,0" value={pickupKm} onChange={e => setPickupKm(e.target.value)} />
-          </div>
-          <div>
-            <label className="text-xs text-muted-foreground mb-1 block">Viagem (km)</label>
-            <input className="w-full bg-background border border-border rounded-lg px-3 py-2 text-sm" placeholder="12,0" value={tripKm} onChange={e => setTripKm(e.target.value)} />
-          </div>
-        </div>
-
-        <button onClick={calcAnalysis} className="w-full bg-orange-600 hover:bg-orange-500 text-white rounded-xl py-3 font-bold text-sm">
-          ⚡ CALCULAR
-        </button>
-      </div>
-
-      {/* Resultado da análise */}
-      {analysis && (
-        <div className="border-2 rounded-xl p-4 space-y-3" style={{ borderColor: analysis.color + '60', background: analysis.color + '10' }}>
-          <div className="flex items-center justify-between">
-            <div>
-              <p className="text-2xl font-black" style={{ color: analysis.color }}>{analysis.label}</p>
-              <p className="text-xs text-muted-foreground">Nota {analysis.score}/100</p>
-            </div>
-            <div className="text-right">
-              <p className="text-3xl font-black" style={{ color: analysis.color }}>{analysis.score}</p>
-              <div className="w-16 h-2 bg-border rounded-full overflow-hidden mt-1">
-                <div className="h-full rounded-full transition-all" style={{ width: `${analysis.score}%`, background: analysis.color }} />
-              </div>
-            </div>
-          </div>
-
-          <div className="grid grid-cols-2 gap-2 text-sm">
-            <div className="bg-background/50 rounded-lg p-2">
-              <p className="text-xs text-muted-foreground">Total km</p>
-              <p className="font-bold">{analysis.totalKm.toFixed(1)} km</p>
-            </div>
-            <div className="bg-background/50 rounded-lg p-2">
-              <p className="text-xs text-muted-foreground">R$/km</p>
-              <p className="font-bold">R$ {analysis.ratePerKm.toFixed(2)}</p>
-            </div>
-            <div className="bg-background/50 rounded-lg p-2">
-              <p className="text-xs text-muted-foreground">Combustível</p>
-              <p className="font-bold text-orange-400">- R$ {analysis.fuelCost.toFixed(2)}</p>
-            </div>
-            <div className="bg-background/50 rounded-lg p-2">
-              <p className="text-xs text-muted-foreground">Custo real estimado</p>
-              <p className="font-bold text-amber-300">R$ {analysis.operatingCost.toFixed(2)}</p>
-              <p className="text-[10px] text-muted-foreground">R$ {analysis.realCostPerKm.toFixed(2)}/km</p>
-            </div>
-            <div className="bg-background/50 rounded-lg p-2">
-              <p className="text-xs text-muted-foreground">Lucro líquido</p>
-              <p className={`font-bold ${analysis.netProfit >= 0 ? 'text-emerald-400' : 'text-red-400'}`}>R$ {analysis.netProfit.toFixed(2)}</p>
-            </div>
-          </div>
-
-          {accepted ? (
-            <div className="bg-emerald-900/40 border border-emerald-500/40 rounded-xl p-3 text-center">
-              <p className="text-emerald-400 font-bold">✅ Corrida registrada nos ganhos do dia!</p>
-            </div>
-          ) : (
-            <button onClick={handleAccept} disabled={acceptRideMut.isPending}
-              className="w-full bg-emerald-600 hover:bg-emerald-500 text-white rounded-xl py-3 font-bold text-sm">
-              {acceptRideMut.isPending ? 'Registrando...' : `✅ ACEITAR E REGISTRAR — ${platformLabels[platform]}`}
-            </button>
-          )}
-        </div>
-      )}
-
-      {/* Dica */}
-      <div className="bg-muted/20 border border-border/50 rounded-xl p-3 text-xs text-muted-foreground">
-        <p className="font-semibold mb-1">💡 Como funciona</p>
-        <p>Digite o valor, km de busca e km da viagem. O sistema calcula automaticamente o custo de combustível proporcional e a nota da corrida. Ao aceitar, o valor é lançado direto na aba <strong>Ganhos</strong> e a corrida é contada na aba <strong>Operacional</strong>.</p>
-        {todayFuel > 0 && <p className="mt-1 text-orange-400/70">Combustível do dia (R$ {todayFuel.toFixed(2)}) já considerado no cálculo de custo por km.</p>}
-      </div>
-    </div>
-  );
-}
