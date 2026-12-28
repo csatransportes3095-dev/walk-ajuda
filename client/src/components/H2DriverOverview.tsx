@@ -4,13 +4,14 @@ type Props = {
   period: DriverPeriod; month: string; range: DriverRange;
   metrics: ReturnType<typeof driverMetrics>; goal: ReturnType<typeof driverGoal>;
   loading: boolean; failed: boolean;
+  operationalFailed:boolean;operationalLoading:boolean;onRetryOperational:()=>void;
   onPeriod: (p:DriverPeriod)=>void; onMonth:(m:string)=>void;
   onRetry:()=>void;
 };
 const labels: Record<DriverPeriod,string>={day:"Hoje",week:"Semana",month:"Mês",year:"Ano"};
 const money=(n:number|null)=>n===null?"—":n.toLocaleString("pt-BR",{style:"currency",currency:"BRL"});
 const date=(d:string)=>d.split("-").reverse().join("/");
-export function H2DriverOverview({period,month,range,metrics,goal,loading,failed,onPeriod,onMonth,onRetry}:Props){
+export function H2DriverOverview({period,month,range,metrics,goal,loading,failed,operationalFailed,operationalLoading,onRetryOperational,onPeriod,onMonth,onRetry}:Props){
   const {revenue,costs,profit}=metrics;
   const ready=!loading&&!failed;
   const amount=(n:number|null)=>ready?money(n):"—";
@@ -36,8 +37,9 @@ export function H2DriverOverview({period,month,range,metrics,goal,loading,failed
     {loading?<p role="status" className="mt-3 text-xs text-slate-300">Carregando registros do período…</p>:failed?<div role="alert" className="mt-3 flex flex-wrap items-center gap-2 text-xs text-amber-200">Não foi possível confirmar os dados.<button type="button" onClick={onRetry} className="rounded-md border border-amber-300/40 px-3 py-2 font-semibold">Tentar novamente</button></div>:profit===null?<p role="status" className="mt-3 text-xs text-amber-200">Há dados incompletos ou inválidos. Revise os lançamentos antes de avaliar o resultado.</p>:<p className="mt-3 text-sm text-slate-300">{profit<0?"Os gastos registrados superam os ganhos. Revise os maiores custos.":revenue===0&&costs===0?"Nenhum valor registrado neste período. Comece por Ganhos ou Gastos.":profit===0?"Os ganhos e gastos registrados estão equilibrados.":"Seus ganhos superam os gastos registrados. Acompanhe sua meta para manter o ritmo."}</p>}
     <details className="mt-4 border-t border-slate-700 pt-3">
       <summary className="flex cursor-pointer list-none items-center gap-2 rounded-lg py-2 text-sm font-semibold text-slate-200"><Gauge aria-hidden="true" className="size-4 text-cyan-300"/> Rentabilidade e desempenho <ChevronDown aria-hidden="true" className="ml-auto size-4"/></summary>
+      {operationalFailed?<div role="alert" className="mt-2 flex flex-wrap items-center gap-2 text-xs text-amber-200">Não foi possível carregar o Operacional. Os totais de ganhos e gastos continuam disponíveis quando confirmados.<button type="button" onClick={onRetryOperational} className="min-h-10 rounded-md border border-amber-300/40 px-3 py-2 font-semibold">Tentar novamente — Operacional</button></div>:operationalLoading?<p role="status" className="mt-2 text-xs text-slate-300">Carregando indicadores operacionais…</p>:null}
       <div className="mt-2 grid grid-cols-2 gap-3 sm:grid-cols-3">
-        {detail.map(([label,value])=><div key={label} className="min-w-0 rounded-lg bg-[#0a1320] p-3"><p className="text-xs text-slate-400">{label}</p><p className="mt-1 break-words font-semibold text-white">{amount(value)}</p></div>)}
+        {detail.map(([label,value])=><div key={label} className="min-w-0 rounded-lg bg-[#0a1320] p-3"><p className="text-xs text-slate-400">{label}</p><p className="mt-1 break-words font-semibold text-white">{operationalFailed||operationalLoading?"—":amount(value)}</p></div>)}
       </div>
       <p className="mt-3 text-xs leading-relaxed text-slate-400">{period==="year"?"Os indicadores operacionais anuais ainda não estão disponíveis; nenhum total mensal é usado para estimá-los.":"Indicadores exigem quilometragem, horas ou corridas válidas nos dias com ganhos. Um traço indica informação insuficiente, não zero."}</p>
     </details>

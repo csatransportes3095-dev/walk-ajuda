@@ -66,6 +66,10 @@ export function SpreadsheetInsightsPanel({ token, selectedMonth, onSelectedMonth
   const goal=!goalsQuery.isError?driverGoal({month,today,earnings:rows(earningsQuery),monthlyGoal:(goalsQuery.data as any)?.monthlyGoal}):null;
   const required:QueryLike[]=yearView?[yearEarningsQuery,yearExpensesQuery]:[earningsQuery,expensesQuery,...(crossesMonth?[previousEarningsQuery,previousExpensesQuery]:[])];
   const failed=required.some(q=>q.isError),loading=enabled&&required.some(q=>q.isPending);
+  const operationalRequired:QueryLike[]=yearView?[]:[operationalQuery,...(crossesMonth?[previousOperationalQuery]:[])];
+  const operationalFailed=operationalRequired.some(q=>q.isError);
+  const operationalLoading=enabled&&!operationalFailed&&operationalRequired.some(q=>q.isPending);
+  const retryOperational=()=>{void Promise.allSettled(operationalRequired.map(q=>q.refetch()));};
   const retry=()=>{void Promise.all([...required,...(yearView?[]:[operationalQuery,...(crossesMonth?[previousOperationalQuery]:[])]),goalsQuery].map(q=>q.refetch()));};
   function changePeriod(next:Period){
     if(next==="day"||next==="week")onSelectedMonthChange(currentMonth);
@@ -130,7 +134,7 @@ export function SpreadsheetInsightsPanel({ token, selectedMonth, onSelectedMonth
 
   return (
     <section className="mb-4 space-y-3" aria-label="Painel financeiro inteligente">
-      <H2DriverOverview period={activePeriod} month={month} range={range} metrics={metrics} goal={goal} loading={loading} failed={failed} onPeriod={changePeriod} onMonth={changeMonth} onRetry={retry} />
+      <H2DriverOverview period={activePeriod} month={month} range={range} metrics={metrics} goal={goal} loading={loading} failed={failed} operationalFailed={operationalFailed} operationalLoading={operationalLoading} onRetryOperational={retryOperational} onPeriod={changePeriod} onMonth={changeMonth} onRetry={retry} />
       <div className="overflow-hidden rounded-xl border border-slate-700/70 bg-[#101b29]">
         <button type="button" aria-expanded={dataOpen} aria-controls="h2-driver-data-tools" onClick={() => setDataOpen((value) => !value)} className="flex w-full items-center justify-between gap-3 px-4 py-3 text-left">
           <div className="flex items-center gap-3"><Database className="h-5 w-5 text-cyan-300" /><div><p className="text-sm font-black text-white">Backup e dados</p><p className="text-[11px] text-slate-500">Salve no celular ou computador e restaure quando precisar.</p></div></div>
