@@ -54,6 +54,20 @@ jobs:
                git diff --quiet "4569c0854e775bc0e1aec6fa32b300c73125837a" HEAD -- . ':(exclude).github/workflows/order-additional-authenticator-panel.yml'; then
             git diff --exit-code "$BASE_SHA" HEAD -- "${protected[@]}" ':(exclude)client/src/pages/OrderTracking.tsx' ':(exclude)server/routers.ts' ':(exclude)server/routers/deliveredOrderGuide.ts'
             echo "Exact PR 925 orientation gate snapshot matched; all other protected files unchanged."
+          # PR 996: owner-authorized, exact H2 warranty integration snapshot.
+          # This is scope authorization, not an independent code-review approval.
+          # The full candidate tree must match except for this guard itself.
+          # All original tests and all other PR/base/tree protections remain active.
+          elif [[ "$PR_NUMBER" == "996" && "$BASE_SHA" == "8fe6c4219906f59aac76bb7fe8b31d913911197f" ]] &&
+               git diff --quiet "c1979a1ef9e91b785063e1e29b81f57ed0d02888" HEAD -- . ':(exclude).github/workflows/order-additional-authenticator-panel.yml' &&
+               [[ "$(git rev-parse "$BASE_SHA:server/routers.ts")" == "f14599ba5d25d9a63c0a08e703bb566971056f47" ]] &&
+               [[ "$(git rev-parse HEAD:server/routers.ts)" == "b73739c81e84b74adae09824b0ecccc2ee39761b" ]] &&
+               [[ "$(git rev-parse "$BASE_SHA:drizzle/schema.ts")" == "0bd8b869d0abd23edae2950c36100aceea0cc19f" ]] &&
+               [[ "$(git rev-parse HEAD:drizzle/schema.ts)" == "977df039855f2c9875831dfebce29157bb616561" ]] &&
+               [[ "$(git rev-parse "$BASE_SHA:client/src/pages/OrderTracking.tsx")" == "9b21d23b706b98c17727e341fe2f801b19ed0b80" ]] &&
+               [[ "$(git rev-parse HEAD:client/src/pages/OrderTracking.tsx)" == "78b8b9f138503f1040a8c8e882cabbd8740276da" ]]; then
+            git diff --exit-code "$BASE_SHA" HEAD -- "${protected[@]}" ':(exclude)server/routers.ts' ':(exclude)drizzle/schema.ts' ':(exclude)client/src/pages/OrderTracking.tsx'
+            echo "Exact PR 996 owner-authorized scope snapshot matched; all other protected files unchanged."
           else
             git diff --exit-code "$BASE_SHA" HEAD -- "${protected[@]}"
           fi
