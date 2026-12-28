@@ -1,7 +1,7 @@
 import React,{useState,useRef} from "react";
 import {ShieldCheck,LockKeyhole,Archive,MessageCircle,Search,ChevronLeft,ChevronRight,History,PenLine,CheckCircle2,RefreshCw} from "lucide-react";
 import {trpc} from "@/lib/trpc";
-import {reserveLabels,reserveStateSchema,reserveWhatsapp,type ReserveState,type ReserveChange} from "@shared/orderReserve";
+import {reserveLabels,reserveStateSchema,type ReserveState,type ReserveChange} from "@shared/orderReserve";
 import {toast} from "sonner";
 
 type RecordRef={id:number;registrationId:number;revision:number;state:string|null;displayOrder:number;label?:string|null};
@@ -17,7 +17,7 @@ export function ReserveClassification({record,released,disabled=false}:{record:R
   if(record.state!==null)return <p role="alert" className="text-xs text-amber-300">Classificação desconhecida. Atualize o pedido.</p>;
   if(released!==0||record.displayOrder<2)return null;
   return <button type="button" disabled={disabled||mutation.isPending} onClick={async()=>{
-    if(lock.current||!window.confirm("Classificar este registro adicional como reserva de garantia? Ele ficará fora da entrega automática e protegido."))return;
+    if(lock.current||!window.confirm("Confirma que esta reserva de garantia está disponível e vinculada legitimamente ao titular? O registro ficará fora da entrega automática e protegido."))return;
     lock.current=true;try{await mutation.mutateAsync({id:record.id,registrationId:record.registrationId,expectedRevision:record.revision,action:"classify"});}catch{}finally{lock.current=false;}
   }} className="flex w-full items-center gap-2 rounded-lg border border-violet-400/30 bg-violet-500/10 px-3 py-3 text-left text-xs font-semibold text-violet-200 disabled:opacity-50"><LockKeyhole className="h-4 w-4 shrink-0"/><span>Definir como login reserva</span></button>;
 }
@@ -52,6 +52,18 @@ export function OrderReserveAdmin(){
     else if(!window.confirm(action==="authorize"?"Autorizar atendimento da garantia? Nenhuma senha ou autenticador será compartilhado.":action==="archive"?"Arquivar este registro, preservando seu histórico?":action==="use"?"Marcar garantia como utilizada? Ela sairá da lista de disponíveis.":"Confirmar esta alteração da reserva?"))return;
     lock.current=true;try{await change.mutateAsync({registrationId:row.registrationId,id:row.id,expectedRevision:row.revision,action,label});}catch{}finally{lock.current=false;}
   }
+  async function notify(row:RecordRef){
+    if(lock.current||!confirmed)return;
+    const popup=window.open("about:blank","_blank");
+    if(!popup){toast.error("Permita a abertura de uma nova janela para avisar pelo WhatsApp.");return;}
+    popup.opener=null;lock.current=true;
+    try{
+      const result=await utils.loginData.reserveNotice.fetch({registrationId:row.registrationId,id:row.id,expectedRevision:row.revision},{staleTime:0});
+      if(!result.url)throw Error("Aviso indisponível.");
+      popup.location.replace(result.url);
+    }catch(e){popup.close();toast.error(e instanceof Error?e.message:"Não foi possível confirmar o destinatário.");}
+    finally{lock.current=false;}
+  }
   function select(next:Filter){setState(next);setCursors([undefined]);setExpanded(null);}
   return <section aria-label="Reservas H2" className="space-y-4 rounded-2xl border border-slate-700 bg-[#121823] p-3 text-slate-100 sm:p-5">
     <header className="flex items-start gap-3"><div className="rounded-xl bg-violet-400/15 p-3 text-violet-200"><ShieldCheck className="h-6 w-6"/></div><div className="min-w-0 flex-1"><h2 className="text-lg font-bold tracking-tight">H2 Reserva Pro</h2><p className="text-xs text-slate-400">Central de garantias · independente da entrega do pedido</p></div><button aria-label="Atualizar reservas" type="button" onClick={()=>void q.refetch()} disabled={q.isFetching} className="rounded-lg border border-slate-600 p-3 disabled:opacity-50"><RefreshCw className="h-4 w-4"/></button></header>
@@ -65,14 +77,14 @@ export function OrderReserveAdmin(){
     {q.isError&&<div role="alert" className="rounded-lg border border-amber-400/30 p-3 text-sm text-amber-200">Não foi possível confirmar a lista. Nenhuma ação foi realizada. <button onClick={()=>void q.refetch()} className="underline">Tentar novamente</button></div>}
     {q.isSuccess&&!q.isPlaceholderData&&q.data.rows.length===0&&<p className="rounded-xl border border-dashed border-slate-600 p-5 text-center text-sm text-slate-400">Nenhum registro neste filtro.</p>}
     {q.isSuccess&&!q.isPlaceholderData&&q.data.rows.map(row=>{
-      const whats=row.state&&confirmed?reserveWhatsapp(row.contactPhone,row.state):null;
+      const whats=confirmed&&row.canNotify&&(row.state==="available"||row.state==="authorized");
       const allowed=confirmed&&!change.isPending;
       return <article key={row.id} className="space-y-3 rounded-xl border border-slate-700 bg-[#1b2331] p-3">
         <div className="flex flex-wrap items-start justify-between gap-2"><div className="min-w-0"><p className="text-xs text-slate-400">Pedido {row.orderNumber?"#"+row.orderNumber:"· registro "+row.registrationId} · {row.orderStatus||"Situação indisponível"}</p><h3 className="break-words font-semibold">{row.customerName||"Cadastro a conferir"}</h3><p className="break-words text-sm text-violet-200">{row.label||"Login "+row.displayOrder}</p></div><span className="rounded-full bg-slate-800 px-2 py-1 text-xs text-slate-300">{row.state?reserveLabels[row.state]:"Não classificado"}</span></div>
-        {!row.contactPhone&&<p className="text-xs text-amber-200">Titularidade/contato indisponível. Aviso e autorização bloqueados até revisão.</p>}
+        {!row.canNotify&&<p className="text-xs text-amber-200">Titularidade/contato indisponível. Aviso e autorização bloqueados até revisão.</p>}
         <div className="flex flex-wrap gap-2">
-          {!row.state?<button type="button" disabled={!allowed||!row.contactPhone} onClick={()=>void apply(row,"classify")} className="min-h-11 rounded-lg bg-violet-400/20 px-3 text-xs font-semibold text-violet-100 disabled:opacity-50">Definir como reserva</button>:actions[row.state].map(({action,label,Icon})=><button key={action} type="button" disabled={!allowed||(action==="authorize"&&(!row.contactPhone||!["entregue","pedido_entregue"].includes(row.orderStatus||"")))} onClick={()=>void apply(row,action)} className="flex min-h-11 items-center gap-2 rounded-lg border border-slate-600 px-3 text-xs font-medium disabled:opacity-50"><Icon className="h-4 w-4"/>{label}</button>)}
-          {whats&&<a href={whats} target="_blank" rel="noopener noreferrer" className="inline-flex min-h-11 items-center gap-2 rounded-lg border border-emerald-500/40 px-3 text-xs font-semibold text-emerald-300"><MessageCircle className="h-4 w-4"/>Avisar pelo WhatsApp</a>}
+          {!row.state?<button type="button" disabled={!allowed||!row.canNotify} onClick={()=>void apply(row,"classify")} className="min-h-11 rounded-lg bg-violet-400/20 px-3 text-xs font-semibold text-violet-100 disabled:opacity-50">Definir como reserva</button>:actions[row.state].map(({action,label,Icon})=><button key={action} type="button" disabled={!allowed||(action==="authorize"&&(!row.canNotify||!["entregue","pedido_entregue"].includes(row.orderStatus||"")))} onClick={()=>void apply(row,action)} className="flex min-h-11 items-center gap-2 rounded-lg border border-slate-600 px-3 text-xs font-medium disabled:opacity-50"><Icon className="h-4 w-4"/>{label}</button>)}
+          {whats&&<button type="button" disabled={!allowed} onClick={()=>void notify(row)} className="inline-flex min-h-11 items-center gap-2 rounded-lg border border-emerald-500/40 px-3 text-xs font-semibold text-emerald-300 disabled:opacity-50"><MessageCircle className="h-4 w-4"/>Avisar pelo WhatsApp</button>}
           {row.state&&<button type="button" onClick={()=>setExpanded(prev=>prev===row.id?null:row.id)} aria-expanded={expanded===row.id} className="inline-flex min-h-11 items-center gap-2 rounded-lg border border-slate-600 px-3 text-xs"><History className="h-4 w-4"/>Histórico</button>}
         </div>
         {expanded===row.id&&<ReserveHistory id={row.id} registrationId={row.registrationId}/>}

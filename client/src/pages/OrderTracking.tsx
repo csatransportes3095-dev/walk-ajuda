@@ -640,7 +640,7 @@ function OrderTrackingContent() {
   const guideResult = guideTracking.result;
   const guideComplete = Boolean(guideResult?.found && guideResult.accessReady &&
     guideResult.total > 0 && guideResult.completed === guideResult.total);
-  const reserveSummaryQuery=trpc.loginData.reserveSummary.useQuery({registrationId,customerPhone:searchPhone,cpToken:pwdToken},{enabled:!admMode&&deliveredStatusAccess,staleTime:0,gcTime:0,refetchInterval:15000,refetchOnWindowFocus:true});
+  const reserveSummaryQuery=trpc.loginData.reserveSummary.useQuery({registrationId,orderNumber:Number(selectedOrderNumber)||0,customerPhone:searchPhone,cpToken:pwdToken},{enabled:!admMode&&deliveredStatusAccess&&Number(selectedOrderNumber)>0,staleTime:0,gcTime:0,refetchInterval:15000,refetchOnWindowFocus:true});
   const deliveredAccess = deliveredStatusAccess;
   const primaryGuideAccess = deliveredAccess && guideComplete;
   const loginDataQuery = trpc.loginData.getForClient.useQuery(
@@ -1979,7 +1979,7 @@ function OrderTrackingContent() {
               </section>
             )}
 
-            {!admMode&&deliveredStatusAccess&&reserveSummaryQuery.isSuccess&&!reserveSummaryQuery.isPlaceholderData&&<OrderReserveCustomer summary={reserveSummaryQuery.data}/>}
+            {!admMode&&deliveredStatusAccess&&Number(selectedOrderNumber)>0&&reserveSummaryQuery.isSuccess&&reserveSummaryQuery.isFetchedAfterMount&&!reserveSummaryQuery.isPlaceholderData&&<OrderReserveCustomer summary={reserveSummaryQuery.data}/>}
             {/* === BLOCO LOGIN / ENTREGUE — visível somente após entrega e confirmação das orientações === */}
             {(latestStatus === 'entregue' || latestStatus === 'pedido_entregue') && canAccess && showPrimaryPanel && (
               <div className="order-login-client bg-[#0e1f12] rounded-2xl border border-lime-500/40 p-5 space-y-4">

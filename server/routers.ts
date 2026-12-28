@@ -16,7 +16,7 @@ import { sql } from "drizzle-orm";
 import { hasRegisteredCpf } from "../shared/broadcastCpfFilter";
 import { cnhCodeSchema, clientCnhCode, globalOrderGroupSchema, resolveOrderGroupLink, loginOptionalFields, cleanLoginText } from '../shared/orderLoginPresentation';
 import { readOrderLoginDefaults, saveOrderGroupDefault, canReadOrderLoginExtras } from './orderLoginDefaults';
-import { changeOrderReserve, listOrderReserves, readOrderReserveHistory, customerReserveSummary } from './orderReserve';
+import { changeOrderReserve, listOrderReserves, readOrderReserveHistory, customerReserveSummary, getOrderReserveNotice } from './orderReserve';
 import { reserveChangeSchema, reserveStates } from '../shared/orderReserve';
 import { isAdminJwtValid } from './_core/trpc';
 import {
@@ -8078,7 +8078,12 @@ export const appRouter = router({
       if(!db)throw new TRPCError({code:"INTERNAL_SERVER_ERROR",message:"Banco indisponível."});
       return readOrderReserveHistory(db,input.registrationId,input.id);
     }),
-    reserveSummary: publicProcedure.input(z.object({registrationId:z.number().int().positive(),customerPhone:z.string().max(32),cpToken:z.string().min(20).max(255)})).query(async({input})=>{
+    reserveNotice: adminProcedure.input(z.object({registrationId:z.number().int().positive(),id:z.number().int().positive(),expectedRevision:z.number().int().positive()})).query(async({input})=>{
+      const db=await (await import("./db")).getDb();
+      if(!db)throw new TRPCError({code:"INTERNAL_SERVER_ERROR",message:"Banco indisponível."});
+      return getOrderReserveNotice(db,input);
+    }),
+    reserveSummary: publicProcedure.input(z.object({registrationId:z.number().int().positive(),orderNumber:z.number().int().positive(),customerPhone:z.string().max(32),cpToken:z.string().min(20).max(255)})).query(async({input})=>{
       const db=await (await import("./db")).getDb();
       if(!db)throw new TRPCError({code:"INTERNAL_SERVER_ERROR",message:"Banco indisponível."});
       return customerReserveSummary(db,input);
