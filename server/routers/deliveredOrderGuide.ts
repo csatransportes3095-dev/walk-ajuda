@@ -1,6 +1,8 @@
 import { randomBytes } from "crypto";
 import { DEFAULT_DELIVERED_ORDER_WHATSAPP_TEMPLATE } from "../../shared/deliveredOrderWhatsapp";
-import { sql } from "drizzle-orm";
+import { sql, eq } from "drizzle-orm";
+import { adminMediaFiles } from "../../drizzle/schema";
+import { canonicalizeGuideImages } from "../deliveredOrderGuideImages";
 import { z } from "zod";
 import { TRPCError } from "@trpc/server";
 import { getDb, getSetting, upsertSetting, getCurrentSubOrderStatusSnapshot } from "../db";
@@ -158,11 +160,13 @@ async function getByToken(token: string) {
  * os pedidos. Registros antigos com token são mantidos para não quebrar links enviados.
  */
 const GLOBAL_GUIDE_KEY = "delivered_order_guide_global_v1";
-const globalGuideInputSchema = z.object({
+const globalGuideFieldsSchema = z.object({
   title: z.string().trim().min(3).max(140),
   intro: z.string().trim().max(4000),
   blocks: blocksSchema,
-}).superRefine((input, ctx) => {
+});
+// Stored/public guides still require canonical, allowlisted storage URLs.
+const globalGuideInputSchema = globalGuideFieldsSchema.superRefine((input, ctx) => {
   input.blocks.forEach((block, index) => {
     if (block.mediaType !== "video" && block.imageUrl && !allowedImageUrl(block.imageUrl)) {
       ctx.addIssue({ code: "custom", path: ["blocks", index, "imageUrl"], message: "Imagem fora do armazenamento H2 autorizado." });
@@ -356,11 +360,21 @@ export const deliveredOrderGuideRouter = router({
   getGlobal: adminProcedure.query(async () => getGlobalGuide()),
 
   saveGlobal: adminProcedure
-    .input(globalGuideInputSchema)
+    .input(globalGuideFieldsSchema)
     .mutation(async ({ input }) => {
+      const normalized = await canonicalizeGuideImages(input.blocks, allowedImageUrl, async slug => {
+        const db = await getDb();
+        if (!db) throw new TRPCError({code:"INTERNAL_SERVER_ERROR",message:"Biblioteca de imagens temporariamente indisponível."});
+        return db.select({slug:adminMediaFiles.videoSlug,url:adminMediaFiles.url,mimeType:adminMediaFiles.mimeType})
+          .from(adminMediaFiles).where(eq(adminMediaFiles.videoSlug,slug)).limit(2);
+      });
+      if (!normalized.ok) throw new TRPCError({code:"BAD_REQUEST",message:`Bloco ${normalized.index+1}: imagem não encontrada na biblioteca H2 ou fora do armazenamento autorizado. Confira o endereço da imagem.`});
+      // Reapply the original strict schema before any write. Aliases are never stored.
+      const validated = globalGuideInputSchema.safeParse({...input,blocks:normalized.blocks});
+      if (!validated.success) throw new TRPCError({code:"BAD_REQUEST",message:"Confira os endereços de mídia das orientações."});
       const existing = await getGlobalGuide();
       return saveGlobalGuide({
-        ...input,
+        ...validated.data,
         status: existing?.status || "draft",
         updatedAt: new Date().toISOString(),
       });
