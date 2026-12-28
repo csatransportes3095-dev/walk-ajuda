@@ -13,6 +13,7 @@ on:
       - 'drizzle/schema.ts'
       - 'scripts/apply-order-reserve-migration.ts'
       - 'scripts/test-order-reserve-browser.mjs'
+      - 'scripts/order-additional-authenticator-browser.mjs'
       - 'server/orderBuckets.test.ts'
       - 'scripts/render-start.sh'
       - '.github/workflows/h2-reserva-pro.yml'
@@ -45,6 +46,13 @@ jobs:
         env:
           H2_RESERVE_TEST_DB_URL: mysql://root:isolated-reserve@127.0.0.1:3306/h2_reserve_test
         run: pnpm exec vitest run server/orderReserve.test.ts server/orderReserve.mysql.test.ts server/orderLoginVisibility.test.ts server/orderAdditionalAuthenticatorPanel.test.ts server/orderBuckets.test.ts server/deliveredOrderGuideAccess.test.ts server/adminOrdersExtraGroupsLayout.test.ts
+      # Run the original authenticator regression independently of its
+      # unchanged strict scope guard. This is evidence only; it does not
+      # override that guard or grant merge/publication approval.
+      - name: Original login privacy and presentation regressions
+        run: |
+          node --test scripts/order-login-render-compat.test.mjs
+          pnpm exec vitest run server/orderAuthenticatorPanelVisual.test.ts server/orderLoginImprovements.test.ts server/adminAuthenticatorOrder.test.ts server/adminAuthenticatorVault.test.ts server/emailDeliveryPrivacy.test.ts
       - name: Verify Render preparation scripts
         run: |
           node --input-type=module <<'JS'
@@ -66,6 +74,11 @@ jobs:
         env:
           H2_RESERVE_BROWSER: /tmp/h2-reserve-browser
         run: node scripts/test-order-reserve-browser.mjs
+      - name: Original synthetic authenticator browser regression
+        run: |
+          pnpm exec esbuild scripts/order-additional-authenticator-fixture.ts --bundle --platform=node --format=esm --outfile=/tmp/h2-reserve-browser/totp-fixture.mjs
+          cp scripts/order-additional-authenticator-browser.mjs /tmp/h2-reserve-browser/smoke.mjs
+          node /tmp/h2-reserve-browser/smoke.mjs
       - uses: actions/upload-artifact@v4
         if: always()
         with:

@@ -45,7 +45,7 @@ createRoot(document.getElementById("root")!).render(<trpc.Provider client={clien
   await session.send("Debugger.enable");
   session.on("Debugger.scriptFailedToParse",e=>errors.push("Script parse failure: "+(e.url||"(inline script)")+":"+e.startLine));
   const keyA="GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ",keyB="AAAAAAAAAAAAAAAA";
-  const row=(id,displayOrder,authCode)=>({id,registrationId:701,displayOrder,label:"Login "+displayOrder,loginPhone:"",loginEmail:"",loginPassword:"",authCode,cnhCode:"",emailLink:"",loginNotes:"",loginGroupLink:"",hasAuthenticatorQr:false});
+  const row=(id,displayOrder,authCode)=>({id,registrationId:701,displayOrder,label:"Login "+displayOrder,loginPhone:"",loginEmail:"",loginPassword:"",authCode,cnhCode:"",emailLink:"",loginNotes:"",loginGroupLink:"",hasAuthenticatorQr:false,reserveState:null,reserveRevision:0,reserveLabel:null,releasedToClient:0});
   const rows=[row(12,2,""),row(13,3,keyB)];
   // Fixed public test epoch away from the expiry boundary: avoid a random
   // initial 1-second window while mounting the two cards.
