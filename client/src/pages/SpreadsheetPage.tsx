@@ -335,57 +335,67 @@ const { data: chatUserData } = trpc.chatUsers.getPhoneFromToken.useQuery(
   const operational=(operationalData??[]) as Operational[];
   const goals=(goalsData??null) as Goal|null;
 
+  const driverUtils=trpc.useUtils();
+  // A successful write refreshes every cached period of this account, not
+  // only the visible month. In particular, historical entries can affect
+  // a crossing week and annual totals. A refresh failure is not a failed write.
+  const refreshEarnings=()=>Promise.allSettled([driverUtils.spreadsheet.getEarningsByMonth.invalidate({token}),driverUtils.spreadsheet.getEarningsByYear.invalidate({token})]);
+  const refreshExpenses=()=>Promise.allSettled([driverUtils.spreadsheet.getExpensesByMonth.invalidate({token}),driverUtils.spreadsheet.getExpensesByYear.invalidate({token})]);
+  const refreshOperational=()=>Promise.allSettled([driverUtils.spreadsheet.getOperationalByMonth.invalidate({token})]);
+  const refreshGoals=()=>Promise.allSettled([driverUtils.spreadsheet.getGoalsByMonth.invalidate({token})]);
+  const refreshDriverData=()=>Promise.allSettled([refreshEarnings(),refreshExpenses(),refreshOperational(),refreshGoals()]);
+
   // Mutations para salvar dados no banco
   const createEarningMutation = trpc.spreadsheet.createEarning.useMutation({
     onSuccess: async () => {
-      await refetchEarnings();
       setNewEarning({ id: "", date: getTodayLocalDate(), uber: "", ninetynine: "", indrive: "", particular: "", deliveries: "", tips: "", otherEarnings: "" });
+      await refreshEarnings();
     },
   });
 
   const createExpenseMutation = trpc.spreadsheet.createExpense.useMutation({
     onSuccess: async () => {
-      await refetchExpenses();
       setNewExpense({ id: "", date: getTodayLocalDate(), fuel: "", carRental: "", maintenance: "", oilChange: "", washing: "", insurance: "", internetPhone: "", food: "", parking: "", tolls: "", financing: "", fines: "", accessories: "", otherExpenses: "" });
+      await refreshExpenses();
     },
   });
 
   const createOperationalMutation = trpc.spreadsheet.createOperational.useMutation({
     onSuccess: async () => {
-      await refetchOperational();
       setNewOperational({ id: "", date: getTodayLocalDate(), kmInitial: "", kmFinal: "", timeInitial: "", timeFinal: "", rideCount: "", ridesUber: "", rides99: "", ridesIndrive: "", ridesParticular: "", ridesDeliveries: "" });
+      await refreshOperational();
     },
   });
 
   const createGoalMutation = trpc.spreadsheet.createGoal.useMutation({
     onSuccess: async () => {
-      await refetchGoals();
       setNewGoal({ id: "", dailyGoal: "", weeklyGoal: "", monthlyGoal: "" });
+      await refreshGoals();
     },
   });
 
   const deleteEarningMutation = trpc.spreadsheet.deleteEarning.useMutation({
-    onSuccess: () => refetchEarnings(),
+    onSuccess: () => refreshEarnings(),
   });
 
   const deleteExpenseMutation = trpc.spreadsheet.deleteExpense.useMutation({
-    onSuccess: () => refetchExpenses(),
+    onSuccess: () => refreshExpenses(),
   });
 
   const deleteOperationalMutation = trpc.spreadsheet.deleteOperational.useMutation({
-    onSuccess: () => refetchOperational(),
+    onSuccess: () => refreshOperational(),
   });
 
   const updateEarningMutation = trpc.spreadsheet.updateEarning.useMutation({
-    onSuccess: () => { refetchEarnings(); setEditingEarning(null); },
+    onSuccess: () => { setEditingEarning(null); return refreshEarnings(); },
   });
 
   const updateExpenseMutation = trpc.spreadsheet.updateExpense.useMutation({
-    onSuccess: () => { refetchExpenses(); setEditingExpense(null); },
+    onSuccess: () => { setEditingExpense(null); return refreshExpenses(); },
   });
 
   const updateOperationalMutation = trpc.spreadsheet.updateOperational.useMutation({
-    onSuccess: () => { refetchOperational(); setEditingOperational(null); },
+    onSuccess: () => { setEditingOperational(null); return refreshOperational(); },
   });
 
   // ─── APAGAR TODOS OS DADOS ────────────────────────────────────────────────────
@@ -924,7 +934,7 @@ const { data: chatUserData } = trpc.chatUsers.getPhoneFromToken.useQuery(
           </div>
         </div>
       )}
-      <style>{` .h2-driver-layout .spreadsheet-workspace { background:#101b29; border:1px solid #334155; border-radius:16px; box-shadow:none; backdrop-filter:none; } .h2-driver-layout .spreadsheet-workspace::before{display:none;} .h2-driver-layout .spreadsheet-workspace > .flex:first-child{background:transparent;border:0;box-shadow:none;padding:0;flex-wrap:wrap;} .h2-driver-layout .spreadsheet-workspace > .flex:first-child > button{background:#67e8f9 !important;color:#0f172a;box-shadow:none;border:0;} .h2-driver-layout .spreadsheet-workspace [data-slot="card"]{background:#101b29;box-shadow:none;backdrop-filter:none;} `}</style>
+      <style>{` .h2-driver-layout .h2-driver-ledger-workspace { background:#101b29; border:1px solid #334155; border-radius:16px; box-shadow:none; backdrop-filter:none; } .h2-driver-layout .h2-driver-ledger-workspace::before{display:none;} .h2-driver-layout .h2-driver-ledger-workspace > .flex:first-child{background:transparent;border:0;box-shadow:none;padding:0;flex-wrap:wrap;} .h2-driver-layout .h2-driver-ledger-workspace > .flex:first-child > button{background:#67e8f9 !important;color:#0f172a;box-shadow:none;border:0;} .h2-driver-layout .h2-driver-ledger-workspace [data-slot="card"]{background:#101b29;box-shadow:none;backdrop-filter:none;} `}</style>
       <div className="spreadsheet-content relative max-w-7xl mx-auto">
         {/* Header */}
         <header className="flex flex-col gap-3 mb-4 sm:flex-row sm:items-start sm:justify-between">
@@ -976,14 +986,7 @@ const { data: chatUserData } = trpc.chatUsers.getPhoneFromToken.useQuery(
                     if (path) window.location.assign(path);
                   }}
                   onDataChanged={() => {
-                    void Promise.all([
-                      refetchEarnings(),
-                      refetchExpenses(),
-                      refetchYearlyEarnings(),
-                      refetchYearlyExpenses(),
-                      refetchOperational(),
-                      refetchGoals(),
-                    ]);
+                    void refreshDriverData();
                   }}
                 />
               </div>
@@ -1098,7 +1101,7 @@ const { data: chatUserData } = trpc.chatUsers.getPhoneFromToken.useQuery(
           selectedMonth={selectedMonth}
           onSelectedMonthChange={setSelectedMonth}
           onDataChanged={async () => {
-            await Promise.all([refetchEarnings(), refetchExpenses(), refetchYearlyEarnings(), refetchYearlyExpenses(), refetchOperational(), refetchGoals()]);
+            await refreshDriverData();
           }}
         />
 
@@ -1113,7 +1116,7 @@ const { data: chatUserData } = trpc.chatUsers.getPhoneFromToken.useQuery(
           </TabsContent>
 
           {/* Aba Gastos */}
-          <TabsContent value="gastos" className="spreadsheet-workspace space-y-4 animate-in fade-in-0 slide-in-from-bottom-1 duration-200">
+          <TabsContent value="gastos" className="spreadsheet-workspace h2-driver-ledger-workspace space-y-4 animate-in fade-in-0 slide-in-from-bottom-1 duration-200">
             <H2DriverEntryForm kind="expense" date={newExpense.date} onDate={date=>setNewExpense(old=>({...old,date}))}
               categories={Object.entries(EXPENSE_CATEGORY_LABELS).map(([key,label])=>({key,label,value:String(newExpense[key as keyof Expense]??""),total:Number(expensesByCategory[key as keyof typeof expensesByCategory]||0)}))}
               onValue={(key,value)=>setNewExpense(old=>({...old,[key]:value}))} busy={createExpenseMutation.isPending} onSubmit={handleAddExpense}/>
@@ -1240,7 +1243,7 @@ const { data: chatUserData } = trpc.chatUsers.getPhoneFromToken.useQuery(
           </TabsContent>
 
           {/* Aba Ganhos */}
-          <TabsContent value="ganhos" className="spreadsheet-workspace space-y-4 animate-in fade-in-0 slide-in-from-bottom-1 duration-200">
+          <TabsContent value="ganhos" className="spreadsheet-workspace h2-driver-ledger-workspace space-y-4 animate-in fade-in-0 slide-in-from-bottom-1 duration-200">
             <H2DriverEntryForm kind="earning" date={newEarning.date} onDate={date=>setNewEarning(old=>({...old,date}))}
               categories={Object.entries({uber:"Uber",ninetynine:"99",indrive:"InDrive",particular:"Particular",deliveries:"Entregas",tips:"Gorjetas",otherEarnings:"Outros ganhos"}).map(([key,label])=>({key,label,value:String(newEarning[key as keyof Earning]??""),total:Number(earningsByCategory[key as keyof typeof earningsByCategory]||0)}))}
               onValue={(key,value)=>setNewEarning(old=>({...old,[key]:value}))} busy={createEarningMutation.isPending} onSubmit={handleAddEarning}/>
@@ -1354,7 +1357,7 @@ const { data: chatUserData } = trpc.chatUsers.getPhoneFromToken.useQuery(
           </TabsContent>
 
           {/* Aba Operacional */}
-          <TabsContent value="operacional" className="spreadsheet-workspace space-y-6">
+          <TabsContent value="operacional" className="spreadsheet-workspace h2-driver-ledger-workspace space-y-6">
             <div className="flex gap-4">
               <Input
                 type="date"
@@ -1497,7 +1500,7 @@ const { data: chatUserData } = trpc.chatUsers.getPhoneFromToken.useQuery(
           </TabsContent>
 
           {/* Aba Metas */}
-          <TabsContent value="metas" className="spreadsheet-workspace space-y-5">
+          <TabsContent value="metas" className="spreadsheet-workspace h2-driver-ledger-workspace space-y-5">
             {/* Formulário de metas */}
             <Card className="bg-card/80 backdrop-blur border border-border/50 rounded-2xl p-5">
               <h3 className="text-sm font-semibold text-muted-foreground uppercase tracking-wide mb-3">🎯 Definir Metas</h3>
@@ -1746,7 +1749,7 @@ const { data: chatUserData } = trpc.chatUsers.getPhoneFromToken.useQuery(
           </TabsContent>
 
           {/* Aba Gráficos */}
-          <TabsContent value="graficos" className="spreadsheet-workspace space-y-6">
+          <TabsContent value="graficos" className="spreadsheet-workspace h2-driver-ledger-workspace space-y-6">
             <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
               <Card className="bg-card/80 backdrop-blur border border-primary/20 rounded-2xl p-6 shadow-lg shadow-primary/10">
                 <h3 className="text-lg font-bold mb-4">Ganhos vs Gastos</h3>
@@ -1807,7 +1810,7 @@ const { data: chatUserData } = trpc.chatUsers.getPhoneFromToken.useQuery(
             <LoansTab token={token} />
           </TabsContent>
 
-          <TabsContent value="analisador" className="spreadsheet-workspace space-y-4 animate-in fade-in-0 slide-in-from-bottom-1 duration-200">
+          <TabsContent value="analisador" className="spreadsheet-workspace h2-driver-ledger-workspace space-y-4 animate-in fade-in-0 slide-in-from-bottom-1 duration-200">
             <RideAnalyzerTab token={token} />
           </TabsContent>
         </Tabs>
