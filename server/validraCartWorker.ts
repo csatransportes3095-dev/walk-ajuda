@@ -1,3 +1,4 @@
+import { runValidraWorkerStage } from "./validraWorkerDiagnostics";
 import {sql} from "drizzle-orm";
 import {ensureValidraCartStorage,persistPaidValidraCart,releaseTerminalValidraCart} from "./validraCartPersistence";
 import {fetchBoundValidraCharge} from "./validraAttemptStorage";
@@ -8,22 +9,32 @@ import {processNextValidraSchedule} from "./validraScheduleWorker";
 
 /** Reconcile after the browser closes. Never POST from a background worker. */
 export async function processNextValidraCart(client=new ValidraPayClient()){
-  const db=await ensureValidraCartStorage();
-  const job=await db.transaction(async tx=>{
-    const [rows]=await tx.execute(sql`SELECT p.external_id,a.customer_id,a.amount_cents FROM validra_cart_post_claims p
+  const db=await runValidraWorkerStage("cart.storage",()=>ensureValidraCartStorage());
+  // Preserve the existing 15-second poll reservation without a multi-table
+  // locking read. The conditional primary-key update has exactly one winner
+  // per due interval, including while the prior worker version drains.
+  const job=await runValidraWorkerStage("cart.claim",async()=>{
+    const [rows]=await runValidraWorkerStage("cart.claim_read",()=>db.execute(sql`SELECT p.external_id FROM validra_cart_post_claims p
       JOIN validra_checkout_attempts a ON a.external_id=p.external_id
-      WHERE a.state='pending' AND p.next_check_at<=CURRENT_TIMESTAMP(3)
-      ORDER BY p.next_check_at,p.external_id LIMIT 1 FOR UPDATE SKIP LOCKED`);
-    const row=(rows as unknown as Array<{external_id:string;customer_id:number;amount_cents:number|string}>)[0];
-    if(!row)return null;
-    await tx.execute(sql`UPDATE validra_cart_post_claims SET next_check_at=CURRENT_TIMESTAMP(3)+INTERVAL 15 SECOND WHERE external_id=${row.external_id}`);
-    return row;
-  },{isolationLevel:"read committed"});
+      WHERE a.state='pending' AND a.registration_id IS NULL AND p.next_check_at<=CURRENT_TIMESTAMP(3)
+      ORDER BY p.next_check_at,p.external_id LIMIT 8`));
+    for(const candidate of rows as unknown as Array<{external_id:string}>){
+      const [claim]=await runValidraWorkerStage("cart.claim_cas",()=>db.execute(sql`UPDATE validra_cart_post_claims
+        SET next_check_at=CURRENT_TIMESTAMP(3)+INTERVAL 15 SECOND
+        WHERE external_id=${candidate.external_id} AND next_check_at<=CURRENT_TIMESTAMP(3)`));
+      if(Number((claim as unknown as {affectedRows:number}).affectedRows)!==1)continue;
+      const [fresh]=await runValidraWorkerStage("cart.claim_confirm",()=>db.execute(sql`SELECT external_id,customer_id,amount_cents FROM validra_checkout_attempts
+        WHERE external_id=${candidate.external_id} AND state='pending' AND registration_id IS NULL`));
+      const row=(fresh as unknown as Array<{external_id:string;customer_id:number;amount_cents:number|string}>)[0];
+      if(row)return row;
+    }
+    return null;
+  });
   if(!job)return false;
-  const charge=await fetchBoundValidraCharge(job.external_id,Number(job.customer_id),client);
+  const charge=await runValidraWorkerStage("cart.provider_get",()=>fetchBoundValidraCharge(job.external_id,Number(job.customer_id),client));
   if(validraChargeIsPaid(charge,{externalId:job.external_id,amountCents:Number(job.amount_cents)}))
-    await persistPaidValidraCart(job.external_id,charge);
-  else await releaseTerminalValidraCart(job.external_id,charge);
+    await runValidraWorkerStage("cart.fulfill",()=>persistPaidValidraCart(job.external_id,charge));
+  else await runValidraWorkerStage("cart.terminal",()=>releaseTerminalValidraCart(job.external_id,charge));
   return true;
 }
 
