@@ -1,4 +1,4 @@
-import { randomBytes } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 import type { Express, Request, Response } from 'express';
 import jwt from 'jsonwebtoken';
 import { parse as parseCookieHeader } from 'cookie';
@@ -7,9 +7,12 @@ import { getDb } from './db';
 import { getAdminJwtSecret } from './adminJwt';
 import { ensureOwnSiteCodeStore, takeOwnSiteLimit, isOwnSiteEmailAuthorized, reserveOwnSiteCode, finishOwnSiteCodeDelivery, consumeOwnSiteCode, readOwnSiteSession, revokeOwnSiteSession, ownSiteErrorCode } from './siteAccessOwnCodes';
 import { deliverOwnSiteCode } from './siteAccessCodeDelivery';
+import { canReuseCustomerSessionAfterSiteCode } from './siteAccessCustomerContinuity';
 import { SITE_CODE_LENGTH, SITE_CODE_RESEND_SECONDS, SITE_ACCESS_DENIED_CODE, SITE_ACCESS_DENIED_MESSAGE, normalizeSiteCode, validSiteCode } from '../shared/siteAccessCodePolicy';
 
 const COOKIE='h2_site_auth';
+// A non-bearer receipt binds cancellation to the exact site cookie issued.
+const siteVerificationReceipt=(token:string)=>createHash('sha256').update('site-verification:'+token).digest('hex');
 const normalizeEmail=(value:unknown):string=>typeof value==='string'?value.trim().toLowerCase():'';
 export function isSiteAccessEmail(email:string):boolean { return email.length<=320 && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email); }
 export function isSameOriginSiteRequest(req:Pick<Request,'headers'>):boolean {
@@ -112,10 +115,15 @@ export function registerSiteIdentity(app:Express,deps:SiteIdentityDependencies=d
       if(waitNetwork)return limited(res,waitNetwork);
       const waitEmail=await takeOwnSiteLimit(db,'verify-email:'+email,10,15*60_000,now);
       if(waitEmail)return limited(res,waitEmail);
-      const session=await consumeOwnSiteCode(db,email,code,now);
+      // Check before consuming the one-time code: transient lookup failures
+      // return 503 without discarding the code or any existing customer bearer.
+      // No reusability result is disclosed until the site OTP succeeds.
+      const customerToken=req.body?.customerToken;
+      const customerSessionReusable=await canReuseCustomerSessionAfterSiteCode(db,customerToken,email);
+      const session=await consumeOwnSiteCode(db,email,code,deps.now());
       if(!session)return wrong();
-      res.cookie(COOKIE,session.token,{httpOnly:true,secure:process.env.NODE_ENV==='production',sameSite:'lax',path:'/',maxAge:session.expiresAt-now});
-      return res.json({ok:true,expiresAt:session.expiresAt});
+      res.cookie(COOKIE,session.token,{httpOnly:true,secure:process.env.NODE_ENV==='production',sameSite:'lax',path:'/',maxAge:Math.max(0,session.expiresAt-deps.now())});
+      return res.json({ok:true,expiresAt:session.expiresAt,verificationReceipt:siteVerificationReceipt(session.token),...(customerToken?{customerSessionReusable}:{})});
     }catch(error){return failure(res,error,'verify',requestId);}
   });
 
@@ -133,13 +141,43 @@ export function registerSiteIdentity(app:Express,deps:SiteIdentityDependencies=d
       return res.json({required:true,authorized:!!session,expiresAt:session?.expiresAt??null});
     }catch(error){console.error('[SiteCode] session code='+ownSiteErrorCode(error));return res.status(503).json({required:true,authorized:false});}
   });
+  // Recheck a newer bearer if another tab logged in while the site OTP
+  // request was in flight. This endpoint never issues credentials or extends
+  // either session; the current opaque cookie must still be authorized.
+  app.post('/api/site-access/session',async(req,res)=>{
+    noStore(res);
+    if(!isSameOriginSiteRequest(req))return res.status(403).json({error:'Origem não autorizada.'});
+    try{
+      if(process.env.H2_SITE_ACCESS_ENFORCE!=='true')return res.status(403).json({ok:false});
+      const db=await deps.db();if(!db)throw new Error('DATABASE_UNAVAILABLE');
+      const result=await db.execute(sql`SELECT mode FROM siteAccessConfig WHERE id=1 LIMIT 1`);
+      const mode=(result[0] as unknown as {mode:string}[])[0]?.mode;
+      if(mode!=='restricted')return res.status(403).json({ok:false});
+      const token=tokenFrom(req);
+      const session=await readOwnSiteSession(db,token,deps.now());
+      if(!session)return res.status(401).json({ok:false});
+      const customerSessionReusable=await canReuseCustomerSessionAfterSiteCode(db,req.body?.customerToken,session.email);
+      return res.json({ok:true,customerSessionReusable,verificationReceipt:siteVerificationReceipt(token)});
+    }catch(error){return failure(res,error,'continuity',randomBytes(8).toString('hex'));}
+  });
   app.post('/api/site-access/logout',async(req,res)=>{
     noStore(res);
     if(!isSameOriginSiteRequest(req))return res.status(403).json({error:'Origem não autorizada.'});
     try {
       const db=await deps.db();if(!db)throw new Error('DATABASE_UNAVAILABLE');
-      await revokeOwnSiteSession(db,tokenFrom(req),deps.now());
-      res.clearCookie(COOKIE,{path:'/',httpOnly:true,secure:process.env.NODE_ENV==='production',sameSite:'lax'});
+      const token=tokenFrom(req);
+      // A late response from an abandoned verification must not revoke a
+      // different authorization installed by a subsequent login.
+      const receipt=req.body?.verificationReceipt;
+      if(receipt!==undefined){
+        if(typeof receipt!=='string'||!/^[a-f0-9]{64}$/.test(receipt))return res.status(400).json({ok:false});
+        if(!token||siteVerificationReceipt(token)!==receipt)return res.json({ok:true});
+      }
+      await revokeOwnSiteSession(db,token,deps.now());
+      // All logout variants revoke the presented session in the database.
+      // Never emit a cookie deletion: a delayed ordinary or receipt-scoped
+      // response could erase a fresh authorization installed in another tab.
+      // The revoked cookie cannot authorize any request and expires normally.
       return res.json({ok:true});
     }catch(error){return failure(res,error,'logout',randomBytes(8).toString('hex'));}
   });

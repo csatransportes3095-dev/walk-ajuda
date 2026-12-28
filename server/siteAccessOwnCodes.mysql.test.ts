@@ -5,6 +5,9 @@ import { request as httpRequest, type Server } from 'node:http';
 import express from 'express';
 import { parse as cookies } from 'cookie';
 import { createHmac } from 'node:crypto';
+// Real MySQL site-code ledger and HTTP; customer lookup is controlled here.
+const continuity=vi.hoisted(()=>({check:vi.fn()}));
+vi.mock('./siteAccessCustomerContinuity',()=>({canReuseCustomerSessionAfterSiteCode:continuity.check}));
 import { registerSiteIdentity } from './siteAccessIdentity';
 import { createSiteAccessGateway } from './siteAccessGateway';
 import { ensureOwnSiteCodeStore, reserveOwnSiteCode, finishOwnSiteCodeDelivery, consumeOwnSiteCode, readOwnSiteSession, ownCodeFingerprint, generateOwnSiteCode } from './siteAccessOwnCodes';
@@ -14,6 +17,7 @@ const url=process.env.SITE_CODE_TEST_DB_URL;
 describe.skipIf(!url)('own site codes: isolated MySQL, actual HTTP routes and gateway',()=>{
   let pool:Pool,db:any,available=true,now:number,server:Server,port:number;
   let delivery=vi.fn();
+  let delayedLogout:{ready:()=>void;gate:Promise<void>}|null=null;
   const email='authorized@example.test',other='second@example.test';
   const secret='test-only-own-site-code-secret-never-production-20261020';
   async function query(statement:string,values:unknown[]=[]){const [result]=await pool.query(statement,values);return result as any;}
@@ -46,13 +50,28 @@ describe.skipIf(!url)('own site codes: isolated MySQL, actual HTTP routes and ga
     app.use(createSiteAccessGateway({enabled:()=>true,mode:async()=> 'restricted',isAdmin:()=>false,visitor:async req=>!!await readOwnSiteSession(db,cookies(req.headers.cookie||'').h2_site_auth||'',now)}));
     // Gateway requires owner configuration even for the test-only visitor dependency.
     vi.stubEnv('H2_SITE_SECURITY_OWNER','test-owner');
-    app.use(express.json());registerSiteIdentity(app,{db:async()=>available?db:null,delivery:(...args)=>delivery(...args),now:()=>now});
+    app.use(express.json());
+    // Hold the actual route response after revocation but before its HTTP
+    // headers reach the client. This is only a disposable test-server hook.
+    app.use((req,res,next)=>{
+      const hold=delayedLogout;
+      if(hold&&req.path==='/api/site-access/logout'&&req.headers['x-test-hold-logout']==='1'){
+        const end=res.end;
+        res.end=function(this:typeof res,...args:any[]){
+          hold.ready();
+          void hold.gate.then(()=>Reflect.apply(end,this,args));
+          return this;
+        } as typeof res.end;
+      }
+      next();
+    });
+    registerSiteIdentity(app,{db:async()=>available?db:null,delivery:(...args)=>delivery(...args),now:()=>now});
     app.get('/private-probe',(_req,res)=>res.json({protected:true}));
     server=app.listen(0,'127.0.0.1');await new Promise<void>(resolve=>server.once('listening',resolve));
     port=(server.address() as import('node:net').AddressInfo).port;
   },30000);
   beforeEach(async()=>{
-    now=Date.now();available=true;
+    now=Date.now();available=true;continuity.check.mockReset().mockResolvedValue(false);
     for(const table of ['siteAccessSessionsV2','siteAccessCodeLedgerV2','siteAccessLimitsV2','siteAccessEntries','siteAccessConfig'])await query('DELETE FROM '+table);
     await query("INSERT INTO siteAccessConfig VALUES (1,'restricted')");
     await query("INSERT INTO siteAccessEntries (id,email,status,sessionVersion,expiresAt,customerId,displayName) VALUES (1,?,'active',1,NULL,NULL,'Somente autorizado'),(2,?,'active',1,NULL,NULL,'Segundo'),(3,'suspended@example.test','suspended',1,NULL,NULL,'Suspenso'),(4,'expired@example.test','active',1,?,NULL,'Vencido')",[email,other,new Date(now-60000)]);
@@ -64,6 +83,35 @@ describe.skipIf(!url)('own site codes: isolated MySQL, actual HTTP routes and ga
     expect((await session(cookie)).body.authorized).toBe(true);
     expect((await call('/private-probe',{}, {cookie},'GET')).status).toBe(200);
     expect(await query("SHOW TABLES LIKE 'customers'")).toHaveLength(0);
+  });
+  it('keeps the code unconsumed when customer lookup fails and allows retry',async()=>{
+    const code=await issue(),customerToken='h2otp_'+'a'.repeat(64);
+    continuity.check.mockRejectedValueOnce(new Error('synthetic lookup outage'));
+    const failed=await call('/api/site-access/verify',{email,code,customerToken});
+    expect(failed.status).toBe(503);
+    expect(failed.headers['set-cookie']).toBeUndefined();
+    expect(await query('SELECT * FROM siteAccessSessionsV2')).toHaveLength(0);
+    expect((await query('SELECT consumedAt FROM siteAccessCodeLedgerV2'))[0].consumedAt).toBeNull();
+    continuity.check.mockResolvedValue(true);
+    const retried=await call('/api/site-access/verify',{email,code,customerToken});
+    expect(retried.status).toBe(200);
+    expect(retried.body.customerSessionReusable).toBe(true);
+  });
+  it('revalidates replacement tokens only with a current authorized site cookie',async()=>{
+    const {cookie}=await login(),customerToken='h2otp_'+'b'.repeat(64);
+    continuity.check.mockClear().mockResolvedValue(true);
+    expect((await call('/api/site-access/session',{customerToken})).status).toBe(401);
+    expect(continuity.check).not.toHaveBeenCalled();
+    const allowed=await call('/api/site-access/session',{customerToken},{cookie});
+    expect(allowed.status).toBe(200);
+    expect(allowed.body).toEqual({ok:true,customerSessionReusable:true,verificationReceipt:expect.stringMatching(/^[a-f0-9]{64}$/)});
+    expect(continuity.check).toHaveBeenCalledWith(db,customerToken,email);
+    expect(allowed.headers['set-cookie']).toBeUndefined();
+    continuity.check.mockRejectedValueOnce(new Error('synthetic lookup outage'));
+    expect((await call('/api/site-access/session',{customerToken},{cookie})).status).toBe(503);
+    expect((await session(cookie)).body.authorized).toBe(true);
+    now+=SITE_ACCESS_LIFETIME_MS;
+    expect((await call('/api/site-access/session',{customerToken},{cookie})).status).toBe(401);
   });
   it('normalizes authorized emails before lookup without requiring a customerId',async()=>{
     await issue(' AUTHORIZED@EXAMPLE.TEST ');expect(delivery.mock.calls[0][0]).toBe(email);
@@ -170,6 +218,53 @@ describe.skipIf(!url)('own site codes: isolated MySQL, actual HTTP routes and ga
     const fresh=await login();expect(fresh.code).not.toBe(old.code);expect(fresh.cookie).not.toBe(old.cookie);
     expect((await session(fresh.cookie)).body.authorized).toBe(true);
   });
+  it('binds late verification revocation to exactly its issued cookie without revoking another login',async()=>{
+    const first=await login(),second=await login(other);
+    const receipt=first.result.body.verificationReceipt;
+    expect(receipt).toMatch(/^[a-f0-9]{64}$/);
+    expect(receipt).not.toBe(first.cookie.split('=')[1]);
+    const mismatch=await call('/api/site-access/logout',{verificationReceipt:receipt},{cookie:second.cookie});
+    expect(mismatch.status).toBe(200);
+    expect(mismatch.headers['set-cookie']).toBeUndefined();
+    expect((await session(second.cookie)).body.authorized).toBe(true);
+    expect((await session(first.cookie)).body.authorized).toBe(true);
+    const late=await call('/api/site-access/logout',{verificationReceipt:receipt},{cookie:first.cookie});
+    expect(late.status).toBe(200);
+    expect(late.headers['set-cookie']).toBeUndefined();
+    expect((await session(first.cookie)).body.authorized).toBe(false);
+    expect((await session(second.cookie)).body.authorized).toBe(true);
+  });
+  it('overlapping ordinary logout responses cannot erase a fresh real site cookie',async()=>{
+    const old=await login();
+    let ready!:()=>void,release!:()=>void;
+    const reached=new Promise<void>(resolve=>{ready=resolve;});
+    const gate=new Promise<void>(resolve=>{release=resolve;});
+    delayedLogout={ready,gate};
+    // Two real HTTP requests carry the same original opaque cookie.
+    const late=call('/api/site-access/logout',{}, {cookie:old.cookie,'x-test-hold-logout':'1'});
+    try{
+      await Promise.race([reached,late.then(()=>{throw Error('logout response was not held');})]);
+      const first=await call('/api/site-access/logout',{}, {cookie:old.cookie});
+      expect(first.status).toBe(200);
+      expect(first.headers['set-cookie']).toBeUndefined();
+      expect((await session(old.cookie)).body.authorized).toBe(false);
+      // The first tab can now obtain a fresh authorization while the old
+      // response still has not reached the browser.
+      const fresh=await login(other);
+      expect(fresh.cookie).not.toBe(old.cookie);
+      expect((await session(fresh.cookie)).body.authorized).toBe(true);
+      release();
+      const response=await late;
+      expect(response.status).toBe(200);
+      expect(response.headers['set-cookie']).toBeUndefined();
+      expect((await session(fresh.cookie)).body.authorized).toBe(true);
+      expect((await call('/private-probe',{}, {cookie:fresh.cookie},'GET')).status).toBe(200);
+      expect((await call('/private-probe',{}, {cookie:old.cookie},'GET')).status).toBe(302);
+    }finally{
+      release();delayedLogout=null;
+      await Promise.allSettled([late]);
+    }
+  },15000);
   it('revokes logout on the server so a copied cookie cannot be replayed',async()=>{
     const {cookie}=await login();expect((await call('/api/site-access/logout',{}, {cookie})).status).toBe(200);
     expect((await session(cookie)).body.authorized).toBe(false);expect((await call('/private-probe',{}, {cookie},'GET')).status).toBe(302);

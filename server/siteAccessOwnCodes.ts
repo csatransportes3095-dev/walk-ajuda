@@ -168,7 +168,7 @@ export async function consumeOwnSiteCode(db: Db, email: string, code: string, no
     return {token,expiresAt};
   });
 }
-export async function readOwnSiteSession(db: Db, token: string, now=Date.now()): Promise<{expiresAt:number}|null> {
+export async function readOwnSiteSession(db: Db, token: string, now=Date.now()): Promise<{expiresAt:number;email:string}|null> {
   // Legacy twelve-hour JWT cookies are not silently upgraded to the new policy.
   if (!/^[a-f0-9]{64}$/.test(token)) return null;
   await ensureOwnSiteCodeStore(db);
@@ -179,7 +179,7 @@ export async function readOwnSiteSession(db: Db, token: string, now=Date.now()):
       AND s.expiresAt>${now} AND s.createdAt>${now-SITE_ACCESS_LIFETIME_MS}
       AND a.status='active' AND (a.expiresAt IS NULL OR UNIX_TIMESTAMP(a.expiresAt)*1000>${now}) LIMIT 1`);
   if (!row || row.emailKey!==ownSiteHash('email:'+row.email.trim().toLowerCase())) return null;
-  return {expiresAt:Number(row.expiresAt)};
+  return {expiresAt:Number(row.expiresAt),email:row.email.trim().toLowerCase()};
 }
 export async function revokeOwnSiteSession(db: Db, token: string, now=Date.now()): Promise<void> {
   if (!/^[a-f0-9]{64}$/.test(token)) return;

@@ -1,13 +1,15 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
+import { closeSiteAccessSession, finishSiteAccessVerification, revokeLateSiteVerification, siteLogoutGeneration, siteLogoutInterrupted, siteVerificationGeneration, beginSiteVerification, completeSiteVerification, abandonSiteVerification, siteContinuityDisposition, SITE_LOGOUT_PENDING, SITE_LATE_REVOCATION } from '@/lib/siteAccessSessionClient';
 import { normalizeSiteCode, validSiteCode, siteAccessReturnPath, SITE_ACCESS_DENIED_CODE, SITE_ACCESS_DENIED_MESSAGE } from '@shared/siteAccessCodePolicy';
 
 export default function SiteAccess() {
   const [email,setEmail]=useState('');
   const [code,setCode]=useState('');
-  const [stage,setStage]=useState<'email'|'code'>('email');
+  const [stage,setStage]=useState<'email'|'code'|'continue'>('email');
   const [busy,setBusy]=useState(false);
   const [message,setMessage]=useState('');
   const [remaining,setRemaining]=useState(0);
+  const continuation=useRef<{generation:string;receipt:string;customerToken:string;marker:string}|null>(null);
   const next=siteAccessReturnPath(new URLSearchParams(window.location.search).get('next'));
   useEffect(()=>{
     if(remaining<=0)return;
@@ -40,17 +42,88 @@ export default function SiteAccess() {
     const normalized=normalizeSiteCode(code);
     if(!validSiteCode(normalized)){setMessage('Digite os 6 números do código recebido.');return;}
     setBusy(true);setMessage('');
+    let marker='';
     try {
+      // Do not turn an unfinished explicit logout into a new authorization.
+      if(localStorage.getItem(SITE_LOGOUT_PENDING)){
+        await closeSiteAccessSession(localStorage.getItem('cp_token')||'');
+      }
+      const pendingReceipt=localStorage.getItem(SITE_LATE_REVOCATION);
+      if(pendingReceipt)await revokeLateSiteVerification(pendingReceipt);
+      const customerToken=localStorage.getItem('cp_token')||'';
+      const generation=siteLogoutGeneration();
+      marker=beginSiteVerification();
       const response=await fetch('/api/site-access/verify',{
         method:'POST',credentials:'same-origin',headers:{'Content-Type':'application/json'},
-        body:JSON.stringify({email,code:normalized}),signal:AbortSignal.timeout(20000),
+        body:JSON.stringify({email,code:normalized,...(customerToken?{customerToken}:{})}),signal:AbortSignal.timeout(20000),
       });
       const result=await response.json().catch(()=>({}));
       if(response.status===429){setRemaining(Math.max(1,Number(result.retryAfter)||60));setMessage('Limite de tentativas de verificação. Aguarde antes de tentar novamente.');return;}
       if(!response.ok){setMessage(response.status===401?'Código inválido, expirado, já utilizado ou e-mail sem autorização ativa.':'Verificação indisponível. Aguarde e tente novamente.');return;}
-      try{localStorage.removeItem('h2_site_logout_pending');sessionStorage.removeItem('h2_site_had_customer_session');}catch{}
-      window.location.replace(next);
+      if(result.ok!==true){setMessage('Não foi possível confirmar o acesso. Tente novamente.');return;}
+      if(typeof result.verificationReceipt!=='string'||!/^[a-f0-9]{64}$/.test(result.verificationReceipt)){
+        setMessage('Não foi possível confirmar a autorização recebida. Tente novamente.');return;
+      }
+      const currentVerification=completeSiteVerification(marker,result.verificationReceipt);
+      continuation.current={generation,receipt:result.verificationReceipt,customerToken,marker};
+      if(currentVerification&&finishSiteAccessVerification(customerToken,result.customerSessionReusable,generation)){window.location.replace(next);return;}
+      // The site code has succeeded, but the credential changed in another tab.
+      // Retry against the new cookie, never reuse the consumed OTP.
+      setStage('continue');
+      await continueVerification();
     }catch{setMessage('Falha de conexão durante a verificação. Tente novamente em instantes.');}
+    finally{if(marker)abandonSiteVerification(marker);setBusy(false);}
+  }
+  async function discardInterruptedVerification():Promise<boolean>{
+    const attempt=continuation.current;
+    if(!attempt||!siteLogoutInterrupted(attempt.generation))return false;
+    // Finish a failed manual logout using the original credential, not a
+    // replacement. Revoke the exact late-issued site cookie independently.
+    if(localStorage.getItem(SITE_LOGOUT_PENDING))await closeSiteAccessSession(attempt.customerToken);
+    await revokeLateSiteVerification(attempt.receipt);
+    continuation.current=null;
+    setStage('email');setCode('');
+    setMessage('O acesso foi encerrado em outra aba. Confirme novamente para entrar.');
+    return true;
+  }
+  async function continueVerification(){
+    if(await discardInterruptedVerification())return;
+    const attempt=continuation.current;
+    if(!attempt){setStage('email');setCode('');return;}
+    const current=localStorage.getItem('cp_token')||'';
+    const siteSnapshot=siteVerificationGeneration();
+    const response=await fetch('/api/site-access/session',{
+      method:'POST',credentials:'same-origin',cache:'no-store',
+      headers:{'Content-Type':'application/json'},body:JSON.stringify({customerToken:current}),
+      signal:AbortSignal.timeout(12000),
+    });
+    const result=await response.json().catch(()=>({}));
+    if(await discardInterruptedVerification())return;
+    if(siteSnapshot!==siteVerificationGeneration()){
+      setMessage('Não foi possível confirmar a sessão atual. Tente novamente sem solicitar outro código.');return;
+    }
+    if(response.status===401||response.status===403){
+      setStage('email');setCode('');setMessage('A autorização do site mudou. Confirme o acesso novamente.');return;
+    }
+    const disposition=response.ok&&result.ok===true
+      ?siteContinuityDisposition(siteSnapshot,result.verificationReceipt,current,result.customerSessionReusable,attempt.marker,attempt.receipt)
+      :'retry';
+    if(disposition==='identify'){
+      continuation.current=null;
+      setStage('email');setCode('');
+      setMessage('Outra verificação alterou o acesso. Seu login foi preservado. Confirme novamente o e-mail.');
+      return;
+    }
+    if(disposition!=='accept'||!finishSiteAccessVerification(current,result.customerSessionReusable,attempt.generation)){
+      setMessage('Não foi possível confirmar a sessão atual. Tente novamente sem solicitar outro código.');return;
+    }
+    window.location.replace(next);
+  }
+  async function retryContinuity(){
+    if(busy)return;
+    setBusy(true);setMessage('');
+    try{await continueVerification();}
+    catch{setMessage('Não foi possível confirmar a sessão atual. Tente novamente sem solicitar outro código.');}
     finally{setBusy(false);}
   }
   return <main className="min-h-screen bg-[#070b18] text-white p-4 flex items-center justify-center">
@@ -58,7 +131,7 @@ export default function SiteAccess() {
       <h1 className="text-2xl font-black text-yellow-300 mb-2">H2 COLOMBIANO</h1>
       <h2 className="text-lg font-bold">Acesso restrito</h2>
       <p className="text-sm text-white/65 my-4">Use o e-mail autorizado pela equipe. Não é necessário ter cadastro de cliente ou pedido para verificar o acesso.</p>
-      {stage==='email'?<form onSubmit={request} className="space-y-3">
+      {stage==='continue'?<div className="space-y-3"><button type="button" disabled={busy} onClick={()=>void retryContinuity()} className="w-full p-3 rounded-lg bg-yellow-400 text-black font-bold disabled:opacity-50">{busy?'Verificando...':'Confirmar sessão atual'}</button><button type="button" disabled={busy} className="w-full text-sm text-white/65" onClick={()=>{continuation.current=null;setStage('email');setCode('');setMessage('Seu login foi preservado. Confirme o e-mail autorizado.');}}>Voltar à identificação</button></div>:stage==='email'?<form onSubmit={request} className="space-y-3">
         <label className="block text-sm">E-mail autorizado<input type="email" autoComplete="email" autoCapitalize="none" required maxLength={320} value={email} disabled={busy} onChange={event=>setEmail(event.target.value)} className="mt-1 block w-full min-w-0 p-3 rounded-lg bg-white/10 border border-white/20"/></label>
         <button disabled={busy||remaining>0} className="w-full p-3 rounded-lg bg-yellow-400 disabled:opacity-50 text-black font-bold">{busy?'Verificando...':remaining>0?`Aguarde ${remaining}s`:'Enviar código'}</button>
       </form>:<form onSubmit={verify} className="space-y-3">
