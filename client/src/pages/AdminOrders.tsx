@@ -1,6 +1,7 @@
 import CustomerRegistrationBadge from "@/components/CustomerRegistrationBadge";
 import { OrderLoginCopyButton } from "@/components/OrderLoginCopyButton";
 import { OrderAdditionalLoginsAdmin } from "@/components/OrderAdditionalLoginsAdmin";
+import {OrderReserveAdmin} from "@/components/OrderReserveAdmin";
 import CompactOrderStatusPicker from "@/components/CompactOrderStatusPicker";
 import { hasOrderSurname, visibleOrderName } from "@/lib/orderCardCompactUtils";
 import { globalActiveStatuses, isGlobalStatus, statusChoicesForFlow } from "@shared/orderStatusScope";
@@ -3902,7 +3903,7 @@ export default function AdminOrders() {
           </div>
         )}
 
-        {!ordersQuery.isLoading && sorted.length === 0 && !isEmergencySearch && activeProductTab !== '__perguntas__' && activeProductTab !== '__rgcnh__' && (
+        {!ordersQuery.isLoading && sorted.length === 0 && !isEmergencySearch && activeProductTab !== '__perguntas__' && activeProductTab !== '__rgcnh__' && activeProductTab !== '__reservas__' && (
           <div className="text-center py-12 text-muted-foreground">
             <Package className="w-12 h-12 mx-auto mb-3 opacity-30" />
             <p>Nenhum pedido encontrado</p>
@@ -3936,6 +3937,7 @@ export default function AdminOrders() {
           const allTabs = [
             { key: "__todos__", label: "Todos", orders: activeOrders, colorIdx: -2, isDelivered: false, isAll: true },
             ...productGroups.map((g, i) => ({ key: g.name, label: g.name, orders: g.orders, colorIdx: productColorIndex.get(g.name) ?? (i % PRODUCT_COLORS.length), isDelivered: false, isAll: false })),
+            {key:"__reservas__",label:"Reservas H2",orders:[] as Order[],colorIdx:-7,isDelivered:false,isAll:false},
             ...sortableFixedTabs,
           ];
           const currentTabKey = activeProductTab && allTabs.find(t => t.key === activeProductTab) ? activeProductTab : allTabs[0]?.key;
@@ -3953,9 +3955,10 @@ export default function AdminOrders() {
                   const tabUrgent = tab.orders.filter(o => o.isUrgent === 1).length;
                   const tabNew = tab.orders.filter(o => !viewedOrders.has(getOrderKey(o))).length;
                   const isAllTab = tab.key === "__todos__";
+                  const isReserveTab=tab.key==="__reservas__";
                   const displayCount = isArquivoTab ? ((tab as any).archivedCount ?? 0) : isRgCnhTab ? ((tab as any).rgCnhCount ?? 0) : isCustomFolder ? ((tab as any).customFolderCount ?? 0) : tab.orders.length;
                   // Ocultar tabs de produto sem pedidos (exceto: Todos, especiais e aba ativa)
-                  const isSpecialTab = tab.isDelivered || isArquivoTab || isRgCnhTab || isCustomFolder || isAllTab;
+                  const isSpecialTab = tab.isDelivered || isArquivoTab || isRgCnhTab || isCustomFolder || isAllTab || isReserveTab;
                   if (!isSpecialTab && displayCount === 0 && tab.key !== currentTabKey) return null;
                   return (
                     <button
@@ -3989,6 +3992,7 @@ export default function AdminOrders() {
                             ? { backgroundColor: '#d97706', borderColor: '#f59e0b', color: '#fff' }
                             : { backgroundColor: '#92400e', borderColor: '#d97706', color: '#fde68a' };
                         }
+                        if(isReserveTab)return isActive?{backgroundColor:"#4338ca",borderColor:"#a5b4fc",color:"#fff"}:{backgroundColor:"#242b44",borderColor:"#535d83",color:"#dbe3ff"};
                         // Product tabs use their color scheme
                         return isActive ? {} : {};
                       })()}
@@ -3997,7 +4001,7 @@ export default function AdminOrders() {
                       {!tab.isDelivered && !isAllTab && !isArquivoTab && !isRgCnhTab && !isCustomFolder && <div className={`w-2 h-2 rounded-full flex-shrink-0 ${isActive && color ? color.dot : "bg-muted-foreground/40"}`} />}
                       {tab.isDelivered && <Package className="w-3.5 h-3.5 flex-shrink-0" />}
                       <span className="truncate max-w-[140px]">{tab.label}</span>
-                      <span
+                      {!isReserveTab&&<span
                         className="text-xs font-bold px-1.5 py-0.5 rounded-full"
                         style={isActive ? (
                           tab.isDelivered
@@ -4012,7 +4016,7 @@ export default function AdminOrders() {
                                     ? { backgroundColor: '#b45309', color: '#fff' }
                                     : { backgroundColor: 'rgba(255,255,255,0.15)', color: '#fff' }
                         ) : { backgroundColor: 'rgba(255,255,255,0.08)', color: 'rgba(255,255,255,0.5)' }}
-                      >{displayCount}</span>
+                      >{displayCount}</span>}
                       {tabUrgent > 0 && <span className="text-[10px] font-bold text-red-400 animate-pulse">🚨{tabUrgent}</span>}
                       {tabNew > 0 && <span className="inline-flex items-center justify-center w-4 h-4 rounded-full bg-red-500 text-white text-[9px] font-bold">{tabNew > 99 ? "99+" : tabNew}</span>}
                     </button>
@@ -4196,6 +4200,7 @@ export default function AdminOrders() {
                 </div>
               )}
 
+              {currentTabKey==="__reservas__"&&<OrderReserveAdmin/>}
               {/* ===== ABA ARQUIVO ===== */}
               {currentTabKey === "__arquivo__" && (() => {
                 console.log('ARCHIVED DATA:', JSON.stringify(archivedQuery.data?.slice(0,1)));
@@ -5315,7 +5320,7 @@ export default function AdminOrders() {
               )}
 
               {/* Conteúdo da aba ativa */}
-              {currentTab && currentTabKey !== "__arquivo__" && currentTabKey !== "__perguntas__" && currentTabKey !== "__rgcnh__" && !currentTabKey?.startsWith('__custom_') && (() => {
+              {currentTab && currentTabKey !== "__arquivo__" && currentTabKey !== "__perguntas__" && currentTabKey !== "__rgcnh__" && currentTabKey !== "__reservas__" && !currentTabKey?.startsWith('__custom_') && (() => {
                 const group = currentTab;
                 const colorIdx = group.colorIdx;
                 const color = (!group.isDelivered && colorIdx >= 0) ? PRODUCT_COLORS[colorIdx] : null;

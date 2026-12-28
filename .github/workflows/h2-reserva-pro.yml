@@ -1,0 +1,93 @@
+name: H2 Reserva Pro
+on:
+  pull_request:
+    branches: [fix/h2ads-proxy-failover-20261213]
+    paths:
+      - 'client/src/components/OrderReserve*.tsx'
+      - 'client/src/components/OrderAdditionalLoginsAdmin.tsx'
+      - 'client/src/pages/AdminOrders.tsx'
+      - 'client/src/pages/OrderTracking.tsx'
+      - 'server/orderReserve*.ts'
+      - 'server/routers.ts'
+      - 'shared/orderReserve.ts'
+      - 'drizzle/schema.ts'
+      - 'scripts/apply-order-reserve-migration.ts'
+      - 'scripts/test-order-reserve-browser.mjs'
+      - 'scripts/order-additional-authenticator-browser.mjs'
+      - 'server/orderBuckets.test.ts'
+      - 'scripts/render-start.sh'
+      - '.github/workflows/h2-reserva-pro.yml'
+permissions:
+  contents: read
+jobs:
+  reserve-integrity:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    services:
+      mysql:
+        image: mysql:8.4
+        env:
+          MYSQL_ROOT_PASSWORD: isolated-reserve
+          MYSQL_DATABASE: h2_reserve_test
+        ports: ['3306:3306']
+        options: >-
+          --health-cmd="mysqladmin ping -h 127.0.0.1 -pisolated-reserve"
+          --health-interval=10s --health-timeout=5s --health-retries=12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: npm install -g pnpm@10.4.1
+      - run: pnpm install --frozen-lockfile
+      - name: Warranty lifecycle, access isolation and existing login regressions
+        env:
+          H2_RESERVE_TEST_DB_URL: mysql://root:isolated-reserve@127.0.0.1:3306/h2_reserve_test
+        run: pnpm exec vitest run server/orderReserve.test.ts server/orderReserve.mysql.test.ts server/orderLoginVisibility.test.ts server/orderAdditionalAuthenticatorPanel.test.ts server/orderBuckets.test.ts server/deliveredOrderGuideAccess.test.ts server/adminOrdersExtraGroupsLayout.test.ts
+      # Run the original authenticator regression independently of its
+      # unchanged strict scope guard. This is evidence only; it does not
+      # override that guard or grant merge/publication approval.
+      - name: Original login privacy and presentation regressions
+        env:
+          MYSQL_CONTAINER_ID: ${{ job.services.mysql.id }}
+          LOGIN_TEST_DB_URL: mysql://root:isolated-reserve@127.0.0.1:3306/h2_login_test
+        run: |
+          # Separate disposable schema for the original migration/access suite.
+          docker exec "$MYSQL_CONTAINER_ID" mysql -uroot -pisolated-reserve -e 'CREATE DATABASE h2_login_test'
+          node --test scripts/order-login-render-compat.test.mjs
+          pnpm exec vitest run server/orderAuthenticatorPanelVisual.test.ts server/orderLoginImprovements.test.ts server/adminAuthenticatorOrder.test.ts server/adminAuthenticatorVault.test.ts server/emailDeliveryPrivacy.test.ts
+      - name: Verify Render preparation scripts
+        run: |
+          node --input-type=module <<'JS'
+          import fs from 'node:fs';
+          import {execFileSync} from 'node:child_process';
+          for(const match of fs.readFileSync('Dockerfile','utf8').matchAll(/&& node (scripts\/[^\s]+)/g)){
+            if(!/^scripts\/[A-Za-z0-9._/-]+\.mjs$/.test(match[1]))throw Error('Unexpected preparation path');
+            execFileSync(process.execPath,[match[1]],{stdio:'inherit'});
+          }
+          JS
+      - name: Build actual Render application without deployment
+        run: pnpm build
+
+      - name: Install isolated Chromium
+        run: |
+          npm install --prefix /tmp/h2-reserve-browser --no-package-lock --no-audit --no-fund playwright@1.58.2
+          /tmp/h2-reserve-browser/node_modules/.bin/playwright install --with-deps chromium
+      - name: Browser scenarios for actual reserve components (synthetic metadata)
+        env:
+          H2_RESERVE_BROWSER: /tmp/h2-reserve-browser
+        run: node scripts/test-order-reserve-browser.mjs
+      - name: Original synthetic authenticator browser regression
+        run: |
+          pnpm exec esbuild scripts/order-additional-authenticator-fixture.ts --bundle --platform=node --format=esm --outfile=/tmp/h2-reserve-browser/totp-fixture.mjs
+          cp scripts/order-additional-authenticator-browser.mjs /tmp/h2-reserve-browser/smoke.mjs
+          node /tmp/h2-reserve-browser/smoke.mjs
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: h2-reserve-visual-validation
+          path: artifacts/h2-reserve
+          if-no-files-found: ignore
+          retention-days: 7

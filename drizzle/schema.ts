@@ -731,11 +731,28 @@ export const orderAdditionalLogins = mysqlTable("orderAdditionalLogins", {
   authenticatorQrMimeType: varchar("authenticatorQrMimeType", { length: 64 }),
   authenticatorQrUpdatedAt: timestamp("authenticatorQrUpdatedAt"),
   releasedToClient: int("releasedToClient").notNull().default(0),
+  reserveState: varchar("reserveState", { length: 16 }),
+  reserveRevision: int("reserveRevision").notNull().default(0),
+  reserveLabel: varchar("reserveLabel", { length: 80 }),
+  reserveChangedAt: timestamp("reserveChangedAt"),
   createdAt: timestamp("createdAt").defaultNow().notNull(),
   updatedAt: timestamp("updatedAt").defaultNow().onUpdateNow().notNull(),
 });
 export type OrderAdditionalLogin = typeof orderAdditionalLogins.$inferSelect;
 export type InsertOrderAdditionalLogin = typeof orderAdditionalLogins.$inferInsert;
+
+// Metadata-only warranty audit; never store credentials or tokens.
+export const orderReserveEvents = mysqlTable("orderReserveEvents", {
+  id: int("id").autoincrement().primaryKey(),
+  registrationId: int("registrationId").notNull(),
+  additionalLoginId: int("additionalLoginId").notNull(),
+  action: varchar("action", { length: 24 }).notNull(),
+  fromState: varchar("fromState", { length: 16 }),
+  toState: varchar("toState", { length: 16 }).notNull(),
+  revision: int("revision").notNull(),
+  actor: varchar("actor", { length: 128 }).notNull(),
+  createdAt: timestamp("createdAt").defaultNow().notNull(),
+}, t => ({ reserveHistory: index("idx_order_reserve_history").on(t.additionalLoginId, t.id), reserveRevision: uniqueIndex("uq_order_reserve_revision").on(t.additionalLoginId, t.revision) }));
 
 // Explicit release state for Login 1. Absence of a row preserves the legacy
 // visibility behavior of already-delivered orders.
