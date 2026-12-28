@@ -136,6 +136,29 @@ describe.skipIf(!dbUrl)("ValidraPay cart with isolated MySQL and simulated provi
    expect(await count("financialSales")).toBe(2);
    expect(f.transport.mock.calls.filter(([,init])=>init?.method==="POST")).toHaveLength(1);
  });
+ it("reconciles one paid cart under concurrent workers on a transport without SKIP LOCKED",async()=>{
+   const f=makeCart();
+   await runValidraCartCheckout(f.externalId,f.snapshot,true,f.client,true);
+   f.paid();
+   await pool.execute("UPDATE validra_cart_post_claims SET next_check_at=CURRENT_TIMESTAMP(3)+INTERVAL 60 SECOND WHERE external_id=?",[f.externalId]);
+   const restricted=drizzle(pool,{logger:{logQuery(query:string){
+     if(/FOR\s+UPDATE\s+SKIP\s+LOCKED/i.test(query))throw Error("Fixture transport rejects SKIP LOCKED");
+   }}});
+   vi.mocked(getDb).mockResolvedValue(restricted);
+   try{
+     expect(await processNextValidraCart(f.client)).toBe(false);
+     expect(f.transport).toHaveBeenCalledTimes(1);
+     await pool.execute("UPDATE validra_cart_post_claims SET next_check_at=CURRENT_TIMESTAMP(3)-INTERVAL 1 SECOND WHERE external_id=?",[f.externalId]);
+     const winners=await Promise.all([processNextValidraCart(f.client),processNextValidraCart(f.client)]);
+     expect(winners.filter(Boolean)).toHaveLength(1);
+     expect(await count("financialSales")).toBe(2);
+     expect(await count("orderStatusHistory")).toBe(2);
+     expect(await listOwnedValidraCartOrders(f.externalId,{customerId:21,phone})).toHaveLength(2);
+     expect(await processNextValidraCart(f.client)).toBe(false);
+     expect(f.transport.mock.calls.filter(([,init])=>init?.method==="POST")).toHaveLength(1);
+     expect(f.transport).toHaveBeenCalledTimes(2);
+   }finally{vi.mocked(getDb).mockResolvedValue(drizzle(pool));}
+ });
  it("releases an expired unpaid coupon only once and permits a new checkout",async()=>{
    const f=makeCart();
    await runValidraCartCheckout(f.externalId,f.snapshot,true,f.client,true);
