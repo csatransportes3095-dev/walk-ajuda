@@ -50,7 +50,12 @@ jobs:
       # unchanged strict scope guard. This is evidence only; it does not
       # override that guard or grant merge/publication approval.
       - name: Original login privacy and presentation regressions
+        env:
+          MYSQL_CONTAINER_ID: ${{ job.services.mysql.id }}
+          LOGIN_TEST_DB_URL: mysql://root:isolated-reserve@127.0.0.1:3306/h2_login_test
         run: |
+          # Separate disposable schema for the original migration/access suite.
+          docker exec "$MYSQL_CONTAINER_ID" mysql -uroot -pisolated-reserve -e 'CREATE DATABASE h2_login_test'
           node --test scripts/order-login-render-compat.test.mjs
           pnpm exec vitest run server/orderAuthenticatorPanelVisual.test.ts server/orderLoginImprovements.test.ts server/adminAuthenticatorOrder.test.ts server/adminAuthenticatorVault.test.ts server/emailDeliveryPrivacy.test.ts
       - name: Verify Render preparation scripts
