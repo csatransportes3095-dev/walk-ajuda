@@ -5587,11 +5587,8 @@ export async function deleteExpense(id: number, userId?: number) {
 export async function upsertOperational(data: InsertSpreadsheetOperational) {
   const db = await getDb();
   if (!db) throw new Error("Database connection failed");
-  const existing = await db.select().from(spreadsheetOperational).where(and(eq(spreadsheetOperational.userId, data.userId), eq(spreadsheetOperational.date, data.date))).limit(1);
-  if (existing.length > 0) {
-    return await db.update(spreadsheetOperational).set(data).where(and(eq(spreadsheetOperational.userId, data.userId), eq(spreadsheetOperational.date, data.date)));
-  }
-  return await db.insert(spreadsheetOperational).values(data);
+  const {saveSpreadsheetOperationalDay}=await import("./spreadsheet-ride-store");
+  return saveSpreadsheetOperationalDay(db,data);
 }
 
 export async function createOperational(data: InsertSpreadsheetOperational) {

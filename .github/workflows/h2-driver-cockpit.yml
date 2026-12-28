@@ -10,6 +10,11 @@ on:
       - 'client/src/components/ui/tabs.tsx'
       - 'shared/h2DriverCockpit.ts'
       - 'server/h2DriverCockpit.test.ts'
+      - 'server/spreadsheet-ride-store.ts'
+      - 'server/spreadsheetRide.mysql.test.ts'
+      - 'server/routers/spreadsheet.ts'
+      - 'server/db.ts'
+      - 'drizzle/schema.ts'
       - 'scripts/test-h2-driver-cockpit-browser.mjs'
       - '.github/workflows/h2-driver-cockpit.yml'
 permissions:
@@ -18,6 +23,16 @@ jobs:
   driver-cockpit:
     runs-on: ubuntu-24.04
     timeout-minutes: 15
+    services:
+      mysql:
+        image: mysql:8.4
+        env:
+          MYSQL_ROOT_PASSWORD: isolated-h2-ride
+          MYSQL_DATABASE: h2_driver_ride_test
+        ports: ['3306:3306']
+        options: >-
+          --health-cmd="mysqladmin ping -h 127.0.0.1 -pisolated-h2-ride"
+          --health-interval=10s --health-timeout=5s --health-retries=12
     steps:
       - uses: actions/checkout@v4
         with:
@@ -33,6 +48,10 @@ jobs:
           /tmp/h2-driver-ui/node_modules/.bin/playwright install --with-deps chromium
       - name: Test deterministic driver accounting
         run: pnpm exec vitest run server/h2DriverCockpit.test.ts
+      - name: Isolated MySQL ride transaction and concurrency
+        env:
+          H2_DRIVER_RIDE_DB_URL: mysql://root:isolated-h2-ride@127.0.0.1:3306/h2_driver_ride_test
+        run: pnpm exec vitest run server/spreadsheetRide.mysql.test.ts
       - name: Build without deployment
         run: pnpm build
       - name: Browser tests of real dashboard and module components
