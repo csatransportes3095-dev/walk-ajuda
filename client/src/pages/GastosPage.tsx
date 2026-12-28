@@ -1,5 +1,6 @@
 import { encodeWhatsappMessage } from "@shared/whatsappMessageText";
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useRef } from 'react';
+import { customerSessionResponseDisposition, onCustomerSessionResume, removeMatchingCustomerSessionValue } from '@/lib/customerSessionActivity';
 import { SpreadsheetPage } from './SpreadsheetPage';
 import { GastosLoginPage } from './GastosLoginPage';
 import { trpc } from '@/lib/trpc';
@@ -43,6 +44,7 @@ export function GastosPage() {
   // cp_token é a sessão oficial. Gastos usa gastos_token apenas como legado/fallback.
   // Isso impede um gastos_token antigo de derrubar uma sessão central válida.
   const [savedToken] = useState<string>(() => localStorage.getItem('cp_token') || localStorage.getItem(TOKEN_KEY) || '');
+  const centralSeen=useRef(Boolean(localStorage.getItem('cp_token')));
   const [isLoading, setIsLoading] = useState<boolean>(() => !!(localStorage.getItem('cp_token') || localStorage.getItem(TOKEN_KEY)));
 
   const logoutMutation = trpc.spreadsheet.logout.useMutation();
@@ -59,9 +61,31 @@ export function GastosPage() {
     { enabled: !!token && isLoggedIn, retry: 1, refetchOnWindowFocus: true, refetchInterval: 60000 },
   );
 
+  useEffect(()=>onCustomerSessionResume(()=>{
+    const current=localStorage.getItem('cp_token')||'';
+    const expected=token||savedToken;
+    if(current&&current!==expected){window.location.reload();return;}
+    if(current)centralSeen.current=true;
+    else if(expected&&centralSeen.current){
+      removeMatchingCustomerSessionValue(localStorage,TOKEN_KEY,expected);
+      setToken(null);setClientName(null);setRequiredProfilePhone(''); setIsLoggedIn(false);setIsLoading(false);
+    }
+  }),[token,savedToken]);
+
   useEffect(() => {
     if (!savedToken) { setIsLoading(false); return; }
     if (sessionQuery.isLoading) return;
+    const current=localStorage.getItem('cp_token')||'';
+    const disposition=customerSessionResponseDisposition(savedToken,current,centralSeen.current?'':localStorage.getItem(TOKEN_KEY)||'');
+    if(disposition==='replaced'){
+      // A response for a previous login cannot overwrite the current one.
+      if(current!==token)window.location.reload();
+      return;
+    }
+    if(disposition==='missing'){
+      removeMatchingCustomerSessionValue(localStorage,TOKEN_KEY,savedToken);
+      setToken(null);setClientName(null);setRequiredProfilePhone(''); setIsLoggedIn(false);setIsLoading(false);return;
+    }
 
     if (sessionQuery.data?.valid) {
       const phone = sessionQuery.data.phone || '';
@@ -75,6 +99,7 @@ export function GastosPage() {
       }
 
       // Sessão central válida: nunca volta para login por falha de metadado da planilha.
+      centralSeen.current=true;
       localStorage.setItem('cp_token', savedToken);
       localStorage.setItem(TOKEN_KEY, savedToken);
       setToken(savedToken);
@@ -98,16 +123,17 @@ export function GastosPage() {
 
     if (sessionQuery.isSuccess && !sessionQuery.data?.valid) {
       // Só aqui a sessão foi realmente invalidada pelo backend.
-      localStorage.removeItem(TOKEN_KEY);
-      localStorage.removeItem('cp_token');
+      removeMatchingCustomerSessionValue(localStorage,TOKEN_KEY,savedToken);
+      removeMatchingCustomerSessionValue(localStorage,'cp_token',savedToken);
       localStorage.removeItem(CLIENT_ID_KEY);
       localStorage.removeItem(CLIENT_NAME_KEY);
       setIsLoggedIn(false);
       setIsLoading(false);
     }
-  }, [savedToken, sessionQuery.isLoading, sessionQuery.isError, sessionQuery.isSuccess, sessionQuery.data, metadataQuery.data, navigate]);
+  }, [savedToken, token, sessionQuery.isLoading, sessionQuery.isError, sessionQuery.isSuccess, sessionQuery.data, metadataQuery.data, navigate]);
 
   const handleLoginSuccess = (newToken: string, newClientId: number, newClientName: string) => {
+    centralSeen.current=true;
     localStorage.setItem('cp_token', newToken);
     localStorage.setItem(TOKEN_KEY, newToken);
     localStorage.setItem(CLIENT_ID_KEY, String(newClientId));

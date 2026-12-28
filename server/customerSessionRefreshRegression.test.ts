@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import fs from 'node:fs';
-import { beginCustomerActivityRenewal, finishCustomerActivityRenewal } from '../client/src/lib/customerSessionActivity';
+import { beginCustomerActivityRenewal, finishCustomerActivityRenewal, customerSessionResponseDisposition, removeMatchingCustomerSessionValue } from '../client/src/lib/customerSessionActivity';
 
 describe('sessao persistente do cliente', () => {
   it('refresh da home nao apaga a sessao', () => {
@@ -86,5 +86,39 @@ describe('sessao persistente do cliente', () => {
     expect(app).toContain('if (isGastosRoute)');
     expect(app).toContain('if (isEmprestimoRoute)');
     expect(app).toContain('return <Router />;');
+  });
+});
+
+describe('retomada de sessão sem respostas antigas',()=>{
+  it('prioriza sempre a credencial central sobre o fallback antigo',()=>{
+    expect(customerSessionResponseDisposition('old','new','old')).toBe('replaced');
+    expect(customerSessionResponseDisposition('new','new','old')).toBe('current');
+    expect(customerSessionResponseDisposition('old','','old')).toBe('current');
+    // Caller suppresses the fallback once a canonical credential was observed.
+    expect(customerSessionResponseDisposition('old','','')).toBe('missing');
+    expect(customerSessionResponseDisposition('','','')).toBe('missing');
+  });
+  it('não apaga um login novo com uma resposta inválida de outro token',()=>{
+    const map=new Map([['cp_token','new'],['gastos_token','old']]);
+    const store={getItem:(key:string)=>map.get(key)??null,removeItem:(key:string)=>{map.delete(key);}};
+    removeMatchingCustomerSessionValue(store,'cp_token','old');
+    removeMatchingCustomerSessionValue(store,'gastos_token','old');
+    expect(map.get('cp_token')).toBe('new');
+    expect(map.has('gastos_token')).toBe(false);
+    removeMatchingCustomerSessionValue(store,'cp_token','new');
+    expect(map.has('cp_token')).toBe(false);
+  });
+  it('protege as respostas dos módulos que mantêm tokens legados e não pede OTP durante falha transitória do atendimento',()=>{
+    for(const path of ['client/src/pages/GastosPage.tsx','client/src/pages/EmprestimoPage.tsx','client/src/components/OnlineEntryPanel.tsx']){
+      const src=fs.readFileSync(path,'utf8');
+      expect(src).toContain('customerSessionResponseDisposition(');
+      expect(src).toContain('removeMatchingCustomerSessionValue(');
+      expect(src).toContain('onCustomerSessionResume(');
+      expect(src).toContain('centralSeen.current');
+    }
+    const entry=fs.readFileSync('client/src/components/OnlineEntryPanel.tsx','utf8');
+    expect(entry).toContain("localStorage.getItem('cp_token') || localStorage.getItem(ENTRY_TOKEN_KEY)");
+    expect(entry.indexOf('sessionQ.isError||sessionQ.isPending')).toBeLessThan(entry.indexOf('return <CustomerOtpLogin'));
+    expect(fs.readFileSync('client/src/components/CustomerOtpSiteGate.tsx','utf8')).toContain('return onCustomerSessionResume(sync)');
   });
 });

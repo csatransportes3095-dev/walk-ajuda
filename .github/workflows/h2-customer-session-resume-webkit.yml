@@ -1,0 +1,47 @@
+name: H2 customer session resume - WebKit
+on:
+  pull_request:
+    branches: [fix/h2ads-proxy-failover-20261213]
+    paths:
+      - 'client/src/lib/customerSessionActivity.ts'
+      - 'client/src/components/CustomerOtpSiteGate.tsx'
+      - 'client/src/components/OnlineEntryPanel.tsx'
+      - 'client/src/pages/GastosPage.tsx'
+      - 'client/src/pages/EmprestimoPage.tsx'
+      - 'server/customerSessionRefreshRegression.test.ts'
+      - 'server/customerOtpIphoneNavigation.test.ts'
+      - 'client/src/components/CustomerOtpLogin.tsx'
+      - 'shared/h2AutoLoginEmailNotice.ts'
+      - 'tests/customer-session-resume/browser.mjs'
+      - '.github/workflows/h2-customer-session-resume-webkit.yml'
+permissions:
+  contents: read
+jobs:
+  webkit-resume:
+    runs-on: macos-15
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Preserve server authentication, OTP and protected order routes
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          git diff --exit-code "$BASE_SHA" HEAD -- server/routers server/customerOtpAccess.ts server/customerSession.ts server/customerSessionPolicy.ts drizzle client/src/pages/OrderTracking.tsx shared/customerSessionPolicy.ts
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm exec vitest run server/customerSessionRefreshRegression.test.ts server/customerOtpIphoneNavigation.test.ts server/customerSessionPolicy.test.ts server/customerOtpCutoverRoutes.test.ts
+      - name: Synthetic same-origin WebKit storage and resume regression
+        run: |
+          npm install --prefix "$RUNNER_TEMP/h2-resume-webkit" --no-package-lock --no-audit --no-fund playwright@1.57.0
+          "$RUNNER_TEMP/h2-resume-webkit/node_modules/.bin/playwright" install webkit
+          export PLAYWRIGHT_MODULE="$RUNNER_TEMP/h2-resume-webkit/node_modules/playwright/index.mjs"
+          export CUSTOMER_SESSION_RESUME_BUNDLE="$RUNNER_TEMP/h2-session-resume.mjs"
+          pnpm exec esbuild client/src/lib/customerSessionActivity.ts --bundle --platform=browser --format=esm --outfile="$CUSTOMER_SESSION_RESUME_BUNDLE"
+          node tests/customer-session-resume/browser.mjs

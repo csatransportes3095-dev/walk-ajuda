@@ -1,4 +1,5 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
+import { customerSessionResponseDisposition, onCustomerSessionResume, removeMatchingCustomerSessionValue } from "@/lib/customerSessionActivity";
 import { AlertTriangle, ArrowLeft, BarChart3, KeyRound, LogOut, Package, WalletCards } from "lucide-react";
 import { trpc } from "@/lib/trpc";
 import { CustomerOtpLogin, type CustomerOtpResult } from "./CustomerOtpLogin";
@@ -10,7 +11,8 @@ type ProtectedRoute = 'gastos' | 'emprestimo';
 type Props = { onBack: () => void; onOpenCadastro: () => void; intendedRoute?: ProtectedRoute | null };
 
 export function OnlineEntryPanel({ onBack, onOpenCadastro, intendedRoute = null }: Props) {
-  const [token, setToken] = useState(() => localStorage.getItem(ENTRY_TOKEN_KEY) || localStorage.getItem('cp_token') || "");
+  const [token, setToken] = useState(() => localStorage.getItem('cp_token') || localStorage.getItem(ENTRY_TOKEN_KEY) || "");
+  const centralSeen=useRef(Boolean(localStorage.getItem('cp_token')));
   const authMode = trpc.customerPassword.authMode.useQuery(undefined, { retry: 1 });
   const [phone, setPhone] = useState("");
   const [password, setPassword] = useState("");
@@ -39,16 +41,38 @@ export function OnlineEntryPanel({ onBack, onOpenCadastro, intendedRoute = null 
   const routeMut = trpc.onlineSupport.entryRequestRoute.useMutation();
   const proofMut = trpc.onlineSupport.entrySubmitInstallmentProof.useMutation();
 
+  useEffect(()=>onCustomerSessionResume(()=>{
+    const central=localStorage.getItem('cp_token')||"";
+    if(central&&central!==token){
+      // Remount from the current identity; never reuse another account's UI.
+      window.location.reload();return;
+    }
+    if(central)centralSeen.current=true;
+    else if(token&&centralSeen.current){
+      removeMatchingCustomerSessionValue(localStorage,ENTRY_TOKEN_KEY,token);
+      setSelectedLoanId(null);setSelectedOrderId(null);setAutoRouteHandled(false);setToken("");
+    }
+  }),[token]);
+
   useEffect(() => {
-    if (sessionQ.data?.authenticated && token) {
+    if(!token||!sessionQ.data)return;
+    const central=localStorage.getItem('cp_token')||"";
+    const disposition=customerSessionResponseDisposition(token,central,centralSeen.current?"":localStorage.getItem(ENTRY_TOKEN_KEY)||"");
+    if(disposition==="replaced"){window.location.reload();return;}
+    if(disposition==="missing"){
+      removeMatchingCustomerSessionValue(localStorage,ENTRY_TOKEN_KEY,token);
+      setSelectedLoanId(null);setSelectedOrderId(null);setAutoRouteHandled(false);setToken("");return;
+    }
+    if (sessionQ.data.authenticated) {
+      centralSeen.current=true;
       localStorage.setItem(ENTRY_TOKEN_KEY, token);
       localStorage.setItem('cp_token', token);
       return;
     }
-    if (sessionQ.data && !sessionQ.data.authenticated && sessionQ.data.invalidSession) {
-      localStorage.removeItem(ENTRY_TOKEN_KEY);
-      localStorage.removeItem('cp_token');
-      setToken("");
+    if (!sessionQ.data.authenticated && sessionQ.data.invalidSession) {
+      removeMatchingCustomerSessionValue(localStorage,ENTRY_TOKEN_KEY,token);
+      removeMatchingCustomerSessionValue(localStorage,'cp_token',token);
+      setSelectedLoanId(null);setSelectedOrderId(null);setAutoRouteHandled(false);setToken("");
     }
   }, [sessionQ.data, token]);
 
@@ -82,9 +106,9 @@ export function OnlineEntryPanel({ onBack, onOpenCadastro, intendedRoute = null 
   const login = async () => { openCentralLogin(); };
 
   const logout = async () => {
-    if (token) await logoutMut.mutate({ token });
-    localStorage.removeItem(ENTRY_TOKEN_KEY);
-    localStorage.removeItem('cp_token');
+    if (token) await logoutMut.mutateAsync({ token });
+    removeMatchingCustomerSessionValue(localStorage,ENTRY_TOKEN_KEY,token);
+    removeMatchingCustomerSessionValue(localStorage,'cp_token',token);
     setToken("");
   };
 
@@ -209,12 +233,17 @@ export function OnlineEntryPanel({ onBack, onOpenCadastro, intendedRoute = null 
   };
 
   if (authMode.isPending || authMode.isError) return <p style={smallStyle}>{authMode.isError ? "Não foi possível verificar o acesso." : "Verificando autenticação..."}</p>;
+  if(authMode.data?.passwordless&&token&&(sessionQ.isError||sessionQ.isPending||sessionQ.data===undefined)){
+    return <div style={cardStyle}><p style={smallStyle}>{sessionQ.isError?"Não foi possível verificar sua sessão.":"Verificando sessão existente..."}</p>
+      {sessionQ.isError&&<button type="button" onClick={()=>void sessionQ.refetch()} style={primaryStyle}>Tentar novamente</button>}</div>;
+  }
   if (authMode.data?.passwordless && (!token || !sessionQ.data?.authenticated)) {
     return <CustomerOtpLogin title="ATENDIMENTO · H2 COLOMBIANO"
       onRegister={onOpenCadastro}
       onAuthenticated={async (result: CustomerOtpResult) => {
         localStorage.setItem("cp_token", result.token);
         localStorage.setItem(ENTRY_TOKEN_KEY, result.token);
+        centralSeen.current=true;
         setToken(result.token);
       }} />;
   }
