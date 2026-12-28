@@ -77,7 +77,7 @@ export function OrderReserveAdmin(){
     {q.isError&&<div role="alert" className="rounded-lg border border-amber-400/30 p-3 text-sm text-amber-200">Não foi possível confirmar a lista. Nenhuma ação foi realizada. <button onClick={()=>void q.refetch()} className="underline">Tentar novamente</button></div>}
     {q.isSuccess&&!q.isPlaceholderData&&q.data.rows.length===0&&<p className="rounded-xl border border-dashed border-slate-600 p-5 text-center text-sm text-slate-400">Nenhum registro neste filtro.</p>}
     {q.isSuccess&&!q.isPlaceholderData&&q.data.rows.map(row=>{
-      const whats=confirmed&&row.canNotify&&(row.state==="available"||row.state==="authorized");
+      const whats=confirmed&&row.canNotify&&["entregue","pedido_entregue"].includes(row.orderStatus||"")&&(row.state==="available"||row.state==="authorized");
       const allowed=confirmed&&!change.isPending;
       return <article key={row.id} className="space-y-3 rounded-xl border border-slate-700 bg-[#1b2331] p-3">
         <div className="flex flex-wrap items-start justify-between gap-2"><div className="min-w-0"><p className="text-xs text-slate-400">Pedido {row.orderNumber?"#"+row.orderNumber:"· registro "+row.registrationId} · {row.orderStatus||"Situação indisponível"}</p><h3 className="break-words font-semibold">{row.customerName||"Cadastro a conferir"}</h3><p className="break-words text-sm text-violet-200">{row.label||"Login "+row.displayOrder}</p></div><span className="rounded-full bg-slate-800 px-2 py-1 text-xs text-slate-300">{row.state?reserveLabels[row.state]:"Não classificado"}</span></div>

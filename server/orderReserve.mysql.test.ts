@@ -97,10 +97,12 @@ describe.skipIf(!url)("real isolated MySQL warranty workflow",()=>{
   });
   it("supports pre-delivery classification but no customer notice or authorization until delivery",async()=>{
     await cmd(5,"classify",0,303);
+    await expect(getOrderReserveNotice(db,{registrationId:303,id:5,expectedRevision:1})).rejects.toThrow("pedido entregue");
     await expect(cmd(5,"authorize",1,303)).rejects.toThrow("pedido entregue");
     expect(await customerReserveSummary(db,{...request,registrationId:303,orderNumber:3003})).toBeNull();
     await q("UPDATE orderStatusHistory SET status='entregue' WHERE registrationId=303");
     expect(await customerReserveSummary(db,{...request,registrationId:303,orderNumber:3003})).toEqual({available:1,authorized:0});
+    expect(new URL((await getOrderReserveNotice(db,{registrationId:303,id:5,expectedRevision:1})).url).searchParams.get("phone")).toBe("55"+phoneA);
     await cmd(5,"authorize",1,303);
     expect(await customerReserveSummary(db,{...request,registrationId:303,orderNumber:3003})).toEqual({available:0,authorized:1});
   });

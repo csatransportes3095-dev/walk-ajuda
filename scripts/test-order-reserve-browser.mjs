@@ -11,6 +11,7 @@ const mock=`
 import {useState,useSyncExternalStore} from "react";
 import {nextReserveState,reserveWhatsapp} from "./shared/orderReserve";
 let records=[{id:1,registrationId:101,displayOrder:2,label:"Login reserva 2",state:"available",revision:1,orderNumber:1001,orderStatus:"pedido_entregue",customerName:"Cliente demonstrativo",canNotify:true},{id:2,registrationId:101,displayOrder:3,label:null,state:null,revision:0,orderNumber:1001,orderStatus:"pedido_entregue",customerName:"Cliente demonstrativo",canNotify:true}];
+if(new URLSearchParams(location.search).has("pre-delivery"))for(const r of records)r.orderStatus="recebido";
 let listeners=new Set(),version=0;
 function publish(){version++;for(const fn of listeners)fn();}
 function subscribe(fn){listeners.add(fn);return()=>listeners.delete(fn);}
@@ -96,6 +97,14 @@ try{
   await page.getByRole("button",{name:/Utilizadas/}).click();await page.getByRole("button",{name:"Histórico",exact:true}).click();
   await page.getByText(/Reserva registrada/).waitFor();assert.equal(await page.getByRole("button",{name:"Avisar pelo WhatsApp"}).count(),0);
   assert.deepEqual(await page.evaluate(()=>window.fixtureChanges.map(x=>x.action)),["authorize","use"]);
+ });
+ await test("pre-delivery inventory permits classification but hides notice and disables authorization",async page=>{
+  await open(page,"?pre-delivery");await page.getByText("Cliente demonstrativo",{exact:true}).waitFor();
+  assert.equal(await page.getByRole("button",{name:"Avisar pelo WhatsApp"}).count(),0);
+  assert.equal(await page.getByRole("button",{name:"Autorizar garantia",exact:true}).isDisabled(),true);
+  await page.getByRole("button",{name:"+ Adicionar reserva existente",exact:true}).click();
+  await page.getByRole("button",{name:"Definir como reserva",exact:true}).waitFor();
+  assert.equal(await page.getByRole("button",{name:"Definir como reserva",exact:true}).isEnabled(),true);
  });
  await test("WhatsApp opens only after explicit click with fresh metadata, no external send",async(page,context)=>{
   await context.route(url=>url.hostname==="api.whatsapp.com",route=>route.fulfill({contentType:"text/plain",body:"Synthetic intercepted destination"}));

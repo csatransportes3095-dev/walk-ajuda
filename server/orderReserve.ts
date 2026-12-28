@@ -78,7 +78,8 @@ export async function getOrderReserveNotice(db:Db,input:{registrationId:number;i
   if(!row||row.revision!==input.expectedRevision||row.released!==0)fail("CONFLICT","Atualize a reserva antes de avisar.");
   const state=safeState(row.state);
   const owner=await orderOwner(db,input.registrationId);
-  if(!state||!owner||owner.approval!=="approved"||owner.status==="cancelado"||reservePhone(owner.phone)!==reservePhone(row.customerPhone))fail("FORBIDDEN","Titularidade atual não confirmada.");
+  if(!state||!owner||owner.approval!=="approved"||owner.status==="cancelado"||!reservePhone(owner.phone)||reservePhone(owner.phone)!==reservePhone(row.customerPhone))fail("FORBIDDEN","Titularidade atual não confirmada.");
+  if(!["entregue","pedido_entregue"].includes(owner.status))fail("CONFLICT","O aviso de garantia exige pedido entregue.");
   const [client]=await db.select({phone:customers.phone,blocked:customers.blocked,deletedAt:customers.deletedAt}).from(customers).where(eq(customers.phone,reservePhone(owner.phone))).limit(1);
   const url=client&&client.blocked===0&&!client.deletedAt?reserveWhatsapp(client.phone,state!):null;
   if(!url)fail("FORBIDDEN","Aviso indisponível para este cadastro ou estado.");
