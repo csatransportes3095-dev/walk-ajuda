@@ -22,6 +22,7 @@ import { ColombiaBot } from "@/components/ColombiaBot";
 import { StorefrontProductCard, type StorefrontCatalogItem, type StorefrontWarrantyTier } from "@/components/StorefrontProductCard";
 import { StorefrontFilters } from "@/components/StorefrontFilters";
 import { VipStorefrontBanner } from "@/components/VipStorefrontBanner";
+import { StorefrontServiceHub } from "@/components/StorefrontServiceHub";
 import { getCatalogCategory, catalogCategoryAvailability } from "@/lib/storefrontCategories";
 import { QuestionAudioRecorder, type AudioDraft } from "@/components/QuestionAudioRecorder";
 import { uploadOrderFileReliably } from "@/lib/reliableOrderUpload";
@@ -1119,13 +1120,6 @@ export default function Home() {
   const FOOTER_TEXT = settings?.footer_text || "";
   const SITE_NAME = settings?.site_name || "WALK AJUDA";
   const SITE_LOGO_URL = settings?.site_logo_url || "";
-  const shortcutLabel = (key: string, fallback: string) => settings?.[`home_shortcut_${key}_title`]?.trim() || fallback;
-  const shortcutSubtitle = (key: string, fallback: string) => settings?.[`home_shortcut_${key}_subtitle`]?.trim() || fallback;
-  const shortcutLogo = (key: string) => settings?.[`home_shortcut_${key}_logo_url`]?.trim() || "";
-  const shortcutUrl = (key: string, fallback: string) => {
-    const configured = settings?.[`home_shortcut_${key}_url`]?.trim();
-    return configured && /^\/[a-z0-9/_?#=&%-]*$/i.test(configured) && !configured.startsWith("//") ? configured : fallback;
-  };
   const VIDEO_URL = settings?.video_url || "";
   const [videoError, setVideoError] = useState(false);
   const [videoLoaded, setVideoLoaded] = useState(false);
@@ -5363,83 +5357,7 @@ export default function Home() {
         </div>
 
         {step==="home"&&customerSessionToken.length>=32&&<div className="container pb-3"><AssignedCouponsPanel coupons={assigned.coupons} suspended={!giftsEnabled} failed={assigned.failed} onRetry={assigned.refresh}/></div>}
-        <div data-testid="storefront-quick-services" className="h2-storefront-quick-services container pb-2 sm:pb-4">
-          <p className="mb-1.5 text-[11px] font-bold uppercase tracking-wide text-slate-400 sm:hidden">Meus serviços</p>
-          <div className="grid grid-cols-2 gap-1.5 sm:gap-3">
-            <button data-h2-service="orders" onClick={() => { window.location.href = settings?.home_btn2_url?.startsWith('/') && !settings.home_btn2_url.startsWith('//') ? settings.home_btn2_url : '/acompanhar'; }} className="group flex min-h-[44px] min-w-0 items-center gap-2 rounded-xl sm:rounded-2xl border border-cyan-400/35 bg-gradient-to-br from-cyan-500/15 to-blue-500/10 px-2.5 py-1.5 text-left sm:py-3 shadow-[0_0_18px_rgba(34,211,238,0.08)] transition-all hover:border-cyan-300/60 hover:bg-cyan-500/20 active:scale-[0.98] sm:min-h-[86px] sm:gap-3 sm:px-4" aria-label={settings?.home_btn2_text || "Acompanhar pedido"} title={settings?.home_btn2_text || "Acompanhar pedido"}>
-              <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-md sm:rounded-xl bg-cyan-400/15 text-cyan-200 ring-1 ring-cyan-300/25 sm:h-10 sm:w-10"><Package className="h-4 w-4 sm:hidden" aria-hidden="true" />{settings?.home_btn2_logo_url ? <img src={settings.home_btn2_logo_url} alt="" className="hidden h-7 w-7 object-contain sm:block" /> : <Clock className="hidden h-5 w-5 sm:block" />}</span>
-              <span className="min-w-0"><span className="block break-words text-[11px] font-bold leading-tight text-white sm:text-xs sm:font-black sm:uppercase sm:tracking-wide">{settings?.home_btn2_text || "Acompanhar pedido"}</span><span className="mt-1 hidden whitespace-pre-line text-[10px] leading-tight text-cyan-100/60 sm:block">{settings?.home_btn2_subtitle || "Ver andamento"}</span></span>
-            </button>
-            <button data-h2-service="loan" onClick={() => { window.location.href = shortcutUrl('loan', '/emprestimo'); }} className="group flex min-h-[44px] min-w-0 items-center gap-2 rounded-xl sm:rounded-2xl border border-amber-400/35 bg-gradient-to-br from-amber-500/15 to-orange-500/10 px-2.5 py-1.5 text-left sm:py-3 shadow-[0_0_18px_rgba(251,191,36,0.08)] transition-all hover:border-amber-300/60 hover:bg-amber-500/20 active:scale-[0.98] sm:min-h-[86px] sm:gap-3 sm:px-4" aria-label={shortcutLabel("loan", "Empréstimo")} title={shortcutLabel("loan", "Empréstimo")}>
-              <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-md sm:rounded-xl bg-amber-400/15 text-amber-200 ring-1 ring-amber-300/25 sm:h-10 sm:w-10"><Wallet className="h-4 w-4 sm:hidden" aria-hidden="true" />{shortcutLogo("loan") ? <img src={shortcutLogo("loan")} alt="" className="hidden h-7 w-7 object-contain sm:block" /> : <Ticket className="hidden h-5 w-5 sm:block" />}</span>
-              <span className="min-w-0"><span className="block break-words text-[11px] font-bold leading-tight text-white sm:text-xs sm:font-black sm:uppercase sm:tracking-wide">{shortcutLabel("loan", "Empréstimo")}</span><span className="mt-1 hidden whitespace-pre-line text-[10px] leading-tight text-amber-100/60 sm:block">{shortcutSubtitle("loan", "Consultar e solicitar")}</span></span>
-            </button>
-            <button data-h2-service="gastos" onClick={() => { window.location.href = shortcutUrl('gastos', '/gastos'); }} className="group flex min-h-[44px] min-w-0 items-center gap-2 rounded-xl sm:col-span-2 sm:rounded-2xl border border-emerald-400/35 bg-gradient-to-br from-emerald-500/15 to-green-500/10 px-2.5 py-1.5 text-left sm:py-3 shadow-[0_0_18px_rgba(52,211,153,0.08)] transition-all hover:border-emerald-300/60 hover:bg-emerald-500/20 active:scale-[0.98] sm:min-h-[86px] sm:gap-3 sm:px-4" aria-label={shortcutLabel("gastos", "Planilha de gastos")} title={shortcutLabel("gastos", "Planilha de gastos")}>
-              <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-md sm:rounded-xl bg-emerald-400/15 text-emerald-200 ring-1 ring-emerald-300/25 sm:h-10 sm:w-10"><BarChart3 className="h-4 w-4 sm:hidden" aria-hidden="true" />{shortcutLogo("gastos") ? <img src={shortcutLogo("gastos")} alt="" className="hidden h-7 w-7 object-contain sm:block" /> : <FileUp className="hidden h-5 w-5 sm:block" />}</span>
-              <span className="min-w-0"><span className="block break-words text-[11px] font-bold leading-tight text-white sm:text-xs sm:font-black sm:uppercase sm:tracking-wide">{shortcutLabel("gastos", "Planilha de gastos")}</span><span className="mt-1 hidden whitespace-pre-line text-[10px] leading-tight text-emerald-100/60 sm:block">{shortcutSubtitle("gastos", "Controle diário")}</span></span>
-            </button>
-            <button
-              type="button"
-              data-h2-service="vip"
-              onClick={() => { window.location.href = shortcutUrl('vip', '/parcelas-vip'); }}
-              className="group flex min-h-[44px] w-full min-w-0 items-center gap-2 rounded-xl sm:order-5 sm:rounded-2xl border border-amber-300/55 bg-gradient-to-br from-amber-500/22 to-orange-500/10 px-2.5 py-1.5 text-left sm:py-3 shadow-[0_0_24px_rgba(251,191,36,0.16)] transition-all hover:border-amber-200/80 hover:bg-amber-500/28 active:scale-[0.99] sm:min-h-[90px] sm:gap-3 sm:px-4"
-              aria-label={shortcutLabel("vip", "Pague suas parcelas")}
-              title={shortcutLabel("vip", "Pague suas parcelas")}
-            >
-              <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-md sm:h-10 sm:w-10 sm:rounded-xl bg-amber-400/15 text-amber-200 ring-1 ring-amber-300/35">
-                <CreditCard className="h-4 w-4 sm:hidden" aria-hidden="true" />{shortcutLogo("vip") ? <img src={shortcutLogo("vip")} alt="" className="hidden h-7 w-7 object-contain sm:block" /> : <CreditCard className="hidden h-5 w-5 sm:block" />}
-              </span>
-              <span className="min-w-0 flex-1">
-                <span className="block break-words text-[11px] font-bold leading-tight text-white sm:text-xs sm:font-black sm:uppercase sm:tracking-wide">{shortcutLabel("vip", "PAGUE SUAS PARCELAS")}</span>
-                <span className="mt-1 hidden text-[10px] leading-tight text-amber-100/75 sm:block">{shortcutSubtitle("vip", "Acesse suas parcelas VIP e faça o pagamento")}</span>
-              </span>
-            </button>
-            {(() => {
-              const schedule = myActiveScheduleQuery.data;
-              const isActive = schedule?.active === true;
-              const isConfirmed = isActive && schedule.status === 'confirmed';
-              const confirmedDate = isConfirmed && schedule.slotDate
-                ? new Intl.DateTimeFormat('pt-BR', { day: '2-digit', month: '2-digit', year: 'numeric', timeZone: 'UTC' }).format(new Date(`${schedule.slotDate}T12:00:00Z`))
-                : '';
-              const title = isConfirmed
-                ? 'Agendamento confirmado'
-                : isActive ? 'Agendamento disponível' : shortcutLabel('schedule', 'Agendamento para foto');
-              const subtitle = isConfirmed
-                ? `Confirmado: ${confirmedDate}${schedule.slotTime ? ` às ${schedule.slotTime}` : ''}`
-                : isActive ? 'Clique para agendar agora' : shortcutSubtitle('schedule', 'Aguardando liberação do ADM');
-
-              return (
-                <button
-                    type="button"
-                    data-h2-service="schedule"
-                    disabled={!isActive}
-                    onClick={() => { if (isActive) window.location.href = `/agendar/${schedule.token}`; }}
-                    className={`group col-span-2 flex min-h-[44px] w-full min-w-0 items-center gap-2 rounded-xl border px-2.5 py-1.5 text-left transition-all sm:order-4 sm:col-span-1 sm:rounded-2xl sm:py-3 sm:min-h-[90px] sm:gap-3 sm:px-4 ${isConfirmed
-                      ? 'h2-schedule-card-confirmed border-green-400/70 bg-gradient-to-br from-green-500/24 to-emerald-500/12 shadow-[0_0_24px_rgba(74,222,128,0.20)] hover:border-green-300/90 hover:bg-green-500/28 active:scale-[0.99]'
-                      : isActive
-                        ? 'h2-schedule-card-available border-cyan-400/70 bg-gradient-to-br from-cyan-500/22 to-sky-500/10 shadow-[0_0_24px_rgba(34,211,238,0.20)] hover:border-cyan-300/90 hover:bg-cyan-500/26 active:scale-[0.99]'
-                        : 'cursor-not-allowed border-violet-400/40 bg-gradient-to-br from-violet-500/16 to-fuchsia-500/8 shadow-[0_0_20px_rgba(167,139,250,0.09)]'
-                    }`}
-                    aria-label={title}
-                    title={title}
-                  >
-                    <span className={`flex h-6 w-6 shrink-0 items-center justify-center rounded-md ring-1 sm:h-10 sm:w-10 sm:rounded-xl ${isConfirmed
-                      ? 'bg-green-400/15 text-green-200 ring-green-300/40'
-                      : isActive
-                        ? 'bg-cyan-400/15 text-cyan-200 ring-cyan-300/40'
-                        : 'bg-violet-400/15 text-violet-200 ring-violet-300/30'}`}>
-                      <CalendarDays className="h-4 w-4 sm:hidden" aria-hidden="true" />{shortcutLogo("schedule") ? <img src={shortcutLogo("schedule")} alt="" className="hidden h-7 w-7 object-contain sm:block" /> : <CalendarDays className="hidden h-5 w-5 sm:block" />}
-                    </span>
-                    <span className="min-w-0 flex-1">
-                      <span className="block break-words text-[11px] font-bold leading-tight text-white sm:text-xs sm:font-black sm:uppercase sm:tracking-wide">{title}</span>
-                      <span className={`mt-1 hidden text-[10px] leading-tight sm:block ${isConfirmed ? 'text-green-100/80' : isActive ? 'text-cyan-100/80' : 'text-violet-100/75'}`}>{subtitle}</span>
-                    </span>
-                    <ChevronDown aria-hidden="true" className="h-4 w-4 shrink-0 -rotate-90 text-slate-300 sm:hidden" />
-                </button>
-              );
-            })()}
-          </div>
-        </div>
+        <StorefrontServiceHub settings={settings} schedule={myActiveScheduleQuery.data} />
       </header>
 
 
