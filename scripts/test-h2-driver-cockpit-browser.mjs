@@ -54,7 +54,7 @@ function RideTabsFixture(){const [tab,setTab]=useState('analisador');return <Tab
 createRoot(document.getElementById('root')).render(location.pathname==='/entry-fixture'?<EntryFixture/>:location.pathname==='/history-fixture'?<HistoryFixture/>:location.pathname==='/ride-tabs-fixture'?<RideTabsFixture/>:location.pathname==='/ride-fixture'?<H2DriverRideAnalyzer token="fixture-not-real" onRegistered={()=>{window.rideRefresh=(window.rideRefresh||0)+1;}}/>:<App/>);
 `,resolveDir:root,sourcefile:'driver-cockpit-harness.tsx',loader:'tsx'},
  bundle:true,write:false,platform:'browser',format:'iife',jsx:'automatic',define:{'process.env.NODE_ENV':'"production"'},tsconfig:'tsconfig.json',
- plugins:[{name:'synthetic-driver-data',setup(b){b.onResolve({filter:/^@\/lib\/trpc$/},()=>({path:'fixture',namespace:'mock-trpc'}));b.onLoad({filter:/.*/,namespace:'mock-trpc'},()=>({contents:mock,loader:'js'}));}}]
+ plugins:[{name:'synthetic-driver-data',setup(b){b.onResolve({filter:/^@\/lib\/trpc$/},()=>({path:'fixture',namespace:'mock-trpc'}));b.onLoad({filter:/.*/,namespace:'mock-trpc'},()=>({contents:mock,loader:'js',resolveDir:root}));}}]
 });
 const assets=await fs.readdir('dist/public/assets');
 const css=(await Promise.all(assets.filter(n=>n.endsWith('.css')).map(n=>fs.readFile(path.join('dist/public/assets',n),'utf8')))).join('\n');
