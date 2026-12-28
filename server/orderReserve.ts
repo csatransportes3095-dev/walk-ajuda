@@ -1,4 +1,4 @@
-import {and,desc,eq,isNotNull,sql} from "drizzle-orm";
+import {and,count,desc,eq,gte,inArray,isNotNull,isNull,lt} from "drizzle-orm";
 import {TRPCError} from "@trpc/server";
 import {customers,orderAdditionalLogins,orderReserveEvents,orderStatusHistory} from "../drizzle/schema";
 import {reserveChangeSchema,reserveStateSchema,nextReserveState,reservePhone,reserveWhatsapp,type ReserveChange,type ReserveState} from "../shared/orderReserve";
@@ -51,28 +51,79 @@ export async function changeOrderReserve(db:Db,raw:ReserveChange,actor:string){
   },{isolationLevel:"read committed"});
 }
 type ListInput={state:ReserveState|"all"|"candidates";search:string;beforeId?:number};
+const inventoryProjection={
+  id:orderAdditionalLogins.id,registrationId:orderAdditionalLogins.registrationId,displayOrder:orderAdditionalLogins.displayOrder,
+  state:orderAdditionalLogins.reserveState,revision:orderAdditionalLogins.reserveRevision,label:orderAdditionalLogins.reserveLabel,
+  changedAt:orderAdditionalLogins.reserveChangedAt,phone:orderAdditionalLogins.customerPhone,legacyLabel:orderAdditionalLogins.label,
+  released:orderAdditionalLogins.releasedToClient,
+};
+type InventoryRow={
+  id:number;registrationId:number;displayOrder:number;state:ReserveState|null;revision:number;
+  label:string|null;changedAt:Date|null;orderNumber:number|null;orderStatus:string|null;customerName:string|null;canNotify:boolean;
+};
+const inventorySearchText=(value:unknown)=>String(value??"").normalize("NFD").replace(/[\u0300-\u036f]/g,"").toLowerCase();
+const INVENTORY_PAGE_SIZE=40;
+const INVENTORY_SEARCH_BATCHES=5;
 export async function listOrderReserves(db:Db,input:ListInput){
-  // Explicit projection: never load secrets into the reserve inventory.
-  const search=input.search.trim();
-  const stateClause=input.state==="candidates"?sql`a.reserveState IS NULL AND a.displayOrder>=2 AND a.releasedToClient=0`:input.state==="all"?sql`a.reserveState IS NOT NULL`:sql`a.reserveState=${input.state}`;
-  // Historical labels are searchable only for unclassified candidates; never infer a warranty from a label.
-  const term="%"+search+"%";
-  const legacySearch=input.state==="candidates"?sql`OR a.label LIKE ${term}`:sql``;
-  const searchClause=search?sql`AND (CAST(h.orderNumber AS CHAR) LIKE ${term} OR a.reserveLabel LIKE ${term} ${legacySearch} OR c.name LIKE ${term} OR h.customerPhone LIKE ${term})`:sql``;
-  let stage:"inventory"|"counts"="inventory";
+  // Read only a small projection from each table. No cross-table joins, correlated subqueries,
+  // credential columns, or writes. This also avoids mixed-collation column comparisons.
+  const search=inventorySearchText(input.search.trim());
+  const stateClause=input.state==="candidates"
+    ?and(isNull(orderAdditionalLogins.reserveState),gte(orderAdditionalLogins.displayOrder,2),eq(orderAdditionalLogins.releasedToClient,0))
+    :input.state==="all"?isNotNull(orderAdditionalLogins.reserveState):eq(orderAdditionalLogins.reserveState,input.state);
+  let stage:"inventory"|"history"|"customers"|"counts"="inventory";
   try{
-  const [rows]=await db.execute(sql`SELECT a.id,a.registrationId,a.displayOrder,a.reserveState AS state,a.reserveRevision AS revision,a.reserveLabel AS label,CASE WHEN a.reserveState IS NULL THEN a.label ELSE NULL END AS legacyLabel,a.reserveChangedAt AS changedAt,h.orderNumber,h.status AS orderStatus,c.name AS customerName,
-    CASE WHEN CAST(h.customerPhone AS BINARY)=CAST(a.customerPhone AS BINARY) AND h.approval='approved' AND h.status<>'cancelado' AND h.orderNumber IS NOT NULL AND NOT EXISTS(SELECT 1 FROM orderStatusHistory hx WHERE hx.registrationId=a.registrationId AND hx.orderNumber IS NOT NULL AND hx.orderNumber<>h.orderNumber) AND c.id IS NOT NULL AND c.blocked=0 AND c.deletedAt IS NULL THEN 1 ELSE 0 END AS contactAllowed
-    FROM orderAdditionalLogins a
-    LEFT JOIN orderStatusHistory h ON h.id=(SELECT h2.id FROM orderStatusHistory h2 WHERE h2.registrationId=a.registrationId ORDER BY h2.createdAt DESC,h2.id DESC LIMIT 1)
-    LEFT JOIN customers c ON c.phone=CAST(h.customerPhone AS BINARY)
-    WHERE ${stateClause} ${searchClause} ${input.beforeId?sql`AND a.id<${input.beforeId}`:sql``}
-    ORDER BY a.id DESC LIMIT 41`);
-  stage="counts";
-  const [counts]=await db.execute(sql`SELECT reserveState AS state,COUNT(*) AS count FROM orderAdditionalLogins WHERE reserveState IS NOT NULL GROUP BY reserveState`);
-  type Row={id:number;registrationId:number;displayOrder:number;state:string|null;revision:number;label:string|null;legacyLabel:string|null;changedAt:string|Date|null;orderNumber:number|null;orderStatus:string|null;customerName:string|null;contactAllowed:number|string};
-  const data=(rows as unknown as Row[]).slice(0,40).map(({contactAllowed,legacyLabel,...row})=>({...row,label:row.label??(row.state===null?legacyLabel:null),state:safeState(row.state),canNotify:Number(contactAllowed)===1}));
-  return{rows:data,nextCursor:(rows as unknown as Row[]).length>40?data[data.length-1].id:null,counts:Object.fromEntries((counts as unknown as {state:string;count:number|string}[]).map(row=>[row.state,Number(row.count)]))};
+    const data:InventoryRow[]=[];
+    let beforeId=input.beforeId;
+    let nextCursor:number|null=null;
+    pages: for(let page=0;page<(search?INVENTORY_SEARCH_BATCHES:1);page++){
+      stage="inventory";
+      const raw=await db.select(inventoryProjection).from(orderAdditionalLogins)
+        .where(and(stateClause,beforeId===undefined?undefined:lt(orderAdditionalLogins.id,beforeId)))
+        .orderBy(desc(orderAdditionalLogins.id)).limit(INVENTORY_PAGE_SIZE+1);
+      const batch=raw.slice(0,INVENTORY_PAGE_SIZE),more=raw.length>INVENTORY_PAGE_SIZE;
+      if(!batch.length){nextCursor=null;break;}
+      stage="history";
+      const ids=[...new Set(batch.map(row=>row.registrationId))];
+      // Bound concurrent reads. Only the latest status and up to two distinct order numbers
+      // are needed, so large historical orders never require fetching their entire history.
+      type Owner={phone:string;status:string;approval:string;orderNumber:number|null;unambiguous:boolean};
+      const owners=new Map<number,Owner>();
+      for(let offset=0;offset<ids.length;offset+=8){
+        await Promise.all(ids.slice(offset,offset+8).map(async registrationId=>{
+          const [row]=await db.select({phone:orderStatusHistory.customerPhone,status:orderStatusHistory.status,approval:orderStatusHistory.approval,orderNumber:orderStatusHistory.orderNumber})
+            .from(orderStatusHistory).where(eq(orderStatusHistory.registrationId,registrationId))
+            .orderBy(desc(orderStatusHistory.createdAt),desc(orderStatusHistory.id)).limit(1);
+          if(!row)return;
+          const numbers=row.orderNumber?await db.selectDistinct({orderNumber:orderStatusHistory.orderNumber}).from(orderStatusHistory)
+            .where(and(eq(orderStatusHistory.registrationId,registrationId),isNotNull(orderStatusHistory.orderNumber))).limit(2):[];
+          owners.set(registrationId,{...row,unambiguous:numbers.length===1&&numbers[0].orderNumber===row.orderNumber});
+        }));
+      }
+      stage="customers";
+      const phones=[...new Set([...owners.values()].map(owner=>owner.phone).filter(Boolean))];
+      const clients=phones.length?await db.select({phone:customers.phone,name:customers.name,blocked:customers.blocked,deletedAt:customers.deletedAt})
+        .from(customers).where(inArray(customers.phone,phones)):[];
+      const clientByPhone=new Map(clients.map(client=>[client.phone,client]));
+      for(let i=0;i<batch.length;i++){
+        const row=batch[i],owner=owners.get(row.registrationId),client=owner?clientByPhone.get(owner.phone):undefined;
+        beforeId=row.id;
+        const state=safeState(row.state);
+        const label=row.label??(state===null?row.legacyLabel:null);
+        const canNotify=Boolean(owner&&owner.unambiguous&&owner.orderNumber&&owner.phone&&owner.phone===row.phone&&owner.approval==="approved"&&owner.status!=="cancelado"&&client&&client.blocked===0&&client.deletedAt===null&&row.released===0&&row.displayOrder>=2);
+        if(!search||[owner?.orderNumber,label,client?.name,owner?.phone].some(value=>inventorySearchText(value).includes(search))){
+          // Explicit response fields: never return the internal phone or historical credential values.
+          data.push({id:row.id,registrationId:row.registrationId,displayOrder:row.displayOrder,state,revision:row.revision,label,changedAt:row.changedAt,orderNumber:owner?.orderNumber??null,orderStatus:owner?.status??null,customerName:client?.name??null,canNotify});
+          if(data.length===INVENTORY_PAGE_SIZE){nextCursor=i<batch.length-1||more?row.id:null;break pages;}
+        }
+      }
+      nextCursor=more?beforeId!:null;
+      if(!more)break;
+    }
+    stage="counts";
+    const counts=await db.select({state:orderAdditionalLogins.reserveState,count:count()}).from(orderAdditionalLogins)
+      .where(isNotNull(orderAdditionalLogins.reserveState)).groupBy(orderAdditionalLogins.reserveState);
+    return{rows:data,nextCursor,counts:Object.fromEntries(counts.map(row=>[safeState(row.state)!,Number(row.count)]))};
   }catch(error){
     // Do not log the driver message, SQL, bind parameters or stack: they may contain customer data.
     const outer=error as {code?:unknown;errno?:unknown;cause?:{code?:unknown;errno?:unknown}}|null;

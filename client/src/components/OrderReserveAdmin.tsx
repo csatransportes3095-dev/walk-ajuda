@@ -76,7 +76,7 @@ export function OrderReserveAdmin(){
     {state==="candidates"?<p className="text-xs text-slate-400">Aqui aparecem os logins adicionais já cadastrados e ainda não liberados, incluindo os nomes antigos. Confira o titular e defina apenas os logins que realmente são reservas. Nenhum registro é classificado automaticamente.</p>:<p className="text-xs text-slate-400">Já tinha logins de reserva antes deste módulo? Use “Adicionar reserva existente” para localizar os registros antigos pelo nome, cliente, telefone ou pedido. Eles continuam separados das reservas classificadas.</p>}
     {q.isFetching&&<p role="status" className="text-xs text-slate-400">Atualizando reservas…</p>}
     {q.isError&&<div role="alert" className="rounded-lg border border-amber-400/30 p-3 text-sm text-amber-200">Não foi possível confirmar a lista. Nenhuma ação foi realizada. <button onClick={()=>void q.refetch()} className="underline">Tentar novamente</button></div>}
-    {q.isSuccess&&!q.isPlaceholderData&&q.data.rows.length===0&&<p className="rounded-xl border border-dashed border-slate-600 p-5 text-center text-sm text-slate-400">Nenhum registro neste filtro.</p>}
+    {q.isSuccess&&!q.isPlaceholderData&&q.data.rows.length===0&&<p className="rounded-xl border border-dashed border-slate-600 p-5 text-center text-sm text-slate-400">{q.data.nextCursor?"Nenhum registro nesta página. Use Próxima para continuar a busca.":"Nenhum registro neste filtro."}</p>}
     {q.isSuccess&&!q.isPlaceholderData&&q.data.rows.map(row=>{
       const whats=confirmed&&row.canNotify&&["entregue","pedido_entregue"].includes(row.orderStatus||"")&&(row.state==="available"||row.state==="authorized");
       const allowed=confirmed&&!change.isPending;

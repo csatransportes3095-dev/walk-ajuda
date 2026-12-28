@@ -58,6 +58,21 @@ describe.skipIf(!url)("real isolated MySQL warranty workflow",()=>{
     expect((await q("SELECT releasedToClient,loginPassword FROM orderAdditionalLogins WHERE id=1"))[0]).toEqual({releasedToClient:0,loginPassword:"synthetic-legacy-value"});
     expect((await q("SELECT id FROM orderAdditionalLogins WHERE registrationId=101 AND releasedToClient=1 AND reserveState IS NULL")).map((r:any)=>r.id)).toEqual([2]);
   });
+  it("lists an already classified reserve on a SQL transport that rejects joins and nested selects",async()=>{
+    const statements:string[]=[];
+    const portable=drizzle(pool,{logger:{logQuery(query:string){
+      statements.push(query);
+      if(/\bjoin\b|\bnot\s+exists\b/i.test(query)||(query.match(/\bselect\b/gi)||[]).length>1)throw Error("Unsupported complex query in compatibility fixture");
+    }}});
+    const result=await listOrderReserves(portable,{state:"available",search:""});
+    expect(result.rows).toHaveLength(1);
+    expect(result.rows[0]).toMatchObject({id:1,state:"available",label:"Login reserva 2",orderNumber:1001,canNotify:true});
+    expect(result.counts.available).toBe(1);
+    expect(statements.length).toBeGreaterThan(3);
+    expect(JSON.stringify(result)).not.toMatch(/synthetic-legacy-value|synthetic-test-code|loginPassword|authCode|customerPhone|contactPhone/);
+    expect(await listOrderReserves(portable,{state:"available",search:"cliente teste a"})).toEqual(result);
+    expect((await q("SELECT COUNT(*) AS total FROM orderReserveEvents"))[0].total).toBe(1);
+  });
   it("rejects an already released record, mismatched order, stale revision and unauthorized customer",async()=>{
     await expect(cmd(2,"classify",0)).rejects.toThrow("ainda não liberados");
     await expect(cmd(3,"classify",0)).rejects.toThrow("não encontrado");
@@ -119,4 +134,21 @@ describe.skipIf(!url)("real isolated MySQL warranty workflow",()=>{
     await cmd(5,"authorize",1,303);
     expect(await customerReserveSummary(db,{...request,registrationId:303,orderNumber:3003})).toEqual({available:0,authorized:1});
   });
+  it("paginates large legacy inventories without silently losing older search results",async()=>{
+    const rows=Array.from({length:241},(_,index)=>[1000+index,101,10+index,phoneA,index===0?"Reserva antiga exclusiva":"Outro registro"]);
+    await q("INSERT INTO orderAdditionalLogins(id,registrationId,displayOrder,customerPhone,label) VALUES ?",[rows]);
+    try{
+      const first=await listOrderReserves(db,{state:"candidates",search:""});
+      expect(first.rows).toHaveLength(40);expect(first.nextCursor).toBe(1201);
+      const second=await listOrderReserves(db,{state:"candidates",search:"",beforeId:first.nextCursor!});
+      expect(second.rows).toHaveLength(40);expect(second.rows.some(row=>first.rows.some(old=>old.id===row.id))).toBe(false);
+      const search1=await listOrderReserves(db,{state:"candidates",search:"reserva antiga exclusiva"});
+      expect(search1.rows).toHaveLength(0);expect(search1.nextCursor).toBe(1041);
+      const search2=await listOrderReserves(db,{state:"candidates",search:"reserva antiga exclusiva",beforeId:search1.nextCursor!});
+      expect(search2.rows.map(row=>row.id)).toEqual([1000]);
+      expect(search2.nextCursor).toBeNull();
+      expect((await q("SELECT reserveState,reserveRevision,releasedToClient FROM orderAdditionalLogins WHERE id=1000"))[0]).toEqual({reserveState:null,reserveRevision:0,releasedToClient:0});
+    }finally{await q("DELETE FROM orderAdditionalLogins WHERE id BETWEEN 1000 AND 1240");}
+  });
+
 });
