@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { trpc } from "@/lib/trpc";
-import { beginCustomerActivityRenewal, finishCustomerActivityRenewal, type CustomerActivityRenewal } from "@/lib/customerSessionActivity";
+import { beginCustomerActivityRenewal, finishCustomerActivityRenewal, onCustomerSessionResume, type CustomerActivityRenewal } from "@/lib/customerSessionActivity";
 import { useLocation } from "wouter";
 import { CustomerOtpLogin, type CustomerOtpResult } from "./CustomerOtpLogin";
 
@@ -26,15 +26,7 @@ export function CustomerOtpSiteGate({ children }: { children: React.ReactNode })
       setToken(previous=>previous===current?previous:current);
       setConfirmedToken(previous=>previous===current?previous:"");
     };
-    const onStorage=(event:StorageEvent)=>{if(event.key==="cp_token"||event.key===null)sync();};
-    window.addEventListener("storage",onStorage);
-    window.addEventListener("pageshow",sync);
-    window.addEventListener("focus",sync);
-    return ()=>{
-      window.removeEventListener("storage",onStorage);
-      window.removeEventListener("pageshow",sync);
-      window.removeEventListener("focus",sync);
-    };
+    return onCustomerSessionResume(sync);
   }, []);
 
   useEffect(() => {
