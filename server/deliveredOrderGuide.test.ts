@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { readFileSync } from "node:fs";
+import { canonicalizeGuideImages, guideImageSlug } from "./deliveredOrderGuideImages";
 
 const admin = readFileSync("client/src/pages/AdminOrders.tsx", "utf8");
 const editor = readFileSync("client/src/components/OrderDeliveredGuide.tsx", "utf8");
@@ -62,5 +63,41 @@ describe("Pedido Entregue: orientações visuais por pedido", () => {
     expect(api).toContain("deliveredOrderGuide: deliveredOrderGuideRouter");
     expect(editor).toContain("buildWhatsappMessageUrl");
     expect(editor).toContain("COPIAR");
+  });
+});
+
+describe("Canonical image-library references for admin content",()=>{
+  const direct="https://midia.h2colombiano.com/fixture/illustration.png";
+  const alias="https://h2colombiano.com/foto/fixture-illustration";
+  const allowed=(value:string)=>value===direct;
+  const row={slug:"fixture-illustration",url:direct,mimeType:"image/png"};
+  const block={id:"fixture",mediaType:"image",imageUrl:alias,title:"Fixture"};
+  it("normalizes a registered image alias while preserving block metadata and direct URLs",async()=>{
+    let calls=0;
+    const input=[block,{...block,id:"second"},{...block,id:"direct",imageUrl:direct},{...block,id:"video",mediaType:"video",imageUrl:""},{...block,id:"text",imageUrl:""}];
+    const result=await canonicalizeGuideImages(input,allowed,async slug=>{calls++;expect(slug).toBe(row.slug);return [row];});
+    expect(result).toEqual({ok:true,blocks:[{...block,imageUrl:direct},{...block,id:"second",imageUrl:direct},...input.slice(2)]});
+    expect(calls).toBe(1);
+    expect(input[0].imageUrl).toBe(alias);
+    expect(guideImageSlug("https://www.h2colombiano.com/foto/fixture-illustration")).toBe(row.slug);
+  });
+  it("rejects external hosts, lookalikes, protected paths, query strings and encoded aliases without looking them up",async()=>{
+    for(const url of ["http://h2colombiano.com/foto/fixture-illustration","https://h2colombiano.com.evil.test/foto/fixture-illustration","https://evil.test/foto/fixture-illustration","https://h2colombiano.com/admin/fixture","https://h2colombiano.com/foto/fixture-illustration?url=external","https://h2colombiano.com/foto/%66ixture-illustration","https://h2colombiano.com/foto/../fixture-illustration","https://h2colombiano.com/foto/fixture-illustration#test","https://h2colombiano.com:443/foto/fixture-illustration"]){
+      expect(guideImageSlug(url)).toBeNull();
+      expect(await canonicalizeGuideImages([{...block,imageUrl:url}],allowed,async()=>{throw Error("unexpected lookup");})).toEqual({ok:false,index:0});
+    }
+  });
+  it("rejects missing, ambiguous, mismatched, nonimage and untrusted library entries without mutating input",async()=>{
+    for(const rows of [[],[row,row],[{...row,slug:"Fixture-illustration"}],[{...row,mimeType:"video/mp4"}],[{...row,mimeType:"image/svg+xml"}],[{...row,url:"https://evil.test/image.png"}],[{...row,url:alias}],[{...row,url:""}]]){
+      expect(await canonicalizeGuideImages([{...block,imageUrl:direct},block],allowed,async()=>rows)).toEqual({ok:false,index:1});
+      expect(block.imageUrl).toBe(alias);
+    }
+  });
+  it("keeps the strict schema and admin gate ahead of the existing save",()=>{
+    const save=router.slice(router.indexOf("saveGlobal: adminProcedure"),router.indexOf("publishGlobal: adminProcedure"));
+    expect(save).toContain("canonicalizeGuideImages(input.blocks, allowedImageUrl");
+    expect(save).toContain("globalGuideInputSchema.safeParse");
+    expect(save.indexOf("globalGuideInputSchema.safeParse")).toBeLessThan(save.indexOf("return saveGlobalGuide("));
+    expect(router).toContain("globalGuideStoredSchema = globalGuideInputSchema.safeExtend");
   });
 });
