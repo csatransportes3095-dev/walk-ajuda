@@ -38,6 +38,22 @@ describe("Finance monitoring only",()=>{
     expect(recovered.events.map(e=>e.kind)).toContain("recovered");
     expect(planFinanceMonitor(emptyMonitorState(),snapshot(),month,now+121000).events.some(e=>e.kind==="threshold")).toBe(false);
   });
+  it("alerts once per confirmed paused episode above the actual configured minimum",()=>{
+    const paused={paused:true,minimumCents:11000},active={...paused,paused:false};
+    const first=planFinanceMonitor(emptyMonitorState(),snapshot(),month,now,paused);
+    expect(first.events.filter(e=>e.kind==="execution_paused")).toHaveLength(1);
+    expect(first.events.find(e=>e.kind==="execution_paused")?.message).toContain("Este aviso não inicia nenhum Pix");
+    const persisted=JSON.parse(JSON.stringify(first.state));
+    const again=planFinanceMonitor(persisted,snapshot(),month,now+1000,paused);
+    expect(again.events.some(e=>e.kind==="execution_paused")).toBe(false);
+    const unknown=planFinanceMonitor(again.state,snapshot({balance:null}),null,now+2000,null);
+    expect(unknown.state.executionPausedAboveMinimum).toBe(true);
+    const resumed=planFinanceMonitor(unknown.state,snapshot(),month,now+3000,active);
+    expect(resumed.state.executionPausedAboveMinimum).toBe(false);
+    expect(planFinanceMonitor(resumed.state,snapshot(),month,now+4000,paused).events.filter(e=>e.kind==="execution_paused")).toHaveLength(1);
+    expect(planFinanceMonitor(emptyMonitorState(),snapshot(),month,now,{paused:true,minimumCents:13000}).events.some(e=>e.kind==="execution_paused")).toBe(false);
+    expect(planFinanceMonitor(emptyMonitorState(),snapshot(),month,now+121000,paused).events.some(e=>e.kind==="execution_paused")).toBe(false);
+  });
   it("does not emit a daily report from missing, old day or incomplete data",()=>{
     for(const m of [null,{...month,daily:undefined},{...month,issue:"incomplete" as const},{...month,daily:{...month.daily!,date:"2026-12-23"}}])
       expect(planFinanceMonitor(emptyMonitorState(),snapshot(),m,now).events.some(e=>e.kind==="daily")).toBe(false);
