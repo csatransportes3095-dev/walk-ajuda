@@ -33,7 +33,7 @@ function mutate(opts){
  }};
 }
 export const trpc={useUtils:()=>({loginData:{listAdditional:invalidate,reserveList:invalidate,getDeliverySelection:invalidate,reserveHistory:invalidate,reserveNotice:{fetch:async input=>{window.fixtureNotice=input;const row=records.find(r=>r.id===input.id&&r.registrationId===input.registrationId);if(!row||row.revision!==input.expectedRevision)throw Error("Stale fixture");return{url:reserveWhatsapp("11999990001",row.state)};}}}}),loginData:{
- reserveList:{useQuery:input=>{useVersion();const counts={};for(const r of records)if(r.state)counts[r.state]=(counts[r.state]||0)+1;return query({counts,nextCursor:null,rows:records.filter(r=>(input.state==="candidates"?r.state===null:r.state===input.state)&&(!input.search||r.customerName.includes(input.search)||String(r.orderNumber).includes(input.search)||(input.state==="candidates"&&r.label?.toLowerCase().includes(input.search.toLowerCase()))))})}},
+ reserveList:{useQuery:input=>{useVersion();const counts={};for(const r of records)if(r.state)counts[r.state]=(counts[r.state]||0)+1;return query({counts,nextCursor:null,rows:records.filter(r=>(input.state==="candidates"?r.state===null:r.state===input.state)&&(!input.search||r.customerName.includes(input.search)||String(r.orderNumber).includes(input.search)||r.label?.toLowerCase().includes(input.search.toLowerCase())))})}},
  reserveChange:{useMutation:mutate},reserveHistory:{useQuery:()=>query([{action:"classify",revision:1,actor:"fixture-admin",createdAt:"2026-12-28T12:00:00Z"}])}
 }};
 `;
