@@ -4,15 +4,16 @@ import confetti from 'canvas-confetti';
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
-import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import { Tabs, TabsContent } from "@/components/ui/tabs";
 import { BarChart, Bar, PieChart, Pie, Cell, XAxis, YAxis, CartesianGrid, Tooltip, Legend, ResponsiveContainer, LineChart, Line } from "recharts";
 import { trpc } from "@/lib/trpc";
-import { X, Shield, Clock, Trophy, Medal, Phone, Mail, CreditCard, CalendarDays } from "lucide-react";
+import { X, Shield, Clock, Trophy, Medal, Phone, Mail, CreditCard } from "lucide-react";
 import { ChatSidebar } from "@/components/ChatSidebar";
 import { LoansTab } from "./LoansTab";
 import { ServicosExtras } from "@/components/ServicosExtras";
 import { H2ParticularModule } from "@/components/private-transport/H2ParticularModule";
-import { DashboardModuleCard, DashboardExternalModuleCard } from "@/components/DashboardModuleCard";
+import { H2DriverModuleNav } from "@/components/H2DriverModuleNav";
+import { driverToday } from "@shared/h2DriverCockpit";
 import { H2AssistantPanel, type H2AssistantNavigationTarget } from "@/components/H2AssistantPanel";
 import { SpreadsheetInsightsPanel } from "@/components/SpreadsheetInsightsPanel";
 
@@ -22,18 +23,6 @@ const EXPENSE_CATEGORY_LABELS: Record<string, string> = { fuel: "Combustível", 
 
 // Mantém o chat e o WhatsApp preservados no código; altere para true caso precise reativá-los futuramente.
 const SHOW_SPREADSHEET_LIVE_CHAT = false;
-
-const MODULE_THEMES = {
-  gastos: { base: '#4a1420', active: '#e65367', border: '#873142', icon: '#ff9aa8', glow: 'rgba(230,83,103,.33)' },
-  ganhos: { base: '#123c2c', active: '#22c77a', border: '#287455', icon: '#73e8ad', glow: 'rgba(34,199,122,.30)' },
-  operacional: { base: '#493214', active: '#d99a2b', border: '#886121', icon: '#ffd27a', glow: 'rgba(217,154,43,.30)' },
-  metas: { base: '#351c56', active: '#9d63e6', border: '#633a93', icon: '#d1b0ff', glow: 'rgba(157,99,230,.32)' },
-  graficos: { base: '#182f64', active: '#4076e6', border: '#30529a', icon: '#9cbcff', glow: 'rgba(64,118,230,.32)' },
-  emprestimos: { base: '#123f43', active: '#1bb8be', border: '#267378', icon: '#7be8e6', glow: 'rgba(27,184,190,.31)' },
-  analisador: { base: '#513017', active: '#ed8a2f', border: '#93511f', icon: '#ffc181', glow: 'rgba(237,138,47,.32)' },
-  particular: { base: '#103d56', active: '#19b9d5', border: '#287694', icon: '#89ebfb', glow: 'rgba(25,185,213,.34)' },
-  cartoes: { base: '#32205b', active: '#9861e9', border: '#60429c', icon: '#cbb0ff', glow: 'rgba(152,97,233,.34)' },
-} as const;
 
 interface Earning {
   id: string;
@@ -223,7 +212,7 @@ export function SpreadsheetPage({ clientName, token: tokenProp, onLogout }: Spre
     const month = String(now.getMonth() + 1).padStart(2, '0');
     return `${year}-${month}`;
   };
-  const [selectedMonth, setSelectedMonth] = useState(getTodayLocal());
+  const [selectedMonth, setSelectedMonth] = useState(() => driverToday().slice(0, 7));
   const [activeModule, setActiveModule] = useState("gastos");
   const tableRef = useRef<HTMLDivElement>(null);
 
@@ -343,8 +332,8 @@ const { data: chatUserData } = trpc.chatUsers.getPhoneFromToken.useQuery(
   }, [token]);
 
   // Carregar dados do banco de dados usando tRPC
-  const { data: earningsData, refetch: refetchEarnings, isLoading: earningsLoading } = trpc.spreadsheet.getEarningsByMonth.useQuery({ token, month: selectedMonth }, { enabled: !!token });
-  const { data: expensesData, refetch: refetchExpenses, isLoading: expensesLoading } = trpc.spreadsheet.getExpensesByMonth.useQuery({ token, month: selectedMonth }, { enabled: !!token });
+  const { data: earningsData, refetch: refetchEarnings } = trpc.spreadsheet.getEarningsByMonth.useQuery({ token, month: selectedMonth }, { enabled: !!token });
+  const { data: expensesData, refetch: refetchExpenses } = trpc.spreadsheet.getExpensesByMonth.useQuery({ token, month: selectedMonth }, { enabled: !!token });
   // Usar o ano do mês selecionado (não fixo no ano atual)
   const selectedYear = selectedMonth.split('-')[0];
   const { data: yearlyEarningsData, refetch: refetchYearlyEarnings } = trpc.spreadsheet.getEarningsByYear.useQuery({ token, year: selectedYear }, { enabled: !!token, staleTime: 300000 });
@@ -422,8 +411,6 @@ const { data: chatUserData } = trpc.chatUsers.getPhoneFromToken.useQuery(
   });
 
   // ─── APAGAR TODOS OS DADOS ────────────────────────────────────────────────────
-  const [showDeleteAllModal, setShowDeleteAllModal] = useState(false);
-  const [isDeletingAll, setIsDeletingAll] = useState(false);
   // Controle de datas abertas/fechadas no histórico (hoje fica sempre aberto)
   const [openExpenseDates, setOpenExpenseDates] = useState<Set<string>>(new Set());
   const [openEarningDates, setOpenEarningDates] = useState<Set<string>>(new Set());
@@ -435,34 +422,6 @@ const { data: chatUserData } = trpc.chatUsers.getPhoneFromToken.useQuery(
   const toggleEarningDate = (date: string) => setOpenEarningDates(prev => { const n = new Set(prev); n.has(date) ? n.delete(date) : n.add(date); return n; });
   const toggleExpenseCatGroup = (key: string) => setOpenExpenseCatGroups(prev => { const n = new Set(prev); n.has(key) ? n.delete(key) : n.add(key); return n; });
   const toggleEarningCatGroup = (key: string) => setOpenEarningCatGroups(prev => { const n = new Set(prev); n.has(key) ? n.delete(key) : n.add(key); return n; });
-
-  const deleteAllDataMutation = trpc.spreadsheet.deleteAllData.useMutation({
-    onSuccess: async () => {
-      // Atualiza tudo em tempo real sem recarregar a página
-      setEarnings([]);
-      setExpenses([]);
-      setOperational([]);
-      setGoals(null);
-      await Promise.all([
-        refetchEarnings(),
-        refetchExpenses(),
-        refetchYearlyEarnings(),
-        refetchYearlyExpenses(),
-        refetchOperational(),
-        refetchGoals(),
-      ]);
-      setShowDeleteAllModal(false);
-      setIsDeletingAll(false);
-    },
-    onError: () => {
-      setIsDeletingAll(false);
-    },
-  });
-
-  const handleDeleteAll = async () => {
-    setIsDeletingAll(true);
-    await deleteAllDataMutation.mutateAsync({ token });
-  };
 
   // ─── ABRIR MODAL DE EDIÇÃO ────────────────────────────────────────────────────
 
@@ -949,41 +908,7 @@ const { data: chatUserData } = trpc.chatUsers.getPhoneFromToken.useQuery(
   }
 
   return (
-    <div className="spreadsheet-premium relative min-h-screen overflow-x-hidden bg-[#050914] text-foreground p-4 pb-40 sm:p-6 sm:pb-8" style={{ backgroundImage: "radial-gradient(circle at 82% 10%, rgba(36, 86, 163, 0.17), transparent 30%), radial-gradient(circle at 14% 52%, rgba(81, 39, 122, 0.12), transparent 34%), linear-gradient(145deg, #050914 0%, #091126 48%, #070912 100%)" }}>
-      <div aria-hidden="true" className="pointer-events-none absolute -right-28 top-64 h-80 w-80 rounded-full bg-cyan-500/[.045] blur-3xl" />
-      <div aria-hidden="true" className="pointer-events-none absolute -left-24 bottom-24 h-72 w-72 rounded-full bg-violet-600/[.045] blur-3xl" />
-      {/* MODAL DE CONFIRMAÇÃO: APAGAR TODOS OS DADOS */}
-      {showDeleteAllModal && (
-        <div className="fixed inset-0 z-[9998] flex items-center justify-center bg-black/80 backdrop-blur-sm p-4">
-          <div className="w-full max-w-sm rounded-2xl p-6 flex flex-col gap-5" style={{ backgroundColor: '#0F172A', border: '2px solid rgba(249,115,22,0.4)', boxShadow: '0 0 40px rgba(249,115,22,0.15)' }}>
-            <div className="text-center">
-              <div className="text-4xl mb-3">🗑️</div>
-              <h2 className="text-xl font-black text-white mb-1">Apagar Todos os Dados?</h2>
-              <p className="text-slate-400 text-sm leading-relaxed">
-                Isso vai apagar <strong className="text-orange-400">todos os seus ganhos, gastos, registros operacionais e metas</strong> lançados na planilha.
-              </p>
-              <p className="text-red-400 text-xs font-bold mt-2 uppercase tracking-wide">Esta ação não pode ser desfeita!</p>
-            </div>
-            <div className="flex gap-3">
-              <button
-                onClick={() => setShowDeleteAllModal(false)}
-                disabled={isDeletingAll}
-                className="flex-1 py-3 rounded-xl font-bold text-sm border border-white/10 text-slate-300 hover:bg-white/5 transition-all active:scale-95 disabled:opacity-50"
-              >
-                Cancelar
-              </button>
-              <button
-                onClick={handleDeleteAll}
-                disabled={isDeletingAll}
-                className="flex-1 py-3 rounded-xl font-black text-sm text-white transition-all active:scale-95 disabled:opacity-60"
-                style={{ background: isDeletingAll ? 'rgba(239,68,68,0.4)' : 'linear-gradient(135deg, #ef4444, #dc2626)', boxShadow: isDeletingAll ? 'none' : '0 0 20px rgba(239,68,68,0.3)' }}
-              >
-                {isDeletingAll ? 'Apagando...' : '⚠️ Apagar Tudo'}
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
+    <div className="spreadsheet-premium h2-driver-layout relative min-h-screen overflow-x-hidden bg-[#09111c] text-foreground px-3 py-4 pb-28 sm:px-6 sm:py-6" data-h2-driver-layout="v2">
       {/* MODAL DE PROPAGANDA OBRIGATÓRIA */}
       {adVisible && adCampaign && (
         <div className="fixed inset-0 z-[9999] flex items-center justify-center bg-black/90 backdrop-blur-md p-2 sm:p-4">
@@ -1106,14 +1031,11 @@ const { data: chatUserData } = trpc.chatUsers.getPhoneFromToken.useQuery(
       )}
       <div className="spreadsheet-content relative max-w-7xl mx-auto">
         {/* Header */}
-        <div className="premium-header flex flex-col sm:flex-row sm:justify-between sm:items-center gap-4 mb-8">
+        <header className="flex flex-col gap-3 mb-4 sm:flex-row sm:items-start sm:justify-between">
           <div>
-            <div className="flex items-center gap-3">
-              <span className="h-9 w-1.5 rounded-full" style={{ background: 'var(--primary)', boxShadow: '0 0 18px 2px color-mix(in oklch, var(--primary) 60%, transparent)' }} />
-              <h1 className="text-3xl sm:text-4xl font-bold tracking-tight bg-gradient-to-r from-white to-primary/70 bg-clip-text text-transparent">Planilha de Gastos</h1>
-            </div>
-            <div className="mt-3 sm:pl-[18px]">
-              <div className="premium-client-card relative flex max-w-2xl items-center gap-3 rounded-xl border border-primary/20 bg-card/70 px-3 py-2.5 pr-[82px] shadow-sm backdrop-blur-sm">
+            <div><p className="text-xs font-semibold text-cyan-300">H2 COLOMBIANO</p><h1 className="mt-1 text-2xl font-bold tracking-tight text-white">Minha planilha</h1></div>
+            <div className="mt-3">
+              <div className="relative flex min-h-[72px] max-w-2xl items-start gap-3 rounded-xl border border-slate-700/70 bg-[#101b29] px-3 py-3 pr-[82px]">
                 {planInfo?.profilePhotoUrl ? (
                   <img
                     src={planInfo.profilePhotoUrl}
@@ -1131,11 +1053,11 @@ const { data: chatUserData } = trpc.chatUsers.getPhoneFromToken.useQuery(
                 )}
                 <div className="min-w-0 flex-1">
                   <p className="truncate text-sm font-bold text-foreground">{planInfo?.clientName || clientName || 'Cliente'}</p>
-                  <div className="mt-1 grid grid-cols-1 gap-x-3 gap-y-1 text-[11px] text-muted-foreground sm:grid-cols-3">
+                  <details className="mt-1"><summary className="cursor-pointer text-xs text-slate-400">Meus dados</summary><div className="mt-2 grid grid-cols-1 gap-1 text-xs text-slate-300 break-all">
                     <span className="flex min-w-0 items-center gap-1 truncate"><Phone className="h-3 w-3 text-primary shrink-0" />{planInfo?.phone || 'Telefone não informado'}</span>
                     <span className="flex min-w-0 items-center gap-1 truncate"><CreditCard className="h-3 w-3 text-primary shrink-0" />{planInfo?.cpf || 'CPF não informado'}</span>
                     <span className="flex min-w-0 items-center gap-1 truncate"><Mail className="h-3 w-3 text-primary shrink-0" />{planInfo?.email || 'E-mail não informado'}</span>
-                  </div>
+                  </div></details>
                 </div>
                 <H2AssistantPanel
                   token={token}
@@ -1191,15 +1113,9 @@ const { data: chatUserData } = trpc.chatUsers.getPhoneFromToken.useQuery(
                 💬 Chat
               </button>
             )}
-            <button
-              onClick={() => setShowDeleteAllModal(true)}
-              className="px-3 py-1.5 rounded-lg text-xs font-bold border border-orange-500/40 text-orange-400 hover:bg-orange-500/10 hover:text-orange-300 transition-all active:scale-95"
-            >
-              🗑️ Apagar Tudo
-            </button>
             <Button onClick={onLogout} variant="outline" size="sm" className="border-red-500/40 text-red-400 hover:bg-red-500/10 hover:text-red-300">Sair</Button>
           </div>
-        </div>
+        </header>
 
         {/* Card Plano Walk Ajuda */}
         {planInfo?.expiresAt && (() => {
@@ -1210,7 +1126,7 @@ const { data: chatUserData } = trpc.chatUsers.getPhoneFromToken.useQuery(
           const isExpiringSoon = diffDays <= 3 && diffDays > 0;
           const isExpired = diffMs < 0;
           return (
-            <div className={`premium-plan-card mb-6 flex items-center gap-3 px-4 py-3 rounded-xl border ${
+            <div className={`mb-4 flex items-center gap-3 px-3 py-2.5 rounded-xl border ${
               isExpired
                 ? 'bg-red-500/10 border-red-500/40'
                 : isExpiringSoon
@@ -1260,7 +1176,7 @@ const { data: chatUserData } = trpc.chatUsers.getPhoneFromToken.useQuery(
         )}
 
         {/* Banner ao vivo do Chat */}
-        {phoneFromToken && (
+        {SHOW_SPREADSHEET_LIVE_CHAT && phoneFromToken && (
           <div
             className="premium-live-card mb-6 rounded-xl px-4 py-3 flex items-center gap-3 cursor-pointer active:scale-[0.99] transition-all"
             style={{ background: 'linear-gradient(135deg, rgba(7,94,84,0.4), rgba(18,140,126,0.3))', border: '1px solid rgba(37,211,102,0.3)', boxShadow: '0 0 20px rgba(37,211,102,0.1)' }}
@@ -1285,105 +1201,15 @@ const { data: chatUserData } = trpc.chatUsers.getPhoneFromToken.useQuery(
           token={token}
           selectedMonth={selectedMonth}
           onSelectedMonthChange={setSelectedMonth}
-          onNavigate={(target) => {
-            setActiveModule(target);
-            window.requestAnimationFrame(() => document.getElementById("planilha-modulos")?.scrollIntoView({ behavior: "smooth", block: "start" }));
-          }}
           onDataChanged={async () => {
             await Promise.all([refetchEarnings(), refetchExpenses(), refetchYearlyEarnings(), refetchYearlyExpenses(), refetchOperational(), refetchGoals()]);
           }}
         />
 
-        {/* Resumo por periodo legado (ocultado pelo painel inteligente) */}
-        <div className="premium-summary mb-8">
-          {/* Cabecalho das colunas */}
-          <div className="grid grid-cols-3 gap-2 mb-2 px-1">
-            <div className="flex items-center gap-1.5">
-              <div className="w-2.5 h-2.5 rounded-full bg-red-500 flex-shrink-0" />
-              <span className="text-xs font-extrabold text-red-100 uppercase tracking-wider drop-shadow-sm">Gastos</span>
-            </div>
-            <div className="flex items-center justify-center gap-1.5">
-              <div className="w-2.5 h-2.5 rounded-full bg-yellow-400 flex-shrink-0" />
-              <span className="text-xs font-extrabold text-yellow-100 uppercase tracking-wider drop-shadow-sm">Lucro</span>
-            </div>
-            <div className="flex items-center justify-end gap-1.5">
-              <span className="text-xs font-extrabold text-emerald-100 uppercase tracking-wider drop-shadow-sm">Ganhos</span>
-              <div className="w-2.5 h-2.5 rounded-full bg-emerald-500 flex-shrink-0" />
-            </div>
-          </div>
-
-          {/* Linhas de periodo */}
-          {[
-            { label: 'Hoje', data: summary.daily },
-            { label: 'Semanal', data: summary.weekly },
-            { label: 'Mensal', data: summary.monthly },
-            { label: 'Anual', data: summary.yearly },
-          ].map(({ label, data }) => (
-            <div key={label} className="grid grid-cols-3 gap-2 mb-2">
-              {/* Gastos */}
-<Card className="relative overflow-hidden rounded-xl p-3" style={{ background: 'linear-gradient(135deg, #450a0a 0%, #1c0606 100%)', border: '2px solid rgba(239,68,68,0.8)', boxShadow: '0 4px 16px rgba(239,68,68,0.3)' }}>
-                <p className="text-[10px] text-red-100 font-extrabold uppercase tracking-wider mb-0.5 drop-shadow-sm">{label}</p>
-                {(earningsLoading || expensesLoading) ? (
-                  <div className="h-5 w-16 bg-red-500/20 rounded animate-pulse" />
-                ) : (
-                  <p className="text-base font-extrabold text-white leading-tight drop-shadow-sm">{data.expenses.toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' })}</p>
-                )}
-              </Card>
-              {/* Lucro */}
-<Card className="relative overflow-hidden rounded-xl p-3" style={{ background: data.profit >= 0 ? 'linear-gradient(135deg, #052e16 0%, #021a0c 100%)' : 'linear-gradient(135deg, #450a0a 0%, #1c0606 100%)', border: data.profit >= 0 ? '2px solid rgba(34,197,94,0.8)' : '2px solid rgba(239,68,68,0.8)', boxShadow: data.profit >= 0 ? '0 4px 16px rgba(34,197,94,0.3)' : '0 4px 16px rgba(239,68,68,0.3)' }}>
-                <p className="text-[10px] text-yellow-100 font-extrabold uppercase tracking-wider mb-0.5 text-center drop-shadow-sm">{label}</p>
-                {(earningsLoading || expensesLoading) ? (
-                  <div className="h-5 w-16 bg-yellow-500/20 rounded animate-pulse mx-auto" />
-                ) : (
-                  <p className={`text-base font-extrabold leading-tight text-center ${
-                    data.profit >= 0 ? 'text-emerald-100' : 'text-red-100'
-                  }`}>{data.profit.toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' })}</p>
-                )}
-              </Card>
-              {/* Ganhos */}
-<Card className="relative overflow-hidden rounded-xl p-3" style={{ background: 'linear-gradient(135deg, #052e16 0%, #021a0c 100%)', border: '2px solid rgba(34,197,94,0.8)', boxShadow: '0 4px 16px rgba(34,197,94,0.3)' }}>
-                <p className="text-[10px] text-emerald-100 font-extrabold uppercase tracking-wider mb-0.5 text-right drop-shadow-sm">{label}</p>
-                {(earningsLoading || expensesLoading) ? (
-                  <div className="h-5 w-16 bg-emerald-500/20 rounded animate-pulse ml-auto" />
-                ) : (
-                  <p className="text-base font-extrabold text-white leading-tight text-right drop-shadow-sm">{data.earnings.toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' })}</p>
-                )}
-              </Card>
-            </div>
-          ))}
-        </div>
-
-        {/* Seletor de Mês */}
-        <div className="premium-month-control mb-5 max-w-md">
-          <label className="mb-2 flex items-center gap-2 text-[11px] font-bold uppercase tracking-[0.16em] text-slate-300">
-            <span className="flex h-6 w-6 items-center justify-center rounded-lg border border-blue-300/20 bg-blue-400/10 text-blue-200 shadow-[inset_0_1px_0_rgba(255,255,255,.12)]"><CalendarDays className="h-3.5 w-3.5" /></span>
-            Competência da planilha
-          </label>
-          <div className="relative overflow-hidden rounded-xl border border-blue-400/25 bg-slate-950/55 p-1 shadow-[0_10px_24px_rgba(2,8,23,.28),inset_0_1px_0_rgba(255,255,255,.09)] backdrop-blur-xl">
-            <span aria-hidden="true" className="pointer-events-none absolute inset-x-4 top-0 h-px bg-gradient-to-r from-transparent via-blue-200/45 to-transparent" />
-            <Input
-              type="month"
-              value={selectedMonth}
-              onChange={(e) => setSelectedMonth(e.target.value)}
-              className="h-11 border-0 bg-transparent px-3 font-semibold text-foreground shadow-none focus-visible:ring-2 focus-visible:ring-blue-400/45"
-            />
-          </div>
-        </div>
-
         {/* Abas */}
-        <div id="planilha-modulos" className="scroll-mt-4">
+        <div id="planilha-modulos" className="scroll-mt-4 min-w-0" data-driver-native-modules="true">
         <Tabs value={activeModule} onValueChange={setActiveModule} className="w-full">
-          <TabsList aria-label="Módulos da Planilha de Gastos" className="spreadsheet-module-strip !grid !w-full grid-cols-3 md:grid-cols-5 xl:grid-cols-9 !h-auto !items-stretch gap-2.5 sm:gap-3 bg-transparent p-0 mb-5">
-            <DashboardModuleCard value="gastos" label="Gastos" selected={activeModule === 'gastos'} theme={MODULE_THEMES.gastos} icon={<svg className="h-6 w-6" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><polyline points="23 6 13.5 15.5 8.5 10.5 1 18"/><polyline points="17 6 23 6 23 12"/></svg>} />
-            <DashboardModuleCard value="ganhos" label="Ganhos" selected={activeModule === 'ganhos'} theme={MODULE_THEMES.ganhos} icon={<svg className="h-6 w-6" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><polyline points="23 18 13.5 8.5 8.5 13.5 1 6"/><polyline points="17 18 23 18 23 12"/></svg>} />
-            <DashboardModuleCard value="operacional" label="Operacional" selected={activeModule === 'operacional'} theme={MODULE_THEMES.operacional} icon={<svg className="h-6 w-6" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/></svg>} />
-            <DashboardModuleCard value="metas" label="Metas" selected={activeModule === 'metas'} theme={MODULE_THEMES.metas} icon={<svg className="h-6 w-6" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><circle cx="12" cy="12" r="10"/><circle cx="12" cy="12" r="6"/><circle cx="12" cy="12" r="2"/></svg>} />
-            <DashboardModuleCard value="graficos" label="Gráficos" selected={activeModule === 'graficos'} theme={MODULE_THEMES.graficos} icon={<svg className="h-6 w-6" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><line x1="18" y1="20" x2="18" y2="10"/><line x1="12" y1="20" x2="12" y2="4"/><line x1="6" y1="20" x2="6" y2="14"/></svg>} />
-            <DashboardModuleCard value="emprestimos" label="Empréstimos" selected={activeModule === 'emprestimos'} theme={MODULE_THEMES.emprestimos} icon={<svg className="h-6 w-6" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><rect x="2" y="7" width="20" height="14" rx="2"/><path d="M16 7V5a2 2 0 0 0-2-2h-4a2 2 0 0 0-2 2v2"/><line x1="12" y1="12" x2="12" y2="16"/><line x1="10" y1="14" x2="14" y2="14"/></svg>} />
-            <DashboardModuleCard value="analisador" label="Analisador" badge="NOVO" selected={activeModule === 'analisador'} theme={MODULE_THEMES.analisador} icon={<svg className="h-6 w-6" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M12 2a10 10 0 1 0 10 10"/><path d="M12 6v6l4 2"/><path d="M20 2v4h-4"/></svg>} />
-            <DashboardModuleCard value="particular" label="Particular" badge="NOVO" selected={activeModule === 'particular'} theme={MODULE_THEMES.particular} icon={<svg className="h-6 w-6" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M5 17h14v-5l-2-5H7l-2 5v5Z"/><circle cx="8.5" cy="17" r="1.5"/><circle cx="15.5" cy="17" r="1.5"/><path d="M8 7V4h8v3"/></svg>} />
-            <DashboardExternalModuleCard label="Cartões" selected={false} theme={MODULE_THEMES.cartoes} onClick={() => window.location.href = '/cartoes'} icon={<svg className="h-6 w-6" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><rect x="1" y="4" width="22" height="16" rx="2" ry="2"/><line x1="1" y1="10" x2="23" y2="10"/></svg>} />
-          </TabsList>
+          <H2DriverModuleNav />
 
           {/* H2 PARTICULAR */}
           <TabsContent value="particular" className="space-y-4 animate-in fade-in-0 slide-in-from-bottom-1 duration-200">
@@ -2245,7 +2071,7 @@ const { data: chatUserData } = trpc.chatUsers.getPhoneFromToken.useQuery(
 
 // ─── ANALISADOR DE CORRIDAS ────────────────────────────────────────────────────
 function RideAnalyzerTab({ token }: { token: string }) {
-  const today = new Date().toISOString().slice(0, 10);
+  const today = driverToday();
   const todayMonth = today.slice(0, 7);
 
   // Configuração do veículo

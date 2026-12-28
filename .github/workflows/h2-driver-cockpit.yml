@@ -1,0 +1,33 @@
+name: H2 Driver cockpit validation
+on:
+  pull_request:
+    branches: [fix/h2ads-proxy-failover-20261213]
+    paths:
+      - 'client/src/components/SpreadsheetInsightsPanel.tsx'
+      - 'client/src/components/H2Driver*.tsx'
+      - 'client/src/pages/SpreadsheetPage.tsx'
+      - 'client/src/pages/GastosPage.tsx'
+      - 'client/src/components/ui/tabs.tsx'
+      - 'shared/h2DriverCockpit.ts'
+      - 'server/h2DriverCockpit.test.ts'
+      - 'scripts/test-h2-driver-cockpit-browser.mjs'
+      - '.github/workflows/h2-driver-cockpit.yml'
+permissions:
+  contents: read
+jobs:
+  driver-cockpit:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: npm install -g pnpm@10.4.1
+      - run: pnpm install --frozen-lockfile
+      - name: Test deterministic driver accounting
+        run: pnpm exec vitest run server/h2DriverCockpit.test.ts
+      - name: Build without deployment
+        run: pnpm build
