@@ -1,0 +1,120 @@
+/* Scoped, matte service launcher. Product cards and shared site theme are not styled here.
+   aria-labelledby supplies the accessible names without matching the old
+   h2-main-route-cards-v2.css's label-based, !important button overrides. */
+.h2-service-hub {
+  padding-block: 12px 16px;
+  color-scheme: dark;
+}
+.h2-service-hub .h2-service-hub-surface {
+  --hub-ink:#f5f6fa;
+  --hub-muted:#aeb7c8;
+  --hub-surface:#151922;
+  --hub-line:#323946;
+  --hub-accent:#c2c6ff;
+  box-sizing:border-box;
+  min-width:0;
+  overflow:hidden;
+  border:1px solid var(--hub-line);
+  border-radius:22px;
+  background:var(--hub-surface);
+  color:var(--hub-ink);
+  font-family:system-ui,-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;
+  text-align:left;
+  box-shadow:none;
+}
+.h2-service-hub .h2-service-hub-heading {
+  display:flex;align-items:baseline;justify-content:space-between;flex-wrap:wrap;
+  gap:6px 12px;padding:16px 16px 12px;
+}
+.h2-service-hub .h2-service-hub-heading h2 {
+  margin:0;font:700 20px/1.25 system-ui,sans-serif;letter-spacing:-.045em;
+  color:var(--hub-ink);text-transform:none;
+}
+.h2-service-hub .h2-service-hub-heading > span {
+  font-size:11px;font-weight:500;line-height:1.4;letter-spacing:0;
+  color:var(--hub-muted);
+}
+.h2-service-hub .h2-service-hub-grid {
+  display:grid;grid-template-columns:repeat(2,minmax(0,1fr));
+  gap:1px;background:var(--hub-line);
+  border-top:1px solid var(--hub-line);border-bottom:1px solid var(--hub-line);
+}
+.h2-service-hub button.h2-service-hub-action,
+.h2-service-hub button.h2-service-hub-schedule {
+  position:relative;display:flex;align-items:center;gap:10px;
+  width:100%;min-width:0;box-sizing:border-box;margin:0;
+  border:0;border-radius:0;padding:12px;color:var(--hub-ink);
+  background:var(--hub-surface);text-align:left;font:inherit;
+  text-shadow:none;box-shadow:none;cursor:pointer;
+  transition:background-color 140ms ease;
+  -webkit-tap-highlight-color:transparent;
+}
+.h2-service-hub button.h2-service-hub-action {
+  flex-direction:column;align-items:flex-start;
+  min-height:112px;justify-content:flex-start;gap:8px;
+}
+.h2-service-hub .h2-service-hub-icon {
+  display:grid;place-items:center;flex:0 0 auto;width:42px;height:42px;
+  border-radius:14px;background:#2d3449;color:var(--hub-accent);
+  position:relative;overflow:hidden;
+}
+.h2-service-hub .h2-service-hub-glyph { width:23px;height:23px;display:block; }
+.h2-service-hub .h2-service-hub-custom-logo {display:none;width:29px;height:29px;object-fit:contain;}
+.h2-service-hub .h2-service-hub-copy { display:flex;flex-direction:column;gap:4px;min-width:0;width:100%; }
+.h2-service-hub .h2-service-hub-label {
+  font-size:13px;font-weight:650;line-height:1.28;letter-spacing:-.014em;
+  color:var(--hub-ink);white-space:normal;overflow-wrap:anywhere;text-transform:none;
+}
+.h2-service-hub .h2-service-hub-description {
+  font-size:11px;font-weight:400;line-height:1.4;color:var(--hub-muted);
+  white-space:pre-line;overflow-wrap:anywhere;text-transform:none;
+}
+.h2-service-hub .h2-service-hub-arrow {
+  position:absolute;top:15px;right:12px;width:15px;height:15px;color:#adb7cf;
+  opacity:.8;
+}
+.h2-service-hub .h2-service-hub-scheduling { padding:3px 12px; }
+.h2-service-hub button.h2-service-hub-schedule {
+  min-height:65px;padding:10px 0;gap:11px;align-items:center;
+  border-radius:10px;
+}
+.h2-service-hub .h2-service-hub-schedule .h2-service-hub-icon {
+  width:38px;height:38px;border-radius:12px;
+  background:#2c3444;color:#c7d0e3;
+}
+.h2-service-hub .h2-service-hub-schedule .h2-service-hub-glyph {width:21px;height:21px;}
+.h2-service-hub .h2-service-hub-schedule .h2-service-hub-copy { flex:1; }
+.h2-service-hub .h2-service-hub-status {
+  width:9px;height:9px;flex:0 0 9px;border-radius:50%;background:#8d9ab0;
+}
+.h2-service-hub .h2-service-hub-schedule[data-schedule-state="available"] .h2-service-hub-status {background:#93c5fd;}
+.h2-service-hub .h2-service-hub-schedule[data-schedule-state="confirmed"] .h2-service-hub-status {background:#82d7b2;}
+.h2-service-hub .h2-service-hub-schedule[data-schedule-state="confirmed"] .h2-service-hub-icon {color:#a8e2c8;background:#233e39;}
+.h2-service-hub .h2-service-hub-chevron {width:17px;height:17px;flex:0 0 17px;color:#c0c9da;}
+.h2-service-hub button.h2-service-hub-schedule:disabled {cursor:default;opacity:1;}
+@media (hover:hover) {
+  .h2-service-hub button.h2-service-hub-action:hover,
+  .h2-service-hub button.h2-service-hub-schedule:not(:disabled):hover {background:#222939;}
+}
+.h2-service-hub button.h2-service-hub-action:active,
+.h2-service-hub button.h2-service-hub-schedule:not(:disabled):active {background:#2b3448;}
+.h2-service-hub button.h2-service-hub-action:focus-visible,
+.h2-service-hub button.h2-service-hub-schedule:focus-visible {
+  outline:2px solid #bac6ff;outline-offset:-3px;
+}
+@media(min-width:640px){
+  .h2-service-hub {padding-block:14px 20px;}
+  .h2-service-hub .h2-service-hub-heading {padding:19px 20px 15px;}
+  .h2-service-hub .h2-service-hub-heading h2 {font-size:23px;}
+  .h2-service-hub .h2-service-hub-grid {grid-template-columns:repeat(4,minmax(0,1fr));}
+  .h2-service-hub button.h2-service-hub-action {padding:16px;min-height:128px;}
+  .h2-service-hub .h2-service-hub-label {font-size:14px;}
+  .h2-service-hub .h2-service-hub-description {font-size:12px;}
+  .h2-service-hub .h2-service-hub-custom-logo:not([hidden]) {display:block;}
+  .h2-service-hub .h2-service-hub-glyph--with-logo {display:none;}
+  .h2-service-hub .h2-service-hub-scheduling {padding-inline:18px;}
+}
+@media(prefers-reduced-motion:reduce){
+  .h2-service-hub button.h2-service-hub-action,
+  .h2-service-hub button.h2-service-hub-schedule {transition:none;animation:none;}
+}
