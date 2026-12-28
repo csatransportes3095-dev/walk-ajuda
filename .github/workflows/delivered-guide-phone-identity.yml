@@ -22,11 +22,29 @@ jobs:
       - name: Restrict changes to the guide fix
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
         run: |
           set -euo pipefail
+          # Owner-authorized exception: PR #1005 only, exact base and
+          # pre-exception candidate tree. Every other PR keeps the old scope.
+          image_scope=0
+          if [ "$PR_NUMBER" = "1005" ]; then
+            approved_base=e84c2d5356bf0309727b56d3c790a22f0ea50d22
+            approved_candidate=b6753a589e317976fb6d13592e431cf1d8e4c378
+            approved_tree=03b3a0fbe12b31fb7d26dd12312aaaa5cd2b1111
+            test "$BASE_SHA" = "$approved_base"
+            test "$(git rev-parse "$approved_candidate^{tree}")" = "$approved_tree"
+            git merge-base --is-ancestor "$approved_candidate" HEAD
+            # Compare the complete tree, including modes, except this guard.
+            # Any change to application code, tests or other workflows fails.
+            git diff --exit-code --no-ext-diff "$approved_candidate" HEAD -- . ':(top,exclude).github/workflows/delivered-guide-phone-identity.yml'
+            image_scope=1
+          fi
           git diff --name-only "$BASE_SHA" HEAD | while IFS= read -r file; do
             case "$file" in
               server/deliveredOrderGuideOwner.ts|server/deliveredOrderGuideOwner.test.ts|server/deliveredGuideLearningIntegration.test.ts|server/deliveredOrderGuideLogin.test.ts|server/routers/deliveredOrderGuide.ts|client/src/components/OrderDeliveredGuide.tsx|.github/workflows/delivered-guide-phone-identity.yml) ;;
+              server/deliveredOrderGuideImages.ts|server/deliveredOrderGuide.test.ts|.github/workflows/delivered-order-guide-ci.yml)
+                if [ "$image_scope" != "1" ]; then echo "Unexpected file: $file"; exit 1; fi ;;
               *) echo "Unexpected file: $file"; exit 1 ;;
             esac
           done
