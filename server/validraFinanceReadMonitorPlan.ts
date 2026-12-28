@@ -6,13 +6,16 @@ export type MonitorState={
   threshold:boolean|null; issue:string|null; historyAt:number|null;
   history:Array<{id:string;status:string}>; monthKey:string|null; count:number|null;
   lastCheckAt:number|null; lastSuccessfulAt:number|null;
+  executionPausedAboveMinimum?:boolean;
 };
 export const emptyMonitorState=():MonitorState=>({threshold:null,issue:null,historyAt:null,history:[],monthKey:null,count:null,lastCheckAt:null,lastSuccessfulAt:null});
 export type NewEvent=Omit<FinanceMonitorEvent,"emailState"> & {email:boolean};
+// Read-only observation, never authority to initiate a payout.
+export type MonitorExecutionStatus={paused:boolean;minimumCents:number};
 const brl=(v:number)=>new Intl.NumberFormat("pt-BR",{style:"currency",currency:"BRL"}).format(v/100);
 const id=(value:string)=>createHash("sha256").update(value).digest("hex");
 const labels:Record<string,string>={processing:"Em processamento",pending_approval:"Aguardando aprovação",settled:"Liquidado",rejected:"Recusado",failed:"Falhou",cancelled:"Cancelado",refunded_by_recipient:"Devolvido",partially_refunded_by_recipient:"Devolução parcial",unknown:"Em revisão"};
-export function planFinanceMonitor(previous:MonitorState,snapshot:FinanceSnapshot,monthly:MonthlyRevenue|null,now:number){
+export function planFinanceMonitor(previous:MonitorState,snapshot:FinanceSnapshot,monthly:MonthlyRevenue|null,now:number,execution:MonitorExecutionStatus|null=null){
   const state={...previous,lastCheckAt:now};
   const events:NewEvent[]=[];
   const emit=(kind:NewEvent["kind"],key:string,message:string,email=true)=>events.push({id:id(key),kind,message,email,occurredAt:new Date(now).toISOString()});
@@ -32,6 +35,16 @@ export function planFinanceMonitor(previous:MonitorState,snapshot:FinanceSnapsho
     const reached=available>=snapshot.thresholdCents;
     if(reached&&previous.threshold!==true)emit("threshold","threshold:"+now,"Disponibilidade para solicitar Pix atingiu "+brl(snapshot.thresholdCents)+". Leitura: "+brl(available)+". Nenhum Pix iniciado.");
     state.threshold=reached;
+  }
+  // Old persisted monitor states may lack this field. Keep the episode across
+  // restarts and uncertain reads, and rearm only on a confirmed recovery.
+  if(execution&&Number.isSafeInteger(execution.minimumCents)&&execution.minimumCents>=550&&execution.minimumCents<=300000){
+    if(!execution.paused)state.executionPausedAboveMinimum=false;
+    else if(available!==null&&Number.isSafeInteger(available)&&available>=0){
+      const reached=available>=execution.minimumCents;
+      if(reached&&previous.executionPausedAboveMinimum!==true)emit("execution_paused","execution-paused:"+now,"A rotina de saque Pix está pausada ou desativada, com disponibilidade de "+brl(available)+" e mínimo configurado de "+brl(execution.minimumCents)+". Confira Execução Pix no H2 Finance. Este aviso não inicia nenhum Pix.");
+      state.executionPausedAboveMinimum=reached;
+    }
   }
   if(snapshot.history!==null){
     const historyAt=Date.parse(snapshot.checkedAt);

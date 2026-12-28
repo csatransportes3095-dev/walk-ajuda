@@ -22,8 +22,13 @@ describe.skipIf(!url)("Finance monitor isolated MySQL",()=>{
     vi.mocked(getSetting).mockResolvedValue("finance-fixture@example.test");
     vi.stubEnv("RESEND_API_KEY","fixture-only");
     await ensureFinanceMonitorStorage(db);
+    // Only the isolated monitor fixture. No actual execution worker or payout API.
+    await pool.execute("CREATE TABLE IF NOT EXISTS validra_finance_execution_policy (id INT PRIMARY KEY,mode VARCHAR(12),message VARCHAR(80),generation CHAR(36),revision CHAR(36),amount_cents BIGINT,fee_cap BIGINT)");
+    await pool.execute("CREATE TABLE IF NOT EXISTS validra_finance_execution_preferences (id INT PRIMARY KEY,generation CHAR(36),amount_mode VARCHAR(8),threshold_cents BIGINT)");
   });
   beforeEach(async()=>{
+    await pool.execute("DELETE FROM validra_finance_execution_policy");
+    await pool.execute("DELETE FROM validra_finance_execution_preferences");
     await pool.execute("DELETE FROM validra_finance_monitor_events");
     await pool.execute("UPDATE validra_finance_monitor_state SET enabled=1,email_enabled=0,state_json=NULL,lease_token=NULL,lease_until=0 WHERE id=1");
   });
@@ -49,6 +54,28 @@ describe.skipIf(!url)("Finance monitor isolated MySQL",()=>{
     expect((await getFinanceMonitorView()).events.every(e=>e.emailState==="accepted")).toBe(true);
     expect(await deliverFinanceNotice(db,mail)).toBe(false);
     expect(send).toHaveBeenCalledTimes(2);
+  });
+  it("persists a paused-execution alert across polls and sends only via the enabled admin email channel",async()=>{
+    vi.stubEnv("VALIDRA_FINANCE_EXECUTION_ENABLED","true");
+    await pool.execute("INSERT INTO validra_finance_execution_policy VALUES (1,'auto','reauthorize_required','fixture-generation','fixture-revision',0,0)");
+    await pool.execute("INSERT INTO validra_finance_execution_preferences VALUES (1,'fixture-generation','max',11000)");
+    await configureFinanceMonitor({enabled:true,emailEnabled:true});
+    let time=now;
+    const d={now:()=>time,snapshot:async()=>snapshot(time),monthly:async()=>monthly(time)};
+    expect((await Promise.all([pollFinanceMonitor(db,d),pollFinanceMonitor(db,d)])).filter(Boolean)).toHaveLength(1);
+    expect((await getFinanceMonitorView()).events.filter(e=>e.kind==="execution_paused")).toHaveLength(1);
+    time+=61000;await pollFinanceMonitor(db,d);
+    expect((await getFinanceMonitorView()).events.filter(e=>e.kind==="execution_paused")).toHaveLength(1);
+    const send=vi.fn(async()=>{});
+    for(let k=0;k<4;k++)await deliverFinanceNotice(db,{to:"finance-fixture@example.test",send,now:()=>time});
+    expect(send.mock.calls.filter(call=>JSON.stringify(call).includes("rotina de saque Pix está pausada"))).toHaveLength(1);
+    await pool.execute("UPDATE validra_finance_execution_policy SET message=NULL WHERE id=1");
+    time+=61000;await pollFinanceMonitor(db,d);
+    await pool.execute("UPDATE validra_finance_execution_policy SET mode='off',generation='fixture-pause' WHERE id=1");
+    time+=61000;await pollFinanceMonitor(db,d);
+    expect((await getFinanceMonitorView()).events.filter(e=>e.kind==="execution_paused")).toHaveLength(2);
+    const [rows]=await pool.execute("SELECT mode,generation FROM validra_finance_execution_policy");
+    expect(rows).toEqual([{mode:"off",generation:"fixture-pause"}]);
   });
   it("pausing invalidates a pending read and prevents future work",async()=>{
     let release!:()=>void;let ready!:()=>void;

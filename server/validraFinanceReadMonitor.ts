@@ -3,7 +3,7 @@ import { sql } from "drizzle-orm";
 import { getDb,getSetting } from "./db";
 import { isSystemRestoreLocked } from "./backupRestoreService";
 import { readValidraFinanceSnapshot,readValidraFinanceMonthly } from "./validraFinanceReadRoute";
-import { emptyMonitorState,planFinanceMonitor,type MonitorState } from "./validraFinanceReadMonitorPlan";
+import { emptyMonitorState,planFinanceMonitor,type MonitorState,type MonitorExecutionStatus } from "./validraFinanceReadMonitorPlan";
 import type { FinanceMonitorView,FinanceMonitorEvent } from "../shared/validraFinanceMonitor";
 import { publicSiteUrl } from "../shared/publicLinks";
 type DB=NonNullable<Awaited<ReturnType<typeof getDb>>>;
@@ -55,6 +55,26 @@ export async function configureFinanceMonitor(change:{enabled:boolean;emailEnabl
   });
   return getFinanceMonitorView();
 }
+// Read existing policy metadata only. Do not import the execution worker,
+// create execution tables, modify authorization, or call the payout API.
+// Missing tables, unknown state and invalid settings are not proof of pause.
+export async function readExecutionMonitorStatus(db:DB):Promise<MonitorExecutionStatus|null>{
+  try{
+    const [policyRows]=await db.execute(sql`SELECT mode,message,generation,revision IS NOT NULL AS configured,amount_cents,fee_cap FROM validra_finance_execution_policy WHERE id=1`);
+    const policy=(policyRows as unknown as Array<{mode:string;message:string|null;generation:string|null;configured:number;amount_cents:unknown;fee_cap:unknown}>)[0];
+    if(!policy||Number(policy.configured)!==1||!policy.generation||!["off","auto","prepare"].includes(policy.mode))return null;
+    const [prefRows]=await db.execute(sql`SELECT generation,amount_mode,threshold_cents FROM validra_finance_execution_preferences WHERE id=1`);
+    const pref=(prefRows as unknown as Array<{generation:string;amount_mode:string;threshold_cents:unknown}>)[0];
+    if(!pref||policy.mode!=="off"&&pref.generation!==policy.generation||!["fixed","max"].includes(pref.amount_mode))return null;
+    const minimum=Number(pref.threshold_cents);
+    if(!Number.isSafeInteger(minimum)||minimum<550||minimum>100000)return null;
+    const amount=Number(policy.amount_cents),fee=Number(policy.fee_cap);
+    if(pref.amount_mode==="fixed"&&(!Number.isSafeInteger(amount)||amount<500||amount>100000||!Number.isSafeInteger(fee)||fee<0||fee>200000||amount+fee>300000))return null;
+    // Manual pause changes generation but retains the last configured limits;
+    // use those only to describe the alert, never to reauthorize execution.
+    return {paused:policy.mode==="off"||policy.message==="reauthorize_required"||process.env.VALIDRA_FINANCE_EXECUTION_ENABLED!=="true",minimumCents:pref.amount_mode==="fixed"?Math.max(minimum,amount+fee):minimum};
+  }catch{return null;}
+}
 export async function pollFinanceMonitor(db:DB, deps={snapshot:readValidraFinanceSnapshot,monthly:readValidraFinanceMonthly,now:Date.now}){
   await ensureFinanceMonitorStorage(db);
   const token=randomUUID(),started=deps.now();
@@ -71,11 +91,12 @@ export async function pollFinanceMonitor(db:DB, deps={snapshot:readValidraFinanc
   try{
     const snapshot=await deps.snapshot();
     const monthly=await deps.monthly(snapshot.balance?.kind==="representative_allowance"?snapshot.balance.since:undefined).catch(()=>null);
+    const execution=await readExecutionMonitorStatus(db);
     return await db.transaction(async tx=>{
       const [rows]=await tx.execute(sql`SELECT * FROM validra_finance_monitor_state WHERE id=1 FOR UPDATE`);
       const row=(rows as unknown as Row[])[0];const now=deps.now();
       if(!row.enabled||row.lease_token!==token||Number(row.lease_until)<=now||isSystemRestoreLocked())return false;
-      const {state,events}=planFinanceMonitor(stateOf(row),snapshot,monthly,now);
+      const {state,events}=planFinanceMonitor(stateOf(row),snapshot,monthly,now,execution);
       for(const e of events)await tx.execute(sql`INSERT IGNORE INTO validra_finance_monitor_events (id,kind,message,occurred_at,email_state)
         VALUES(${e.id},${e.kind},${e.message},${e.occurredAt},${e.email&&row.email_enabled?"queued":"off"})`);
       await tx.execute(sql`UPDATE validra_finance_monitor_state SET state_json=${JSON.stringify(state)},lease_token=NULL,lease_until=0 WHERE id=1 AND lease_token=${token}`);
