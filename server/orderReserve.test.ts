@@ -52,7 +52,16 @@ describe("warranty state machine and privacy",()=>{
     expect(page).toContain("<OrderReserveAdmin />");
     expect(page).not.toMatch(/from\s+["\'][^"\']*AdminOrders["\']/);
     const menu=readFileSync("client/src/pages/AdminCodes.tsx","utf8");
-    expect(menu).toContain("href: '/admin/reservas', label: 'Reservas H2'");
+    expect(menu).toContain("href: '/admin/reservas', label: 'H2 RESERVA PRO'");
+    const shortcutSource=menu.slice(menu.indexOf("const ADMIN_SHORTCUTS:"),menu.indexOf("export default function AdminCodes"));
+    const ids=Array.from(shortcutSource.matchAll(/\{\s*id:\s*['"]([^'"]+)['"]/g),match=>match[1]);
+    expect(ids).toHaveLength(51);
+    expect(new Set(ids).size).toBe(51);
+    expect(ids.slice(12)).toHaveLength(39);
+    expect(ids.at(-1)).toBe("reservas-h2");
+    expect(menu).toContain("orderedAdminShortcuts.slice(0, 12)");
+    expect(menu).toContain("orderedAdminShortcuts.slice(12)");
+    expect(menu).toContain("...ordered, ...missing");
   });
   it("keeps the existing delivery selection and both customer credential reads isolated from reserves",()=>{
     const source=readFileSync("server/routers.ts","utf8");

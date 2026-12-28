@@ -69,7 +69,6 @@ const ADMIN_SHORTCUTS: AdminShortcut[] = [
   { id: 'hub-central', href: '/admin/hub-central', label: 'Hub Central', icon: LayoutGrid, tone: 'bg-sky-600/20 border-sky-500/30 hover:bg-sky-600/30', iconTone: 'text-sky-400' },
   { id: 'online-support', href: '/admin/online-support', label: 'Atendimento', icon: MessageCircle, tone: 'bg-blue-600/20 border-blue-500/30 hover:bg-blue-600/30', iconTone: 'text-blue-400' },
   { id: 'orders', href: '/admin/orders', label: 'Pedidos', icon: Package, tone: 'bg-pink-600/20 border-pink-500/30 hover:bg-pink-600/30', iconTone: 'text-pink-400' },
-  { id: 'reservas-h2', href: '/admin/reservas', label: 'Reservas H2', icon: ShieldCheck, tone: 'bg-violet-600/20 border-violet-500/30 hover:bg-violet-600/30', iconTone: 'text-violet-300' },
   { id: 'pre-cadastros', href: '/admin/pre-cadastros', label: 'Pré-Cadastros', emoji: '📋', tone: 'bg-purple-600/20 border-purple-500/30 hover:bg-purple-600/30' },
   { id: 'propagandas', href: '/admin/propagandas', label: 'Propagandas', icon: Bell, tone: 'bg-cyan-600/20 border-cyan-500/30 hover:bg-cyan-600/30', iconTone: 'text-cyan-400' },
   { id: 'resellers', href: '/admin/resellers', label: 'Revendedores', icon: ShoppingBag, tone: 'bg-amber-600/20 border-amber-500/30 hover:bg-amber-600/30', iconTone: 'text-amber-400' },
@@ -79,6 +78,7 @@ const ADMIN_SHORTCUTS: AdminShortcut[] = [
   { id: 'media', href: '/admin/media', label: 'Upload Mídia', icon: Upload, tone: 'bg-violet-600/20 border-violet-500/30 hover:bg-violet-600/30', iconTone: 'text-violet-400' },
   { id: 'whatsapp-templates', href: '/admin/whatsapp-templates', label: 'Msgs WhatsApp', icon: MessageCircle, tone: 'bg-green-600/20 border-green-500/30 hover:bg-green-600/30', iconTone: 'text-green-400' },
   { id: 'vpn', href: '/admin/vpn', label: 'VPN', icon: ShieldX, tone: 'bg-rose-600/20 border-rose-500/30 hover:bg-rose-600/30', iconTone: 'text-rose-400' },
+  { id: 'reservas-h2', href: '/admin/reservas', label: 'H2 RESERVA PRO', icon: ShieldCheck, tone: 'bg-violet-600/20 border-violet-500/30 hover:bg-violet-600/30', iconTone: 'text-violet-300' },
 ];
 
 export default function AdminCodes() {
