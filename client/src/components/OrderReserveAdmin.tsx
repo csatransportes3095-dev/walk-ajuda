@@ -47,7 +47,8 @@ export function OrderReserveAdmin(){
   const confirmed=q.isSuccess&&!q.isPlaceholderData&&!q.isFetching;
   async function apply(row:RecordRef,action:ReserveChange["action"]){
     if(lock.current||change.isPending||!confirmed)return;
-    let label:string|undefined;
+    // Preserve a visible historical name only on explicit classification.
+    let label:string|undefined=action==="classify"&&row.label?.trim()?row.label.trim().slice(0,80):undefined;
     if(action==="rename"){const value=window.prompt("Nome da reserva (não informe senhas ou códigos)",row.label||"Login reserva "+row.displayOrder);if(!value?.trim())return;label=value.trim();}
     else if(!window.confirm(action==="authorize"?"Autorizar atendimento da garantia? Nenhuma senha ou autenticador será compartilhado.":action==="archive"?"Arquivar este registro, preservando seu histórico?":action==="use"?"Marcar garantia como utilizada? Ela sairá da lista de disponíveis.":"Confirmar esta alteração da reserva?"))return;
     lock.current=true;try{await change.mutateAsync({registrationId:row.registrationId,id:row.id,expectedRevision:row.revision,action,label});}catch{}finally{lock.current=false;}
@@ -72,7 +73,7 @@ export function OrderReserveAdmin(){
       <label className="flex min-w-0 flex-1 items-center gap-2 rounded-lg border border-slate-600 bg-[#1b2331] px-3"><Search className="h-4 w-4 shrink-0"/><input aria-label="Buscar cliente, telefone ou pedido" value={draft} maxLength={120} onChange={e=>setDraft(e.target.value)} className="min-h-11 w-full min-w-0 bg-transparent text-sm outline-none" placeholder="Cliente, telefone ou pedido"/></label><button type="submit" className="rounded-lg bg-slate-700 px-4 text-sm font-semibold">Buscar</button>
     </form>
     <button type="button" aria-pressed={state==="candidates"} onClick={()=>select("candidates")} className="min-h-11 rounded-lg border border-violet-300/40 px-4 text-sm font-semibold text-violet-200">+ Adicionar reserva existente</button>
-    {state==="candidates"&&<p className="text-xs text-slate-400">Escolha um registro adicional ainda não liberado. Nada será classificado automaticamente. Para um novo registro, use o card do pedido.</p>}
+    {state==="candidates"?<p className="text-xs text-slate-400">Aqui aparecem os logins adicionais já cadastrados e ainda não liberados, incluindo os nomes antigos. Confira o titular e defina apenas os logins que realmente são reservas. Nenhum registro é classificado automaticamente.</p>:<p className="text-xs text-slate-400">Já tinha logins de reserva antes deste módulo? Use “Adicionar reserva existente” para localizar os registros antigos pelo nome, cliente, telefone ou pedido. Eles continuam separados das reservas classificadas.</p>}
     {q.isFetching&&<p role="status" className="text-xs text-slate-400">Atualizando reservas…</p>}
     {q.isError&&<div role="alert" className="rounded-lg border border-amber-400/30 p-3 text-sm text-amber-200">Não foi possível confirmar a lista. Nenhuma ação foi realizada. <button onClick={()=>void q.refetch()} className="underline">Tentar novamente</button></div>}
     {q.isSuccess&&!q.isPlaceholderData&&q.data.rows.length===0&&<p className="rounded-xl border border-dashed border-slate-600 p-5 text-center text-sm text-slate-400">Nenhum registro neste filtro.</p>}

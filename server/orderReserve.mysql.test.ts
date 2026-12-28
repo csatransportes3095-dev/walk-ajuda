@@ -16,14 +16,15 @@ describe.skipIf(!url)("real isolated MySQL warranty workflow",()=>{
     if(url!=="mysql://root:isolated-reserve@127.0.0.1:3306/h2_reserve_test")throw Error("Disposable local fixture required");
     vi.stubEnv("H2_CUSTOMER_OTP_V2_ENABLED","false");
     pool=createPool({host:"127.0.0.1",user:"root",password:"isolated-reserve",database:"h2_reserve_test",connectionLimit:6});db=drizzle(pool);
-    await q("CREATE TABLE orderAdditionalLogins (id INT PRIMARY KEY AUTO_INCREMENT,registrationId INT NOT NULL,displayOrder INT NOT NULL,label VARCHAR(80),customerPhone VARCHAR(32) NOT NULL,loginPhone VARCHAR(64),loginEmail VARCHAR(320),loginPassword VARCHAR(256),authCode VARCHAR(512),releasedToClient INT NOT NULL DEFAULT 0,INDEX idx_registration (registrationId,displayOrder)) ENGINE=InnoDB");
-    await q("CREATE TABLE orderStatusHistory (id INT PRIMARY KEY AUTO_INCREMENT,registrationId INT NOT NULL,orderNumber INT,customerPhone VARCHAR(32) NOT NULL,status VARCHAR(64),approval VARCHAR(16) DEFAULT 'approved',createdAt TIMESTAMP DEFAULT CURRENT_TIMESTAMP,INDEX idx_order (registrationId,createdAt,id)) ENGINE=InnoDB");
-    await q("CREATE TABLE customers (id INT PRIMARY KEY AUTO_INCREMENT,phone VARCHAR(32) UNIQUE,name VARCHAR(128),blocked INT NOT NULL DEFAULT 0,deletedAt TIMESTAMP NULL) ENGINE=InnoDB");
+    await q("CREATE TABLE orderAdditionalLogins (id INT PRIMARY KEY AUTO_INCREMENT,registrationId INT NOT NULL,displayOrder INT NOT NULL,label VARCHAR(80),customerPhone VARCHAR(32) CHARACTER SET utf8mb4 COLLATE utf8mb4_general_ci NOT NULL,loginPhone VARCHAR(64),loginEmail VARCHAR(320),loginPassword VARCHAR(256),authCode VARCHAR(512),releasedToClient INT NOT NULL DEFAULT 0,INDEX idx_registration (registrationId,displayOrder)) ENGINE=InnoDB");
+    await q("CREATE TABLE orderStatusHistory (id INT PRIMARY KEY AUTO_INCREMENT,registrationId INT NOT NULL,orderNumber INT,customerPhone VARCHAR(32) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci NOT NULL,status VARCHAR(64),approval VARCHAR(16) DEFAULT 'approved',createdAt TIMESTAMP DEFAULT CURRENT_TIMESTAMP,INDEX idx_order (registrationId,createdAt,id)) ENGINE=InnoDB");
+    await q("CREATE TABLE customers (id INT PRIMARY KEY AUTO_INCREMENT,phone VARCHAR(32) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_ai_ci UNIQUE,name VARCHAR(128),blocked INT NOT NULL DEFAULT 0,deletedAt TIMESTAMP NULL) ENGINE=InnoDB");
     await q("CREATE TABLE customerPasswordSessions (token VARCHAR(255) PRIMARY KEY,phone VARCHAR(32),expiresAt TIMESTAMP) ENGINE=InnoDB");
     await q("INSERT INTO customers(phone,name) VALUES (?, 'Cliente teste A'), (?, 'Cliente teste B')",[phoneA,phoneB]);
     await q("INSERT INTO orderStatusHistory(registrationId,orderNumber,customerPhone,status) VALUES (101,1001,?,'pedido_entregue'),(202,2002,?,'pedido_entregue'),(303,3003,?,'recebido')",[phoneA,phoneB,phoneA]);
     await q("INSERT INTO customerPasswordSessions VALUES (?, ?, DATE_ADD(NOW(),INTERVAL 1 DAY)), (?, ?, DATE_ADD(NOW(),INTERVAL 1 DAY))",[tokenA,phoneA,tokenB,phoneB]);
     await q("INSERT INTO orderAdditionalLogins(id,registrationId,displayOrder,customerPhone,loginPassword,authCode,releasedToClient) VALUES (1,101,2,?,'synthetic-legacy-value','synthetic-test-code',0),(2,101,3,?,'legacy-already-delivered',NULL,1),(3,202,2,?,NULL,NULL,0),(4,101,4,?,NULL,NULL,0),(5,303,2,?,NULL,NULL,0),(6,101,5,?,NULL,NULL,0)",[phoneA,phoneA,phoneB,phoneA,phoneA,phoneA]);
+    await q("UPDATE orderAdditionalLogins SET label=CASE WHEN id=2 THEN 'Reserva antiga liberada' ELSE 'Login reserva legado' END WHERE id IN (2,6)");
     const conn=await createConnection(url!);
     try{await migrateOrderReserve(conn);await migrateOrderReserve(conn);}finally{await conn.end();}
   },60000);
@@ -34,6 +35,18 @@ describe.skipIf(!url)("real isolated MySQL warranty workflow",()=>{
     expect(rows[0]).toMatchObject({loginPassword:"synthetic-legacy-value",releasedToClient:0});
     expect(rows[1]).toMatchObject({loginPassword:"legacy-already-delivered",releasedToClient:1});
     expect(await customerReserveSummary(db,request)).toEqual({available:0,authorized:0});
+  });
+  it("reads mixed-collation historical tables and finds named legacy candidates without changing any data",async()=>{
+    // Reproduce the error of an implicit comparison between two old text columns.
+    await expect(q("SELECT a.id FROM orderAdditionalLogins a JOIN orderStatusHistory h ON h.customerPhone=a.customerPhone LIMIT 1")).rejects.toMatchObject({code:"ER_CANT_AGGREGATE_2COLLATIONS"});
+    const candidates=await listOrderReserves(db,{state:"candidates",search:"reserva"});
+    expect(candidates.rows).toHaveLength(1);
+    expect(candidates.rows[0]).toMatchObject({id:6,label:"Login reserva legado",state:null,canNotify:true});
+    expect(JSON.stringify(candidates)).not.toMatch(/synthetic-legacy-value|legacy-already-delivered|loginPassword|authCode|legacyLabel/);
+    expect((await listOrderReserves(db,{state:"available",search:""})).rows).toHaveLength(0);
+    expect((await q("SELECT reserveState,reserveRevision,releasedToClient FROM orderAdditionalLogins WHERE id=6"))[0]).toEqual({reserveState:null,reserveRevision:0,releasedToClient:0});
+    expect((await q("SELECT COUNT(*) AS total FROM orderReserveEvents"))[0].total).toBe(0);
+    expect((await listOrderReserves(db,{state:"candidates",search:"liberada"})).rows).toHaveLength(0);
   });
   it("classifies one additional record, excludes its secrets, and never releases it via a legacy write",async()=>{
     expect(await cmd(1,"classify",0)).toEqual({state:"available",revision:1});

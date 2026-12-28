@@ -55,18 +55,33 @@ export async function listOrderReserves(db:Db,input:ListInput){
   // Explicit projection: never load secrets into the reserve inventory.
   const search=input.search.trim();
   const stateClause=input.state==="candidates"?sql`a.reserveState IS NULL AND a.displayOrder>=2 AND a.releasedToClient=0`:input.state==="all"?sql`a.reserveState IS NOT NULL`:sql`a.reserveState=${input.state}`;
-  const searchClause=search?sql`AND (CAST(h.orderNumber AS CHAR) LIKE ${"%"+search+"%"} OR a.reserveLabel LIKE ${"%"+search+"%"} OR c.name LIKE ${"%"+search+"%"} OR h.customerPhone LIKE ${"%"+search+"%"})`:sql``;
-  const [rows]=await db.execute(sql`SELECT a.id,a.registrationId,a.displayOrder,a.reserveState AS state,a.reserveRevision AS revision,a.reserveLabel AS label,a.reserveChangedAt AS changedAt,h.orderNumber,h.status AS orderStatus,c.name AS customerName,
-    CASE WHEN h.customerPhone=a.customerPhone AND h.approval='approved' AND h.status<>'cancelado' AND h.orderNumber IS NOT NULL AND NOT EXISTS(SELECT 1 FROM orderStatusHistory hx WHERE hx.registrationId=a.registrationId AND hx.orderNumber IS NOT NULL AND hx.orderNumber<>h.orderNumber) AND c.id IS NOT NULL AND c.blocked=0 AND c.deletedAt IS NULL THEN 1 ELSE 0 END AS contactAllowed
+  // Historical labels are searchable only for unclassified candidates; never infer a warranty from a label.
+  const term="%"+search+"%";
+  const legacySearch=input.state==="candidates"?sql`OR a.label LIKE ${term}`:sql``;
+  const searchClause=search?sql`AND (CAST(h.orderNumber AS CHAR) LIKE ${term} OR a.reserveLabel LIKE ${term} ${legacySearch} OR c.name LIKE ${term} OR h.customerPhone LIKE ${term})`:sql``;
+  let stage:"inventory"|"counts"="inventory";
+  try{
+  const [rows]=await db.execute(sql`SELECT a.id,a.registrationId,a.displayOrder,a.reserveState AS state,a.reserveRevision AS revision,a.reserveLabel AS label,CASE WHEN a.reserveState IS NULL THEN a.label ELSE NULL END AS legacyLabel,a.reserveChangedAt AS changedAt,h.orderNumber,h.status AS orderStatus,c.name AS customerName,
+    CASE WHEN CAST(h.customerPhone AS BINARY)=CAST(a.customerPhone AS BINARY) AND h.approval='approved' AND h.status<>'cancelado' AND h.orderNumber IS NOT NULL AND NOT EXISTS(SELECT 1 FROM orderStatusHistory hx WHERE hx.registrationId=a.registrationId AND hx.orderNumber IS NOT NULL AND hx.orderNumber<>h.orderNumber) AND c.id IS NOT NULL AND c.blocked=0 AND c.deletedAt IS NULL THEN 1 ELSE 0 END AS contactAllowed
     FROM orderAdditionalLogins a
     LEFT JOIN orderStatusHistory h ON h.id=(SELECT h2.id FROM orderStatusHistory h2 WHERE h2.registrationId=a.registrationId ORDER BY h2.createdAt DESC,h2.id DESC LIMIT 1)
-    LEFT JOIN customers c ON c.phone=h.customerPhone
+    LEFT JOIN customers c ON c.phone=CAST(h.customerPhone AS BINARY)
     WHERE ${stateClause} ${searchClause} ${input.beforeId?sql`AND a.id<${input.beforeId}`:sql``}
     ORDER BY a.id DESC LIMIT 41`);
+  stage="counts";
   const [counts]=await db.execute(sql`SELECT reserveState AS state,COUNT(*) AS count FROM orderAdditionalLogins WHERE reserveState IS NOT NULL GROUP BY reserveState`);
-  type Row={id:number;registrationId:number;displayOrder:number;state:string|null;revision:number;label:string|null;changedAt:string|Date|null;orderNumber:number|null;orderStatus:string|null;customerName:string|null;contactAllowed:number|string};
-  const data=(rows as unknown as Row[]).slice(0,40).map(({contactAllowed,...row})=>({...row,state:safeState(row.state),canNotify:Number(contactAllowed)===1}));
+  type Row={id:number;registrationId:number;displayOrder:number;state:string|null;revision:number;label:string|null;legacyLabel:string|null;changedAt:string|Date|null;orderNumber:number|null;orderStatus:string|null;customerName:string|null;contactAllowed:number|string};
+  const data=(rows as unknown as Row[]).slice(0,40).map(({contactAllowed,legacyLabel,...row})=>({...row,label:row.label??(row.state===null?legacyLabel:null),state:safeState(row.state),canNotify:Number(contactAllowed)===1}));
   return{rows:data,nextCursor:(rows as unknown as Row[]).length>40?data[data.length-1].id:null,counts:Object.fromEntries((counts as unknown as {state:string;count:number|string}[]).map(row=>[row.state,Number(row.count)]))};
+  }catch(error){
+    // Do not log the driver message, SQL, bind parameters or stack: they may contain customer data.
+    const outer=error as {code?:unknown;errno?:unknown;cause?:{code?:unknown;errno?:unknown}}|null;
+    const source=outer?.cause??outer;
+    const code=typeof source?.code==="string"&&/^[A-Z][A-Z0-9_]{1,63}$/.test(source.code)?source.code:"UNKNOWN";
+    const errno=typeof source?.errno==="number"&&Number.isInteger(source.errno)?source.errno:null;
+    console.error("[h2-reserve] reserveList failed",{stage,code,errno});
+    throw new TRPCError({code:"INTERNAL_SERVER_ERROR",message:"Não foi possível consultar as reservas. Nenhum registro foi alterado."});
+  }
 }
 export async function readOrderReserveHistory(db:Db,registrationId:number,id:number){
   return db.select({action:orderReserveEvents.action,fromState:orderReserveEvents.fromState,toState:orderReserveEvents.toState,revision:orderReserveEvents.revision,actor:orderReserveEvents.actor,createdAt:orderReserveEvents.createdAt}).from(orderReserveEvents)

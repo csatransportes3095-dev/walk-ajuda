@@ -10,7 +10,7 @@ const {chromium}=await import(pathToFileURL(path.join(process.env.H2_RESERVE_BRO
 const mock=`
 import {useState,useSyncExternalStore} from "react";
 import {nextReserveState,reserveWhatsapp} from "./shared/orderReserve";
-let records=[{id:1,registrationId:101,displayOrder:2,label:"Login reserva 2",state:"available",revision:1,orderNumber:1001,orderStatus:"pedido_entregue",customerName:"Cliente demonstrativo",canNotify:true},{id:2,registrationId:101,displayOrder:3,label:null,state:null,revision:0,orderNumber:1001,orderStatus:"pedido_entregue",customerName:"Cliente demonstrativo",canNotify:true}];
+let records=[{id:1,registrationId:101,displayOrder:2,label:"Login reserva 2",state:"available",revision:1,orderNumber:1001,orderStatus:"pedido_entregue",customerName:"Cliente demonstrativo",canNotify:true},{id:2,registrationId:101,displayOrder:3,label:"Login reserva legado",state:null,revision:0,orderNumber:1001,orderStatus:"pedido_entregue",customerName:"Cliente demonstrativo",canNotify:true}];
 if(new URLSearchParams(location.search).has("pre-delivery"))for(const r of records)r.orderStatus="recebido";
 let listeners=new Set(),version=0;
 function publish(){version++;for(const fn of listeners)fn();}
@@ -33,7 +33,7 @@ function mutate(opts){
  }};
 }
 export const trpc={useUtils:()=>({loginData:{listAdditional:invalidate,reserveList:invalidate,getDeliverySelection:invalidate,reserveHistory:invalidate,reserveNotice:{fetch:async input=>{window.fixtureNotice=input;const row=records.find(r=>r.id===input.id&&r.registrationId===input.registrationId);if(!row||row.revision!==input.expectedRevision)throw Error("Stale fixture");return{url:reserveWhatsapp("11999990001",row.state)};}}}}),loginData:{
- reserveList:{useQuery:input=>{useVersion();const counts={};for(const r of records)if(r.state)counts[r.state]=(counts[r.state]||0)+1;return query({counts,nextCursor:null,rows:records.filter(r=>(input.state==="candidates"?r.state===null:r.state===input.state)&&(!input.search||r.customerName.includes(input.search)||String(r.orderNumber).includes(input.search)))})}},
+ reserveList:{useQuery:input=>{useVersion();const counts={};for(const r of records)if(r.state)counts[r.state]=(counts[r.state]||0)+1;return query({counts,nextCursor:null,rows:records.filter(r=>(input.state==="candidates"?r.state===null:r.state===input.state)&&(!input.search||r.customerName.includes(input.search)||String(r.orderNumber).includes(input.search)||r.label?.toLowerCase().includes(input.search.toLowerCase())))})}},
  reserveChange:{useMutation:mutate},reserveHistory:{useQuery:()=>query([{action:"classify",revision:1,actor:"fixture-admin",createdAt:"2026-12-28T12:00:00Z"}])}
 }};
 `;
@@ -108,6 +108,18 @@ try{
   await page.getByRole("button",{name:/Utilizadas/}).click();await page.getByRole("button",{name:"Histórico",exact:true}).click();
   await page.getByText(/Reserva registrada/).waitFor();assert.equal(await page.getByRole("button",{name:"Avisar pelo WhatsApp"}).count(),0);
   assert.deepEqual(await page.evaluate(()=>window.fixtureChanges.map(x=>x.action)),["authorize","use"]);
+ });
+ await test("legacy named reserve is discoverable without automatic classification",async page=>{
+  await open(page,"admin/reservas");await page.getByRole("button",{name:"+ Adicionar reserva existente",exact:true}).click();
+  await page.getByRole("textbox",{name:"Buscar cliente, telefone ou pedido"}).fill("reserva legado");
+  await page.getByRole("button",{name:"Buscar",exact:true}).click();
+  await page.getByText("Login reserva legado",{exact:true}).waitFor();
+  assert.equal(await page.evaluate(()=>window.fixtureChanges?.length||0),0);
+  page.once("dialog",d=>d.accept());await page.getByRole("button",{name:"Definir como reserva",exact:true}).click();
+  await page.waitForFunction(()=>window.fixtureChanges?.length===1);
+  assert.equal(await page.evaluate(()=>window.fixtureChanges[0].label),"Login reserva legado");
+  await page.getByRole("button",{name:/Disponíveis/}).click();
+  await page.getByText("Login reserva legado",{exact:true}).waitFor();
  });
  await test("pre-delivery inventory permits classification but hides notice and disables authorization",async page=>{
   await open(page,"?pre-delivery");await page.getByText("Cliente demonstrativo",{exact:true}).waitFor();
