@@ -13,18 +13,27 @@ assert(/^[a-f0-9]{40}$/.test(base||''),'Provide PR base SHA');
 const homePath='client/src/pages/Home.tsx';
 const old=execFileSync('git',['show',base+':'+homePath],{encoding:'utf8'});
 const current=await fs.readFile(homePath,'utf8');
-// Remove only the previous shortcut markup, its four local helpers and the
-// new import/mount. Every other byte of Home, including product and checkout
-// code, must equal the base version.
-const oldStart=old.indexOf('        <div data-testid="storefront-quick-services"');
-const oldEnd=old.indexOf('      </header>',oldStart);
-const helperStart=old.indexOf('  const shortcutLabel =');
-const helperEnd=old.indexOf('  const VIDEO_URL =',helperStart);
-assert(oldStart>=0&&oldEnd>oldStart&&helperStart>=0&&helperEnd>helperStart);
-const expected=old.slice(0,oldStart)+old.slice(oldEnd);
-const stripped=expected.replace(old.slice(helperStart,helperEnd),'');
-const actual=current.replace('import { StorefrontServiceHub } from "@/components/StorefrontServiceHub";\n','').replace('        <StorefrontServiceHub settings={settings} schedule={myActiveScheduleQuery.data} />\n','');
-assert.equal(actual,stripped,'Outside the upper shortcuts, Home.tsx must remain byte-identical');
+// Normalize the initial extraction AND future hub-only PRs. Exactly one
+// current component mount is mandatory. Once extracted, Home must remain
+// byte-identical for CSS/component-only changes.
+const mount='        <StorefrontServiceHub settings={settings} schedule={myActiveScheduleQuery.data} />\n';
+const componentImport='import { StorefrontServiceHub } from "@/components/StorefrontServiceHub";\n';
+function normalizeHome(source){
+  if(source.includes(mount)){
+    assert.equal(source.split(mount).length,2,'Expected a single hub mount');
+    assert.equal(source.split(componentImport).length,2,'Expected a single hub import');
+    return source.replace(mount,'').replace(componentImport,'');
+  }
+  const oldStart=source.indexOf('        <div data-testid="storefront-quick-services"');
+  const oldEnd=source.indexOf('      </header>',oldStart);
+  const helperStart=source.indexOf('  const shortcutLabel =');
+  const helperEnd=source.indexOf('  const VIDEO_URL =',helperStart);
+  assert(oldStart>=0&&oldEnd>oldStart&&helperStart>=0&&helperEnd>helperStart,'Unrecognized legacy hub markup');
+  return (source.slice(0,oldStart)+source.slice(oldEnd)).replace(source.slice(helperStart,helperEnd),'');
+}
+assert(current.includes(mount),'Current Home must mount the actual hub');
+assert.equal(normalizeHome(current),normalizeHome(old),'Outside the upper shortcuts, Home.tsx must remain byte-identical');
+if(old.includes(mount))assert.equal(current,old,'After extraction, hub-only PRs must not change Home');
 const allowed=new Set([homePath,'client/src/components/StorefrontServiceHub.tsx','client/src/components/StorefrontServiceHub.css','scripts/test-storefront-service-hub-browser.mjs','.github/workflows/h2-storefront-service-hub.yml','server/storefrontCompactMobileHeader.test.ts','server/storefrontResponsiveAndVipInstallment.test.ts','server/storefrontVipCompareBlock.test.ts','server/vipStorefrontEntry.test.ts']);
 const changed=execFileSync('git',['diff','--name-only',base,'HEAD'],{encoding:'utf8'}).trim().split('\n').filter(Boolean);
 assert(changed.length>0&&changed.every(p=>allowed.has(p)),'Unexpected out-of-scope files: '+changed.filter(p=>!allowed.has(p)).join(', '));
@@ -45,7 +54,7 @@ const settings=query.has('custom')?{
   home_shortcut_vip_title:'Minhas parcelas',home_shortcut_vip_subtitle:'Consulte o histórico e pague sua parcela',home_shortcut_vip_url:'/parcelas-vip?origem=hub',
   home_shortcut_schedule_title:'Foto e identificação',home_shortcut_schedule_subtitle:'Aguarde a autorização do atendimento',home_shortcut_schedule_logo_url:'/missing-logo.svg'
 }:query.has('invalid')?{home_btn2_url:'//external.invalid/',home_shortcut_loan_url:'https://external.invalid/',home_shortcut_gastos_url:'//external.invalid/',home_shortcut_vip_url:'javascript:alert(1)'}:{home_btn2_text:'ACOMPANHAR PEDIDO',home_shortcut_vip_title:'PAGUE SUAS PARCELAS'};
-const schedule=mode==='available'?{active:true,token,status:'pending'}:mode==='confirmed'?{active:true,token,status:'confirmed',slotDate:'2027-01-05',slotTime:'14:30'}:mode==='invaliddate'?{active:true,token,status:'confirmed',slotDate:'bad-date',slotTime:'14:30'}:mode==='unloaded'?undefined:{active:false};
+const schedule=mode==='available'?{active:true,token,status:'pending'}:mode==='confirmed'?{active:true,token,status:'confirmed',slotDate:'2027-01-05',slotTime:'14:30'}:mode==='invaliddate'||mode==='impossibledate'?{active:true,token,status:'confirmed',slotDate:mode==='invaliddate'?'bad-date':'2027-02-30',slotTime:'14:30'}:mode==='unloaded'?undefined:{active:false};
 createRoot(document.getElementById('root')).render(<><header className="relative bg-black/40 border-b border-primary/30"><StorefrontServiceHub settings={settings} schedule={schedule}/></header><section data-testid="catalog-boundary" className="container py-6"><h2 className="text-2xl font-bold">Faça seu pedido</h2><article className="rounded-xl border bg-card p-4">Vitrine de produtos — marcador do teste</article></section></>);
 `,resolveDir:root,loader:'tsx',sourcefile:'h2-service-hub-harness.tsx'},
   bundle:true,write:false,platform:'browser',format:'iife',jsx:'automatic',
@@ -126,7 +135,11 @@ try{
     await open(page,'?schedule=confirmed');assert.equal(await service(page,'schedule').isEnabled(),true);assert.equal(await service(page,'schedule').getAttribute('data-schedule-state'),'confirmed');
     assert.equal(await service(page,'schedule').getByText('Confirmado: 05/01/2027 às 14:30',{exact:true}).count(),1);
     await service(page,'schedule').click();await page.waitForURL(origin+'/agendar/'+'a'.repeat(48));
-    await open(page,'?schedule=invaliddate');assert.equal(await service(page,'schedule').getByText('Consulte os detalhes do agendamento',{exact:true}).count(),1);
+    for(const state of ['invaliddate','impossibledate']){
+      await open(page,'?schedule='+state);
+      assert.equal(await service(page,'schedule').getByText('Consulte os detalhes do agendamento',{exact:true}).count(),1);
+      assert.equal(await service(page,'schedule').getByText(/Confirmado:/).count(),0);
+    }
   });
   await test('keyboard focus and reduced motion retain accessible controls',async page=>{
     await page.emulateMedia({reducedMotion:'reduce'});await open(page,'?schedule=waiting');

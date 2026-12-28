@@ -39,6 +39,14 @@ describe("vitrine: inicio compacto no celular", () => {
     expect(html).not.toMatch(/<button[^>]*data-h2-service="schedule"[^>]*disabled=""/);
     expect(html.indexOf('data-h2-service="vip"')).toBeLessThan(html.indexOf('data-h2-service="schedule"'));
   });
+  it("rejeita datas impossiveis sem inventar uma data de confirmacao",()=>{
+    const base={active:true as const,status:"confirmed" as const,token:"a".repeat(48),slotTime:"14:30"};
+    for(const slotDate of ["2027-02-30","2027-02-29","2027-04-31","2027-13-01","2027-2-03","bad-date",new Date(NaN)]){
+      expect(resolveStorefrontServiceHub(undefined,{...base,slotDate}).scheduling).toMatchObject({state:"confirmed",description:"Consulte os detalhes do agendamento"});
+    }
+    expect(resolveStorefrontServiceHub(undefined,{...base,slotDate:"2028-02-29"}).scheduling.description).toBe("Confirmado: 29/02/2028 às 14:30");
+    expect(resolveStorefrontServiceHub(undefined,{...base,slotDate:new Date("2027-01-05T12:00:00Z")}).scheduling.description).toBe("Confirmado: 05/01/2027 às 14:30");
+  });
   it("compacta a busca e categorias sem ocultar categorias, contagens ou selecao", () => {
     expect(filters).toContain('data-testid="storefront-category-strip"');
     expect(filters).toContain("flex gap-1.5 overflow-x-auto");

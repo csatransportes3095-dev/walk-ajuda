@@ -27,8 +27,13 @@ export function resolveStorefrontServiceHub(settings:Settings,schedule?:Storefro
   const confirmed=active&&schedule.status==="confirmed";
   let confirmedDate="";
   if(confirmed&&schedule.slotDate){
-    const parsed=new Date(schedule.slotDate instanceof Date?schedule.slotDate.getTime():schedule.slotDate+"T12:00:00Z");
-    if(Number.isFinite(parsed.getTime()))confirmedDate=new Intl.DateTimeFormat("pt-BR",{day:"2-digit",month:"2-digit",year:"numeric",timeZone:"UTC"}).format(parsed);
+    const raw=schedule.slotDate;
+    // Date normalizes impossible days (e.g. Feb 30) rather than rejecting
+    // them. Never display a different appointment day from the stored one.
+    const parsed=raw instanceof Date?new Date(raw.getTime()):/^\d{4}-\d{2}-\d{2}$/.test(raw)?new Date(raw+"T12:00:00Z"):null;
+    if(parsed&&Number.isFinite(parsed.getTime())&&(raw instanceof Date||parsed.toISOString().slice(0,10)===raw)){
+      confirmedDate=new Intl.DateTimeFormat("pt-BR",{day:"2-digit",month:"2-digit",year:"numeric",timeZone:"UTC"}).format(parsed);
+    }
   }
   const title=confirmed?"Agendamento confirmado":active?"Agendamento disponível":label("schedule","Agendamento para foto");
   const description=confirmed?(confirmedDate?"Confirmado: "+confirmedDate+(schedule.slotTime?" às "+schedule.slotTime:""):"Consulte os detalhes do agendamento"):active?"Clique para agendar agora":subtitle("schedule","Aguardando liberação do ADM");
