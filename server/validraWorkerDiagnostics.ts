@@ -2,9 +2,11 @@
 // bounded numeric codes. Never emit raw errors, SQL, charge IDs, payloads or PII.
 export type ValidraWorkerStage =
   | "recovery.storage" | "recovery.post_order_review" | "recovery.pilot_storage"
-  | "recovery.claim" | "recovery.snapshot" | "recovery.provider_get"
+  | "recovery.claim" | "recovery.claim_read" | "recovery.claim_cas" | "recovery.claim_confirm"
+  | "recovery.snapshot" | "recovery.provider_get"
   | "recovery.terminal" | "recovery.fulfill" | "recovery.finish"
-  | "cart.storage" | "cart.claim" | "cart.provider_get" | "cart.fulfill" | "cart.terminal";
+  | "cart.storage" | "cart.claim" | "cart.claim_read" | "cart.claim_cas" | "cart.claim_confirm"
+  | "cart.provider_get" | "cart.fulfill" | "cart.terminal";
 
 const allowedCodes = new Set([
   "ER_UNKNOWN_ERROR", "ER_PARSE_ERROR", "ER_NOT_SUPPORTED_YET",

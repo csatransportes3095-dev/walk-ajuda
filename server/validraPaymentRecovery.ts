@@ -250,19 +250,49 @@ export async function processNextValidraRecovery(resume:Resume,client=new Validr
     SET r.state='review',r.result_code='post_order_incomplete',r.lease_token=NULL,r.lease_until=NULL
     WHERE r.state='pending' AND a.state='consumed' AND a.updated_at<CURRENT_TIMESTAMP-INTERVAL 5 MINUTE`));
   if(!VALIDRA_CHECKOUT_READY)await runValidraWorkerStage("recovery.pilot_storage",()=>ensureValidraPilotStorage());
-  const pilotScope=VALIDRA_CHECKOUT_READY?sql``:sql`AND EXISTS (SELECT 1 FROM validra_pilot_grants g WHERE g.claimed_external_id=a.external_id AND g.customer_id=a.customer_id AND g.claimed_digest=a.purchase_digest AND g.claimed_amount_cents=a.amount_cents AND g.post_started_at IS NOT NULL)`;
-  const job=await runValidraWorkerStage("recovery.claim",()=>db.transaction(async tx=>{
-    const [rows]=await tx.execute(sql`SELECT a.external_id,a.customer_id,a.amount_cents,a.purchase_digest,a.registration_id,a.state AS attempt_state,
-      r.state,r.snapshot_json,r.lease_token FROM validra_payment_recovery r JOIN validra_checkout_attempts a ON a.external_id=r.external_id
-      WHERE r.state='pending' AND a.state='pending' AND r.next_check_at<=CURRENT_TIMESTAMP(3)
+  // Read candidates without locking the joined tables or requiring SKIP LOCKED.
+  // Pilot grants have a unique claimed_external_id; the join retains every
+  // predicate of the former EXISTS guard. Only an atomic per-row lease wins.
+  const pilotJoin=VALIDRA_CHECKOUT_READY?sql``:sql`JOIN validra_pilot_grants g ON g.claimed_external_id=a.external_id
+    AND g.customer_id=a.customer_id AND g.claimed_digest=a.purchase_digest
+    AND g.claimed_amount_cents=a.amount_cents AND g.post_started_at IS NOT NULL`;
+  const job=await runValidraWorkerStage("recovery.claim",async()=>{
+    const [candidates]=await runValidraWorkerStage("recovery.claim_read",()=>db.execute(sql`SELECT r.external_id
+      FROM validra_payment_recovery r JOIN validra_checkout_attempts a ON a.external_id=r.external_id
+      ${pilotJoin}
+      WHERE r.state='pending' AND a.state='pending' AND a.registration_id IS NULL
+        AND r.next_check_at<=CURRENT_TIMESTAMP(3)
         AND (r.lease_until IS NULL OR r.lease_until<CURRENT_TIMESTAMP(3))
-      ${pilotScope} ORDER BY r.next_check_at LIMIT 1 FOR UPDATE SKIP LOCKED`);
-    const row=(rows as unknown as Row[])[0];if(!row)return null;
-    const token=randomUUID();
-    await tx.execute(sql`UPDATE validra_payment_recovery SET lease_token=${token},lease_until=CURRENT_TIMESTAMP(3)+INTERVAL 180 SECOND
-      WHERE external_id=${row.external_id}`);
-    return {...row,lease_token:token};
-  },{isolationLevel:"read committed"}));
+      ORDER BY r.next_check_at,r.external_id LIMIT 8`));
+    for(const candidate of candidates as unknown as Array<{external_id:string}>){
+      const token=randomUUID();
+      const [claim]=await runValidraWorkerStage("recovery.claim_cas",()=>db.execute(sql`UPDATE validra_payment_recovery
+        SET lease_token=${token},lease_until=CURRENT_TIMESTAMP(3)+INTERVAL 180 SECOND
+        WHERE external_id=${candidate.external_id} AND state='pending' AND next_check_at<=CURRENT_TIMESTAMP(3)
+          AND (lease_until IS NULL OR lease_until<CURRENT_TIMESTAMP(3))`));
+      if(Number((claim as unknown as {affectedRows:number}).affectedRows)!==1)continue;
+      // Re-read all immutable purchase bindings and pilot authorization after
+      // winning the lease, including its token and a still-pending attempt.
+      // A concurrent browser completion must never be replayed by this worker.
+      try{
+        const [rows]=await runValidraWorkerStage("recovery.claim_confirm",()=>db.execute(sql`SELECT a.external_id,a.customer_id,a.amount_cents,a.purchase_digest,a.registration_id,a.state AS attempt_state,
+          r.state,r.snapshot_json,r.lease_token FROM validra_payment_recovery r JOIN validra_checkout_attempts a ON a.external_id=r.external_id
+          ${pilotJoin}
+          WHERE r.external_id=${candidate.external_id} AND r.lease_token=${token}
+            AND r.lease_until>CURRENT_TIMESTAMP(3) AND r.state='pending' AND a.state='pending' AND a.registration_id IS NULL`));
+        const row=(rows as unknown as Row[])[0];
+        if(row)return row;
+      }catch(error){
+        // If confirmation fails, allow the original bounded lease to expire.
+        // Do not proceed to the provider or order persistence.
+        throw error;
+      }
+      await runValidraWorkerStage("recovery.claim_cas",()=>db.execute(sql`UPDATE validra_payment_recovery
+        SET lease_token=NULL,lease_until=NULL,next_check_at=CURRENT_TIMESTAMP(3)+INTERVAL 15 SECOND
+        WHERE external_id=${candidate.external_id} AND state='pending' AND lease_token=${token}`));
+    }
+    return null;
+  });
   if(!job)return false;
   const finish=async(state:"pending"|"review",code:string)=>{
     await runValidraWorkerStage("recovery.finish",()=>db.execute(sql`UPDATE validra_payment_recovery SET state=${state},result_code=${code},

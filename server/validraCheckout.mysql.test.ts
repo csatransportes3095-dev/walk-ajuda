@@ -212,6 +212,46 @@ describe.skipIf(!dbUrl)("ValidraPay real MySQL integration (simulated provider)"
     expect(rows).toMatchObject([{state:"complete",snapshot_json:null}]);
   });
 
+  it("recovers one paid attempt under concurrent workers without SKIP LOCKED, retaining pilot and lease guards",async()=>{
+    const f=makeFixture();
+    const snapshot:ValidraRecoverySnapshot={version:1,input:{validraAttemptId:f.input.externalId,productId:1,phone,clientName:"Cliente teste",service:"Produto de teste",nameOption:"Opcao teste"},pricing:{customerId:21,phone,amountCents:4990,service:"Produto de teste",nameOption:"Opcao teste",price:"R$ 49,90"},audioDrafts:[],promotionalOrderAtCheckout:false,couponAppliedAtCheckout:false};
+    await seedGrant(f.input.externalId);
+    const purchaseDigest=await reserveValidraRecovery(snapshot,false,true);
+    const input={...f.input,purchaseDigest};
+    await runValidraCheckout(input,false,f.client,true);
+    f.paid();
+    await pool.execute("UPDATE validra_payment_recovery SET next_check_at=CURRENT_TIMESTAMP(3)-INTERVAL 1 SECOND");
+    const restricted=drizzle(pool,{logger:{logQuery(query:string){
+      if(/FOR\s+UPDATE\s+SKIP\s+LOCKED/i.test(query))throw Error("Fixture transport rejects SKIP LOCKED");
+    }}});
+    vi.mocked(getDb).mockResolvedValue(restricted);
+    try{
+      const resume=vi.fn(async recovery=>{
+        expect(recovery.snapshot).toEqual(snapshot);
+        const paid=await persistPaidValidraOrder(input,f.client,recovery.charge);
+        expect(paid.duplicate).toBe(false);
+        await completeValidraRecovery(f.input.externalId);
+      });
+      // A mismatched grant cannot authorize a provider GET or fulfillment.
+      await pool.execute("UPDATE validra_pilot_grants SET claimed_amount_cents=claimed_amount_cents+1 WHERE claimed_external_id=?",[f.input.externalId]);
+      expect(await processNextValidraRecovery(resume,f.client)).toBe(false);
+      expect(f.transport).toHaveBeenCalledTimes(1);
+      await pool.execute("UPDATE validra_pilot_grants SET claimed_amount_cents=claimed_amount_cents-1 WHERE claimed_external_id=?",[f.input.externalId]);
+      await pool.execute("UPDATE validra_payment_recovery SET lease_token='fixture-other-worker',lease_until=CURRENT_TIMESTAMP(3)+INTERVAL 180 SECOND");
+      expect(await processNextValidraRecovery(resume,f.client)).toBe(false);
+      expect(f.transport).toHaveBeenCalledTimes(1);
+      await pool.execute("UPDATE validra_payment_recovery SET lease_until=CURRENT_TIMESTAMP(3)-INTERVAL 1 SECOND");
+      const winners=await Promise.all([processNextValidraRecovery(resume,f.client),processNextValidraRecovery(resume,f.client)]);
+      expect(winners.filter(Boolean)).toHaveLength(1);
+      expect(resume).toHaveBeenCalledOnce();
+      expect(await count("orderStatusHistory")).toBe(1);
+      expect(await count("financialSales")).toBe(1);
+      expect(await processNextValidraRecovery(resume,f.client)).toBe(false);
+      expect(f.transport.mock.calls.filter(([,init])=>init?.method==="POST")).toHaveLength(1);
+      expect(f.transport).toHaveBeenCalledTimes(2);
+    }finally{vi.mocked(getDb).mockResolvedValue(drizzle(pool));}
+  });
+
   it("runs the actual submitFiles HTTP route, confirms after the browser closes, and preserves the original follow-up calls",async()=>{
     const f=makeFixture();
     const token="local-ci-session-"+randomUUID();
