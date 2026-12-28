@@ -42,8 +42,9 @@ import React from "react";
 import {createRoot} from "react-dom/client";
 import {OrderReserveAdmin,ReserveClassification} from "./client/src/components/OrderReserveAdmin";
 import {OrderReserveCustomer} from "./client/src/components/OrderReserveCustomer";
+import {OrderReservePage} from "./client/src/components/OrderReservePage";
 const query=new URLSearchParams(location.search);
-function App(){return <main className="mx-auto max-w-5xl p-3">{query.has("customer")?<OrderReserveCustomer summary={query.has("authorized")?{available:0,authorized:1}:query.has("empty")?null:{available:1,authorized:0}}/>:query.has("card")?<ReserveClassification record={{id:2,registrationId:101,displayOrder:3,state:null,revision:0}} released={query.has("released")?1:0}/>:<OrderReserveAdmin/>}</main>}
+function App(){if(location.pathname==="/admin/reservas")return <OrderReservePage/>;return <main className="mx-auto max-w-5xl p-3">{query.has("customer")?<OrderReserveCustomer summary={query.has("authorized")?{available:0,authorized:1}:query.has("empty")?null:{available:1,authorized:0}}/>:query.has("card")?<ReserveClassification record={{id:2,registrationId:101,displayOrder:3,state:null,revision:0}} released={query.has("released")?1:0}/>:<OrderReserveAdmin/>}</main>}
 createRoot(document.getElementById("root")).render(<App/>);
 `;
 const result=await build({stdin:{contents:entry,loader:"tsx",resolveDir:root,sourcefile:"reserve-fixture.tsx"},bundle:true,write:false,format:"iife",platform:"browser",jsx:"automatic",tsconfig:"tsconfig.json",define:{"process.env.NODE_ENV":'"production"'},loader:{".css":"empty"},plugins:[{name:"isolated-reserve-transport",setup(b){
@@ -80,6 +81,16 @@ try{
   await page.getByRole("button",{name:"Avisar pelo WhatsApp"}).waitFor();await fit(page);
   await page.screenshot({path:path.join(out,"admin-"+width+".png"),fullPage:true});
  },width);
+ await test("direct reserve page opens independently of orders on mobile and reload",async page=>{
+  await open(page,"admin/reservas");
+  await page.getByRole("heading",{name:"H2 Reserva Pro"}).waitFor();
+  await page.getByText("Cliente demonstrativo",{exact:true}).waitFor();
+  assert.equal(new URL(page.url()).pathname,"/admin/reservas");
+  assert.equal(await page.getByRole("link",{name:"Painel administrativo"}).getAttribute("href"),"/admin/codes");
+  assert.equal(await page.getByRole("link",{name:"Pedidos",exact:true}).getAttribute("href"),"/admin/orders");
+  await fit(page);await page.reload();await page.getByRole("heading",{name:"H2 Reserva Pro"}).waitFor();await fit(page);
+  await page.screenshot({path:path.join(out,"rota-direta-reservas.png"),fullPage:true});
+ },320);
  await test("explicit classification, no action for already released record",async page=>{
   await open(page,"?card&released");assert.equal(await page.getByRole("button",{name:"Definir como login reserva"}).count(),0);
   await open(page,"?card");const btn=page.getByRole("button",{name:"Definir como login reserva"});await btn.waitFor();

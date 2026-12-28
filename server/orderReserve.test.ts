@@ -45,6 +45,15 @@ describe("warranty state machine and privacy",()=>{
     expect(approved).toContain("canais oficiais");
     for(const html of [locked,approved])expect(html).not.toMatch(/loginPassword|authCode|otpauth:|<input|data:image/);
   });
+  it("registers the independent reserve page behind the same admin guard and preserves the menu entry",()=>{
+    const app=readFileSync("client/src/App.tsx","utf8");
+    expect(app).toContain('<Route path={"/admin/reservas"}>\n        <AdminGuard><OrderReservePage /></AdminGuard>\n      </Route>'.replaceAll("\\n","\n"));
+    const page=readFileSync("client/src/components/OrderReservePage.tsx","utf8");
+    expect(page).toContain("<OrderReserveAdmin />");
+    expect(page).not.toMatch(/from\s+["\'][^"\']*AdminOrders["\']/);
+    const menu=readFileSync("client/src/pages/AdminCodes.tsx","utf8");
+    expect(menu).toContain("href: '/admin/reservas', label: 'Reservas H2'");
+  });
   it("keeps the existing delivery selection and both customer credential reads isolated from reserves",()=>{
     const source=readFileSync("server/routers.ts","utf8");
     const section=(start:string,end:string)=>source.slice(source.indexOf(start),source.indexOf(end,source.indexOf(start)+start.length));

@@ -57,6 +57,7 @@ import AdminCustomers from "./pages/AdminCustomers";
 import AdminRaffles from "./pages/AdminRaffles";
 import AdminLogin from "./pages/AdminLogin";
 import AdminOrders from "./pages/AdminOrders";
+import { OrderReservePage } from "./components/OrderReservePage";
 import AdminCommissions from "./pages/AdminCommissions";
 import AdminNewOrder from "./pages/AdminNewOrder";
 import AdminStatusTypes from "./pages/AdminStatusTypes";
@@ -289,6 +290,9 @@ function Router() {
       </Route>
       <Route path={"/admin/orders"}>
         <AdminGuard><AdminOrders /></AdminGuard>
+      </Route>
+      <Route path={"/admin/reservas"}>
+        <AdminGuard><OrderReservePage /></AdminGuard>
       </Route>
       <Route path={"/admin/commissions"}>
         <AdminGuard><AdminCommissions /></AdminGuard>
