@@ -24,6 +24,7 @@ run_boot_step "db-migrate-question-audio" pnpm run db:migrate:question-audio
 run_boot_step "db-migrate-private-authenticator-qr" pnpm run db:migrate:private-authenticator-qr
 run_boot_step "db-migrate-order-login-improvements" pnpm exec tsx scripts/apply-order-login-improvements-migration.ts
 run_boot_step "db-migrate-order-multi-login" pnpm exec tsx scripts/apply-order-multi-login-migration.ts
+run_boot_step "db-migrate-order-reserve" pnpm exec tsx scripts/apply-order-reserve-migration.ts
 run_boot_step "db-migrate-cpf-vault" pnpm exec tsx scripts/apply-cpf-vault-migration.ts
 run_boot_step "db-migrate-customer-login-history" pnpm exec tsx scripts/apply-customer-login-history-migration.ts
 run_boot_step "db-migrate-admin-authenticator-vault" pnpm run db:migrate:admin-authenticator-vault
