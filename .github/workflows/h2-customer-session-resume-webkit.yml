@@ -9,7 +9,10 @@ on:
       - 'client/src/pages/GastosPage.tsx'
       - 'client/src/pages/EmprestimoPage.tsx'
       - 'server/customerSessionRefreshRegression.test.ts'
-      - 'scripts/tests/customer-session-resume-webkit.mjs'
+      - 'server/customerOtpIphoneNavigation.test.ts'
+      - 'client/src/components/CustomerOtpLogin.tsx'
+      - 'shared/h2AutoLoginEmailNotice.ts'
+      - 'tests/customer-session-resume/browser.mjs'
       - '.github/workflows/h2-customer-session-resume-webkit.yml'
 permissions:
   contents: read
@@ -41,4 +44,4 @@ jobs:
           export PLAYWRIGHT_MODULE="$RUNNER_TEMP/h2-resume-webkit/node_modules/playwright/index.mjs"
           export CUSTOMER_SESSION_RESUME_BUNDLE="$RUNNER_TEMP/h2-session-resume.mjs"
           pnpm exec esbuild client/src/lib/customerSessionActivity.ts --bundle --platform=browser --format=esm --outfile="$CUSTOMER_SESSION_RESUME_BUNDLE"
-          node scripts/tests/customer-session-resume-webkit.mjs
+          node tests/customer-session-resume/browser.mjs
