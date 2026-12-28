@@ -14,9 +14,12 @@ describe("getOperationalBucket", () => {
     expect(getOperationalBucket({ latestStatus })).toBe(expectedBucket);
   });
 
-  it("mantém agendamentos abertos como prioridade operacional", () => {
-    expect(getOperationalBucket({ latestStatus: "conta_ativa", scheduleStatus: "pending" })).toBe("agendamento");
-    expect(getOperationalBucket({ latestStatus: "em_analise", scheduleStatus: "confirmed" })).toBe("agendamento_confirmado");
+  it("preserva a precedência do status real já LIVE e da agenda nas etapas iniciais", () => {
+    expect(getOperationalBucket({ latestStatus: "conta_ativa", scheduleStatus: "pending" })).toBe("conta_ativa");
+    expect(getOperationalBucket({ latestStatus: "em_analise", scheduleStatus: "confirmed" })).toBe("em_analise");
+    expect(getOperationalBucket({ latestStatus: "recebido", scheduleStatus: "pending" })).toBe("agendamento");
+    expect(getOperationalBucket({ latestStatus: "recebido", scheduleStatus: "confirmed" })).toBe("agendamento_confirmado");
+    expect(getOperationalBucket({ latestStatus: "pedido_entregue", scheduleStatus: "pending" })).toBe("finalizado");
   });
 
   it.each(["entregue", "pedido_entregue", "cancelado"])("classifica %s como finalizado", latestStatus => {

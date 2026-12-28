@@ -12,6 +12,8 @@ on:
       - 'shared/orderReserve.ts'
       - 'drizzle/schema.ts'
       - 'scripts/apply-order-reserve-migration.ts'
+      - 'scripts/test-order-reserve-browser.mjs'
+      - 'server/orderBuckets.test.ts'
       - 'scripts/render-start.sh'
       - '.github/workflows/h2-reserva-pro.yml'
 permissions:
@@ -55,3 +57,19 @@ jobs:
           JS
       - name: Build actual Render application without deployment
         run: pnpm build
+
+      - name: Install isolated Chromium
+        run: |
+          npm install --prefix /tmp/h2-reserve-browser --no-package-lock --no-audit --no-fund playwright@1.58.2
+          /tmp/h2-reserve-browser/node_modules/.bin/playwright install --with-deps chromium
+      - name: Browser scenarios for actual reserve components (synthetic metadata)
+        env:
+          H2_RESERVE_BROWSER: /tmp/h2-reserve-browser
+        run: node scripts/test-order-reserve-browser.mjs
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: h2-reserve-visual-validation
+          path: artifacts/h2-reserve
+          if-no-files-found: ignore
+          retention-days: 7
