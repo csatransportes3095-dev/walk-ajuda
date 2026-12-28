@@ -24,12 +24,13 @@ function query(kind,period){
       else if(kind==='goals')data={monthlyGoal:'300'};
       else if(kind==='vehicle')data={vehicleName:'Veículo teste',kmPerLiter:'10',fuelPricePerLiter:'6',tankCapacityLiters:'50',minRatePerKm:'2'};
       else data=fixtures[input.month]?.[kind]||[];
+      if(kind==='operational'&&flag.has('opduplicate')&&data.length)data=[...data,{...data[0],id:999}];
     }
     return {data,isError:failed,isPending:pending,refetch:async()=>{window.retries=(window.retries||0)+1;window.retryQueries=[...(window.retryQueries||[]),{kind,month:input.month}];return{data};}};
   }};
 }
 const mutation={useMutation:()=>({isPending:false,mutateAsync:async()=>{window.writes=(window.writes||0)+1;throw Error('No financial writes in browser fixture');}})};
-export const trpc={spreadsheet:{getEarningsByMonth:query('earnings','month'),getExpensesByMonth:query('expenses','month'),getOperationalByMonth:query('operational','month'),getGoalsByMonth:query('goals','month'),getEarningsByYear:query('earnings','year'),getExpensesByYear:query('expenses','year'),exportBackup:query('backup','month'),restoreBackup:mutation,deleteAllData:mutation,getVehicleConfig:query('vehicle','month'),saveVehicleConfig:mutation,acceptRide:{useMutation:()=>({isPending:false,mutateAsync:async input=>{window.fixtureRideCalls=[...(window.fixtureRideCalls||[]),input];if(flag.has('rideerror'))throw Error('Falha simulada');return{success:true};}})}}};
+export const trpc={spreadsheet:{getEarningsByMonth:query('earnings','month'),getExpensesByMonth:query('expenses','month'),getOperationalByMonth:query('operational','month'),getGoalsByMonth:query('goals','month'),getEarningsByYear:query('earnings','year'),getExpensesByYear:query('expenses','year'),exportBackup:query('backup','month'),restoreBackup:mutation,deleteAllData:mutation,getVehicleConfig:query('vehicle','month'),saveVehicleConfig:mutation,acceptRide:{useMutation:()=>({isPending:false,mutateAsync:async input=>{window.fixtureRideCalls=[...(window.fixtureRideCalls||[]),input];if(flag.has('ridewait'))await new Promise(resolve=>{window.releaseRide=resolve;});if(flag.has('rideerror'))throw Error('Falha simulada');return{success:true};}})}}};
 `;
 const bundle=await build({
  stdin:{contents:`
@@ -39,12 +40,13 @@ import {SpreadsheetInsightsPanel} from './client/src/components/SpreadsheetInsig
 import {H2DriverModuleNav} from './client/src/components/H2DriverModuleNav';
 import {H2DriverEntryForm} from './client/src/components/H2DriverEntryForm';
 import {H2DriverHistory} from './client/src/components/H2DriverHistory';
-import {H2DriverRideAnalyzer} from './client/src/components/H2DriverRideAnalyzer';
+import {H2DriverRideAnalyzer,H2DriverRidePanel} from './client/src/components/H2DriverRideAnalyzer';
 import {Tabs,TabsContent} from './client/src/components/ui/tabs';
 function App(){const [month,setMonth]=useState('2027-01'),[tab,setTab]=useState('gastos');return <main className="mx-auto max-w-7xl bg-[#09111c] p-3 text-white"><SpreadsheetInsightsPanel token="fixture-not-real" selectedMonth={month} onSelectedMonthChange={setMonth} onDataChanged={()=>{}}/><Tabs value={tab} onValueChange={setTab}><H2DriverModuleNav/>{['gastos','ganhos','operacional','metas','analisador','graficos','particular','emprestimos'].map(x=><TabsContent key={x} value={x}><div data-testid="module-content">{x}</div></TabsContent>)}</Tabs></main>}
 function EntryFixture(){const [date,setDate]=useState('2027-01-02'),[values,setValues]=useState({fuel:'',food:'',parking:''});return <main className="bg-[#09111c] p-3"><H2DriverEntryForm kind="expense" date={date} onDate={setDate} categories={[{key:'fuel',label:'Combustível',total:30},{key:'food',label:'Alimentação',total:10},{key:'parking',label:'Estacionamento',total:0}].map(c=>({...c,value:values[c.key]}))} onValue={(key,value)=>setValues(v=>({...v,[key]:value}))} busy={false} onSubmit={async amounts=>{window.fixtureEntries=[...(window.fixtureEntries||[]),amounts];setValues({fuel:'',food:'',parking:''});}}/></main>}
 function HistoryFixture(){const [rows,setRows]=useState([{id:1,date:'2027-01-02',fuel:'45.50',food:'12.30'},{id:2,date:'2027-01-02',fuel:'-5.00',food:'0'}]);return <main className="bg-[#09111c] p-3"><H2DriverHistory kind="expense" rows={rows} labels={{fuel:'Combustível',food:'Alimentação'}} month="2027-01" loading={false} failed={false} busy={false} onEdit={row=>{window.edited=row.id;}} onDelete={async id=>{window.fixtureDeleted=[...(window.fixtureDeleted||[]),id];setRows(old=>old.filter(row=>String(row.id)!==id));}}/></main>}
-createRoot(document.getElementById('root')).render(location.pathname==='/entry-fixture'?<EntryFixture/>:location.pathname==='/history-fixture'?<HistoryFixture/>:location.pathname==='/ride-fixture'?<H2DriverRideAnalyzer token="fixture-not-real" onRegistered={()=>{window.rideRefresh=(window.rideRefresh||0)+1;}}/>:<App/>);
+function RideTabsFixture(){const [tab,setTab]=useState('analisador');return <Tabs value={tab} onValueChange={setTab}><H2DriverModuleNav/><TabsContent value="ganhos"><p>Histórico de ganhos fictício</p></TabsContent><H2DriverRidePanel active={tab==='analisador'} token="fixture-not-real" onRegistered={()=>{window.rideRefresh=(window.rideRefresh||0)+1;}}/></Tabs>}
+createRoot(document.getElementById('root')).render(location.pathname==='/entry-fixture'?<EntryFixture/>:location.pathname==='/history-fixture'?<HistoryFixture/>:location.pathname==='/ride-tabs-fixture'?<RideTabsFixture/>:location.pathname==='/ride-fixture'?<H2DriverRideAnalyzer token="fixture-not-real" onRegistered={()=>{window.rideRefresh=(window.rideRefresh||0)+1;}}/>:<App/>);
 `,resolveDir:root,sourcefile:'driver-cockpit-harness.tsx',loader:'tsx'},
  bundle:true,write:false,platform:'browser',format:'iife',jsx:'automatic',define:{'process.env.NODE_ENV':'"production"'},tsconfig:'tsconfig.json',
  plugins:[{name:'synthetic-driver-data',setup(b){b.onResolve({filter:/^@\/lib\/trpc$/},()=>({path:'fixture',namespace:'mock-trpc'}));b.onLoad({filter:/.*/,namespace:'mock-trpc'},()=>({contents:mock,loader:'js'}));}}]
@@ -200,6 +202,34 @@ try{
   assert.equal(await page.evaluate(()=>window.fixtureRideCalls.length),1);
   await page.getByRole('button',{name:'Conferi o histórico',exact:true}).click();
   assert.equal(await page.getByRole('button',{name:'Calcular rentabilidade',exact:true}).isDisabled(),false);
+ });
+ await test('switching modules preserves pending ride guards and the uncertain response',async page=>{
+  await page.goto(origin+'/ride-tabs-fixture?ridewait&rideerror');
+  await page.getByLabel('Valor líquido (R$)',{exact:true}).fill('35');
+  await page.getByLabel('Busca (km)',{exact:true}).fill('3');
+  await page.getByLabel('Viagem (km)',{exact:true}).fill('12');
+  await page.getByRole('button',{name:'Calcular rentabilidade',exact:true}).click();
+  page.once('dialog',d=>d.accept());await page.getByRole('button',{name:'Registrar corrida — Uber',exact:true}).click();
+  await page.waitForFunction(()=>typeof window.releaseRide==='function');
+  const gains=page.getByRole('tab',{name:'Abrir módulo Ganhos',exact:true}),analyzer=page.getByRole('tab',{name:'Abrir módulo Analisar corrida',exact:true});
+  await gains.click();await page.getByText('Histórico de ganhos fictício',{exact:true}).waitFor();
+  assert.equal(await page.getByRole('button',{name:'Calcular rentabilidade',exact:true}).count(),0);
+  await analyzer.click();assert.equal(await page.getByLabel('Valor líquido (R$)',{exact:true}).inputValue(),'35');
+  assert.equal(await page.getByRole('button',{name:'Calcular rentabilidade',exact:true}).isDisabled(),true);
+  await gains.click();await page.evaluate(()=>window.releaseRide());
+  await analyzer.click();await page.getByText('Não repita uma corrida cujo resultado seja incerto.',{exact:false}).waitFor();
+  assert.equal(await page.getByRole('button',{name:'Calcular rentabilidade',exact:true}).isDisabled(),true);
+  assert.equal(await page.evaluate(()=>window.fixtureRideCalls.length),1);
+ });
+ await test('ambiguous operational snapshots do not distort financial totals or the ride estimate',async page=>{
+  await page.goto(origin+'/?opduplicate');await balance(page,'R$70,00');
+  await page.getByText('Rentabilidade e desempenho',{exact:true}).click();
+  await page.getByText('Há registros operacionais repetidos em',{exact:false}).waitFor();
+  assert((await page.getByText('Líquido/km',{exact:true}).locator('..').textContent()).includes('—'));
+  await page.goto(origin+'/ride-fixture?opduplicate');
+  await page.getByText('Há registros operacionais repetidos no mês.',{exact:false}).waitFor();
+  assert.equal(await page.getByRole('button',{name:'Calcular rentabilidade',exact:true}).isDisabled(),true);
+  assert.equal(await page.evaluate(()=>window.fixtureRideCalls?.length||0),0);
  });
  console.log('DRIVER_BROWSER_PASSED '+passed);
 }finally{await browser.close();await new Promise(resolve=>server.close(resolve));}

@@ -1,7 +1,17 @@
 import {useEffect,useRef,useState} from "react";
 import {trpc} from "@/lib/trpc";
-import {driverToday,driverNumber,estimateDriverRide} from "@shared/h2DriverCockpit";
+import {driverToday,driverNumber,estimateDriverRide,driverOperationalDuplicateDates} from "@shared/h2DriverCockpit";
+import {TabsContent} from "@/components/ui/tabs";
 
+// Mount only after the first visit, then keep the financial guard and
+// in-flight result alive while other modules are selected.
+export function H2DriverRidePanel({active,token,onRegistered,className}:{active:boolean;token:string;onRegistered:()=>void|Promise<unknown>;className?:string}){
+  const [visited,setVisited]=useState(active);
+  useEffect(()=>{if(active)setVisited(true);},[active]);
+  return <TabsContent value="analisador" forceMount hidden={!active} aria-hidden={!active} style={active?undefined:{display:"none"}} className={(className||"")+" data-[state=inactive]:!hidden"}>
+    {(active||visited)&&<H2DriverRideAnalyzer key={token} token={token} onRegistered={onRegistered}/>}
+  </TabsContent>;
+}
 export function H2DriverRideAnalyzer({token,onRegistered}:{token:string;onRegistered:()=>void|Promise<unknown>}) {
   const today = driverToday();
   const todayMonth = today.slice(0, 7);
@@ -59,6 +69,7 @@ export function H2DriverRideAnalyzer({token,onRegistered}:{token:string;onRegist
   const fuelPrice = parseFloat(vehicleConfig?.fuelPricePerLiter || '6');
   const minRatePerKm = parseFloat(vehicleConfig?.minRatePerKm || '2');
   const costPerKm = fuelPrice / kmPerLiter;
+  const ambiguousOperational=driverOperationalDuplicateDates(operationalMonth).length>0;
   const monthKm = (operationalMonth || []).reduce((sum: number, row: any) => sum + Math.max(0, parseFloat(row.kmFinal || '0') - parseFloat(row.kmInitial || '0')), 0);
   const otherMonthlyCosts = (expensesMonth || []).reduce((sum: number, row: any) => sum + ['carRental','maintenance','oilChange','washing','insurance','internetPhone','food','parking','tolls','financing','fines','accessories','otherExpenses'].reduce((inner, key) => inner + parseFloat(row[key] || '0'), 0), 0);
   const historicalOtherCostPerKm = monthKm > 0 ? otherMonthlyCosts / monthKm : 0;
@@ -67,10 +78,10 @@ export function H2DriverRideAnalyzer({token,onRegistered}:{token:string;onRegist
   // The estimate remains local and is valid only for the exact inputs shown.
   const scenario={fare:fareValue,pickup:pickupKm,trip:tripKm,minutes:duration,extras:extraCost,costPerKm:realCostPerKm,fuelPerKm:costPerKm,targetPerKm:minRatePerKm};
   const scenarioKey=JSON.stringify([today,platform,scenario]);
-  const analysis=analysisSnapshot===scenarioKey?estimateDriverRide(scenario):null;
+  const analysis=!ambiguousOperational&&analysisSnapshot===scenarioKey?estimateDriverRide(scenario):null;
   function calcAnalysis(){
     const next=estimateDriverRide(scenario);
-    if(registerLock.current||uncertain)return;
+    if(registerLock.current||uncertain||ambiguousOperational)return;
     setRegisterSuccess(false);
     setAnalysisSnapshot(next?scenarioKey:null);
     setAnalysisError(next?"":"Informe valor e distância válidos e confira o consumo, combustível e custos. Se informar tempo, ele deve ser positivo.");
@@ -187,8 +198,9 @@ export function H2DriverRideAnalyzer({token,onRegistered}:{token:string;onRegist
           <label className="text-xs text-slate-300">Extras não incluídos no custo/km (R$, opcional)<input inputMode="decimal" className="mt-1 w-full rounded-lg border border-border bg-background px-3 py-2 text-base" placeholder="0" value={extraCost} onChange={e=>setExtraCost(e.target.value)}/></label>
         </div>
         {!vehicleConfig&&<p className="text-xs text-amber-300">Consumo e preço de combustível de referência. Configure seu veículo antes de confiar na estimativa.</p>}
-        {!(monthKm>0)&&<p className="text-xs text-amber-300">Sem quilometragem mensal suficiente para ratear os outros gastos. A estimativa pode subestimar o custo real.</p>}
-        <button type="button" disabled={registering||uncertain} onClick={calcAnalysis} className="w-full rounded-xl bg-cyan-300 py-3 text-sm font-bold text-slate-950 hover:bg-cyan-200 disabled:opacity-50">Calcular rentabilidade</button>
+        {ambiguousOperational&&<p role="alert" className="text-xs text-amber-200">Há registros operacionais repetidos no mês. Revise-os em Operacional antes de calcular ou registrar outra corrida.</p>}
+        {!ambiguousOperational&&!(monthKm>0)&&<p className="text-xs text-amber-300">Sem quilometragem mensal suficiente para ratear os outros gastos. A estimativa pode subestimar o custo real.</p>}
+        <button type="button" disabled={registering||uncertain||ambiguousOperational} onClick={calcAnalysis} className="w-full rounded-xl bg-cyan-300 py-3 text-sm font-bold text-slate-950 hover:bg-cyan-200 disabled:opacity-50">Calcular rentabilidade</button>
         {analysisError&&<p role="alert" className="text-xs text-amber-300">{analysisError}</p>}
         {registerSuccess&&<p role="status" className="text-sm text-emerald-300">Corrida registrada em Ganhos e Operacional.</p>}
         {registerError&&<p role="alert" className="text-sm text-amber-200">{registerError}</p>}

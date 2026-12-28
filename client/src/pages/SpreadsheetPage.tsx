@@ -16,7 +16,7 @@ import { H2DriverModuleNav } from "@/components/H2DriverModuleNav";
 import { H2DriverEntryForm } from "@/components/H2DriverEntryForm";
 import { H2DriverHistory } from "@/components/H2DriverHistory";
 import { driverToday } from "@shared/h2DriverCockpit";
-import { H2DriverRideAnalyzer } from "@/components/H2DriverRideAnalyzer";
+import { H2DriverRidePanel } from "@/components/H2DriverRideAnalyzer";
 import { H2AssistantPanel, type H2AssistantNavigationTarget } from "@/components/H2AssistantPanel";
 import { SpreadsheetInsightsPanel } from "@/components/SpreadsheetInsightsPanel";
 
@@ -190,6 +190,8 @@ export function SpreadsheetPage({ clientName, token: tokenProp, onLogout }: Spre
   const [newGoal, setNewGoal] = useState<Goal>({ id: "", dailyGoal: "", weeklyGoal: "", monthlyGoal: "" });
   const [selectedMonth, setSelectedMonth] = useState(() => driverToday().slice(0, 7));
   const [activeModule, setActiveModule] = useState("gastos");
+  const [operationalSaveError,setOperationalSaveError]=useState("");
+  const operationalSaveLock=useRef(false);
   const tableRef = useRef<HTMLDivElement>(null);
 
   // ─── ESTADO DOS MODAIS DE EDIÇÃO ─────────────────────────────────────────────
@@ -510,7 +512,10 @@ const { data: chatUserData } = trpc.chatUsers.getPhoneFromToken.useQuery(
   };
 
   const handleAddOperational = async () => {
-    if (!newOperational.date) return;
+    if(operationalSaveLock.current||createOperationalMutation.isPending)return;
+    setOperationalSaveError("");
+    if(!newOperational.date){setOperationalSaveError("Informe a data do registro.");return;}
+    operationalSaveLock.current=true;
     const payload = {
       kmInitial: newOperational.kmInitial || "0",
       kmFinal: newOperational.kmFinal || "0",
@@ -524,11 +529,9 @@ const { data: chatUserData } = trpc.chatUsers.getPhoneFromToken.useQuery(
     };
     try {
       await createOperationalMutation.mutateAsync({ token, date: newOperational.date, rideCount: 0, ...payload });
-      setNewOperational({ id: "", date: getTodayLocalDate(), kmInitial: "", kmFinal: "", timeInitial: "", timeFinal: "", rideCount: "", ridesUber: "", rides99: "", ridesIndrive: "", ridesParticular: "", ridesDeliveries: "" });
-      await refetchOperational();
     } catch (error) {
-      console.error("Erro ao salvar operacional:", error);
-    }
+      setOperationalSaveError(error instanceof Error?error.message:"Não foi possível salvar. Confira o registro e tente novamente.");
+    } finally {operationalSaveLock.current=false;}
   };
 
   const handleDeleteEarning = async (id: string) => {
@@ -1111,8 +1114,9 @@ const { data: chatUserData } = trpc.chatUsers.getPhoneFromToken.useQuery(
                 className="h-11 bg-input border-border text-foreground focus-visible:border-ring flex-1"
                 placeholder="Data"
               />
-              <Button onClick={handleAddOperational} className="h-11 px-6 bg-primary hover:bg-primary/90 text-primary-foreground font-semibold shadow-[0_0_16px_-4px_var(--primary)]">Adicionar Operacional</Button>
+              <Button onClick={handleAddOperational} disabled={createOperationalMutation.isPending} className="h-11 px-6 bg-primary hover:bg-primary/90 text-primary-foreground font-semibold shadow-[0_0_16px_-4px_var(--primary)]">{createOperationalMutation.isPending?"Salvando…":"Adicionar Operacional"}</Button>
             </div>
+            {operationalSaveError&&<p role="alert" className="rounded-lg border border-amber-300/30 bg-amber-300/5 px-3 py-2 text-sm text-amber-200">{operationalSaveError}</p>}
 
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
               <Input
@@ -1555,9 +1559,7 @@ const { data: chatUserData } = trpc.chatUsers.getPhoneFromToken.useQuery(
             <LoansTab token={token} />
           </TabsContent>
 
-          <TabsContent value="analisador" className="spreadsheet-workspace h2-driver-ledger-workspace space-y-4 animate-in fade-in-0 slide-in-from-bottom-1 duration-200">
-            <H2DriverRideAnalyzer token={token} onRegistered={refreshDriverData} />
-          </TabsContent>
+          <H2DriverRidePanel key={token} active={activeModule==="analisador"} token={token} onRegistered={refreshDriverData} className="spreadsheet-workspace h2-driver-ledger-workspace space-y-4 animate-in fade-in-0 slide-in-from-bottom-1 duration-200" />
         </Tabs>
         </div>
 

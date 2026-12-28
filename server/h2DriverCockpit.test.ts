@@ -33,6 +33,19 @@ describe("H2 Driver accounting",()=>{
     expect(driverMetrics({range,earnings:e,expenses:[],operational:[o]})).toMatchObject({profitPerKm:3,profitPerHour:null});
     expect(driverMetrics({range,earnings:e,expenses:[],operational:[{...o,timeInitial:"20:00",timeFinal:"27:00",kmFinal:0}]})).toMatchObject({profitPerKm:null,profitPerHour:null});
   });
+  it("reconciles positive legacy counts with detailed platform totals",()=>{
+    const earnings=[{date:"2026-12-01",uber:90}],expenses=[{date:"2026-12-01",fuel:30}];
+    const base={date:"2026-12-01",kmInitial:0,kmFinal:30,timeInitial:"08:00",timeFinal:"09:00"};
+    expect(driverMetrics({range,earnings,expenses,operational:[{...base,rideCount:1,ridesUber:3}]})).toMatchObject({count:3,ticket:30,costPerRide:10});
+    expect(driverMetrics({range,earnings,expenses,operational:[{...base,rideCount:4,ridesUber:3}]})).toMatchObject({count:4,ticket:22.5});
+    expect(driverMetrics({range,earnings,expenses,operational:[{...base,rideCount:1,ridesUber:-3}]}).count).toBeNull();
+  });
+  it("does not add repeated daily operational snapshots but keeps every legitimate financial entry",()=>{
+    const earnings=[{date:"2026-12-01",uber:80},{date:"2026-12-01",uber:20}],expenses=[{date:"2026-12-01",fuel:20}];
+    const snapshot={date:"2026-12-01",kmInitial:100,kmFinal:150,timeInitial:"08:00",timeFinal:"10:00",rideCount:2,ridesUber:2};
+    expect(driverMetrics({range,earnings,expenses,operational:[{...snapshot,id:1},{...snapshot,id:2}]})).toMatchObject({revenue:100,costs:20,profit:80,operationalConflicts:["2026-12-01"],distance:null,duration:null,count:null,profitPerKm:null,profitPerHour:null,ticket:null});
+    expect(driverMetrics({range,earnings,expenses,operational:[snapshot,{...snapshot,date:"2026-11-01"},{...snapshot,date:"2026-11-01"}]})).toMatchObject({operationalConflicts:[],distance:50,count:2,profitPerKm:1.6});
+  });
   it("calculates daily target from recorded revenue, not future entries",()=>{
     const earnings=[{date:"2026-12-01",uber:100},{date:"2026-12-31",uber:900}];
     expect(driverGoal({month:"2026-12",today:"2026-12-10",earnings,monthlyGoal:320})).toMatchObject({revenue:100,remaining:220,neededPerDay:10});

@@ -72,8 +72,13 @@ function km(row: DriverRow): number | null {
 function rides(row: DriverRow): number | null {
   const count=driverNumber(row.rideCount,true);
   if(count===null||count<0||!Number.isInteger(count))return null;
-  if(count>0)return count;
-  let total=0;for(const key of RIDES){const n=driverNumber(row[key],true);if(n===null||n<0||!Number.isInteger(n))return null;total+=n;}return total;
+  let total=0;for(const key of RIDES){const n=driverNumber(row[key],true);if(n===null||n<0||!Number.isInteger(n))return null;total+=n;}
+  return Math.max(count,total);
+}
+export function driverOperationalDuplicateDates(rows:readonly DriverRow[]|null|undefined):string[]{
+  const seen=new Set<string>(),duplicates=new Set<string>();
+  for(const row of rows||[]){const date=driverDate(row.date);if(!date)continue;if(seen.has(date))duplicates.add(date);seen.add(date);}
+  return [...duplicates].sort();
 }
 function operational(rows: DriverRow[]|null,income: DriverRow[]|null,value:(row:DriverRow)=>number|null):number|null{
   if(!rows?.length||!income)return null;
@@ -87,9 +92,12 @@ export function driverMetrics(input:{range:DriverRange;earnings:Rows;expenses:Ro
   const e=selected(input.earnings,input.range),x=selected(input.expenses,input.range),o=selected(input.operational,input.range);
   const revenue=sumLedger(e,EARNINGS),costs=sumLedger(x,EXPENSES);
   const profit=revenue===null||costs===null?null:Math.round((revenue-costs)*100)/100;
-  const distance=operational(o,e,km),duration=operational(o,e,minutes),count=operational(o,e,rides);
+  const operationalConflicts=driverOperationalDuplicateDates(o);
+  // Daily operational entries are snapshots, not additive financial events.
+  const safeOperational=operationalConflicts.length?null:o;
+  const distance=operational(safeOperational,e,km),duration=operational(safeOperational,e,minutes),count=operational(safeOperational,e,rides);
   const hours=duration===null?null:duration/60;
-  return {revenue,costs,profit,distance,duration,count,profitPerKm:divide(profit,distance),profitPerHour:divide(profit,hours),revenuePerKm:divide(revenue,distance),ticket:divide(revenue,count),costPerRide:divide(costs,count)};
+  return {revenue,costs,profit,distance,duration,count,operationalConflicts,profitPerKm:divide(profit,distance),profitPerHour:divide(profit,hours),revenuePerKm:divide(revenue,distance),ticket:divide(revenue,count),costPerRide:divide(costs,count)};
 }
 export function driverGoal(input:{month:string;today:string;earnings:Rows;monthlyGoal:unknown}){
   const goal=driverNumber(input.monthlyGoal),current=input.month===input.today.slice(0,7);
