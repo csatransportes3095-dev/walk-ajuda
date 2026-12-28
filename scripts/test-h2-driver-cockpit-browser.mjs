@@ -9,6 +9,7 @@ const out='/tmp/h2-driver-cockpit-evidence',root=process.cwd();
 const {chromium}=await import(pathToFileURL(path.join(process.env.DRIVER_UI_TOOLS,'node_modules/playwright/index.mjs')).href);
 await fs.mkdir(out,{recursive:true});
 const mock=String.raw`
+import {useState} from 'react';
 const fixtures={
   '2026-12':{earnings:[{date:'2026-12-28',uber:'100.00'}],expenses:[{date:'2026-12-28',fuel:'30.00'}],operational:[{date:'2026-12-28',kmInitial:'0',kmFinal:'50',timeInitial:'23:00',timeFinal:'01:00',rideCount:2}]},
   '2027-01':{earnings:[{date:'2027-01-02',uber:'80.00'}],expenses:[{date:'2027-01-02',fuel:'10.00'}],operational:[{date:'2027-01-02',kmInitial:'50',kmFinal:'80',timeInitial:'10:00',timeFinal:'11:00',rideCount:1}]},
@@ -16,8 +17,9 @@ const fixtures={
 const flag=new URLSearchParams(location.search);
 function query(kind,period){
   return {useQuery(input,opts){
-    const enabled=opts.enabled!==false,failed=enabled&&((flag.has('error')&&kind==='earnings')||(kind==='operational'&&(flag.has('operror')||(flag.has('previousoperror')&&input.month==='2026-12'))));
-    const pending=enabled&&((flag.has('loading')&&kind==='earnings')||(flag.has('oploading')&&kind==='operational'));
+    const [recovered,setRecovered]=useState(false);
+    const enabled=opts.enabled!==false,failed=enabled&&!recovered&&((flag.has('error')&&kind==='earnings')||(kind==='operational'&&(flag.has('operror')||(flag.has('previousoperror')&&input.month==='2026-12')))||(flag.has('expenseerror')&&kind==='expenses')||(flag.has('vehicleerror')&&kind==='vehicle'));
+    const pending=enabled&&!recovered&&((flag.has('loading')&&kind==='earnings')||(flag.has('oploading')&&kind==='operational')||(flag.has('expenseloading')&&kind==='expenses')||(flag.has('vehicleloading')&&kind==='vehicle'));
     let data;
     if(enabled&&!failed&&!pending){
       if(period==='year')data=input.year==='2027'?(kind==='earnings'?[...fixtures['2027-01'].earnings,{date:'2027-02-01',uber:'100'}]:[...fixtures['2027-01'].expenses,{date:'2027-02-01',fuel:'20'}]):fixtures['2026-12'][kind];
@@ -25,8 +27,11 @@ function query(kind,period){
       else if(kind==='vehicle')data={vehicleName:'Veículo teste',kmPerLiter:'10',fuelPricePerLiter:'6',tankCapacityLiters:'50',minRatePerKm:'2'};
       else data=fixtures[input.month]?.[kind]||[];
       if(kind==='operational'&&flag.has('opduplicate')&&data.length)data=[...data,{...data[0],id:999}];
+      if(flag.has('emptycosts')&&(kind==='operational'||kind==='expenses'))data=[];
+      if(flag.has('missingkm')&&kind==='operational')data=[];
+      if(flag.has('missingkm')&&kind==='expenses')data=[{date:input.month+'-01',maintenance:'100'}];
     }
-    return {data,isError:failed,isPending:pending,refetch:async()=>{window.retries=(window.retries||0)+1;window.retryQueries=[...(window.retryQueries||[]),{kind,month:input.month}];return{data};}};
+    return {data,isError:failed,isPending:pending,refetch:async()=>{window.retries=(window.retries||0)+1;window.retryQueries=[...(window.retryQueries||[]),{kind,month:input.month}];if(flag.has('retryrecover'))setRecovered(true);return{data};}};
   }};
 }
 const mutation={useMutation:()=>({isPending:false,mutateAsync:async()=>{window.writes=(window.writes||0)+1;throw Error('No financial writes in browser fixture');}})};
@@ -230,6 +235,39 @@ try{
   await page.getByText('Há registros operacionais repetidos no mês.',{exact:false}).waitFor();
   assert.equal(await page.getByRole('button',{name:'Calcular rentabilidade',exact:true}).isDisabled(),true);
   assert.equal(await page.evaluate(()=>window.fixtureRideCalls?.length||0),0);
+ });
+ await test('expense query failure blocks the estimate and recovers only after confirmed retry',async page=>{
+  await page.goto(origin+'/ride-fixture?expenseerror&retryrecover');
+  await page.getByText('Não foi possível confirmar os custos da corrida.',{exact:false}).waitFor();
+  await page.getByLabel('Valor líquido (R$)',{exact:true}).fill('35');
+  await page.getByLabel('Busca (km)',{exact:true}).fill('3');
+  await page.getByLabel('Viagem (km)',{exact:true}).fill('12');
+  assert.equal(await page.getByRole('button',{name:'Calcular rentabilidade',exact:true}).isDisabled(),true);
+  assert.equal(await page.getByRole('button',{name:/Registrar corrida/}).count(),0);
+  await page.getByRole('button',{name:'Tentar novamente — Custos',exact:true}).click();
+  await page.getByRole('button',{name:'Calcular rentabilidade',exact:true}).click();
+  await page.getByRole('button',{name:'Registrar corrida — Uber',exact:true}).waitFor();
+  assert.equal(await page.evaluate(()=>window.fixtureRideCalls?.length||0),0);
+ });
+ await test('cost loading, operational error and vehicle error cannot be treated as zero costs',async page=>{
+  for(const query of ['expenseloading','operror','vehicleerror','vehicleloading']){
+    await page.goto(origin+'/ride-fixture?'+query);
+    const button=page.getByRole('button',{name:'Calcular rentabilidade',exact:true});await button.waitFor();
+    assert.equal(await button.isDisabled(),true);
+    assert.equal(await page.getByRole('button',{name:/Registrar corrida/}).count(),0);
+    await page.getByText(query.includes('loading')?'Carregando custos e configuração do veículo…':'Não foi possível confirmar os custos da corrida.',{exact:query.includes('loading')}).waitFor();
+  }
+ });
+ await test('confirmed empty ledgers remain usable but known costs without distance block estimates',async page=>{
+  await page.goto(origin+'/ride-fixture?emptycosts');
+  await page.getByLabel('Valor líquido (R$)',{exact:true}).fill('35');
+  await page.getByLabel('Busca (km)',{exact:true}).fill('3');
+  await page.getByLabel('Viagem (km)',{exact:true}).fill('12');
+  await page.getByRole('button',{name:'Calcular rentabilidade',exact:true}).click();
+  await page.getByRole('button',{name:'Registrar corrida — Uber',exact:true}).waitFor();
+  await page.goto(origin+'/ride-fixture?missingkm');
+  await page.getByText('Há gastos registrados sem quilometragem mensal suficiente',{exact:false}).waitFor();
+  assert.equal(await page.getByRole('button',{name:'Calcular rentabilidade',exact:true}).isDisabled(),true);
  });
  console.log('DRIVER_BROWSER_PASSED '+passed);
 }finally{await browser.close();await new Promise(resolve=>server.close(resolve));}

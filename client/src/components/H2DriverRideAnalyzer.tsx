@@ -17,7 +17,8 @@ export function H2DriverRideAnalyzer({token,onRegistered}:{token:string;onRegist
   const todayMonth = today.slice(0, 7);
 
   // Configuração do veículo
-  const { data: vehicleConfig, refetch: refetchConfig } = trpc.spreadsheet.getVehicleConfig.useQuery({ token }, { enabled: !!token });
+  const vehicleQuery=trpc.spreadsheet.getVehicleConfig.useQuery({ token }, { enabled: !!token });
+  const {data:vehicleConfig,refetch:refetchConfig}=vehicleQuery;
   const saveConfigMut = trpc.spreadsheet.saveVehicleConfig.useMutation({ onSuccess: () => { refetchConfig(); setEditingConfig(false); } });
 
   const acceptRideMut=trpc.spreadsheet.acceptRide.useMutation({retry:false});
@@ -28,13 +29,20 @@ export function H2DriverRideAnalyzer({token,onRegistered}:{token:string;onRegist
   const [uncertain,setUncertain]=useState(false);
 
   // Buscar gastos do dia para combustível
-  const { data: expensesMonth } = trpc.spreadsheet.getExpensesByMonth.useQuery({ token, month: todayMonth }, { enabled: !!token });
-  const todayExpenses = (expensesMonth || []).filter((e: any) => String(e.date).slice(0, 10) === today);
-  const todayFuel = todayExpenses.reduce((sum: number, e: any) => sum + parseFloat(e.fuel || '0'), 0);
-  const { data: operationalMonth } = trpc.spreadsheet.getOperationalByMonth.useQuery({ token, month: todayMonth }, { enabled: !!token });
+  const expensesQuery=trpc.spreadsheet.getExpensesByMonth.useQuery({token,month:todayMonth},{enabled:!!token});
+  const operationalQuery=trpc.spreadsheet.getOperationalByMonth.useQuery({token,month:todayMonth},{enabled:!!token});
+  const expensesMonth=expensesQuery.data,operationalMonth=operationalQuery.data;
+  const todayExpenses=Array.isArray(expensesMonth)?expensesMonth.filter((e:any)=>String(e.date).slice(0,10)===today):[];
+  const todayFuel=todayExpenses.reduce((sum:number,e:any)=>sum+(driverNumber(e.fuel,true)??NaN),0);
+  const costQueries=[expensesQuery,operationalQuery,vehicleQuery];
+  const costsFailed=costQueries.some(q=>q.isError);
+  const costsLoading=!costsFailed&&costQueries.some(q=>q.isPending||q.isFetching);
+  const costDataConfirmed=!costsFailed&&!costsLoading&&Array.isArray(expensesMonth)&&Array.isArray(operationalMonth)&&vehicleConfig!==undefined;
+  const retryCosts=()=>{void Promise.allSettled(costQueries.map(q=>q.refetch()));};
 
   // Buscar ganhos do dia para resumo
-  const { data: earningsMonth } = trpc.spreadsheet.getEarningsByMonth.useQuery({ token, month: todayMonth }, { enabled: !!token });
+  const earningsQuery=trpc.spreadsheet.getEarningsByMonth.useQuery({ token, month: todayMonth }, { enabled: !!token });
+  const {data:earningsMonth}=earningsQuery;
   const todayEarnings = (earningsMonth || []).filter((e: any) => String(e.date).slice(0, 10) === today);
 
   // Estado do formulário de corrida
@@ -65,29 +73,39 @@ export function H2DriverRideAnalyzer({token,onRegistered}:{token:string;onRegist
     }
   }, [vehicleConfig]);
 
-  const kmPerLiter = parseFloat(vehicleConfig?.kmPerLiter || '10');
-  const fuelPrice = parseFloat(vehicleConfig?.fuelPricePerLiter || '6');
-  const minRatePerKm = parseFloat(vehicleConfig?.minRatePerKm || '2');
-  const costPerKm = fuelPrice / kmPerLiter;
+  // A confirmed absent configuration can use the existing reference values.
+  // A failed/loading query, malformed value or ambiguous daily snapshot cannot.
+  const kmPerLiter=driverNumber(vehicleConfig?.kmPerLiter??'10')??NaN;
+  const fuelPrice=driverNumber(vehicleConfig?.fuelPricePerLiter??'6')??NaN;
+  const minRatePerKm=driverNumber(vehicleConfig?.minRatePerKm??'2')??NaN;
+  const costPerKm=fuelPrice/kmPerLiter;
   const ambiguousOperational=driverOperationalDuplicateDates(operationalMonth).length>0;
-  const monthKm = (operationalMonth || []).reduce((sum: number, row: any) => sum + Math.max(0, parseFloat(row.kmFinal || '0') - parseFloat(row.kmInitial || '0')), 0);
-  const otherMonthlyCosts = (expensesMonth || []).reduce((sum: number, row: any) => sum + ['carRental','maintenance','oilChange','washing','insurance','internetPhone','food','parking','tolls','financing','fines','accessories','otherExpenses'].reduce((inner, key) => inner + parseFloat(row[key] || '0'), 0), 0);
-  const historicalOtherCostPerKm = monthKm > 0 ? otherMonthlyCosts / monthKm : 0;
-  const realCostPerKm = costPerKm + historicalOtherCostPerKm;
+  const monthKm=(operationalMonth||[]).reduce((sum:number,row:any)=>{
+    const initial=driverNumber(row.kmInitial),final=driverNumber(row.kmFinal);
+    return initial===null||final===null||initial<0||final<initial?NaN:sum+final-initial;
+  },0);
+  const otherMonthlyCosts=(expensesMonth||[]).reduce((sum:number,row:any)=>sum+['carRental','maintenance','oilChange','washing','insurance','internetPhone','food','parking','tolls','financing','fines','accessories','otherExpenses'].reduce((inner,key)=>inner+(driverNumber(row[key],true)??NaN),0),0);
+  const missingDistance=costDataConfirmed&&Number.isFinite(otherMonthlyCosts)&&otherMonthlyCosts!==0&&monthKm<=0;
+  const invalidCosts=costDataConfirmed&&(!Number.isFinite(monthKm)||!Number.isFinite(otherMonthlyCosts)||!Number.isFinite(costPerKm)||kmPerLiter<=0||fuelPrice<=0||!Number.isFinite(minRatePerKm)||minRatePerKm<=0||otherMonthlyCosts<0);
+  const historicalOtherCostPerKm=monthKm>0?otherMonthlyCosts/monthKm:0;
+  const realCostPerKm=costPerKm+historicalOtherCostPerKm;
+  const costReady=costDataConfirmed&&!ambiguousOperational&&!missingDistance&&!invalidCosts;
+  // Discard the old estimate after any loss of reliable cost data.
+  useEffect(()=>{if(!costReady)setAnalysisSnapshot(null);},[costReady]);
 
   // The estimate remains local and is valid only for the exact inputs shown.
   const scenario={fare:fareValue,pickup:pickupKm,trip:tripKm,minutes:duration,extras:extraCost,costPerKm:realCostPerKm,fuelPerKm:costPerKm,targetPerKm:minRatePerKm};
   const scenarioKey=JSON.stringify([today,platform,scenario]);
-  const analysis=!ambiguousOperational&&analysisSnapshot===scenarioKey?estimateDriverRide(scenario):null;
+  const analysis=costReady&&analysisSnapshot===scenarioKey?estimateDriverRide(scenario):null;
   function calcAnalysis(){
     const next=estimateDriverRide(scenario);
-    if(registerLock.current||uncertain||ambiguousOperational)return;
+    if(registerLock.current||uncertain||!costReady)return;
     setRegisterSuccess(false);
     setAnalysisSnapshot(next?scenarioKey:null);
     setAnalysisError(next?"":"Informe valor e distância válidos e confira o consumo, combustível e custos. Se informar tempo, ele deve ser positivo.");
   }
   async function registerRide(){
-    if(!analysis||registerLock.current||uncertain)return;
+    if(!analysis||!costReady||registerLock.current||uncertain)return;
     const fare=driverNumber(fareValue),pickup=driverNumber(pickupKm,true),trip=driverNumber(tripKm);
     if(fare===null||pickup===null||trip===null||fare<=0||pickup<0||trip<=0)return;
     const amount=fare.toFixed(2),pickupValue=pickup.toFixed(2),tripValue=trip.toFixed(2);
@@ -120,12 +138,12 @@ export function H2DriverRideAnalyzer({token,onRegistered}:{token:string;onRegist
       <div className="grid grid-cols-2 gap-3">
         <div className="bg-emerald-900/30 border border-emerald-500/30 rounded-xl p-3 text-center">
           <p className="text-xs text-emerald-400/70 mb-1">Ganhos Hoje</p>
-          <p className="text-xl font-bold text-emerald-400">R$ {todayTotal.toFixed(2).replace('.', ',')}</p>
+          <p className="text-xl font-bold text-emerald-400">{earningsQuery.isError||earningsQuery.isPending||!Array.isArray(earningsMonth)||!Number.isFinite(todayTotal)?"—":todayTotal.toLocaleString("pt-BR",{style:"currency",currency:"BRL"})}</p>
         </div>
         <div className="bg-orange-900/30 border border-orange-500/30 rounded-xl p-3 text-center">
           <p className="text-xs text-orange-400/70 mb-1">Combustível Hoje</p>
-          <p className="text-xl font-bold text-orange-400">R$ {todayFuel.toFixed(2).replace('.', ',')}</p>
-          {todayFuel > 0 && <p className="text-[10px] text-orange-400/50">R$ {costPerKm.toFixed(2)}/km</p>}
+          <p className="text-xl font-bold text-orange-400">{expensesQuery.isError||expensesQuery.isPending||!Array.isArray(expensesMonth)||!Number.isFinite(todayFuel)?"—":todayFuel.toLocaleString("pt-BR",{style:"currency",currency:"BRL"})}</p>
+          {costReady&&todayFuel > 0 && <p className="text-[10px] text-orange-400/50">R$ {costPerKm.toFixed(2)}/km</p>}
         </div>
       </div>
 
@@ -197,10 +215,9 @@ export function H2DriverRideAnalyzer({token,onRegistered}:{token:string;onRegist
           <label className="text-xs text-slate-300">Tempo total (min, opcional)<input inputMode="decimal" className="mt-1 w-full rounded-lg border border-border bg-background px-3 py-2 text-base" placeholder="35" value={duration} onChange={e=>setDuration(e.target.value)}/></label>
           <label className="text-xs text-slate-300">Extras não incluídos no custo/km (R$, opcional)<input inputMode="decimal" className="mt-1 w-full rounded-lg border border-border bg-background px-3 py-2 text-base" placeholder="0" value={extraCost} onChange={e=>setExtraCost(e.target.value)}/></label>
         </div>
-        {!vehicleConfig&&<p className="text-xs text-amber-300">Consumo e preço de combustível de referência. Configure seu veículo antes de confiar na estimativa.</p>}
-        {ambiguousOperational&&<p role="alert" className="text-xs text-amber-200">Há registros operacionais repetidos no mês. Revise-os em Operacional antes de calcular ou registrar outra corrida.</p>}
-        {!ambiguousOperational&&!(monthKm>0)&&<p className="text-xs text-amber-300">Sem quilometragem mensal suficiente para ratear os outros gastos. A estimativa pode subestimar o custo real.</p>}
-        <button type="button" disabled={registering||uncertain||ambiguousOperational} onClick={calcAnalysis} className="w-full rounded-xl bg-cyan-300 py-3 text-sm font-bold text-slate-950 hover:bg-cyan-200 disabled:opacity-50">Calcular rentabilidade</button>
+        {costDataConfirmed&&!vehicleConfig&&<p className="text-xs text-amber-300">Consumo e preço de combustível de referência. Configure seu veículo antes de confiar na estimativa.</p>}
+        {costsLoading?<p role="status" className="text-xs text-slate-300">Carregando custos e configuração do veículo…</p>:!costDataConfirmed?<div role="alert" className="space-y-2 text-xs text-amber-200"><p>Não foi possível confirmar os custos da corrida. O cálculo e o registro ficam bloqueados até carregar os dados.</p><button type="button" onClick={retryCosts} className="min-h-10 rounded-md border border-amber-300/40 px-3 py-2">Tentar novamente — Custos</button></div>:ambiguousOperational?<p role="alert" className="text-xs text-amber-200">Há registros operacionais repetidos no mês. Revise-os em Operacional antes de calcular ou registrar outra corrida.</p>:invalidCosts?<p role="alert" className="text-xs text-amber-200">Há valores de custo, veículo ou quilometragem inválidos. Revise os dados antes de calcular.</p>:missingDistance?<p role="alert" className="text-xs text-amber-200">Há gastos registrados sem quilometragem mensal suficiente para rateá-los. Preencha Operacional antes de calcular.</p>:!(monthKm>0)?<p className="text-xs text-slate-400">Sem quilometragem histórica ou outros custos registrados neste mês. A estimativa considera combustível e extras informados; registre os custos reais quando disponíveis.</p>:null}
+        <button type="button" disabled={registering||uncertain||!costReady} onClick={calcAnalysis} className="w-full rounded-xl bg-cyan-300 py-3 text-sm font-bold text-slate-950 hover:bg-cyan-200 disabled:opacity-50">Calcular rentabilidade</button>
         {analysisError&&<p role="alert" className="text-xs text-amber-300">{analysisError}</p>}
         {registerSuccess&&<p role="status" className="text-sm text-emerald-300">Corrida registrada em Ganhos e Operacional.</p>}
         {registerError&&<p role="alert" className="text-sm text-amber-200">{registerError}</p>}
@@ -242,7 +259,7 @@ export function H2DriverRideAnalyzer({token,onRegistered}:{token:string;onRegist
             <div className="bg-background/50 rounded-lg p-2"><p className="text-xs text-muted-foreground">Valor para não ter prejuízo</p><p className="font-bold">R$ {analysis.operatingCost.toFixed(2)}</p></div>
           </div>
 
-          <button type="button" onClick={()=>void registerRide()} disabled={registering||uncertain} className="w-full rounded-xl bg-cyan-300 py-3 text-sm font-bold text-slate-950 disabled:opacity-50">{registering?"Registrando…":"Registrar corrida — "+platformLabels[platform]}</button>
+          <button type="button" onClick={()=>void registerRide()} disabled={registering||uncertain||!costReady} className="w-full rounded-xl bg-cyan-300 py-3 text-sm font-bold text-slate-950 disabled:opacity-50">{registering?"Registrando…":"Registrar corrida — "+platformLabels[platform]}</button>
           <p className="text-xs text-slate-300">O registro confirmado inclui ganho, distância e uma corrida em Operacional. O tempo e os extras são usados apenas na estimativa.</p>
         </div>
       )}
