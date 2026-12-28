@@ -1,0 +1,43 @@
+name: H2 Driver AI - atomic finance
+on:
+  pull_request:
+    branches: [fix/h2ads-proxy-failover-20261213]
+    paths:
+      - 'server/h2-assistant/**'
+      - 'server/spreadsheet-goal-store.ts'
+      - 'server/spreadsheetClientBackup.ts'
+      - 'server/db.ts'
+      - 'server/h2AssistantAtomicFinance.mysql.test.ts'
+      - '.github/workflows/h2-driver-atomic-finance.yml'
+permissions:
+  contents: read
+jobs:
+  atomic-finance:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    services:
+      mysql:
+        image: mysql:8.4
+        env:
+          MYSQL_ROOT_PASSWORD: isolated-h2-driver
+          MYSQL_DATABASE: h2_driver_atomic_test
+        ports: ['3306:3306']
+        options: >-
+          --health-cmd="mysqladmin ping -h 127.0.0.1 -pisolated-h2-driver"
+          --health-interval=10s --health-timeout=5s --health-retries=12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - name: Synthetic MySQL transactions, concurrency and rollback
+        env:
+          H2_DRIVER_ATOMIC_DB_URL: mysql://root:isolated-h2-driver@127.0.0.1:3306/h2_driver_atomic_test
+        run: pnpm exec vitest run server/h2AssistantAtomicFinance.mysql.test.ts
+      - name: Production bundle without deploy
+        run: pnpm build

@@ -1,5 +1,6 @@
 import { eq } from "drizzle-orm";
 import { getDb } from "./db";
+import { lockSpreadsheetAccount, requireInnoDBTables } from "./spreadsheet-goal-store";
 import {
   spreadsheetEarnings,
   spreadsheetExpenses,
@@ -215,6 +216,10 @@ export async function restoreSpreadsheetClientBackup(clientId: number, rawPayloa
   if (!db) throw new Error("Banco de dados indisponível");
 
   await db.transaction(async (tx: any) => {
+    // The authorized backup replacement must not race monthly goal creation.
+    // Verify the existing transaction can roll back all participating tables.
+    await requireInnoDBTables(tx, ["spreadsheetClients", "spreadsheetEarnings", "spreadsheetExpenses", "spreadsheetOperational", "spreadsheetGoals", "spreadsheetVehicleConfig"]);
+    await lockSpreadsheetAccount(tx, clientId);
     await tx.delete(spreadsheetEarnings).where(eq(spreadsheetEarnings.userId, clientId));
     await tx.delete(spreadsheetExpenses).where(eq(spreadsheetExpenses.userId, clientId));
     await tx.delete(spreadsheetOperational).where(eq(spreadsheetOperational.userId, clientId));
@@ -226,7 +231,7 @@ export async function restoreSpreadsheetClientBackup(clientId: number, rawPayloa
     if (operational.length) await tx.insert(spreadsheetOperational).values(operational);
     if (goals.length) await tx.insert(spreadsheetGoals).values(goals);
     if (vehicle) await tx.insert(spreadsheetVehicleConfig).values(vehicle);
-  });
+  }, { isolationLevel: "read committed" });
 
   return {
     success: true,
