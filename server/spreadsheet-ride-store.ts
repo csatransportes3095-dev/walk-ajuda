@@ -1,6 +1,6 @@
 import { and,eq,sql } from "drizzle-orm";
 import { TRPCError } from "@trpc/server";
-import { spreadsheetClients,spreadsheetEarnings,spreadsheetOperational,type InsertSpreadsheetOperational } from "../drizzle/schema";
+import { spreadsheetClients,spreadsheetEarnings,spreadsheetOperational,spreadsheetExpenses,spreadsheetGoals,type InsertSpreadsheetOperational } from "../drizzle/schema";
 import { driverDate,driverNumber } from "../shared/h2DriverCockpit";
 
 const rideFields={uber:"ridesUber",ninetynine:"rides99",indrive:"ridesIndrive",particular:"ridesParticular",deliveries:"ridesDeliveries"} as const;
@@ -19,9 +19,9 @@ function count(value:unknown):number{
   if(n===null||n<0||!Number.isInteger(n)||n>=2_147_483_647)bad("Contagem de corridas inválida.");
   return n!;
 }
-async function lockAccount(tx:any,userId:number,tables:readonly string[]){
+export async function lockSpreadsheetRideAccount(tx:any,userId:number,tables:readonly string[]){
   // Read metadata only: never silently change engines or migrate production.
-  const result=await tx.execute(sql.raw("SELECT TABLE_NAME AS tableName, ENGINE AS engine FROM information_schema.TABLES WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME IN ('spreadsheetClients','spreadsheetEarnings','spreadsheetOperational')"));
+  const result=await tx.execute(sql.raw("SELECT TABLE_NAME AS tableName, ENGINE AS engine FROM information_schema.TABLES WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME IN ('spreadsheetClients','spreadsheetEarnings','spreadsheetOperational','spreadsheetExpenses','spreadsheetGoals','spreadsheetVehicleConfig')"));
   const rows=result[0] as {tableName:string;engine:string|null}[];
   if(!Array.isArray(rows)||["spreadsheetClients",...tables].some(name=>!rows.some(row=>row.tableName===name&&row.engine?.toUpperCase()==="INNODB")))
     throw new TRPCError({code:"INTERNAL_SERVER_ERROR",message:"Não foi possível garantir uma gravação transacional segura."});
@@ -45,7 +45,7 @@ export async function registerSpreadsheetRide(db:any,userId:number,input:Ride){
   if(fare<=0||fare>100_000_000||trip<=0||distance>1_000_000)bad("Informe valor e distância válidos.");
   const field=rideFields[input.platform];
   return db.transaction(async(tx:any)=>{
-    await lockAccount(tx,userId,["spreadsheetEarnings","spreadsheetOperational"]);
+    await lockSpreadsheetRideAccount(tx,userId,["spreadsheetEarnings","spreadsheetOperational"]);
     const current=await lockDay(tx,userId,input.date);
     let next:Partial<InsertSpreadsheetOperational>;
     if(current){
@@ -66,8 +66,20 @@ export async function saveSpreadsheetOperationalDay(db:any,data:InsertSpreadshee
   // but shares the account lock with ride registration and never overwrites
   // multiple ambiguous rows in a single day.
   return db.transaction(async(tx:any)=>{
-    await lockAccount(tx,data.userId,["spreadsheetOperational"]);
+    await lockSpreadsheetRideAccount(tx,data.userId,["spreadsheetOperational"]);
     const current=await lockDay(tx,data.userId,data.date);
     return current?tx.update(spreadsheetOperational).set(data).where(and(eq(spreadsheetOperational.id,current.id),eq(spreadsheetOperational.userId,data.userId))):tx.insert(spreadsheetOperational).values(data);
+  },{isolationLevel:"read committed"});
+}
+
+export async function deleteSpreadsheetLedger(db:any,userId:number){
+  return db.transaction(async(tx:any)=>{
+    await lockSpreadsheetRideAccount(tx,userId,["spreadsheetEarnings","spreadsheetExpenses","spreadsheetOperational","spreadsheetGoals"]);
+    await tx.delete(spreadsheetEarnings).where(eq(spreadsheetEarnings.userId,userId));
+    await tx.delete(spreadsheetExpenses).where(eq(spreadsheetExpenses.userId,userId));
+    await tx.delete(spreadsheetOperational).where(eq(spreadsheetOperational.userId,userId));
+    await tx.delete(spreadsheetGoals).where(eq(spreadsheetGoals.userId,userId));
+    // Preserve vehicle settings, as the existing deleteAllData contract does.
+    return {success:true as const};
   },{isolationLevel:"read committed"});
 }

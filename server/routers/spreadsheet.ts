@@ -10,7 +10,7 @@ import {
   createGoal, getGoalsByUserAndMonth, updateGoal, deleteGoal,
 } from "../db";
 import { getDb } from "../db";
-import { registerSpreadsheetRide } from "../spreadsheet-ride-store";
+import { registerSpreadsheetRide, deleteSpreadsheetLedger } from "../spreadsheet-ride-store";
 import { requireCustomerSession } from "../customerSession";
 import { getVerifiedCustomerOtpSession, isCustomerOtpModeEnabled, revokeCustomerOtpSession } from "../customerOtpAccess";
 import { syncUnifiedCustomerRegistry, requireCompleteMainCustomerProfile } from "../customerIdentity";
@@ -2183,13 +2183,11 @@ export const spreadsheetRouter = router({
       const clientId = await resolveClientId(input.token);
       const db = await getDb() as any;
       if (!db) throw new TRPCError({ code: 'INTERNAL_SERVER_ERROR', message: 'Banco de dados indisponível' });
-      const { spreadsheetEarnings, spreadsheetExpenses, spreadsheetOperational, spreadsheetGoals } = await import('../../drizzle/schema');
-      const { eq } = await import('drizzle-orm');
-      await db.delete(spreadsheetEarnings).where(eq(spreadsheetEarnings.userId, clientId));
-      await db.delete(spreadsheetExpenses).where(eq(spreadsheetExpenses.userId, clientId));
-      await db.delete(spreadsheetOperational).where(eq(spreadsheetOperational.userId, clientId));
-      await db.delete(spreadsheetGoals).where(eq(spreadsheetGoals.userId, clientId));
-      return { success: true };
+      try { return await deleteSpreadsheetLedger(db,clientId); }
+      catch(error){
+        if(error instanceof TRPCError)throw error;
+        throw new TRPCError({code:"INTERNAL_SERVER_ERROR",message:"Não foi possível confirmar a exclusão. Confira os lançamentos antes de tentar novamente."});
+      }
     }),
 
   // Backup local do cliente: exporta apenas dados da própria planilha autenticada.
@@ -2223,7 +2221,7 @@ export const spreadsheetRouter = router({
     .query(async ({ input }) => {
       const clientId = await resolveClientId(input.token);
       const db = await getDb() as any;
-      if (!db) return null;
+      if (!db) throw new TRPCError({code:"INTERNAL_SERVER_ERROR",message:"Banco de dados indisponível"});
       try {
         await db.execute(`CREATE TABLE IF NOT EXISTS spreadsheetVehicleConfig (
           id INT AUTO_INCREMENT PRIMARY KEY,

@@ -11,6 +11,7 @@ on:
       - 'shared/h2DriverCockpit.ts'
       - 'server/h2DriverCockpit.test.ts'
       - 'server/spreadsheet-ride-store.ts'
+      - 'server/spreadsheetClientBackup.ts'
       - 'server/spreadsheetRide.mysql.test.ts'
       - 'server/routers/spreadsheet.ts'
       - 'server/db.ts'
