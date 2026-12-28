@@ -14,12 +14,13 @@ import { ServicosExtras } from "@/components/ServicosExtras";
 import { H2ParticularModule } from "@/components/private-transport/H2ParticularModule";
 import { H2DriverModuleNav } from "@/components/H2DriverModuleNav";
 import { H2DriverEntryForm } from "@/components/H2DriverEntryForm";
+import { H2DriverHistory } from "@/components/H2DriverHistory";
 import { driverToday, driverNumber, estimateDriverRide } from "@shared/h2DriverCockpit";
 import { H2AssistantPanel, type H2AssistantNavigationTarget } from "@/components/H2AssistantPanel";
 import { SpreadsheetInsightsPanel } from "@/components/SpreadsheetInsightsPanel";
 
 const COLORS = ["#3b82f6", "#ef4444", "#10b981", "#f59e0b", "#8b5cf6", "#ec4899"];
-const DATE_COLORS = ["#ff6b6b", "#4ecdc4", "#45b7d1", "#f9ca24", "#6c5ce7", "#a29bfe", "#fd79a8", "#fdcb6e", "#6c5ce7", "#00b894"];
+const EARNING_CATEGORY_LABELS:Record<string,string>={uber:"Uber",ninetynine:"99",indrive:"InDrive",particular:"Particular",deliveries:"Entregas",tips:"Gorjetas",otherEarnings:"Outros ganhos"};
 const EXPENSE_CATEGORY_LABELS: Record<string, string> = { fuel: "Combustível", carRental: "Aluguel", maintenance: "Manutenção", oilChange: "Troca de óleo", washing: "Lavagem", insurance: "Seguro", internetPhone: "Internet/Telefone", food: "Alimentação", parking: "Estacionamento", tolls: "Pedágios", financing: "Financiamento", fines: "Multas", accessories: "Acessórios", otherExpenses: "Outros" };
 
 // Mantém o chat e o WhatsApp preservados no código; altere para true caso precise reativá-los futuramente.
@@ -84,19 +85,6 @@ interface SpreadsheetPageProps {
   clientName?: string;
   token: string;
   onLogout?: () => void;
-}
-
-// Formata o createdAt (Date ou string UTC) para hora:minuto no fuso Brasil (UTC-3)
-function formatCreatedAtTime(createdAt: string | Date | undefined | null): string | null {
-  if (!createdAt) return null;
-  try {
-    const d = new Date(createdAt);
-    if (isNaN(d.getTime())) return null;
-    // Usar Intl para respeitar o fuso do Brasil (America/Sao_Paulo)
-    return d.toLocaleTimeString('pt-BR', { timeZone: 'America/Sao_Paulo', hour: '2-digit', minute: '2-digit', hour12: false });
-  } catch {
-    return null;
-  }
 }
 
 // Data local (YYYY-MM-DD) sem risco de fuso (evita voltar 1 dia no Brasil)
@@ -319,8 +307,8 @@ const { data: chatUserData } = trpc.chatUsers.getPhoneFromToken.useQuery(
   }, [token]);
 
   // Carregar dados do banco de dados usando tRPC
-  const { data: earningsData, refetch: refetchEarnings } = trpc.spreadsheet.getEarningsByMonth.useQuery({ token, month: selectedMonth }, { enabled: !!token });
-  const { data: expensesData, refetch: refetchExpenses } = trpc.spreadsheet.getExpensesByMonth.useQuery({ token, month: selectedMonth }, { enabled: !!token });
+  const { data: earningsData, isPending: earningsPending, isError: earningsFailed } = trpc.spreadsheet.getEarningsByMonth.useQuery({ token, month: selectedMonth }, { enabled: !!token });
+  const { data: expensesData, isPending: expensesPending, isError: expensesFailed } = trpc.spreadsheet.getExpensesByMonth.useQuery({ token, month: selectedMonth }, { enabled: !!token });
   // Usar o ano do mês selecionado (não fixo no ano atual)
   const selectedYear = selectedMonth.split('-')[0];
   const { data: yearlyEarningsData, refetch: refetchYearlyEarnings } = trpc.spreadsheet.getEarningsByYear.useQuery({ token, year: selectedYear }, { enabled: !!token, staleTime: 300000 });
@@ -397,19 +385,6 @@ const { data: chatUserData } = trpc.chatUsers.getPhoneFromToken.useQuery(
   const updateOperationalMutation = trpc.spreadsheet.updateOperational.useMutation({
     onSuccess: () => { setEditingOperational(null); return refreshOperational(); },
   });
-
-  // ─── APAGAR TODOS OS DADOS ────────────────────────────────────────────────────
-  // Controle de datas abertas/fechadas no histórico (hoje fica sempre aberto)
-  const [openExpenseDates, setOpenExpenseDates] = useState<Set<string>>(new Set());
-  const [openEarningDates, setOpenEarningDates] = useState<Set<string>>(new Set());
-  // Controla grupos de categoria abertos dentro de cada data: chave = "date::catKey"
-  const [openExpenseCatGroups, setOpenExpenseCatGroups] = useState<Set<string>>(new Set());
-  const [openEarningCatGroups, setOpenEarningCatGroups] = useState<Set<string>>(new Set());
-  const todayLocalDate = getTodayLocalDate();
-  const toggleExpenseDate = (date: string) => setOpenExpenseDates(prev => { const n = new Set(prev); n.has(date) ? n.delete(date) : n.add(date); return n; });
-  const toggleEarningDate = (date: string) => setOpenEarningDates(prev => { const n = new Set(prev); n.has(date) ? n.delete(date) : n.add(date); return n; });
-  const toggleExpenseCatGroup = (key: string) => setOpenExpenseCatGroups(prev => { const n = new Set(prev); n.has(key) ? n.delete(key) : n.add(key); return n; });
-  const toggleEarningCatGroup = (key: string) => setOpenEarningCatGroups(prev => { const n = new Set(prev); n.has(key) ? n.delete(key) : n.add(key); return n; });
 
   // ─── ABRIR MODAL DE EDIÇÃO ────────────────────────────────────────────────────
 
@@ -592,15 +567,6 @@ const { data: chatUserData } = trpc.chatUsers.getPhoneFromToken.useQuery(
     }
   };
 
-  // Calcular soma de ganhos corretamente
-  const calculateEarningTotal = (earn: Earning) => {
-    return parseFloat((earn.uber as any) || '0') + parseFloat((earn.ninetynine as any) || '0') + parseFloat((earn.indrive as any) || '0') + parseFloat((earn.particular as any) || '0') + parseFloat((earn.deliveries as any) || '0') + parseFloat((earn.tips as any) || '0') + parseFloat((earn.otherEarnings as any) || '0');
-  };
-
-  const calculateExpenseTotal = (exp: Expense) => {
-    return parseFloat((exp.fuel as any) || '0') + parseFloat((exp.carRental as any) || '0') + parseFloat((exp.maintenance as any) || '0') + parseFloat((exp.oilChange as any) || '0') + parseFloat((exp.washing as any) || '0') + parseFloat((exp.insurance as any) || '0') + parseFloat((exp.internetPhone as any) || '0') + parseFloat((exp.food as any) || '0') + parseFloat((exp.parking as any) || '0') + parseFloat((exp.tolls as any) || '0') + parseFloat((exp.financing as any) || '0') + parseFloat((exp.fines as any) || '0') + parseFloat((exp.accessories as any) || '0') + parseFloat((exp.otherExpenses as any) || '0');
-  };
-
   // Calcular resumo
   const summary = useMemo(() => {
     // Helper: parse seguro de valor numérico (evita somar strings com R$)
@@ -715,7 +681,6 @@ const { data: chatUserData } = trpc.chatUsers.getPhoneFromToken.useQuery(
     });
   }, [earnings, expenses]);
 
-  const uniqueDates = useMemo(() => Array.from(new Set([...earnings.map(e => e.date), ...expenses.map(e => e.date)])).sort(), [earnings, expenses]);
 
   // ─── CAMPOS DO MODAL DE EDIÇÃO ────────────────────────────────────────────────
 
@@ -1118,242 +1083,21 @@ const { data: chatUserData } = trpc.chatUsers.getPhoneFromToken.useQuery(
           {/* Aba Gastos */}
           <TabsContent value="gastos" className="spreadsheet-workspace h2-driver-ledger-workspace space-y-4 animate-in fade-in-0 slide-in-from-bottom-1 duration-200">
             <H2DriverEntryForm kind="expense" date={newExpense.date} onDate={date=>setNewExpense(old=>({...old,date}))}
-              categories={Object.entries(EXPENSE_CATEGORY_LABELS).map(([key,label])=>({key,label,value:String(newExpense[key as keyof Expense]??""),total:Number(expensesByCategory[key as keyof typeof expensesByCategory]||0)}))}
+              categories={Object.entries(EXPENSE_CATEGORY_LABELS).map(([key,label])=>({key,label,value:String(newExpense[key as keyof Expense]??""),total:expensesPending||expensesFailed?null:Number(expensesByCategory[key as keyof typeof expensesByCategory])}))}
               onValue={(key,value)=>setNewExpense(old=>({...old,[key]:value}))} busy={createExpenseMutation.isPending} onSubmit={handleAddExpense}/>
 
-            {/* Histórico de lançamentos por data */}
-            {expenses.length > 0 && (
-              <div className="space-y-2">
-                <p className="text-xs font-extrabold text-white uppercase tracking-widest px-1 drop-shadow-sm">Histórico de Lançamentos</p>
-                {uniqueDates.slice().sort((a, b) => b.localeCompare(a)).map((date, idx) => {
-                  const expsForDate = expenses.filter(exp => exp.date === date);
-                  const isToday = date === todayLocalDate;
-                  const isOpen = isToday || openExpenseDates.has(date);
-                  const totalDate = expsForDate.reduce((s, e) => s + calculateExpenseTotal(e), 0);
-                  const expCats = [
-                    { key: 'fuel', label: 'Combustível' },
-                    { key: 'carRental', label: 'Aluguel' },
-                    { key: 'maintenance', label: 'Manutenção' },
-                    { key: 'oilChange', label: 'Troca de Óleo' },
-                    { key: 'washing', label: 'Lavagem' },
-                    { key: 'insurance', label: 'Seguro' },
-                    { key: 'internetPhone', label: 'Internet/Tel.' },
-                    { key: 'food', label: 'Alimentação' },
-                    { key: 'parking', label: 'Estacionamento' },
-                    { key: 'tolls', label: 'Pedágios' },
-                    { key: 'financing', label: 'Financiamento' },
-                    { key: 'fines', label: 'Multas' },
-                    { key: 'accessories', label: 'Acessórios' },
-                    { key: 'otherExpenses', label: 'Outros Gastos' },
-                  ];
-                  return (
-<div key={date} className="overflow-hidden rounded-2xl border border-white/15 bg-slate-950/90 shadow-[0_12px_28px_rgba(2,6,23,0.45)]" style={{ borderColor: 'rgba(248,113,113,0.45)' }}>
-                      {/* Cabeçalho da data — clicavel para datas anteriores */}
-                      <button
-                        type="button"
-                        onClick={() => !isToday && toggleExpenseDate(date)}
-                        className={`w-full flex items-center justify-between px-4 py-2.5 transition-colors ${!isToday ? 'cursor-pointer hover:brightness-110 active:brightness-90' : 'cursor-default'}`}
-                        style={{ background: 'linear-gradient(135deg, rgba(30,41,59,0.98), rgba(15,23,42,0.98))', borderBottom: isOpen ? '1px solid rgba(255,255,255,0.18)' : 'none' }}
-                      >
-                        <div className="flex items-center gap-2">
-                          {!isToday && (
-                            <span className="text-xs" style={{ color: DATE_COLORS[idx % DATE_COLORS.length] }}>{isOpen ? '▼' : '►'}</span>
-                          )}
-                          <span className="font-extrabold text-sm text-white drop-shadow-sm">
-                            {formatDateLocal(date)}{isToday ? ' — Hoje' : ''}
-                          </span>
-                        </div>
-                        <span className="font-extrabold text-sm text-white">Total: R$ {totalDate.toFixed(2)}</span>
-                      </button>
-                      {/* Detalhamento agrupado por categoria — só visível quando aberto */}
-                      {isOpen && (() => {
-                        // Montar grupos: catKey -> { label, items: [{exp, value}] }
-                        const catGroupsMap: Record<string, { label: string; items: { exp: Expense; value: number }[] }> = {};
-                        for (const exp of expsForDate) {
-                          for (const cat of expCats) {
-                            const val = parseFloat((exp[cat.key as keyof Expense] as string) || '0');
-                            if (val > 0) {
-                              if (!catGroupsMap[cat.key]) catGroupsMap[cat.key] = { label: cat.label, items: [] };
-                              catGroupsMap[cat.key].items.push({ exp, value: val });
-                            }
-                          }
-                        }
-                        const catGroups = Object.entries(catGroupsMap);
-                        return (
-                          <div className="px-4 py-2 space-y-1">
-                            {catGroups.map(([catKey, group]) => {
-                              const groupKey = `${date}::${catKey}`;
-                              const catTotal = group.items.reduce((s, i) => s + i.value, 0);
-                              const count = group.items.length;
-                              // Grupos com 1 item ficam abertos por padrão; com 2+ ficam fechados
-                              const isCatOpen = count === 1 || openExpenseCatGroups.has(groupKey);
-                              return (
-                                <div key={catKey} className="overflow-hidden rounded-xl border border-white/10 bg-slate-900/55 shadow-sm">
-                                  {/* Cabeçalho do grupo de categoria */}
-                                  <button
-                                    type="button"
-                                    onClick={() => count > 1 && toggleExpenseCatGroup(groupKey)}
-                                    className={`w-full flex items-center justify-between px-3 py-2 bg-slate-800/85 transition-colors ${count > 1 ? 'cursor-pointer hover:bg-slate-700/90' : 'cursor-default'}`}
-                                  >
-                                    <div className="flex items-center gap-1.5">
-                                      {count > 1 && (
-                                        <span className="text-[10px] text-slate-200">{isCatOpen ? '▼' : '►'}</span>
-                                      )}
-                                      <span className="text-xs font-bold text-white">{group.label}</span>
-                                      {count > 1 && (
-                                        <span className="rounded-full bg-slate-700 px-1.5 py-0.5 text-[10px] text-slate-100">{count}x</span>
-                                      )}
-                                    </div>
-                                    <span className="text-xs font-bold text-red-400">R$ {catTotal.toFixed(2)}</span>
-                                  </button>
-                                  {/* Itens individuais do grupo */}
-                                  {isCatOpen && (
-                                    <div className="divide-y divide-border/20">
-                                      {group.items.map(({ exp, value }) => {
-                                        const timeStr = formatCreatedAtTime(exp.createdAt);
-                                        return (
-                                          <div key={exp.id} className="px-3 py-1.5 flex items-center justify-between gap-2">
-                                            <div className="flex items-center gap-2 flex-1">
-                                              {timeStr && (
-                                                <span className="text-xs text-slate-200 font-mono">{timeStr}</span>
-                                              )}
-                                              <span className="text-xs font-bold text-red-200">R$ {value.toFixed(2)}</span>
-                                            </div>
-                                            <div className="flex items-center gap-1 shrink-0">
-                                              <button onClick={(e) => { e.stopPropagation(); handleEditExpense(exp); }} className="rounded px-2 py-0.5 text-xs font-bold text-sky-200 hover:bg-sky-400/10 active:scale-95 transition-all">Editar</button>
-                                              <button onClick={(e) => { e.stopPropagation(); handleDeleteExpense(exp.id); }} className="text-xs font-semibold text-red-400 hover:bg-red-500/10 rounded px-2 py-0.5 active:scale-95 transition-all">Deletar</button>
-                                            </div>
-                                          </div>
-                                        );
-                                      })}
-                                    </div>
-                                  )}
-                                </div>
-                              );
-                            })}
-                          </div>
-                        );
-                      })()}
-                    </div>
-                  );
-                })}
-              </div>
-            )}
-
+            <H2DriverHistory kind="expense" rows={expenses} labels={EXPENSE_CATEGORY_LABELS} month={selectedMonth} loading={expensesPending} failed={expensesFailed}
+              busy={deleteExpenseMutation.isPending||updateExpenseMutation.isPending} onEdit={handleEditExpense} onDelete={handleDeleteExpense}/>
           </TabsContent>
 
           {/* Aba Ganhos */}
           <TabsContent value="ganhos" className="spreadsheet-workspace h2-driver-ledger-workspace space-y-4 animate-in fade-in-0 slide-in-from-bottom-1 duration-200">
             <H2DriverEntryForm kind="earning" date={newEarning.date} onDate={date=>setNewEarning(old=>({...old,date}))}
-              categories={Object.entries({uber:"Uber",ninetynine:"99",indrive:"InDrive",particular:"Particular",deliveries:"Entregas",tips:"Gorjetas",otherEarnings:"Outros ganhos"}).map(([key,label])=>({key,label,value:String(newEarning[key as keyof Earning]??""),total:Number(earningsByCategory[key as keyof typeof earningsByCategory]||0)}))}
+              categories={Object.entries(EARNING_CATEGORY_LABELS).map(([key,label])=>({key,label,value:String(newEarning[key as keyof Earning]??""),total:earningsPending||earningsFailed?null:Number(earningsByCategory[key as keyof typeof earningsByCategory])}))}
               onValue={(key,value)=>setNewEarning(old=>({...old,[key]:value}))} busy={createEarningMutation.isPending} onSubmit={handleAddEarning}/>
 
-            {/* Histórico de lançamentos por data */}
-            {earnings.length > 0 && (
-              <div className="space-y-2">
-                <p className="text-xs font-extrabold text-white uppercase tracking-widest px-1 drop-shadow-sm">Histórico de Lançamentos</p>
-                {Array.from(new Set(earnings.map(e => e.date))).sort((a, b) => b.localeCompare(a)).map((date, idx) => {
-                  const earnsForDate = earnings.filter(e => e.date === date);
-                  const isToday = date === todayLocalDate;
-                  const isOpen = isToday || openEarningDates.has(date);
-                  const totalDate = earnsForDate.reduce((s, e) => s + calculateEarningTotal(e), 0);
-                  const earnCats = [
-                    { key: 'uber', label: 'Uber' },
-                    { key: 'ninetynine', label: '99' },
-                    { key: 'indrive', label: 'InDrive' },
-                    { key: 'particular', label: 'Particular' },
-                    { key: 'deliveries', label: 'Entregas' },
-                    { key: 'tips', label: 'Gorjetas' },
-                    { key: 'otherEarnings', label: 'Outros Ganhos' },
-                  ];
-                  return (
-<div key={date} className="overflow-hidden rounded-2xl border border-white/15 bg-slate-950/90 shadow-[0_12px_28px_rgba(2,6,23,0.45)]" style={{ borderColor: 'rgba(52,211,153,0.45)' }}>
-                      <button
-                        type="button"
-                        onClick={() => !isToday && toggleEarningDate(date)}
-                        className={`w-full flex items-center justify-between px-4 py-2.5 transition-colors ${!isToday ? 'cursor-pointer hover:brightness-110 active:brightness-90' : 'cursor-default'}`}
-                        style={{ background: 'linear-gradient(135deg, rgba(30,41,59,0.98), rgba(15,23,42,0.98))', borderBottom: isOpen ? '1px solid rgba(255,255,255,0.18)' : 'none' }}
-                      >
-                        <div className="flex items-center gap-2">
-                          {!isToday && (
-                            <span className="text-xs" style={{ color: DATE_COLORS[idx % DATE_COLORS.length] }}>{isOpen ? '▼' : '►'}</span>
-                          )}
-                          <span className="font-extrabold text-sm text-white drop-shadow-sm">
-                            {formatDateLocal(date)}{isToday ? ' — Hoje' : ''}
-                          </span>
-                        </div>
-                        <span className="font-extrabold text-sm text-white">Total: R$ {totalDate.toFixed(2)}</span>
-                      </button>
-                      {/* Detalhamento agrupado por categoria — só visível quando aberto */}
-                      {isOpen && (() => {
-                        const earnGroupsMap: Record<string, { label: string; items: { earn: Earning; value: number }[] }> = {};
-                        for (const earn of earnsForDate) {
-                          for (const cat of earnCats) {
-                            const val = parseFloat((earn[cat.key as keyof Earning] as string) || '0');
-                            if (val > 0) {
-                              if (!earnGroupsMap[cat.key]) earnGroupsMap[cat.key] = { label: cat.label, items: [] };
-                              earnGroupsMap[cat.key].items.push({ earn, value: val });
-                            }
-                          }
-                        }
-                        const earnGroups = Object.entries(earnGroupsMap);
-                        return (
-                          <div className="px-4 py-2 space-y-1">
-                            {earnGroups.map(([catKey, group]) => {
-                              const groupKey = `${date}::${catKey}`;
-                              const catTotal = group.items.reduce((s, i) => s + i.value, 0);
-                              const count = group.items.length;
-                              const isCatOpen = count === 1 || openEarningCatGroups.has(groupKey);
-                              return (
-                                <div key={catKey} className="overflow-hidden rounded-xl border border-white/10 bg-slate-900/55 shadow-sm">
-                                  <button
-                                    type="button"
-                                    onClick={() => count > 1 && toggleEarningCatGroup(groupKey)}
-                                    className={`w-full flex items-center justify-between px-3 py-2 bg-slate-800/85 transition-colors ${count > 1 ? 'cursor-pointer hover:bg-slate-700/90' : 'cursor-default'}`}
-                                  >
-                                    <div className="flex items-center gap-1.5">
-                                      {count > 1 && (
-                                        <span className="text-[10px] text-slate-200">{isCatOpen ? '▼' : '►'}</span>
-                                      )}
-                                      <span className="text-xs font-bold text-white">{group.label}</span>
-                                      {count > 1 && (
-                                        <span className="rounded-full bg-slate-700 px-1.5 py-0.5 text-[10px] text-slate-100">{count}x</span>
-                                      )}
-                                    </div>
-                                    <span className="text-xs font-bold text-emerald-400">R$ {catTotal.toFixed(2)}</span>
-                                  </button>
-                                  {isCatOpen && (
-                                    <div className="divide-y divide-border/20">
-                                      {group.items.map(({ earn, value }) => {
-                                        const timeStr = formatCreatedAtTime(earn.createdAt);
-                                        return (
-                                          <div key={earn.id} className="px-3 py-1.5 flex items-center justify-between gap-2">
-                                            <div className="flex items-center gap-2 flex-1">
-                                              {timeStr && (
-                                                <span className="text-xs text-slate-200 font-mono">{timeStr}</span>
-                                              )}
-                                              <span className="text-xs font-bold text-emerald-200">R$ {value.toFixed(2)}</span>
-                                            </div>
-                                            <div className="flex items-center gap-1 shrink-0">
-                                              <button onClick={(e) => { e.stopPropagation(); handleEditEarning(earn); }} className="rounded px-2 py-0.5 text-xs font-bold text-sky-200 hover:bg-sky-400/10 active:scale-95 transition-all">Editar</button>
-                                              <button onClick={(e) => { e.stopPropagation(); handleDeleteEarning(earn.id); }} className="text-xs font-semibold text-red-400 hover:bg-red-500/10 rounded px-2 py-0.5 active:scale-95 transition-all">Deletar</button>
-                                            </div>
-                                          </div>
-                                        );
-                                      })}
-                                    </div>
-                                  )}
-                                </div>
-                              );
-                            })}
-                          </div>
-                        );
-                      })()}
-                    </div>
-                  );
-                })}
-              </div>
-            )}
+            <H2DriverHistory kind="earning" rows={earnings} labels={EARNING_CATEGORY_LABELS} month={selectedMonth} loading={earningsPending} failed={earningsFailed}
+              busy={deleteEarningMutation.isPending||updateEarningMutation.isPending} onEdit={handleEditEarning} onDelete={handleDeleteEarning}/>
           </TabsContent>
 
           {/* Aba Operacional */}
@@ -1811,7 +1555,15 @@ const { data: chatUserData } = trpc.chatUsers.getPhoneFromToken.useQuery(
           </TabsContent>
 
           <TabsContent value="analisador" className="spreadsheet-workspace h2-driver-ledger-workspace space-y-4 animate-in fade-in-0 slide-in-from-bottom-1 duration-200">
-            <RideAnalyzerTab token={token} />
+            <RideAnalyzerTab token={token} onPrepare={(platform,value,date)=>{
+              if(Object.keys(EARNING_CATEGORY_LABELS).some(key=>String(newEarning[key as keyof Earning]??"").trim())){
+                window.alert("Você já tem um ganho em preenchimento. Conclua ou limpe esse lançamento antes de preparar outro.");
+                setActiveModule("ganhos");return;
+              }
+              setNewEarning(old=>({...old,date,[platform]:value}));
+              setSelectedMonth(date.slice(0,7));setActiveModule("ganhos");
+              window.requestAnimationFrame(()=>document.getElementById("planilha-modulos")?.scrollIntoView({block:"start"}));
+            }} />
           </TabsContent>
         </Tabs>
         </div>
@@ -1879,14 +1631,13 @@ const { data: chatUserData } = trpc.chatUsers.getPhoneFromToken.useQuery(
 }
 
 // ─── ANALISADOR DE CORRIDAS ────────────────────────────────────────────────────
-function RideAnalyzerTab({ token }: { token: string }) {
+function RideAnalyzerTab({token,onPrepare}:{token:string;onPrepare:(platform:"uber"|"ninetynine"|"indrive"|"particular"|"deliveries",value:string,date:string)=>void}) {
   const today = driverToday();
   const todayMonth = today.slice(0, 7);
 
   // Configuração do veículo
   const { data: vehicleConfig, refetch: refetchConfig } = trpc.spreadsheet.getVehicleConfig.useQuery({ token }, { enabled: !!token });
   const saveConfigMut = trpc.spreadsheet.saveVehicleConfig.useMutation({ onSuccess: () => { refetchConfig(); setEditingConfig(false); } });
-  const acceptRideMut = trpc.spreadsheet.acceptRide.useMutation();
 
   // Buscar gastos do dia para combustível
   const { data: expensesMonth } = trpc.spreadsheet.getExpensesByMonth.useQuery({ token, month: todayMonth }, { enabled: !!token });
@@ -1907,7 +1658,6 @@ function RideAnalyzerTab({ token }: { token: string }) {
   const [extraCost, setExtraCost] = useState('');
   const [analysisError, setAnalysisError] = useState('');
   const [analysisSnapshot, setAnalysisSnapshot] = useState<string|null>(null);
-  const [accepted, setAccepted] = useState(false);
 
   // Estado de configuração do veículo
   const [editingConfig, setEditingConfig] = useState(false);
@@ -1944,19 +1694,15 @@ function RideAnalyzerTab({ token }: { token: string }) {
     const next=estimateDriverRide(scenario);
     setAnalysisSnapshot(next?scenarioKey:null);
     setAnalysisError(next?"":"Informe valor e distância válidos e confira o consumo, combustível e custos. Se informar tempo, ele deve ser positivo.");
-    setAccepted(false);
   }
-  async function handleAccept(){
-    if(!analysis||acceptRideMut.isPending)return;
-    // Existing explicit registration flow, no new write API or automatic action.
-    const fare=driverNumber(fareValue),pickup=driverNumber(pickupKm,true),trip=driverNumber(tripKm);
-    if(fare===null||pickup===null||trip===null)return;
-    try{
-      await acceptRideMut.mutateAsync({token,date:today,platform,fareValue:fare.toFixed(2),pickupKm:String(pickup),tripKm:String(trip),note:analysis.score});
-      setAccepted(true);setAnalysisSnapshot(null);
-      await refetchEarnings();
-      setFareValue('');setPickupKm('');setTripKm('');setDuration('');setExtraCost('');
-    }catch(e:any){alert(e.message||'Erro ao registrar corrida');}
+  function prepareEarning(){
+    if(!analysis)return;
+    const fare=driverNumber(fareValue);
+    if(fare===null||fare<=0)return;
+    // The old acceptRide endpoint can update every row on a day using
+    // the first row's value. Until the atomic backend is validated, only
+    // prepare an explicit manual entry; no financial mutation here.
+    onPrepare(platform,fare.toFixed(2),today);
   }
 
   const platformLabels: Record<string, string> = { uber: 'Uber', ninetynine: '99', indrive: 'InDrive', particular: 'Particular', deliveries: 'Entregas' };
@@ -2049,7 +1795,6 @@ function RideAnalyzerTab({ token }: { token: string }) {
         {!(monthKm>0)&&<p className="text-xs text-amber-300">Sem quilometragem mensal suficiente para ratear os outros gastos. A estimativa pode subestimar o custo real.</p>}
         <button type="button" onClick={calcAnalysis} className="w-full rounded-xl bg-cyan-300 py-3 text-sm font-bold text-slate-950 hover:bg-cyan-200">Calcular rentabilidade</button>
         {analysisError&&<p role="alert" className="text-xs text-amber-300">{analysisError}</p>}
-        {accepted&&<p role="status" className="text-sm text-emerald-300">Corrida registrada nos ganhos do dia.</p>}
       </div>
 
       {/* Resultado da análise */}
@@ -2087,24 +1832,15 @@ function RideAnalyzerTab({ token }: { token: string }) {
             <div className="bg-background/50 rounded-lg p-2"><p className="text-xs text-muted-foreground">Valor para não ter prejuízo</p><p className="font-bold">R$ {analysis.operatingCost.toFixed(2)}</p></div>
           </div>
 
-          {accepted ? (
-            <div className="bg-emerald-900/40 border border-emerald-500/40 rounded-xl p-3 text-center">
-              <p className="text-emerald-400 font-bold">✅ Corrida registrada nos ganhos do dia!</p>
-            </div>
-          ) : (
-            <button onClick={handleAccept} disabled={acceptRideMut.isPending}
-              className="w-full bg-emerald-600 hover:bg-emerald-500 text-white rounded-xl py-3 font-bold text-sm">
-              {acceptRideMut.isPending ? 'Registrando...' : `Registrar corrida — ${platformLabels[platform]}`}
-            </button>
-          )}
+          <button type="button" onClick={prepareEarning} className="w-full rounded-xl bg-cyan-300 py-3 text-sm font-bold text-slate-950">Preparar ganho — {platformLabels[platform]}</button>
+          <p className="text-xs text-slate-300">Revise e confirme o ganho no formulário. Registre a quilometragem e as horas em Operacional. Nenhum valor é gravado neste analisador.</p>
         </div>
       )}
 
       {/* Dica */}
       <div className="bg-muted/20 border border-border/50 rounded-xl p-3 text-xs text-muted-foreground">
         <p className="font-semibold mb-1">💡 Como funciona</p>
-        <p>O cálculo usa sua configuração do veículo e os gastos registrados. O valor e a distância só entram na planilha ao tocar em Registrar corrida. Não use enquanto estiver dirigindo.</p>
-        {todayFuel > 0 && <p className="mt-1 text-orange-400/70">Combustível do dia (R$ {todayFuel.toFixed(2)}) já considerado no cálculo de custo por km.</p>}
+        <p>O cálculo usa sua configuração do veículo e os gastos registrados. Preparar ganho apenas preenche o formulário; o registro depende da sua confirmação. Não use enquanto estiver dirigindo.</p>
       </div>
     </div>
   );

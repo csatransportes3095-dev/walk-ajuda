@@ -2,15 +2,15 @@ import { useRef, useState } from "react";
 import { ArrowDownLeft, ArrowUpRight, Plus, Trash2, ChevronDown } from "lucide-react";
 import { driverDate, driverEntryAmounts } from "@shared/h2DriverCockpit";
 
-export type DriverEntryCategory = {key:string;label:string;value:string;total:number};
+export type DriverEntryCategory = {key:string;label:string;value:string;total:number|null};
 type Props = {
   kind:"expense"|"earning";date:string;categories:DriverEntryCategory[];
   onDate:(date:string)=>void;onValue:(key:string,value:string)=>void;
   onSubmit:(amounts:Record<string,string>)=>Promise<void>;busy:boolean;
 };
-const money=(n:number)=>Number.isFinite(n)?n.toLocaleString("pt-BR",{style:"currency",currency:"BRL"}):"—";
+const money=(n:number|null)=>n!==null&&Number.isFinite(n)?n.toLocaleString("pt-BR",{style:"currency",currency:"BRL"}):"—";
 export function H2DriverEntryForm({kind,date,categories,onDate,onValue,onSubmit,busy}:Props){
-  const [chosen,setChosen]=useState<string[]>(()=>categories.length?[categories[0].key]:[]);
+  const [chosen,setChosen]=useState<string[]>(()=>{const draft=categories.filter(c=>c.value.trim()!=="").map(c=>c.key);return draft.length?draft:categories.length?[categories[0].key]:[];});
   const [message,setMessage]=useState<{ok:boolean;text:string}|null>(null);
   const [submitting,setSubmitting]=useState(false),lock=useRef(false);
   const disabled=busy||submitting;

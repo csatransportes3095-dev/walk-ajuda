@@ -37,10 +37,12 @@ import {createRoot} from 'react-dom/client';
 import {SpreadsheetInsightsPanel} from './client/src/components/SpreadsheetInsightsPanel';
 import {H2DriverModuleNav} from './client/src/components/H2DriverModuleNav';
 import {H2DriverEntryForm} from './client/src/components/H2DriverEntryForm';
+import {H2DriverHistory} from './client/src/components/H2DriverHistory';
 import {Tabs,TabsContent} from './client/src/components/ui/tabs';
 function App(){const [month,setMonth]=useState('2027-01'),[tab,setTab]=useState('gastos');return <main className="mx-auto max-w-7xl bg-[#09111c] p-3 text-white"><SpreadsheetInsightsPanel token="fixture-not-real" selectedMonth={month} onSelectedMonthChange={setMonth} onDataChanged={()=>{}}/><Tabs value={tab} onValueChange={setTab}><H2DriverModuleNav/>{['gastos','ganhos','operacional','metas','analisador','graficos','particular','emprestimos'].map(x=><TabsContent key={x} value={x}><div data-testid="module-content">{x}</div></TabsContent>)}</Tabs></main>}
 function EntryFixture(){const [date,setDate]=useState('2027-01-02'),[values,setValues]=useState({fuel:'',food:'',parking:''});return <main className="bg-[#09111c] p-3"><H2DriverEntryForm kind="expense" date={date} onDate={setDate} categories={[{key:'fuel',label:'Combustível',total:30},{key:'food',label:'Alimentação',total:10},{key:'parking',label:'Estacionamento',total:0}].map(c=>({...c,value:values[c.key]}))} onValue={(key,value)=>setValues(v=>({...v,[key]:value}))} busy={false} onSubmit={async amounts=>{window.fixtureEntries=[...(window.fixtureEntries||[]),amounts];setValues({fuel:'',food:'',parking:''});}}/></main>}
-createRoot(document.getElementById('root')).render(location.pathname==='/entry-fixture'?<EntryFixture/>:<App/>);
+function HistoryFixture(){const [rows,setRows]=useState([{id:1,date:'2027-01-02',fuel:'45.50',food:'12.30'},{id:2,date:'2027-01-02',fuel:'-5.00',food:'0'}]);return <main className="bg-[#09111c] p-3"><H2DriverHistory kind="expense" rows={rows} labels={{fuel:'Combustível',food:'Alimentação'}} month="2027-01" loading={false} failed={false} busy={false} onEdit={row=>{window.edited=row.id;}} onDelete={async id=>{window.fixtureDeleted=[...(window.fixtureDeleted||[]),id];setRows(old=>old.filter(row=>String(row.id)!==id));}}/></main>}
+createRoot(document.getElementById('root')).render(location.pathname==='/entry-fixture'?<EntryFixture/>:location.pathname==='/history-fixture'?<HistoryFixture/>:<App/>);
 `,resolveDir:root,sourcefile:'driver-cockpit-harness.tsx',loader:'tsx'},
  bundle:true,write:false,platform:'browser',format:'iife',jsx:'automatic',define:{'process.env.NODE_ENV':'"production"'},tsconfig:'tsconfig.json',
  plugins:[{name:'synthetic-driver-data',setup(b){b.onResolve({filter:/^@\/lib\/trpc$/},()=>({path:'fixture',namespace:'mock-trpc'}));b.onLoad({filter:/.*/,namespace:'mock-trpc'},()=>({contents:mock,loader:'js'}));}}]
@@ -133,6 +135,19 @@ try{
   assert.equal(await page.evaluate(()=>window.fixtureEntries?.length||0),0);
   await page.getByText('Totais por categoria no mês selecionado',{exact:true}).click();
   await page.getByText('R$ 30,00',{exact:false}).waitFor();
+ });
+ await test('history shows one record per id including reversals, and confirms whole-record deletion',async page=>{
+  await page.goto(origin+'/history-fixture');await page.getByText('Lançamento #1',{exact:true}).waitFor();
+  assert.equal(await page.getByTestId('driver-history-entry').count(),2);
+  const first=page.getByTestId('driver-history-entry').filter({hasText:'Lançamento #1'});
+  assert((await first.textContent()).includes('Combustível')&&(await first.textContent()).includes('Alimentação'));
+  assert((await page.getByTestId('driver-history-entry').filter({hasText:'Lançamento #2'}).textContent()).replace(/\s/g,'').includes('-R$5,00'));
+  await page.getByRole('button',{name:'Editar lançamento 1',exact:true}).click();assert.equal(await page.evaluate(()=>window.edited),1);
+  page.once('dialog',async d=>{assert(d.message().includes('Todas as categorias')&&d.message().includes('Alimentação'));await d.dismiss();});
+  await page.getByRole('button',{name:'Excluir lançamento inteiro 1',exact:true}).click();assert.equal(await page.getByTestId('driver-history-entry').count(),2);
+  page.once('dialog',d=>d.accept());await page.getByRole('button',{name:'Excluir lançamento inteiro 1',exact:true}).click();
+  await page.getByText('Lançamento #1',{exact:true}).waitFor({state:'detached'});
+  assert.deepEqual(await page.evaluate(()=>window.fixtureDeleted),['1']);assert.equal(await page.getByTestId('driver-history-entry').count(),1);
  });
  console.log('DRIVER_BROWSER_PASSED '+passed);
 }finally{await browser.close();await new Promise(resolve=>server.close(resolve));}
