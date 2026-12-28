@@ -25,7 +25,7 @@ const expected=old.slice(0,oldStart)+old.slice(oldEnd);
 const stripped=expected.replace(old.slice(helperStart,helperEnd),'');
 const actual=current.replace('import { StorefrontServiceHub } from "@/components/StorefrontServiceHub";\n','').replace('        <StorefrontServiceHub settings={settings} schedule={myActiveScheduleQuery.data} />\n','');
 assert.equal(actual,stripped,'Outside the upper shortcuts, Home.tsx must remain byte-identical');
-const allowed=new Set([homePath,'client/src/components/StorefrontServiceHub.tsx','client/src/components/StorefrontServiceHub.css','scripts/test-storefront-service-hub-browser.mjs','.github/workflows/h2-storefront-service-hub.yml']);
+const allowed=new Set([homePath,'client/src/components/StorefrontServiceHub.tsx','client/src/components/StorefrontServiceHub.css','scripts/test-storefront-service-hub-browser.mjs','.github/workflows/h2-storefront-service-hub.yml','server/storefrontCompactMobileHeader.test.ts','server/storefrontResponsiveAndVipInstallment.test.ts','server/storefrontVipCompareBlock.test.ts','server/vipStorefrontEntry.test.ts']);
 const changed=execFileSync('git',['diff','--name-only',base,'HEAD'],{encoding:'utf8'}).trim().split('\n').filter(Boolean);
 assert(changed.length>0&&changed.every(p=>allowed.has(p)),'Unexpected out-of-scope files: '+changed.filter(p=>!allowed.has(p)).join(', '));
 console.log('PASS scope: products, checkout, server, routes and global styles unchanged');

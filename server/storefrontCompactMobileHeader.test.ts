@@ -1,30 +1,43 @@
 import { describe, expect, it } from "vitest";
 import { readFileSync } from "node:fs";
+import {createElement} from "react";
+import {renderToStaticMarkup} from "react-dom/server";
+import {StorefrontServiceHub,resolveStorefrontServiceHub} from "../client/src/components/StorefrontServiceHub";
 
 const home = readFileSync("client/src/pages/Home.tsx", "utf8");
 const filters = readFileSync("client/src/components/StorefrontFilters.tsx", "utf8");
-const header = home.slice(home.indexOf('data-testid="storefront-quick-services"'), home.indexOf("</header>", home.indexOf('data-testid="storefront-quick-services"')));
+const css=readFileSync("client/src/components/StorefrontServiceHub.css","utf8");
+const render=(schedule?:Parameters<typeof resolveStorefrontServiceHub>[1],settings?:Record<string,string>)=>renderToStaticMarkup(createElement(StorefrontServiceHub,{schedule,settings}));
 
 describe("vitrine: inicio compacto no celular", () => {
-  it("preserva os cinco atalhos e os destinos cadastrados no ADM", () => {
-    for (const service of ["orders", "loan", "gastos", "vip", "schedule"]) {
-      expect(header.split('data-h2-service="' + service + '"')).toHaveLength(2);
-    }
-    expect(header).toContain("settings?.home_btn2_url");
-    expect(header).toContain("shortcutUrl('loan', '/emprestimo')");
-    expect(header).toContain("shortcutUrl('gastos', '/gastos')");
-    expect(header).toContain("shortcutUrl('vip', '/parcelas-vip')");
+  it("preserva os cinco atalhos, destinos do ADM e alvos de toque responsivos", () => {
+    const header=render();
+    expect(home).toContain('<StorefrontServiceHub settings={settings} schedule={myActiveScheduleQuery.data} />');
+    expect(home.match(/<StorefrontServiceHub\b/g)).toHaveLength(1);
+    for(const key of ["orders","loan","gastos","vip","schedule"])expect(header.split('data-h2-service="'+key+'"')).toHaveLength(2);
     expect(header).toContain("Meus serviços");
-    expect(header).toContain("grid grid-cols-2 gap-1.5");
-    expect(header.match(/min-h-\[44px\]/g)).toHaveLength(5);
+    expect(resolveStorefrontServiceHub(undefined).actions.map(({key,href})=>[key,href])).toEqual([["orders","/acompanhar"],["loan","/emprestimo"],["gastos","/gastos"],["vip","/parcelas-vip"]]);
+    const custom={home_btn2_url:"/acompanhar?from=adm",home_shortcut_loan_url:"/emprestimo?from=adm",home_shortcut_gastos_url:"/gastos?from=adm",home_shortcut_vip_url:"/parcelas-vip?from=adm"};
+    expect(resolveStorefrontServiceHub(custom).actions.map(a=>a.href)).toEqual(Object.values(custom));
+    expect(css).toMatch(/grid-template-columns:\s*repeat\(2,minmax\(0,1fr\)\)/);
+    expect(css).toMatch(/min-height:\s*112px/);
+    expect(css).toMatch(/min-height:\s*65px/);
+    // Real computed sizes, keyboard and navigation are also tested by Chromium.
   });
   it("mantem o agendamento por token, bloqueio e status confirmado", () => {
-    expect(header).toContain("disabled={!isActive}");
-    expect(header).toContain("/agendar/\${schedule.token}");
-    expect(header).toContain("schedule.status === 'confirmed'");
-    expect(header).toContain("Agendamento confirmado");
-    expect(header).toContain("group col-span-2 flex min-h-[44px]");
-    expect(header.indexOf('data-h2-service="vip"')).toBeLessThan(header.indexOf('data-h2-service="schedule"'));
+    const token="a".repeat(48);
+    for(const schedule of [undefined,{active:false as const}]){
+      const result=resolveStorefrontServiceHub(undefined,schedule).scheduling;
+      expect(result).toMatchObject({active:false,state:"waiting",href:null});
+      expect(render(schedule)).toMatch(/<button[^>]*data-h2-service="schedule"[^>]*disabled=""/);
+    }
+    const available={active:true as const,token,status:"pending" as const};
+    const confirmed={...available,status:"confirmed" as const,slotDate:"2027-01-05",slotTime:"14:30"};
+    expect(resolveStorefrontServiceHub(undefined,available).scheduling).toMatchObject({active:true,state:"available",href:"/agendar/"+token});
+    expect(resolveStorefrontServiceHub(undefined,confirmed).scheduling).toMatchObject({active:true,state:"confirmed",href:"/agendar/"+token,title:"Agendamento confirmado",description:"Confirmado: 05/01/2027 às 14:30"});
+    const html=render(confirmed);
+    expect(html).not.toMatch(/<button[^>]*data-h2-service="schedule"[^>]*disabled=""/);
+    expect(html.indexOf('data-h2-service="vip"')).toBeLessThan(html.indexOf('data-h2-service="schedule"'));
   });
   it("compacta a busca e categorias sem ocultar categorias, contagens ou selecao", () => {
     expect(filters).toContain('data-testid="storefront-category-strip"');

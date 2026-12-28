@@ -3,6 +3,7 @@ import { readFileSync } from "node:fs";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { VipStorefrontBanner } from "../client/src/components/VipStorefrontBanner";
+import {resolveStorefrontServiceHub} from "../client/src/components/StorefrontServiceHub";
 import { vipStorefrontAction, vipStorefrontHref, vipStorefrontPlan, type VipStorefrontMembership } from "../shared/vipStorefront";
 
 const settings = { vip_membership_enabled: "1", vip_membership_title: "H2 VIP Teste", vip_membership_price: "49,90", vip_membership_days: "15", vip_membership_benefit_1: "Benefício configurado" };
@@ -60,7 +61,9 @@ describe("independent H2 VIP storefront entry", () => {
     expect(banner).toBeGreaterThan(0);
     expect(banner).toBeLessThan(home.indexOf("const visibleProducts =", banner));
     expect(banner).toBeLessThan(home.indexOf("<StorefrontFilters", banner));
-    expect(home).toContain("shortcutUrl('vip', '/parcelas-vip')");
+    expect(home).toContain('<StorefrontServiceHub settings={settings} schedule={myActiveScheduleQuery.data} />');
+    expect(resolveStorefrontServiceHub(undefined).actions.find(a=>a.key==="vip")?.href).toBe("/parcelas-vip");
+    expect(resolveStorefrontServiceHub({home_shortcut_vip_url:"/parcelas-vip?origem=adm"}).actions.find(a=>a.key==="vip")?.href).toBe("/parcelas-vip?origem=adm");
     expect(home).toContain("onBuy={(tier, priceModel) => startDirectOptionCheckout");
     expect(home).toContain("applyVipBenefitToPrice(model.price, model, isVipCustomer)");
   });

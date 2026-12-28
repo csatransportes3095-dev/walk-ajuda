@@ -6,6 +6,7 @@ const root = process.cwd();
 const home = fs.readFileSync(path.resolve(root, "client/src/pages/Home.tsx"), "utf8");
 const card = fs.readFileSync(path.resolve(root, "client/src/components/StorefrontProductCard.tsx"), "utf8");
 const vip = fs.readFileSync(path.resolve(root, "client/src/components/VipInstallmentCheckoutBox.tsx"), "utf8");
+const css=fs.readFileSync(path.resolve(root,"client/src/components/StorefrontTextFit.css"),"utf8");
 
 describe("vitrine responsiva + parcelamento VIP bloqueado", () => {
   it("mantém 3 cards por linha no desktop", () => {
@@ -17,8 +18,14 @@ describe("vitrine responsiva + parcelamento VIP bloqueado", () => {
     expect(card).toContain("min-w-0");
     expect(card).toContain("clamp(");
     expect(card).toContain("overflow-hidden");
-    expect(card).toContain("text-ellipsis");
-    expect(card).toContain("whitespace-nowrap");
+    // Horizontal cards intentionally wrap labels and currency instead of
+    // truncating them. Keep the actual responsive contract and exercise
+    // no-clipping geometry in the existing real-card browser suite.
+    expect(card).toContain('data-storefront-layout="horizontal"');
+    expect(card).toContain("min-w-0 break-words");
+    expect(card).toContain("h2-text-fit__main-price");
+    expect(css).toMatch(/article\[data-storefront-layout="horizontal"\]\s*\{[^}]*overflow:\s*visible;[^}]*overflow-wrap:\s*anywhere;/);
+    expect(css).toMatch(/article\[data-storefront-layout="horizontal"\] \.h2-text-fit__main-price\s*\{[^}]*white-space:\s*normal;[^}]*overflow-wrap:\s*anywhere;/);
   });
 
   it("bloqueia Parcelamento VIP sem confirmação explícita de elegibilidade", () => {
