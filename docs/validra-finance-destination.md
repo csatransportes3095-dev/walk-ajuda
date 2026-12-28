@@ -59,3 +59,18 @@ Uma rotina de saque máximo previamente autorizada, com ordem automática liquid
 ## Limites separados por Pix e por dia
 
 O teto local por Pix é R$ 1.000,00 de principal, e o teto diário configurável é de até R$ 3.000,00 incluindo tarifas e reservas locais, sem ampliar automaticamente uma autorização existente. O cálculo usa o menor orçamento entre disponibilidade e teto diário restante, com principal limitado por envio. A confirmação admite total superior a R$ 1.000,00 quando inclui a tarifa de um Pix permitido. O limite da instituição, que pode contabilizar o principal separadamente, continua prevalecendo. No modo máximo, após um Pix que atingiu o teto por envio, a rotina pode preparar outro no mesmo dia somente após conciliação com E2E e leitura posterior, respeitando a espera de prévia e todas as travas existentes. Abaixo do mínimo, ou com orçamento insuficiente, não cria ordem. Mantém o ciclo anterior para Pix que não atingiram o limite por envio e preserva o bloqueio por reinício até autorização explícita. Nenhuma alteração de configuração ou transferência real nesta PR.
+
+
+## Continuidade após deploy — laboratório da issue #1002
+
+Esta etapa adiciona exclusivamente validação pura com fixtures. Não altera o executor em produção nem a regra atual de reautorização por reinício. Não existe migração de autorização antiga, chamada HTTP, gravação de autorização, novo segredo ou acesso a armazenamento externo. Um resultado `candidate_only` não autoriza transferência: todos os controles existentes continuam obrigatórios.
+
+Protocolo a implementar e revisar antes de conectar a continuidade:
+
+1. Consentimento novo e explícito, versionado, vinculado a geração, revisão, credencial, recebedor, modalidade, valor, tarifa, mínimo, teto e validade. Não promover políticas legadas nem reativar pausas. A impressão digital só compara conteúdo; não autentica o administrador.
+2. Autoridade e checkpoint do diário mantidos em armazenamento autenticado, independente do MySQL restaurável, com operações condicionais atômicas, revogação e época de restauração. Proibir confiança em cache, ausência de registro ou cópia antiga. Avaliar armazenamento, permissões e operação antes de escolher o backend; nenhum recurso foi provisionado.
+3. Antes de permitir restauração destrutiva, invalidar a época e bloquear novas reservas no armazenamento independente, verificar ausência de operação em voo e persistir o bloqueio mesmo em falha da restauração. Não considerar a auditoria auxiliar best-effort uma barreira. Um backup restaurado nunca pode avançar o checkpoint externo.
+4. Toda operação real, inclusive manual, deve reservar a intenção de forma durável e exclusiva antes do POST; manter checkpoint autenticado do histórico, identificadores e consumo diário. Falha entre gravações, timeout, divergência ou perda do processo exige conciliação e nunca novo envio automático. A atualização de autorização, revogação e restauração deve disputar a mesma barreira. Rollout misto com versões sem esse controle não pode ser considerado seguro. A geração, o ciclo armado, o teto e a conciliação não são reiniciados.
+5. Testar integração real do armazenamento em ambiente isolado, concorrência entre processos, perda de resposta, rollback de snapshot, revogação, restore interrompido e versões mistas. Só após revisão independente e autorização específica de ativação conectar o caminho produtivo. Até lá, mantém-se a proteção atual; nenhuma movimentação financeira real está autorizada por este laboratório.
+
+Os testes puros verificam vinculação do consentimento, bloqueio de evidência ausente/revogada/expirada, regressão do checkpoint, e classificação de pendência para conciliação. Eles não comprovam a atomicidade de um armazenamento externo ainda inexistente.
