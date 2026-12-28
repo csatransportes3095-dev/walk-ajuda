@@ -1,5 +1,5 @@
 import {describe,it,expect} from "vitest";
-import {driverToday,driverDate,driverRange,driverPreviousMonth,driverMetrics,driverGoal,driverNumber,validDriverMonth} from "../shared/h2DriverCockpit";
+import {driverToday,driverDate,driverRange,driverPreviousMonth,driverMetrics,driverGoal,driverNumber,validDriverMonth,estimateDriverRide} from "../shared/h2DriverCockpit";
 const range=driverRange("month","2026-12","2026-12-27");
 describe("H2 Driver accounting",()=>{
   it("sums money in cents and keeps losses negative",()=>{
@@ -38,5 +38,20 @@ describe("H2 Driver accounting",()=>{
     expect(driverGoal({month:"2026-12",today:"2026-12-10",earnings,monthlyGoal:320})).toMatchObject({revenue:100,remaining:220,neededPerDay:10});
     expect(driverGoal({month:"2026-12",today:"2027-01-01",earnings,monthlyGoal:320})).toMatchObject({neededPerDay:null,remaining:0});
     expect(driverGoal({month:"2027-01",today:"2026-12-10",earnings,monthlyGoal:320})).toBeNull();
+  });
+});
+
+describe("H2 Driver ride estimates",()=>{
+  const ride={fare:"35,00",pickup:"3",trip:"12",minutes:"30",extras:"2",costPerKm:1.2,fuelPerKm:.6,targetPerKm:2};
+  it("uses pickup, trip, duration and additional costs",()=>{
+    expect(estimateDriverRide(ride)).toMatchObject({totalKm:15,operatingCost:20,netProfit:15,netHourly:30,label:"Lucro estimado"});
+  });
+  it("cannot give a positive score to a loss-making ride",()=>{
+    expect(estimateDriverRide({...ride,fare:100,costPerKm:10})).toMatchObject({netProfit:-52,score:0,label:"Prejuízo estimado"});
+    expect(estimateDriverRide({...ride,fare:20})).toMatchObject({netProfit:0,score:0});
+  });
+  it("rejects invalid/negative inputs and never invents duration",()=>{
+    for(const patch of [{pickup:-1},{trip:0},{fare:"15x"},{costPerKm:Infinity},{minutes:"0"},{extras:-1},{targetPerKm:0}])expect(estimateDriverRide({...ride,...patch})).toBeNull();
+    expect(estimateDriverRide({...ride,minutes:""})?.netHourly).toBeNull();
   });
 });

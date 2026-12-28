@@ -101,3 +101,17 @@ export function driverGoal(input:{month:string;today:string;earnings:Rows;monthl
   const days=current?Number(monthEnd(input.month).slice(8))-Number(input.today.slice(8))+1:0;
   return {goal,revenue,remaining,percent:Math.max(0,Math.min(100,revenue/goal*100)),neededPerDay:days>0?remaining/days:null};
 }
+
+export function estimateDriverRide(input:{fare:unknown;pickup:unknown;trip:unknown;minutes:unknown;extras:unknown;costPerKm:unknown;fuelPerKm:unknown;targetPerKm:unknown}){
+  const fare=driverNumber(input.fare),pickup=driverNumber(input.pickup,true),trip=driverNumber(input.trip);
+  const costPerKm=driverNumber(input.costPerKm),fuelPerKm=driverNumber(input.fuelPerKm),target=driverNumber(input.targetPerKm),extras=driverNumber(input.extras,true);
+  const hasTime=input.minutes!=null&&String(input.minutes).trim()!=="",duration=hasTime?driverNumber(input.minutes):null;
+  if(fare===null||fare<=0||fare>1_000_000||pickup===null||pickup<0||trip===null||trip<=0||pickup+trip>10000||costPerKm===null||costPerKm<0||fuelPerKm===null||fuelPerKm<0||target===null||target<=0||extras===null||extras<0||(hasTime&&(duration===null||duration<=0||duration>10080)))return null;
+  const totalKm=pickup+trip,realCostPerKm=costPerKm;
+  const fuelCost=Math.round(totalKm*fuelPerKm*100)/100,operatingCost=Math.round((totalKm*costPerKm+extras)*100)/100;
+  const netProfit=Math.round((fare-operatingCost)*100)/100,ratePerKm=fare/totalKm;
+  const score=netProfit<=0?0:Math.max(0,Math.min(100,Math.round(ratePerKm/target*100)));
+  const label=netProfit<0?"Prejuízo estimado":netProfit===0?"Sem lucro estimado":ratePerKm<target?"Abaixo da meta por km":"Lucro estimado";
+  const color=netProfit<0?"#fca5a5":netProfit===0||ratePerKm<target?"#fcd34d":"#86efac";
+  return {totalKm,fuelCost,operatingCost,realCostPerKm,netProfit,ratePerKm,netHourly:duration===null?null:netProfit*60/duration,score,label,color};
+}

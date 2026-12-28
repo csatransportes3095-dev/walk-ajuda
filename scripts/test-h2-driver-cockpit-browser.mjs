@@ -1,0 +1,113 @@
+import fs from 'node:fs/promises';
+import path from 'node:path';
+import http from 'node:http';
+import assert from 'node:assert/strict';
+import {pathToFileURL} from 'node:url';
+import {build} from 'esbuild';
+
+const out='/tmp/h2-driver-cockpit-evidence',root=process.cwd();
+const {chromium}=await import(pathToFileURL(path.join(process.env.DRIVER_UI_TOOLS,'node_modules/playwright/index.mjs')).href);
+await fs.mkdir(out,{recursive:true});
+const mock=String.raw`
+const fixtures={
+  '2026-12':{earnings:[{date:'2026-12-28',uber:'100.00'}],expenses:[{date:'2026-12-28',fuel:'30.00'}],operational:[{date:'2026-12-28',kmInitial:'0',kmFinal:'50',timeInitial:'23:00',timeFinal:'01:00',rideCount:2}]},
+  '2027-01':{earnings:[{date:'2027-01-02',uber:'80.00'}],expenses:[{date:'2027-01-02',fuel:'10.00'}],operational:[{date:'2027-01-02',kmInitial:'50',kmFinal:'80',timeInitial:'10:00',timeFinal:'11:00',rideCount:1}]},
+};
+const flag=new URLSearchParams(location.search);
+function query(kind,period){
+  return {useQuery(input,opts){
+    const enabled=opts.enabled!==false,failed=enabled&&flag.has('error')&&kind==='earnings';
+    const pending=enabled&&flag.has('loading')&&kind==='earnings';
+    let data;
+    if(enabled&&!failed&&!pending){
+      if(period==='year')data=input.year==='2027'?(kind==='earnings'?[...fixtures['2027-01'].earnings,{date:'2027-02-01',uber:'100'}]:[...fixtures['2027-01'].expenses,{date:'2027-02-01',fuel:'20'}]):fixtures['2026-12'][kind];
+      else if(kind==='goals')data={monthlyGoal:'300'};
+      else data=fixtures[input.month]?.[kind]||[];
+    }
+    return {data,isError:failed,isPending:pending,refetch:async()=>{window.retries=(window.retries||0)+1;return{data};}};
+  }};
+}
+const mutation={useMutation:()=>({isPending:false,mutateAsync:async()=>{window.writes=(window.writes||0)+1;throw Error('No financial writes in browser fixture');}})};
+export const trpc={spreadsheet:{getEarningsByMonth:query('earnings','month'),getExpensesByMonth:query('expenses','month'),getOperationalByMonth:query('operational','month'),getGoalsByMonth:query('goals','month'),getEarningsByYear:query('earnings','year'),getExpensesByYear:query('expenses','year'),exportBackup:query('backup','month'),restoreBackup:mutation,deleteAllData:mutation}};
+`;
+const bundle=await build({
+ stdin:{contents:`
+import React,{useState} from 'react';
+import {createRoot} from 'react-dom/client';
+import {SpreadsheetInsightsPanel} from './client/src/components/SpreadsheetInsightsPanel';
+import {H2DriverModuleNav} from './client/src/components/H2DriverModuleNav';
+import {Tabs,TabsContent} from './client/src/components/ui/tabs';
+function App(){const [month,setMonth]=useState('2027-01'),[tab,setTab]=useState('gastos');return <main className="mx-auto max-w-7xl bg-[#09111c] p-3 text-white"><SpreadsheetInsightsPanel token="fixture-not-real" selectedMonth={month} onSelectedMonthChange={setMonth} onDataChanged={()=>{}}/><Tabs value={tab} onValueChange={setTab}><H2DriverModuleNav/>{['gastos','ganhos','operacional','metas','analisador','graficos','particular','emprestimos'].map(x=><TabsContent key={x} value={x}><div data-testid="module-content">{x}</div></TabsContent>)}</Tabs></main>}
+createRoot(document.getElementById('root')).render(<App/>);
+`,resolveDir:root,sourcefile:'driver-cockpit-harness.tsx',loader:'tsx'},
+ bundle:true,write:false,platform:'browser',format:'iife',jsx:'automatic',define:{'process.env.NODE_ENV':'"production"'},tsconfig:'tsconfig.json',
+ plugins:[{name:'synthetic-driver-data',setup(b){b.onResolve({filter:/^@\/lib\/trpc$/},()=>({path:'fixture',namespace:'mock-trpc'}));b.onLoad({filter:/.*/,namespace:'mock-trpc'},()=>({contents:mock,loader:'js'}));}}]
+});
+const assets=await fs.readdir('dist/public/assets');
+const css=(await Promise.all(assets.filter(n=>n.endsWith('.css')).map(n=>fs.readFile(path.join('dist/public/assets',n),'utf8')))).join('\n');
+assert(css.length>0);
+const server=http.createServer((req,res)=>{
+ if(req.url==='/test.js'){res.setHeader('Content-Type','application/javascript');return res.end(bundle.outputFiles[0].text);}
+ if(req.url==='/test.css'){res.setHeader('Content-Type','text/css');return res.end(css);}
+ res.setHeader('Content-Type','text/html; charset=utf-8');res.end('<!doctype html><html lang="pt-BR"><meta name="viewport" content="width=device-width,initial-scale=1"><link rel="stylesheet" href="/test.css"><body style="margin:0"><div id="root"></div><script src="/test.js"></script>');
+});
+await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));
+const origin='http://127.0.0.1:'+server.address().port,browser=await chromium.launch({headless:true});
+let passed=0;
+async function test(name,fn,width=390){
+ const context=await browser.newContext({viewport:{width,height:844}}),page=await context.newPage();
+ page.setDefaultTimeout(7000);await page.clock.install({time:new Date('2027-01-02T15:00:00Z')});
+ try{await fn(page);assert.equal(await page.evaluate(()=>window.writes||0),0);console.log('PASS '+name);passed++;}
+ catch(e){await page.screenshot({path:path.join(out,'failure.png'),fullPage:true});throw e;}finally{await context.close();}
+}
+async function balance(page,expected){
+ const p=page.getByTestId('driver-balance');await p.waitFor();
+ assert.equal((await p.textContent()).replace(/\s/g,''),expected);
+}
+try{
+ await test('mobile overview shows one balance, collapsed details and no horizontal overflow',async page=>{
+  await page.goto(origin);await balance(page,'R$70,00');
+  assert.equal(await page.getByTestId('h2-driver-overview').count(),1);
+  assert.equal(await page.getByText('Líquido/km',{exact:true}).isVisible(),false);
+  assert.equal(await page.getByRole('button',{name:'Apagar todos os lançamentos'}).count(),0);
+  assert(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1));
+  await page.screenshot({path:path.join(out,'mobile.png'),fullPage:true});
+ },360);
+ await test('week crosses the month boundary and shows full-period amounts',async page=>{
+  await page.goto(origin);await page.getByRole('button',{name:'Semana',exact:true}).click();
+  await balance(page,'R$140,00');await page.getByText('27/12/2026 a 02/01/2027',{exact:true}).waitFor();
+  await page.getByText('Rentabilidade e desempenho',{exact:true}).click();
+  await page.getByText('Líquido/km',{exact:true}).waitFor();
+  assert((await page.getByText('Líquido/km',{exact:true}).locator('..').textContent()).replace(/\s/g,'').includes('R$1,75'));
+ });
+ await test('annual revenue is not divided by monthly operational data',async page=>{
+  await page.goto(origin);await page.getByRole('button',{name:'Ano',exact:true}).click();await balance(page,'R$150,00');
+  await page.getByText('Rentabilidade e desempenho',{exact:true}).click();
+  assert((await page.getByText('Líquido/km',{exact:true}).locator('..').textContent()).includes('—'));
+ });
+ await test('historical month does not show today or yesterday data',async page=>{
+  await page.goto(origin);await page.getByLabel('Competência',{exact:true}).fill('2026-12');await balance(page,'R$70,00');
+  assert.equal(await page.getByRole('button',{name:'Mês',exact:true}).getAttribute('aria-pressed'),'true');
+  await page.getByRole('button',{name:'Hoje',exact:true}).click();assert.equal(await page.getByLabel('Competência',{exact:true}).inputValue(),'2027-01');await balance(page,'R$70,00');
+ });
+ await test('all eight internal tabs and the external cards link remain available',async page=>{
+  await page.goto(origin);
+  const nav=[['Ganhos','ganhos'],['Gastos','gastos'],['Operacional','operacional'],['Metas','metas'],['Analisar corrida','analisador'],['Gráficos','graficos'],['Particular','particular'],['Empréstimos','emprestimos']];
+  assert.equal(await page.getByRole('tablist',{name:'Módulos H2 Driver'}).count(),1);
+  for(const [label,key] of nav){const tab=page.getByRole('tab',{name:'Abrir módulo '+label,exact:true});await tab.click();assert.equal(await tab.getAttribute('aria-selected'),'true');assert.equal(await page.getByTestId('module-content').textContent(),key);}
+  assert.equal(await page.getByRole('link',{name:'Abrir módulo Cartões'}).getAttribute('href'),'/cartoes');
+  assert(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1));
+  await page.screenshot({path:path.join(out,'desktop.png'),fullPage:true});
+ },1280);
+ await test('backup and deletion are a single optional section; cancelling writes nothing',async page=>{
+  await page.goto(origin);await page.getByRole('button',{name:/Backup e dados/}).click();
+  const del=page.getByRole('button',{name:'Apagar todos os lançamentos',exact:true});await del.waitFor();assert.equal(await del.count(),1);
+  page.once('dialog',d=>d.dismiss());await del.click();assert.equal(await page.evaluate(()=>window.writes||0),0);
+ });
+ await test('loading and request failure are not displayed as zero financial balance',async page=>{
+  await page.goto(origin+'/?loading');await balance(page,'—');await page.getByText('Carregando registros do período…',{exact:true}).waitFor();
+  await page.goto(origin+'/?error');await balance(page,'—');await page.getByText('Não foi possível confirmar os dados.',{exact:false}).waitFor();
+  await page.getByRole('button',{name:'Tentar novamente',exact:true}).click();assert((await page.evaluate(()=>window.retries||0))>0);
+ });
+ console.log('DRIVER_BROWSER_PASSED '+passed);
+}finally{await browser.close();await new Promise(resolve=>server.close(resolve));}

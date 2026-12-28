@@ -13,7 +13,7 @@ import { LoansTab } from "./LoansTab";
 import { ServicosExtras } from "@/components/ServicosExtras";
 import { H2ParticularModule } from "@/components/private-transport/H2ParticularModule";
 import { H2DriverModuleNav } from "@/components/H2DriverModuleNav";
-import { driverToday } from "@shared/h2DriverCockpit";
+import { driverToday, driverNumber, estimateDriverRide } from "@shared/h2DriverCockpit";
 import { H2AssistantPanel, type H2AssistantNavigationTarget } from "@/components/H2AssistantPanel";
 import { SpreadsheetInsightsPanel } from "@/components/SpreadsheetInsightsPanel";
 
@@ -100,11 +100,7 @@ function formatCreatedAtTime(createdAt: string | Date | undefined | null): strin
 
 // Data local (YYYY-MM-DD) sem risco de fuso (evita voltar 1 dia no Brasil)
 function getTodayLocalDate() {
-  const now = new Date();
-  const year = now.getFullYear();
-  const month = String(now.getMonth() + 1).padStart(2, '0');
-  const day = String(now.getDate()).padStart(2, '0');
-  return `${year}-${month}-${day}`;
+  return driverToday();
 }
 
 // ─── MODAL DE EDIÇÃO ───────────────────────────────────────────────────────────
@@ -198,20 +194,10 @@ export function SpreadsheetPage({ clientName, token: tokenProp, onLogout }: Spre
     { enabled: !!token, refetchInterval: 60000 }
   );
 
-  const [earnings, setEarnings] = useState<Earning[]>([]);
-  const [expenses, setExpenses] = useState<Expense[]>([]);
-  const [operational, setOperational] = useState<Operational[]>([]);
-  const [goals, setGoals] = useState<Goal | null>(null);
   const [newEarning, setNewEarning] = useState<Earning>({ id: "", date: getTodayLocalDate(), uber: "", ninetynine: "", indrive: "", particular: "", deliveries: "", tips: "", otherEarnings: "" });
   const [newExpense, setNewExpense] = useState<Expense>({ id: "", date: getTodayLocalDate(), fuel: "", carRental: "", maintenance: "", oilChange: "", washing: "", insurance: "", internetPhone: "", food: "", parking: "", tolls: "", financing: "", fines: "", accessories: "", otherExpenses: "" });
   const [newOperational, setNewOperational] = useState<Operational>({ id: "", date: getTodayLocalDate(), kmInitial: "", kmFinal: "", timeInitial: "", timeFinal: "", rideCount: "", ridesUber: "", rides99: "", ridesIndrive: "", ridesParticular: "", ridesDeliveries: "" });
   const [newGoal, setNewGoal] = useState<Goal>({ id: "", dailyGoal: "", weeklyGoal: "", monthlyGoal: "" });
-  const getTodayLocal = () => {
-    const now = new Date();
-    const year = now.getFullYear();
-    const month = String(now.getMonth() + 1).padStart(2, '0');
-    return `${year}-${month}`;
-  };
   const [selectedMonth, setSelectedMonth] = useState(() => driverToday().slice(0, 7));
   const [activeModule, setActiveModule] = useState("gastos");
   const tableRef = useRef<HTMLDivElement>(null);
@@ -341,21 +327,12 @@ const { data: chatUserData } = trpc.chatUsers.getPhoneFromToken.useQuery(
   const { data: operationalData, refetch: refetchOperational } = trpc.spreadsheet.getOperationalByMonth.useQuery({ token, month: selectedMonth }, { enabled: !!token });
   const { data: goalsData, refetch: refetchGoals } = trpc.spreadsheet.getGoalsByMonth.useQuery({ token, month: selectedMonth }, { enabled: !!token });
 
-  useEffect(() => {
-    if (earningsData !== undefined) setEarnings(earningsData as any);
-  }, [earningsData]);
-
-  useEffect(() => {
-    if (expensesData !== undefined) setExpenses(expensesData as any);
-  }, [expensesData]);
-
-  useEffect(() => {
-    if (operationalData) setOperational(operationalData as any);
-  }, [operationalData]);
-
-  useEffect(() => {
-    if (goalsData) setGoals(goalsData as any);
-  }, [goalsData]);
+  // Use the query result for the selected account/month, not stale mirrored
+  // state from another month. A missing goal must not display the old goal.
+  const earnings=(earningsData??[]) as Earning[];
+  const expenses=(expensesData??[]) as Expense[];
+  const operational=(operationalData??[]) as Operational[];
+  const goals=(goalsData??null) as Goal|null;
 
   // Mutations para salvar dados no banco
   const createEarningMutation = trpc.spreadsheet.createEarning.useMutation({
@@ -2094,9 +2071,10 @@ function RideAnalyzerTab({ token }: { token: string }) {
   const [fareValue, setFareValue] = useState('');
   const [pickupKm, setPickupKm] = useState('');
   const [tripKm, setTripKm] = useState('');
-  const [analysis, setAnalysis] = useState<null | {
-    totalKm: number; fuelCost: number; operatingCost: number; realCostPerKm: number; netProfit: number; ratePerKm: number; score: number; label: string; color: string;
-  }>(null);
+  const [duration, setDuration] = useState('');
+  const [extraCost, setExtraCost] = useState('');
+  const [analysisError, setAnalysisError] = useState('');
+  const [analysisSnapshot, setAnalysisSnapshot] = useState<string|null>(null);
   const [accepted, setAccepted] = useState(false);
 
   // Estado de configuração do veículo
@@ -2126,38 +2104,27 @@ function RideAnalyzerTab({ token }: { token: string }) {
   const historicalOtherCostPerKm = monthKm > 0 ? otherMonthlyCosts / monthKm : 0;
   const realCostPerKm = costPerKm + historicalOtherCostPerKm;
 
-  function calcAnalysis() {
-    const fare = parseFloat(fareValue.replace(',', '.')) || 0;
-    const pkm = parseFloat(pickupKm.replace(',', '.')) || 0;
-    const tkm = parseFloat(tripKm.replace(',', '.')) || 0;
-    const totalKm = pkm + tkm;
-    if (fare <= 0 || totalKm <= 0) return;
-    const fuelCost = totalKm * costPerKm;
-    const operatingCost = totalKm * realCostPerKm;
-    const netProfit = fare - operatingCost;
-    const ratePerKm = fare / totalKm;
-    // Nota: baseada na taxa por km vs meta mínima
-    const ratio = ratePerKm / minRatePerKm;
-    let score = Math.min(100, Math.round(ratio * 70 + (netProfit > 0 ? 30 : 0)));
-    let label = 'Ruim'; let color = '#ef4444';
-    if (score >= 85) { label = 'Excelente'; color = '#10b981'; }
-    else if (score >= 70) { label = 'Boa'; color = '#22c55e'; }
-    else if (score >= 55) { label = 'Aceitável'; color = '#f59e0b'; }
-    else if (score >= 40) { label = 'Fraca'; color = '#f97316'; }
-    setAnalysis({ totalKm, fuelCost, operatingCost, realCostPerKm, netProfit, ratePerKm, score, label, color });
+  // The estimate remains local and is valid only for the exact inputs shown.
+  const scenario={fare:fareValue,pickup:pickupKm,trip:tripKm,minutes:duration,extras:extraCost,costPerKm:realCostPerKm,fuelPerKm:costPerKm,targetPerKm:minRatePerKm};
+  const scenarioKey=JSON.stringify([today,platform,scenario]);
+  const analysis=analysisSnapshot===scenarioKey?estimateDriverRide(scenario):null;
+  function calcAnalysis(){
+    const next=estimateDriverRide(scenario);
+    setAnalysisSnapshot(next?scenarioKey:null);
+    setAnalysisError(next?"":"Informe valor e distância válidos e confira o consumo, combustível e custos. Se informar tempo, ele deve ser positivo.");
     setAccepted(false);
   }
-
-  async function handleAccept() {
-    if (!analysis) return;
-    try {
-      await acceptRideMut.mutateAsync({ token, date: today, platform, fareValue: fareValue.replace(',', '.'), pickupKm: pickupKm || '0', tripKm: tripKm || '0', note: analysis.score });
-      setAccepted(true);
-      refetchEarnings();
-      setFareValue(''); setPickupKm(''); setTripKm(''); setAnalysis(null);
-    } catch (e: any) {
-      alert(e.message || 'Erro ao registrar corrida');
-    }
+  async function handleAccept(){
+    if(!analysis||acceptRideMut.isPending)return;
+    // Existing explicit registration flow, no new write API or automatic action.
+    const fare=driverNumber(fareValue),pickup=driverNumber(pickupKm,true),trip=driverNumber(tripKm);
+    if(fare===null||pickup===null||trip===null)return;
+    try{
+      await acceptRideMut.mutateAsync({token,date:today,platform,fareValue:fare.toFixed(2),pickupKm:String(pickup),tripKm:String(trip),note:analysis.score});
+      setAccepted(true);setAnalysisSnapshot(null);
+      await refetchEarnings();
+      setFareValue('');setPickupKm('');setTripKm('');setDuration('');setExtraCost('');
+    }catch(e:any){alert(e.message||'Erro ao registrar corrida');}
   }
 
   const platformLabels: Record<string, string> = { uber: 'Uber', ninetynine: '99', indrive: 'InDrive', particular: 'Particular', deliveries: 'Entregas' };
@@ -2214,7 +2181,7 @@ function RideAnalyzerTab({ token }: { token: string }) {
 
       {/* Formulário de análise */}
       <div className="bg-card/60 border border-border rounded-xl p-4 space-y-3">
-        <h3 className="text-sm font-bold text-orange-400">🏁 Analisar Corrida</h3>
+        <h3 className="text-base font-bold text-white">Vale a pena aceitar esta corrida?</h3><p className="text-xs text-slate-400">Use o valor líquido recebido do aplicativo. O cálculo é uma estimativa local; não aceita corrida automaticamente.</p>
 
         {/* Plataforma */}
         <div className="grid grid-cols-5 gap-1">
@@ -2227,40 +2194,39 @@ function RideAnalyzerTab({ token }: { token: string }) {
         </div>
 
         {/* Campos */}
-        <div className="grid grid-cols-3 gap-2">
+        <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
           <div>
-            <label className="text-xs text-muted-foreground mb-1 block">Valor (R$)</label>
-            <input className="w-full bg-background border border-border rounded-lg px-3 py-2 text-sm" placeholder="35,00" value={fareValue} onChange={e => setFareValue(e.target.value)} />
+            <label htmlFor="driver-fare" className="text-xs text-muted-foreground mb-1 block">Valor líquido (R$)</label>
+            <input className="w-full bg-background border border-border rounded-lg px-3 py-2 text-sm" id="driver-fare" inputMode="decimal" placeholder="35,00" value={fareValue} onChange={e => setFareValue(e.target.value)} />
           </div>
           <div>
-            <label className="text-xs text-muted-foreground mb-1 block">Busca (km)</label>
-            <input className="w-full bg-background border border-border rounded-lg px-3 py-2 text-sm" placeholder="3,0" value={pickupKm} onChange={e => setPickupKm(e.target.value)} />
+            <label htmlFor="driver-pickup" className="text-xs text-muted-foreground mb-1 block">Busca (km)</label>
+            <input className="w-full bg-background border border-border rounded-lg px-3 py-2 text-sm" id="driver-pickup" inputMode="decimal" placeholder="3,0" value={pickupKm} onChange={e => setPickupKm(e.target.value)} />
           </div>
           <div>
-            <label className="text-xs text-muted-foreground mb-1 block">Viagem (km)</label>
-            <input className="w-full bg-background border border-border rounded-lg px-3 py-2 text-sm" placeholder="12,0" value={tripKm} onChange={e => setTripKm(e.target.value)} />
+            <label htmlFor="driver-trip" className="text-xs text-muted-foreground mb-1 block">Viagem (km)</label>
+            <input className="w-full bg-background border border-border rounded-lg px-3 py-2 text-sm" id="driver-trip" inputMode="decimal" placeholder="12,0" value={tripKm} onChange={e => setTripKm(e.target.value)} />
           </div>
         </div>
 
-        <button onClick={calcAnalysis} className="w-full bg-orange-600 hover:bg-orange-500 text-white rounded-xl py-3 font-bold text-sm">
-          ⚡ CALCULAR
-        </button>
+        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+          <label className="text-xs text-slate-300">Tempo total (min, opcional)<input inputMode="decimal" className="mt-1 w-full rounded-lg border border-border bg-background px-3 py-2 text-base" placeholder="35" value={duration} onChange={e=>setDuration(e.target.value)}/></label>
+          <label className="text-xs text-slate-300">Extras não incluídos no custo/km (R$, opcional)<input inputMode="decimal" className="mt-1 w-full rounded-lg border border-border bg-background px-3 py-2 text-base" placeholder="0" value={extraCost} onChange={e=>setExtraCost(e.target.value)}/></label>
+        </div>
+        {!vehicleConfig&&<p className="text-xs text-amber-300">Consumo e preço de combustível de referência. Configure seu veículo antes de confiar na estimativa.</p>}
+        {!(monthKm>0)&&<p className="text-xs text-amber-300">Sem quilometragem mensal suficiente para ratear os outros gastos. A estimativa pode subestimar o custo real.</p>}
+        <button type="button" onClick={calcAnalysis} className="w-full rounded-xl bg-cyan-300 py-3 text-sm font-bold text-slate-950 hover:bg-cyan-200">Calcular rentabilidade</button>
+        {analysisError&&<p role="alert" className="text-xs text-amber-300">{analysisError}</p>}
+        {accepted&&<p role="status" className="text-sm text-emerald-300">Corrida registrada nos ganhos do dia.</p>}
       </div>
 
       {/* Resultado da análise */}
       {analysis && (
         <div className="border-2 rounded-xl p-4 space-y-3" style={{ borderColor: analysis.color + '60', background: analysis.color + '10' }}>
-          <div className="flex items-center justify-between">
-            <div>
-              <p className="text-2xl font-black" style={{ color: analysis.color }}>{analysis.label}</p>
-              <p className="text-xs text-muted-foreground">Nota {analysis.score}/100</p>
-            </div>
-            <div className="text-right">
-              <p className="text-3xl font-black" style={{ color: analysis.color }}>{analysis.score}</p>
-              <div className="w-16 h-2 bg-border rounded-full overflow-hidden mt-1">
-                <div className="h-full rounded-full transition-all" style={{ width: `${analysis.score}%`, background: analysis.color }} />
-              </div>
-            </div>
+          <div>
+            <p className="text-sm font-semibold text-slate-300">Resultado estimado</p>
+            <p className="mt-1 text-2xl font-bold" style={{color:analysis.color}}>{analysis.label}</p>
+            <p className="text-xs text-slate-400">Inclui busca, viagem, custos registrados e extras informados.</p>
           </div>
 
           <div className="grid grid-cols-2 gap-2 text-sm">
@@ -2282,9 +2248,11 @@ function RideAnalyzerTab({ token }: { token: string }) {
               <p className="text-[10px] text-muted-foreground">R$ {analysis.realCostPerKm.toFixed(2)}/km</p>
             </div>
             <div className="bg-background/50 rounded-lg p-2">
-              <p className="text-xs text-muted-foreground">Lucro líquido</p>
+              <p className="text-xs text-muted-foreground">Saldo estimado</p>
               <p className={`font-bold ${analysis.netProfit >= 0 ? 'text-emerald-400' : 'text-red-400'}`}>R$ {analysis.netProfit.toFixed(2)}</p>
             </div>
+            <div className="bg-background/50 rounded-lg p-2"><p className="text-xs text-muted-foreground">Líquido/hora</p><p className="font-bold">{analysis.netHourly===null?"—":"R$ "+analysis.netHourly.toFixed(2)}</p></div>
+            <div className="bg-background/50 rounded-lg p-2"><p className="text-xs text-muted-foreground">Valor para não ter prejuízo</p><p className="font-bold">R$ {analysis.operatingCost.toFixed(2)}</p></div>
           </div>
 
           {accepted ? (
@@ -2294,7 +2262,7 @@ function RideAnalyzerTab({ token }: { token: string }) {
           ) : (
             <button onClick={handleAccept} disabled={acceptRideMut.isPending}
               className="w-full bg-emerald-600 hover:bg-emerald-500 text-white rounded-xl py-3 font-bold text-sm">
-              {acceptRideMut.isPending ? 'Registrando...' : `✅ ACEITAR E REGISTRAR — ${platformLabels[platform]}`}
+              {acceptRideMut.isPending ? 'Registrando...' : `Registrar corrida — ${platformLabels[platform]}`}
             </button>
           )}
         </div>
@@ -2303,7 +2271,7 @@ function RideAnalyzerTab({ token }: { token: string }) {
       {/* Dica */}
       <div className="bg-muted/20 border border-border/50 rounded-xl p-3 text-xs text-muted-foreground">
         <p className="font-semibold mb-1">💡 Como funciona</p>
-        <p>Digite o valor, km de busca e km da viagem. O sistema calcula automaticamente o custo de combustível proporcional e a nota da corrida. Ao aceitar, o valor é lançado direto na aba <strong>Ganhos</strong> e a corrida é contada na aba <strong>Operacional</strong>.</p>
+        <p>O cálculo usa sua configuração do veículo e os gastos registrados. O valor e a distância só entram na planilha ao tocar em Registrar corrida. Não use enquanto estiver dirigindo.</p>
         {todayFuel > 0 && <p className="mt-1 text-orange-400/70">Combustível do dia (R$ {todayFuel.toFixed(2)}) já considerado no cálculo de custo por km.</p>}
       </div>
     </div>
