@@ -98,4 +98,23 @@ try{
   assert.deepEqual(await page.evaluate(()=>window.fixtureChanges.map(x=>x.action)),["authorize","use"]);
  });
  await test("WhatsApp opens only after explicit click with fresh metadata, no external send",async(page,context)=>{
-  await context.route("https://api.whatsapp.com
+  await context.route(url=>url.hostname==="api.whatsapp.com",route=>route.fulfill({contentType:"text/plain",body:"Synthetic intercepted destination"}));
+  await open(page);await page.getByRole("button",{name:"Avisar pelo WhatsApp"}).waitFor();
+  assert.equal(await page.evaluate(()=>window.fixtureNotice??null),null);
+  const popupPromise=context.waitForEvent("page");
+  await page.getByRole("button",{name:"Avisar pelo WhatsApp"}).click();const popup=await popupPromise;
+  await popup.waitForURL(url=>url.hostname==="api.whatsapp.com");
+  const url=new URL(popup.url());assert.equal(url.searchParams.get("phone"),"5511999990001");
+  assert(url.searchParams.get("text").includes("garantia"));assert(!url.searchParams.get("text").includes("token="));
+  assert.deepEqual(await page.evaluate(()=>window.fixtureNotice),{registrationId:101,id:1,expectedRevision:1});await popup.close();
+ });
+ await test("customer sees status only, responsive, no controls or secrets",async page=>{
+  for(const mode of ["customer","customer&authorized"]){
+   await open(page,"?"+mode);await page.getByRole("heading",{name:"Sua garantia H2"}).waitFor();await fit(page);
+   assert.equal(await page.getByRole("button").count(),0);assert.equal(await page.locator("input").count(),0);
+   await page.screenshot({path:path.join(out,mode.includes("authorized")?"cliente-autorizado.png":"cliente-protegido.png"),fullPage:true});
+  }
+  await open(page,"?customer&empty");await page.locator("#root main").waitFor();assert.equal(await page.getByRole("heading",{name:"Sua garantia H2"}).count(),0);
+ });
+ console.log("H2_RESERVE_BROWSER_PASSED "+passed);
+}finally{await browser.close();await new Promise(resolve=>server.close(resolve));}
