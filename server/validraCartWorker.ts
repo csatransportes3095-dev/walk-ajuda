@@ -1,3 +1,4 @@
+import { runValidraWorkerStage } from "./validraWorkerDiagnostics";
 import {sql} from "drizzle-orm";
 import {ensureValidraCartStorage,persistPaidValidraCart,releaseTerminalValidraCart} from "./validraCartPersistence";
 import {fetchBoundValidraCharge} from "./validraAttemptStorage";
@@ -8,8 +9,8 @@ import {processNextValidraSchedule} from "./validraScheduleWorker";
 
 /** Reconcile after the browser closes. Never POST from a background worker. */
 export async function processNextValidraCart(client=new ValidraPayClient()){
-  const db=await ensureValidraCartStorage();
-  const job=await db.transaction(async tx=>{
+  const db=await runValidraWorkerStage("cart.storage",()=>ensureValidraCartStorage());
+  const job=await runValidraWorkerStage("cart.claim",()=>db.transaction(async tx=>{
     const [rows]=await tx.execute(sql`SELECT p.external_id,a.customer_id,a.amount_cents FROM validra_cart_post_claims p
       JOIN validra_checkout_attempts a ON a.external_id=p.external_id
       WHERE a.state='pending' AND p.next_check_at<=CURRENT_TIMESTAMP(3)
@@ -18,12 +19,12 @@ export async function processNextValidraCart(client=new ValidraPayClient()){
     if(!row)return null;
     await tx.execute(sql`UPDATE validra_cart_post_claims SET next_check_at=CURRENT_TIMESTAMP(3)+INTERVAL 15 SECOND WHERE external_id=${row.external_id}`);
     return row;
-  },{isolationLevel:"read committed"});
+  },{isolationLevel:"read committed"}));
   if(!job)return false;
-  const charge=await fetchBoundValidraCharge(job.external_id,Number(job.customer_id),client);
+  const charge=await runValidraWorkerStage("cart.provider_get",()=>fetchBoundValidraCharge(job.external_id,Number(job.customer_id),client));
   if(validraChargeIsPaid(charge,{externalId:job.external_id,amountCents:Number(job.amount_cents)}))
-    await persistPaidValidraCart(job.external_id,charge);
-  else await releaseTerminalValidraCart(job.external_id,charge);
+    await runValidraWorkerStage("cart.fulfill",()=>persistPaidValidraCart(job.external_id,charge));
+  else await runValidraWorkerStage("cart.terminal",()=>releaseTerminalValidraCart(job.external_id,charge));
   return true;
 }
 
