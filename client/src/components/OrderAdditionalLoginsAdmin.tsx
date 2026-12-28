@@ -9,6 +9,7 @@ import { OrderAdditionalAuthenticatorCode } from '@/components/OrderAdditionalAu
 import { AuthenticatorQrAdminField, type PendingQr } from '@/components/AuthenticatorQrAdminField';
 import { OrderLoginCnhField, OrderLoginGlobalGroup } from '@/components/OrderLoginExtrasFields';
 import { cnhCodeSchema } from '@shared/orderLoginPresentation';
+import {ReserveClassification} from '@/components/OrderReserveAdmin';
 
 type Draft = {
   label: string; loginPhone: string; loginEmail: string; loginPassword: string;
@@ -26,10 +27,11 @@ const asDraft = (row: Partial<Record<keyof Draft, string | null>>): Draft => ({
 });
 
 function AdditionalLoginCard({
-  registrationId, id, displayOrder, initial, hasAuthenticatorQr, autoExpand, onDeleted,
+  registrationId, id, displayOrder, initial, hasAuthenticatorQr, autoExpand, onDeleted, reserveState, reserveRevision, reserveLabel, releasedToClient,
 }: {
   registrationId: number; id: number; displayOrder: number; initial: Draft;
   hasAuthenticatorQr: boolean; autoExpand: boolean; onDeleted: () => void;
+  reserveState:string|null; reserveRevision:number; reserveLabel:string|null; releasedToClient:number;
 }) {
   const utils = trpc.useUtils();
   const [draft, setDraft] = useState(initial);
@@ -46,7 +48,7 @@ function AdditionalLoginCard({
   const validKey = (value: string) => /^[A-Z2-7]{16,256}$/.test(value);
   const normalizedDraftKey = normalizeKey(draft.authCode);
   const normalizedSavedKey = normalizeKey(savedAuthCode);
-  const loginTitle = draft.label.trim() || 'Login ' + displayOrder;
+  const loginTitle = reserveState!==null?(reserveLabel||"Login reserva "+displayOrder):(draft.label.trim() || 'Login ' + displayOrder);
   const setField = (key: Field, value: string) => {
     setDraft(prev => ({ ...prev, [key]: value }));
     if (key !== 'authCode') setDirty(true);
@@ -154,12 +156,13 @@ function AdditionalLoginCard({
           🔐 {loginTitle} {dirty && <span className="text-xs text-amber-300">• Não salvo</span>}
           <span className="text-xs text-white/50">{expanded ? 'Recolher' : 'Editar'}</span>
         </button>
-        <button type="button" disabled={busy} onClick={() => {
+        <button type="button" disabled={busy||reserveState!==null} onClick={() => {
           if (window.confirm('Excluir somente este login adicional? Os demais permanecerão intactos.')) remove.mutate({ registrationId, id });
         }} className="rounded-lg border border-red-400/25 px-2 py-1.5 text-xs text-red-300 disabled:opacity-50">
           <Trash2 className="mr-1 inline h-3.5 w-3.5" />Remover login
         </button>
       </div>
+      <ReserveClassification record={{id,registrationId,displayOrder,state:reserveState,revision:reserveRevision,label:reserveLabel}} released={releasedToClient} disabled={busy||dirty}/>
       {expanded && (
         <fieldset disabled={busy} className="min-w-0 space-y-3">
           <div className="flex flex-wrap gap-2">
@@ -275,6 +278,7 @@ export function OrderAdditionalLoginsAdmin({ registrationId }: { registrationId:
       {list.data?.map(row => (
         <AdditionalLoginCard key={registrationId + ":" + row.id} registrationId={registrationId} id={row.id}
           displayOrder={row.displayOrder} initial={asDraft(row)} hasAuthenticatorQr={row.hasAuthenticatorQr} autoExpand={newLoginIds.includes(row.id)}
+          reserveState={row.reserveState} reserveRevision={row.reserveRevision} reserveLabel={row.reserveLabel} releasedToClient={row.releasedToClient}
           onDeleted={() => void list.refetch()} />
       ))}
     </section>

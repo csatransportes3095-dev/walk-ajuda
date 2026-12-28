@@ -12,6 +12,7 @@ import { trpc } from "@/lib/trpc";
 import { publicSiteUrl } from "@shared/publicLinks";
 import { safeLoginLink } from "@shared/orderLoginPresentation";
 import { resolveReleasedLoginVisibility } from "@shared/orderLoginVisibility";
+import {OrderReserveCustomer} from "@/components/OrderReserveCustomer";
 import "@/styles/order-login-layout.css";
 import { CustomerOtpLogin, type CustomerOtpResult } from "@/components/CustomerOtpLogin";
 import { findProgressStatusIndex, resolveProgressPosition } from "@shared/orderProgressSequence";
@@ -639,6 +640,7 @@ function OrderTrackingContent() {
   const guideResult = guideTracking.result;
   const guideComplete = Boolean(guideResult?.found && guideResult.accessReady &&
     guideResult.total > 0 && guideResult.completed === guideResult.total);
+  const reserveSummaryQuery=trpc.loginData.reserveSummary.useQuery({registrationId,customerPhone:searchPhone,cpToken:pwdToken},{enabled:!admMode&&deliveredStatusAccess,staleTime:0,gcTime:0,refetchInterval:15000,refetchOnWindowFocus:true});
   const deliveredAccess = deliveredStatusAccess;
   const primaryGuideAccess = deliveredAccess && guideComplete;
   const loginDataQuery = trpc.loginData.getForClient.useQuery(
@@ -1977,6 +1979,7 @@ function OrderTrackingContent() {
               </section>
             )}
 
+            {!admMode&&deliveredStatusAccess&&reserveSummaryQuery.isSuccess&&!reserveSummaryQuery.isPlaceholderData&&<OrderReserveCustomer summary={reserveSummaryQuery.data}/>}
             {/* === BLOCO LOGIN / ENTREGUE — visível somente após entrega e confirmação das orientações === */}
             {(latestStatus === 'entregue' || latestStatus === 'pedido_entregue') && canAccess && showPrimaryPanel && (
               <div className="order-login-client bg-[#0e1f12] rounded-2xl border border-lime-500/40 p-5 space-y-4">
