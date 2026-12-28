@@ -36,9 +36,11 @@ import React,{useState} from 'react';
 import {createRoot} from 'react-dom/client';
 import {SpreadsheetInsightsPanel} from './client/src/components/SpreadsheetInsightsPanel';
 import {H2DriverModuleNav} from './client/src/components/H2DriverModuleNav';
+import {H2DriverEntryForm} from './client/src/components/H2DriverEntryForm';
 import {Tabs,TabsContent} from './client/src/components/ui/tabs';
 function App(){const [month,setMonth]=useState('2027-01'),[tab,setTab]=useState('gastos');return <main className="mx-auto max-w-7xl bg-[#09111c] p-3 text-white"><SpreadsheetInsightsPanel token="fixture-not-real" selectedMonth={month} onSelectedMonthChange={setMonth} onDataChanged={()=>{}}/><Tabs value={tab} onValueChange={setTab}><H2DriverModuleNav/>{['gastos','ganhos','operacional','metas','analisador','graficos','particular','emprestimos'].map(x=><TabsContent key={x} value={x}><div data-testid="module-content">{x}</div></TabsContent>)}</Tabs></main>}
-createRoot(document.getElementById('root')).render(<App/>);
+function EntryFixture(){const [date,setDate]=useState('2027-01-02'),[values,setValues]=useState({fuel:'',food:'',parking:''});return <main className="bg-[#09111c] p-3"><H2DriverEntryForm kind="expense" date={date} onDate={setDate} categories={[{key:'fuel',label:'Combustível',total:30},{key:'food',label:'Alimentação',total:10},{key:'parking',label:'Estacionamento',total:0}].map(c=>({...c,value:values[c.key]}))} onValue={(key,value)=>setValues(v=>({...v,[key]:value}))} busy={false} onSubmit={async amounts=>{window.fixtureEntries=[...(window.fixtureEntries||[]),amounts];setValues({fuel:'',food:'',parking:''});}}/></main>}
+createRoot(document.getElementById('root')).render(location.pathname==='/entry-fixture'?<EntryFixture/>:<App/>);
 `,resolveDir:root,sourcefile:'driver-cockpit-harness.tsx',loader:'tsx'},
  bundle:true,write:false,platform:'browser',format:'iife',jsx:'automatic',define:{'process.env.NODE_ENV':'"production"'},tsconfig:'tsconfig.json',
  plugins:[{name:'synthetic-driver-data',setup(b){b.onResolve({filter:/^@\/lib\/trpc$/},()=>({path:'fixture',namespace:'mock-trpc'}));b.onLoad({filter:/.*/,namespace:'mock-trpc'},()=>({contents:mock,loader:'js'}));}}]
@@ -108,6 +110,29 @@ try{
   await page.goto(origin+'/?loading');await balance(page,'—');await page.getByText('Carregando registros do período…',{exact:true}).waitFor();
   await page.goto(origin+'/?error');await balance(page,'—');await page.getByText('Não foi possível confirmar os dados.',{exact:false}).waitFor();
   await page.getByRole('button',{name:'Tentar novamente',exact:true}).click();assert((await page.evaluate(()=>window.retries||0))>0);
+ });
+ await test('entry form has one submit and saves multiple distinct categories in the fixture',async page=>{
+  await page.goto(origin+'/entry-fixture');
+  const submit=page.getByRole('button',{name:'Registrar gasto',exact:true});
+  await submit.waitFor();assert.equal(await submit.count(),1);
+  await page.getByLabel('Valor Combustível',{exact:true}).fill('45,50');
+  await page.getByRole('button',{name:'Outra categoria',exact:true}).click();
+  await page.getByLabel('Valor Alimentação',{exact:true}).fill('12,30');
+  assert.equal(await page.getByLabel('Categoria 2',{exact:true}).locator('option[value="fuel"]').count(),0);
+  await submit.click();await page.getByText('Gasto registrado.',{exact:true}).waitFor();
+  assert.deepEqual(await page.evaluate(()=>window.fixtureEntries),[{fuel:'45.50',food:'12.30',parking:'0.00'}]);
+  assert.equal(await page.getByLabel('Categoria 1',{exact:true}).inputValue(),'fuel');
+  await page.screenshot({path:path.join(out,'entry-mobile.png'),fullPage:true});
+ });
+ await test('invalid or empty entries cannot submit; totals stay collapsed',async page=>{
+  await page.goto(origin+'/entry-fixture');
+  await page.getByRole('button',{name:'Registrar gasto',exact:true}).click();
+  await page.getByRole('alert').waitFor();assert.equal(await page.evaluate(()=>window.fixtureEntries?.length||0),0);
+  await page.getByLabel('Valor Combustível',{exact:true}).fill('1,234');
+  await page.getByRole('button',{name:'Registrar gasto',exact:true}).click();
+  assert.equal(await page.evaluate(()=>window.fixtureEntries?.length||0),0);
+  await page.getByText('Totais por categoria no mês selecionado',{exact:true}).click();
+  await page.getByText('R$ 30,00',{exact:false}).waitFor();
  });
  console.log('DRIVER_BROWSER_PASSED '+passed);
 }finally{await browser.close();await new Promise(resolve=>server.close(resolve));}

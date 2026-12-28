@@ -115,3 +115,18 @@ export function estimateDriverRide(input:{fare:unknown;pickup:unknown;trip:unkno
   const color=netProfit<0?"#fca5a5":netProfit===0||ratePerKm<target?"#fcd34d":"#86efac";
   return {totalKm,fuelCost,operatingCost,realCostPerKm,netProfit,ratePerKm,netHourly:duration===null?null:netProfit*60/duration,score,label,color};
 }
+
+// Validation for new manual entries only. Preserve signed entries for
+// explicit reversals, reject malformed amounts and never save all-zero drafts.
+export function driverEntryAmounts(entries:readonly {key:string;value:string}[]):Record<string,string>|null{
+  const amounts:Record<string,string>={};let nonzero=false;
+  for(const {key,value} of entries){
+    if(!/^[A-Za-z][A-Za-z0-9]*$/.test(key)||Object.prototype.hasOwnProperty.call(amounts,key))return null;
+    const text=value.trim();
+    if(text&&!/^-?\d+(?:[.,]\d{1,2})?$/.test(text))return null;
+    const n=driverNumber(text,true);
+    if(n===null||Math.abs(n)>99_999_999.99)return null;
+    amounts[key]=n.toFixed(2);if(n!==0)nonzero=true;
+  }
+  return nonzero?amounts:null;
+}

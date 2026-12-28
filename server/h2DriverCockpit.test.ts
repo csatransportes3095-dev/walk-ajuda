@@ -1,5 +1,5 @@
 import {describe,it,expect} from "vitest";
-import {driverToday,driverDate,driverRange,driverPreviousMonth,driverMetrics,driverGoal,driverNumber,validDriverMonth,estimateDriverRide} from "../shared/h2DriverCockpit";
+import {driverToday,driverDate,driverRange,driverPreviousMonth,driverMetrics,driverGoal,driverNumber,validDriverMonth,estimateDriverRide,driverEntryAmounts} from "../shared/h2DriverCockpit";
 const range=driverRange("month","2026-12","2026-12-27");
 describe("H2 Driver accounting",()=>{
   it("sums money in cents and keeps losses negative",()=>{
@@ -53,5 +53,17 @@ describe("H2 Driver ride estimates",()=>{
   it("rejects invalid/negative inputs and never invents duration",()=>{
     for(const patch of [{pickup:-1},{trip:0},{fare:"15x"},{costPerKm:Infinity},{minutes:"0"},{extras:-1},{targetPerKm:0}])expect(estimateDriverRide({...ride,...patch})).toBeNull();
     expect(estimateDriverRide({...ride,minutes:""})?.netHourly).toBeNull();
+  });
+});
+
+describe("H2 Driver single entry form",()=>{
+  it("normalizes Brazilian decimals and preserves signed reversals",()=>{
+    expect(driverEntryAmounts([{key:"fuel",value:"45,50"},{key:"food",value:"-5.00"},{key:"parking",value:""}])).toEqual({fuel:"45.50",food:"-5.00",parking:"0.00"});
+  });
+  it("rejects malformed, duplicate and all-zero entries",()=>{
+    expect(driverEntryAmounts([{key:"fuel",value:"0"},{key:"food",value:""}])).toBeNull();
+    expect(driverEntryAmounts([{key:"fuel",value:"1,234"}])).toBeNull();
+    expect(driverEntryAmounts([{key:"fuel",value:"10"},{key:"fuel",value:"20"}])).toBeNull();
+    expect(driverEntryAmounts([{key:"fuel",value:"10abc"}])).toBeNull();
   });
 });

@@ -13,6 +13,7 @@ import { LoansTab } from "./LoansTab";
 import { ServicosExtras } from "@/components/ServicosExtras";
 import { H2ParticularModule } from "@/components/private-transport/H2ParticularModule";
 import { H2DriverModuleNav } from "@/components/H2DriverModuleNav";
+import { H2DriverEntryForm } from "@/components/H2DriverEntryForm";
 import { driverToday, driverNumber, estimateDriverRide } from "@shared/h2DriverCockpit";
 import { H2AssistantPanel, type H2AssistantNavigationTarget } from "@/components/H2AssistantPanel";
 import { SpreadsheetInsightsPanel } from "@/components/SpreadsheetInsightsPanel";
@@ -506,103 +507,20 @@ const { data: chatUserData } = trpc.chatUsers.getPhoneFromToken.useQuery(
 
   // ─── ADICIONAR ────────────────────────────────────────────────────────────────
 
-  const handleAddEarning = async () => {
-    if (!newEarning.date) return;
-    try {
-      await createEarningMutation.mutateAsync({
-        token,
-        date: newEarning.date,
-        uber: newEarning.uber || "0",
-        ninetynine: newEarning.ninetynine || "0",
-        indrive: newEarning.indrive || "0",
-        particular: newEarning.particular || "0",
-        deliveries: newEarning.deliveries || "0",
-        tips: newEarning.tips || "0",
-        otherEarnings: newEarning.otherEarnings || "0",
-      });
-      setNewEarning({ id: "", date: getTodayLocalDate(), uber: "", ninetynine: "", indrive: "", particular: "", deliveries: "", tips: "", otherEarnings: "" });
-      await refetchEarnings();
-    } catch (error) {
-      console.error("Erro ao salvar ganho:", error);
-    }
+  const handleAddEarning = async (amounts:Record<string,string>) => {
+    if(!newEarning.date||createEarningMutation.isPending)throw Error("Confira a data e aguarde o lançamento atual.");
+    await createEarningMutation.mutateAsync({token,date:newEarning.date,
+      uber:amounts.uber||"0",ninetynine:amounts.ninetynine||"0",indrive:amounts.indrive||"0",
+      particular:amounts.particular||"0",deliveries:amounts.deliveries||"0",tips:amounts.tips||"0",otherEarnings:amounts.otherEarnings||"0"});
   };
-
-  const handleAddExpense = async () => {
-    if (!newExpense.date) return;
-    const payload = {
-      fuel: newExpense.fuel || "0",
-      carRental: newExpense.carRental || "0",
-      maintenance: newExpense.maintenance || "0",
-      oilChange: newExpense.oilChange || "0",
-      washing: newExpense.washing || "0",
-      insurance: newExpense.insurance || "0",
-      internetPhone: newExpense.internetPhone || "0",
-      food: newExpense.food || "0",
-      parking: newExpense.parking || "0",
-      tolls: newExpense.tolls || "0",
-      financing: newExpense.financing || "0",
-      fines: newExpense.fines || "0",
-      accessories: newExpense.accessories || "0",
-      otherExpenses: newExpense.otherExpenses || "0",
-    };
-    try {
-      await createExpenseMutation.mutateAsync({ token, date: newExpense.date, ...payload });
-      setNewExpense({ id: "", date: getTodayLocalDate(), fuel: "", carRental: "", maintenance: "", oilChange: "", washing: "", insurance: "", internetPhone: "", food: "", parking: "", tolls: "", financing: "", fines: "", accessories: "", otherExpenses: "" });
-      await refetchExpenses();
-    } catch (error) {
-      console.error("Erro ao salvar gasto:", error);
-    }
-  };
-
-  const handleAddSingleEarning = async (key: 'uber' | 'ninetynine' | 'indrive' | 'particular' | 'deliveries' | 'tips' | 'otherEarnings') => {
-    const amount = String(newEarning[key] || '').trim();
-    if (!newEarning.date || !amount || Number(amount.replace(',', '.')) <= 0) return;
-    try {
-      await createEarningMutation.mutateAsync({
-        token,
-        date: newEarning.date,
-        uber: key === 'uber' ? amount : '0',
-        ninetynine: key === 'ninetynine' ? amount : '0',
-        indrive: key === 'indrive' ? amount : '0',
-        particular: key === 'particular' ? amount : '0',
-        deliveries: key === 'deliveries' ? amount : '0',
-        tips: key === 'tips' ? amount : '0',
-        otherEarnings: key === 'otherEarnings' ? amount : '0',
-      });
-      setNewEarning((current) => ({ ...current, [key]: '' }));
-      await refetchEarnings();
-    } catch (error) {
-      console.error('Erro ao salvar ganho:', error);
-    }
-  };
-
-  const handleAddSingleExpense = async (key: 'fuel' | 'carRental' | 'maintenance' | 'oilChange' | 'washing' | 'insurance' | 'internetPhone' | 'food' | 'parking' | 'tolls' | 'financing' | 'fines' | 'accessories' | 'otherExpenses') => {
-    const amount = String(newExpense[key] || '').trim();
-    if (!newExpense.date || !amount || Number(amount.replace(',', '.')) <= 0) return;
-    try {
-      await createExpenseMutation.mutateAsync({
-        token,
-        date: newExpense.date,
-        fuel: key === 'fuel' ? amount : '0',
-        carRental: key === 'carRental' ? amount : '0',
-        maintenance: key === 'maintenance' ? amount : '0',
-        oilChange: key === 'oilChange' ? amount : '0',
-        washing: key === 'washing' ? amount : '0',
-        insurance: key === 'insurance' ? amount : '0',
-        internetPhone: key === 'internetPhone' ? amount : '0',
-        food: key === 'food' ? amount : '0',
-        parking: key === 'parking' ? amount : '0',
-        tolls: key === 'tolls' ? amount : '0',
-        financing: key === 'financing' ? amount : '0',
-        fines: key === 'fines' ? amount : '0',
-        accessories: key === 'accessories' ? amount : '0',
-        otherExpenses: key === 'otherExpenses' ? amount : '0',
-      });
-      setNewExpense((current) => ({ ...current, [key]: '' }));
-      await refetchExpenses();
-    } catch (error) {
-      console.error('Erro ao salvar gasto:', error);
-    }
+  const handleAddExpense = async (amounts:Record<string,string>) => {
+    if(!newExpense.date||createExpenseMutation.isPending)throw Error("Confira a data e aguarde o lançamento atual.");
+    await createExpenseMutation.mutateAsync({token,date:newExpense.date,
+      fuel:amounts.fuel||"0",carRental:amounts.carRental||"0",maintenance:amounts.maintenance||"0",
+      oilChange:amounts.oilChange||"0",washing:amounts.washing||"0",insurance:amounts.insurance||"0",
+      internetPhone:amounts.internetPhone||"0",food:amounts.food||"0",parking:amounts.parking||"0",
+      tolls:amounts.tolls||"0",financing:amounts.financing||"0",fines:amounts.fines||"0",
+      accessories:amounts.accessories||"0",otherExpenses:amounts.otherExpenses||"0"});
   };
 
   const handleAddOperational = async () => {
@@ -1006,6 +924,7 @@ const { data: chatUserData } = trpc.chatUsers.getPhoneFromToken.useQuery(
           </div>
         </div>
       )}
+      <style>{` .h2-driver-layout .spreadsheet-workspace { background:#101b29; border:1px solid #334155; border-radius:16px; box-shadow:none; backdrop-filter:none; } .h2-driver-layout .spreadsheet-workspace::before{display:none;} .h2-driver-layout .spreadsheet-workspace > .flex:first-child{background:transparent;border:0;box-shadow:none;padding:0;flex-wrap:wrap;} .h2-driver-layout .spreadsheet-workspace > .flex:first-child > button{background:#67e8f9 !important;color:#0f172a;box-shadow:none;border:0;} .h2-driver-layout .spreadsheet-workspace [data-slot="card"]{background:#101b29;box-shadow:none;backdrop-filter:none;} `}</style>
       <div className="spreadsheet-content relative max-w-7xl mx-auto">
         {/* Header */}
         <header className="flex flex-col gap-3 mb-4 sm:flex-row sm:items-start sm:justify-between">
@@ -1195,58 +1114,9 @@ const { data: chatUserData } = trpc.chatUsers.getPhoneFromToken.useQuery(
 
           {/* Aba Gastos */}
           <TabsContent value="gastos" className="spreadsheet-workspace space-y-4 animate-in fade-in-0 slide-in-from-bottom-1 duration-200">
-            {/* Data + botão */}
-            <div className="flex gap-3">
-              <Input
-                type="date"
-                value={newExpense.date}
-                onChange={(e) => setNewExpense({ ...newExpense, date: e.target.value })}
-                className="h-11 bg-input border-border text-foreground focus-visible:border-ring flex-1"
-              />
-              <Button onClick={handleAddExpense} className="h-11 px-5 bg-primary hover:bg-primary/90 text-primary-foreground font-semibold shadow-[0_0_16px_-4px_var(--primary)] whitespace-nowrap">Adicionar Gasto</Button>
-            </div>
-
-            {/* Lista unificada: categoria | input | valor lançado — mesma linha */}
-            <div className="space-y-2">
-              {[
-                { label: 'Combustível', icon: <svg className="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M3 22V8l9-6 9 6v14H3z"/><path d="M10 22v-6h4v6"/><path d="M18 8h2a1 1 0 0 1 1 1v3a1 1 0 0 1-1 1h-2"/></svg>, key: 'fuel', val: newExpense.fuel, set: (v: string) => setNewExpense({ ...newExpense, fuel: v }) },
-                { label: 'Aluguel', icon: <svg className="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M3 9l9-7 9 7v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/><polyline points="9 22 9 12 15 12 15 22"/></svg>, key: 'carRental', val: newExpense.carRental, set: (v: string) => setNewExpense({ ...newExpense, carRental: v }) },
-                { label: 'Manutenção', icon: <svg className="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M14.7 6.3a1 1 0 0 0 0 1.4l1.6 1.6a1 1 0 0 0 1.4 0l3.77-3.77a6 6 0 0 1-7.94 7.94l-6.91 6.91a2.12 2.12 0 0 1-3-3l6.91-6.91a6 6 0 0 1 7.94-7.94l-3.76 3.76z"/></svg>, key: 'maintenance', val: newExpense.maintenance, set: (v: string) => setNewExpense({ ...newExpense, maintenance: v }) },
-                { label: 'Troca de Óleo', icon: <svg className="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M12 2v6l3 3-3 3v6"/><path d="M6 12H2"/><path d="M22 12h-4"/></svg>, key: 'oilChange', val: newExpense.oilChange, set: (v: string) => setNewExpense({ ...newExpense, oilChange: v }) },
-                { label: 'Lavagem', icon: <svg className="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M12 2C6.5 2 2 6.5 2 12s4.5 10 10 10 10-4.5 10-10"/><path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"/></svg>, key: 'washing', val: newExpense.washing, set: (v: string) => setNewExpense({ ...newExpense, washing: v }) },
-                { label: 'Seguro', icon: <svg className="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>, key: 'insurance', val: newExpense.insurance, set: (v: string) => setNewExpense({ ...newExpense, insurance: v }) },
-                { label: 'Internet/Tel.', icon: <svg className="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><rect x="5" y="2" width="14" height="20" rx="2" ry="2"/><line x1="12" y1="18" x2="12.01" y2="18"/></svg>, key: 'internetPhone', val: newExpense.internetPhone, set: (v: string) => setNewExpense({ ...newExpense, internetPhone: v }) },
-                { label: 'Alimentação', icon: <svg className="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M18 8h1a4 4 0 0 1 0 8h-1"/><path d="M2 8h16v9a4 4 0 0 1-4 4H6a4 4 0 0 1-4-4V8z"/><line x1="6" y1="1" x2="6" y2="4"/><line x1="10" y1="1" x2="10" y2="4"/><line x1="14" y1="1" x2="14" y2="4"/></svg>, key: 'food', val: newExpense.food, set: (v: string) => setNewExpense({ ...newExpense, food: v }) },
-                { label: 'Estacionamento', icon: <svg className="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><rect x="3" y="3" width="18" height="18" rx="2"/><path d="M9 17V7h4a3 3 0 0 1 0 6H9"/></svg>, key: 'parking', val: newExpense.parking, set: (v: string) => setNewExpense({ ...newExpense, parking: v }) },
-                { label: 'Pedágios', icon: <svg className="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><circle cx="12" cy="12" r="10"/><line x1="12" y1="8" x2="12" y2="12"/><line x1="12" y1="16" x2="12.01" y2="16"/></svg>, key: 'tolls', val: newExpense.tolls, set: (v: string) => setNewExpense({ ...newExpense, tolls: v }) },
-                { label: 'Financiamento', icon: <svg className="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><rect x="2" y="7" width="20" height="14" rx="2"/><path d="M16 7V5a2 2 0 0 0-2-2h-4a2 2 0 0 0-2 2v2"/></svg>, key: 'financing', val: newExpense.financing, set: (v: string) => setNewExpense({ ...newExpense, financing: v }) },
-                { label: 'Multas', icon: <svg className="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><polygon points="7.86 2 16.14 2 22 7.86 22 16.14 16.14 22 7.86 22 2 16.14 2 7.86 7.86 2"/><line x1="12" y1="8" x2="12" y2="12"/><line x1="12" y1="16" x2="12.01" y2="16"/></svg>, key: 'fines', val: newExpense.fines, set: (v: string) => setNewExpense({ ...newExpense, fines: v }) },
-                { label: 'Acessórios', icon: <svg className="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.07 4.93a10 10 0 0 1 0 14.14M4.93 4.93a10 10 0 0 0 0 14.14"/></svg>, key: 'accessories', val: newExpense.accessories, set: (v: string) => setNewExpense({ ...newExpense, accessories: v }) },
-                { label: 'Outros Gastos', icon: <svg className="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><circle cx="12" cy="12" r="10"/><line x1="12" y1="8" x2="12" y2="16"/><line x1="8" y1="12" x2="16" y2="12"/></svg>, key: 'otherExpenses', val: newExpense.otherExpenses, set: (v: string) => setNewExpense({ ...newExpense, otherExpenses: v }) },
-              ].map(({ label, icon, key, val, set }) => (
-	<div key={key} className="rounded-xl px-3 py-3 transition-all active:scale-[0.98]" style={{ background: 'linear-gradient(135deg, #2d0808 0%, #180404 100%)', border: '2px solid rgba(239,68,68,0.6)', boxShadow: '0 2px 10px rgba(239,68,68,0.15)' }}>
-	                  <div className="flex items-center gap-2.5 mb-2.5">
-	                    <div className="flex items-center gap-2.5 flex-1 min-w-0">
-	                      <div className="w-9 h-9 rounded-lg bg-red-600/20 border border-red-500/30 flex items-center justify-center flex-shrink-0 text-red-400">{icon}</div>
-	                      <span className="text-sm font-bold leading-tight text-white min-w-0 break-words">{label}</span>
-	                    </div>
-	                    <Button type="button" onClick={() => handleAddSingleExpense(key as 'fuel' | 'carRental' | 'maintenance' | 'oilChange' | 'washing' | 'insurance' | 'internetPhone' | 'food' | 'parking' | 'tolls' | 'financing' | 'fines' | 'accessories' | 'otherExpenses')} disabled={!val || createExpenseMutation.isPending} className="h-9 px-3 !bg-red-600 hover:!bg-red-500 !text-white border-2 border-white/90 text-xs font-extrabold shadow-[0_3px_10px_rgba(220,38,38,0.95)] active:scale-95 transition-all disabled:!bg-red-600 disabled:!text-white disabled:!opacity-100 disabled:shadow-[0_3px_10px_rgba(220,38,38,0.75)]">{createExpenseMutation.isPending ? '...' : 'Adicionar'}</Button>
-	                  </div>
-	                  <div className="grid grid-cols-2 gap-2">
-	                    <Input
-	                      type="number"
-	                      placeholder="Digite o valor"
-	                      value={val}
-	                      onChange={(e) => set(e.target.value)}
-	                      className="h-11 min-w-0 bg-black/30 border-red-300/35 text-white placeholder:text-white/60 focus-visible:border-red-400 w-full text-center text-base font-mono"
-	                    />
-	                    <div className="h-11 min-w-0 bg-red-600/15 border border-red-400/35 rounded-lg flex items-center justify-center px-2">
-	                      <span className="text-red-300 font-bold text-base font-mono whitespace-nowrap">{(expensesByCategory[key as keyof typeof expensesByCategory] || 0).toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' })}</span>
-	                    </div>
-	                  </div>
-	                </div>
-              ))}
-            </div>
+            <H2DriverEntryForm kind="expense" date={newExpense.date} onDate={date=>setNewExpense(old=>({...old,date}))}
+              categories={Object.entries(EXPENSE_CATEGORY_LABELS).map(([key,label])=>({key,label,value:String(newExpense[key as keyof Expense]??""),total:Number(expensesByCategory[key as keyof typeof expensesByCategory]||0)}))}
+              onValue={(key,value)=>setNewExpense(old=>({...old,[key]:value}))} busy={createExpenseMutation.isPending} onSubmit={handleAddExpense}/>
 
             {/* Histórico de lançamentos por data */}
             {expenses.length > 0 && (
@@ -1371,51 +1241,9 @@ const { data: chatUserData } = trpc.chatUsers.getPhoneFromToken.useQuery(
 
           {/* Aba Ganhos */}
           <TabsContent value="ganhos" className="spreadsheet-workspace space-y-4 animate-in fade-in-0 slide-in-from-bottom-1 duration-200">
-            {/* Data + botão */}
-            <div className="flex gap-3">
-              <Input
-                type="date"
-                value={newEarning.date}
-                onChange={(e) => setNewEarning({ ...newEarning, date: e.target.value })}
-                className="h-11 bg-input border-border text-foreground focus-visible:border-ring flex-1"
-              />
-              <Button onClick={handleAddEarning} className="h-11 px-5 bg-primary hover:bg-primary/90 text-primary-foreground font-semibold shadow-[0_0_16px_-4px_var(--primary)] whitespace-nowrap">Adicionar Ganho</Button>
-            </div>
-
-            {/* Lista unificada: categoria | input | valor lançado — mesma linha */}
-            <div className="space-y-2">
-              {[
-                { label: 'Uber', icon: <svg className="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M5 17H3a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11a2 2 0 0 1 2 2v3"/><rect x="9" y="11" width="14" height="10" rx="1"/><circle cx="12" cy="21" r="1"/><circle cx="20" cy="21" r="1"/></svg>, key: 'uber', val: newEarning.uber, set: (v: string) => setNewEarning({ ...newEarning, uber: v }) },
-                { label: '99', icon: <svg className="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><circle cx="12" cy="12" r="10"/><path d="M12 8v4l3 3"/></svg>, key: 'ninetynine', val: newEarning.ninetynine, set: (v: string) => setNewEarning({ ...newEarning, ninetynine: v }) },
-                { label: 'InDrive', icon: <svg className="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><polygon points="3 11 22 2 13 21 11 13 3 11"/></svg>, key: 'indrive', val: newEarning.indrive, set: (v: string) => setNewEarning({ ...newEarning, indrive: v }) },
-                { label: 'Particular', icon: <svg className="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M23 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg>, key: 'particular', val: newEarning.particular, set: (v: string) => setNewEarning({ ...newEarning, particular: v }) },
-                { label: 'Entregas', icon: <svg className="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M21 10c0 7-9 13-9 13s-9-6-9-13a9 9 0 0 1 18 0z"/><circle cx="12" cy="10" r="3"/></svg>, key: 'deliveries', val: newEarning.deliveries, set: (v: string) => setNewEarning({ ...newEarning, deliveries: v }) },
-                { label: 'Gorjetas', icon: <svg className="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><line x1="12" y1="1" x2="12" y2="23"/><path d="M17 5H9.5a3.5 3.5 0 0 0 0 7h5a3.5 3.5 0 0 1 0 7H6"/></svg>, key: 'tips', val: newEarning.tips, set: (v: string) => setNewEarning({ ...newEarning, tips: v }) },
-                { label: 'Outros Ganhos', icon: <svg className="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><circle cx="12" cy="12" r="10"/><line x1="12" y1="8" x2="12" y2="16"/><line x1="8" y1="12" x2="16" y2="12"/></svg>, key: 'otherEarnings', val: newEarning.otherEarnings, set: (v: string) => setNewEarning({ ...newEarning, otherEarnings: v }) },
-              ].map(({ label, icon, key, val, set }) => (
-	<div key={key} className="rounded-xl px-3 py-3 transition-all active:scale-[0.98]" style={{ background: 'linear-gradient(135deg, #052e16 0%, #021a0c 100%)', border: '2px solid rgba(34,197,94,0.7)', boxShadow: '0 2px 10px rgba(34,197,94,0.15)' }}>
-	                  <div className="flex items-center gap-2.5 mb-2.5">
-	                    <div className="flex items-center gap-2.5 flex-1 min-w-0">
-	                      <div className="w-9 h-9 rounded-lg bg-emerald-600/20 border border-emerald-500/30 flex items-center justify-center flex-shrink-0 text-emerald-400">{icon}</div>
-	                      <span className="text-sm font-bold leading-tight text-white min-w-0 break-words">{label}</span>
-	                    </div>
-	                    <Button type="button" onClick={() => handleAddSingleEarning(key as 'uber' | 'ninetynine' | 'indrive' | 'particular' | 'deliveries' | 'tips' | 'otherEarnings')} disabled={!val || createEarningMutation.isPending} className="h-9 px-3 !bg-emerald-600 hover:!bg-emerald-500 !text-white border-2 border-white/90 text-xs font-extrabold shadow-[0_3px_10px_rgba(5,150,105,0.95)] active:scale-95 transition-all disabled:!bg-emerald-600 disabled:!text-white disabled:!opacity-100 disabled:shadow-[0_3px_10px_rgba(5,150,105,0.75)]">{createEarningMutation.isPending ? '...' : 'Adicionar'}</Button>
-	                  </div>
-	                  <div className="grid grid-cols-2 gap-2">
-	                    <Input
-	                      type="number"
-	                      placeholder="Digite o valor"
-	                      value={val}
-	                      onChange={(e) => set(e.target.value)}
-	                      className="h-11 min-w-0 bg-black/30 border-emerald-300/35 text-white placeholder:text-white/60 focus-visible:border-emerald-400 w-full text-center text-base font-mono"
-	                    />
-	                    <div className="h-11 min-w-0 bg-emerald-600/15 border border-emerald-400/35 rounded-lg flex items-center justify-center px-2">
-	                      <span className="text-emerald-300 font-bold text-base font-mono whitespace-nowrap">{(earningsByCategory[key as keyof typeof earningsByCategory] || 0).toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' })}</span>
-	                    </div>
-	                  </div>
-	                </div>
-              ))}
-            </div>
+            <H2DriverEntryForm kind="earning" date={newEarning.date} onDate={date=>setNewEarning(old=>({...old,date}))}
+              categories={Object.entries({uber:"Uber",ninetynine:"99",indrive:"InDrive",particular:"Particular",deliveries:"Entregas",tips:"Gorjetas",otherEarnings:"Outros ganhos"}).map(([key,label])=>({key,label,value:String(newEarning[key as keyof Earning]??""),total:Number(earningsByCategory[key as keyof typeof earningsByCategory]||0)}))}
+              onValue={(key,value)=>setNewEarning(old=>({...old,[key]:value}))} busy={createEarningMutation.isPending} onSubmit={handleAddEarning}/>
 
             {/* Histórico de lançamentos por data */}
             {earnings.length > 0 && (
@@ -1585,7 +1413,8 @@ const { data: chatUserData } = trpc.chatUsers.getPhoneFromToken.useQuery(
             {newOperational.timeInitial && newOperational.timeFinal && (() => {
               const [hi, mi] = newOperational.timeInitial.split(':').map(Number);
               const [hf, mf] = newOperational.timeFinal.split(':').map(Number);
-              const totalMin = (hf * 60 + mf) - (hi * 60 + mi);
+              const rawMinutes = (hf * 60 + mf) - (hi * 60 + mi);
+              const totalMin=rawMinutes<0?1440+rawMinutes:rawMinutes;
               if (totalMin <= 0) return null;
               const horas = Math.floor(totalMin / 60);
               const minutos = totalMin % 60;
