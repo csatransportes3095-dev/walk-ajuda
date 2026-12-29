@@ -133,7 +133,55 @@ async function mobileVertical(page) {
   assert.deepEqual(problems, [], "Mobile card vertical geometry: " + JSON.stringify(problems));
 }
 
+async function assertDePor(scope, oldPrice, newPrice) {
+  const original = scope.getByTestId("storefront-original-price");
+  const current = scope.getByTestId("storefront-current-price");
+  assert.equal((await original.textContent()).trim(), "De R$ " + oldPrice);
+  assert.equal((await current.textContent()).trim(), "Por R$ " + newPrice);
+  for (const locator of [original, current]) {
+    assert.equal(await locator.evaluate(element => getComputedStyle(element).textDecorationLine.includes("line-through")), false);
+  }
+}
 try {
+  for (const width of [320, 390]) {
+    await run(`de-por-all-${width}`, { scenario: "de-por" }, width, async (page, shot) => {
+      const rows = page.getByTestId("storefront-horizontal-option");
+      const final = page.getByTestId("storefront-final-price");
+      const values = [["700,00", "299,00"], ["800,00", "500,00"], ["1.200,00", "950,00"]];
+      assert.equal(await rows.count(), values.length);
+      for (const [index, [oldPrice, newPrice]] of values.entries()) {
+        const row = rows.nth(index);
+        await assertDePor(row, oldPrice, newPrice);
+        await row.click();
+        await assertDePor(final, oldPrice, newPrice);
+        assert.equal(await row.getAttribute("aria-pressed"), "true");
+        await geometry(page);
+      }
+      assert.deepEqual(await actions(page), []);
+      await shot("todos-precos");
+    }, { mobile: true });
+  }
+  await run("de-por-tiers", { scenario: "de-por-tiers" }, 320, async page => {
+    const rows = page.getByTestId("storefront-horizontal-option");
+    const final = page.getByTestId("storefront-final-price");
+    await assertDePor(rows.nth(0), "700,00", "299,00");
+    await assertDePor(rows.nth(1), "800,00", "500,00");
+    await assertDePor(final, "700,00", "299,00");
+    await rows.nth(1).click();
+    await assertDePor(final, "800,00", "500,00");
+    assert.deepEqual(await actions(page), []);
+  }, { mobile: true });
+  await run("de-por-single", { scenario: "de-por-single" }, 390, async page => {
+    await assertDePor(page.getByTestId("storefront-final-price"), "700,00", "299,00");
+    assert.deepEqual(await actions(page), []);
+  });
+  await run("de-por-normal", { scenario: "plain" }, 390, async page => {
+    assert.equal(await page.getByTestId("storefront-original-price").count(), 0);
+    const prices = page.getByTestId("storefront-current-price");
+    assert.equal(await prices.count(), 2);
+    assert.deepEqual(await prices.allTextContents(), ["R$ 200,00", "R$ 200,00"]);
+    assert.deepEqual(await actions(page), []);
+  });
   for (const width of [320, 360, 390, 430]) {
     await run(`${engine}-mobile-vertical-${width}`, { scenario: "grid" }, width, async (page, shot) => {
       const cards = page.getByTestId("storefront-horizontal-card");

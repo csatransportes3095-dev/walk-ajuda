@@ -185,9 +185,9 @@ function HorizontalPriceChoice({ label, price, originalPrice, selected, locked =
           {parts.dual && <span className="mt-1 flex min-w-0 items-center gap-1.5 text-sm font-medium text-violet-200"><CalendarDays aria-hidden="true" className="h-4 w-4 shrink-0" /><span className="min-w-0 break-words">ou {parts.subtitle}</span></span>}
         </div>
         <div className="min-w-0 text-right">
-          {hasDiscount && originalPrice && <span className="block break-words text-xs text-slate-300 line-through">{asMoney(originalPrice)}</span>}
+          {hasDiscount && originalPrice && <span data-testid="storefront-original-price" className="block break-words text-xs text-slate-300">De {asMoney(originalPrice)}</span>}
           {normalPrice && <span className="block text-xs text-slate-300">Valor normal</span>}
-          <strong className="block break-words text-lg font-black leading-tight text-emerald-300 tabular-nums">{asMoney(price)}</strong>
+          <strong data-testid="storefront-current-price" className="block break-words text-lg font-black leading-tight text-emerald-300 tabular-nums">{hasDiscount ? "Por " : ""}{asMoney(price)}</strong>
           {selected && hasDiscount && savings > 0 && <span className="mt-1 block break-words text-xs font-medium text-emerald-200">Economize {formatBrazilMoney(savings)}</span>}
         </div>
       </div>
@@ -412,8 +412,8 @@ function StorefrontProductCardComponent({
         <div data-testid="storefront-final-price" className="h2-text-fit__prices flex min-w-0 flex-wrap items-center justify-between gap-2 px-1 py-2">
           <div className="min-w-0">
             <p className="text-xs font-semibold uppercase tracking-wide text-slate-300">{modelHasVipPrice ? "Valor normal" : "Valor final"}</p>
-            {effectiveOriginalPrice && discount > 0 && <p className="mt-1 break-words text-xs text-slate-400 line-through">{asMoney(effectiveOriginalPrice)}</p>}
-            <p className="h2-text-fit__main-price mt-1 break-words text-[clamp(24px,6vw,32px)] font-black leading-tight text-emerald-300 tabular-nums">{effectivePrice ? asMoney(effectivePrice) : "Valor após a escolha"}</p>
+            {effectiveOriginalPrice && discount > 0 && <p data-testid="storefront-original-price" className="mt-1 break-words text-xs text-slate-400">De {asMoney(effectiveOriginalPrice)}</p>}
+            <p data-testid="storefront-current-price" className="h2-text-fit__main-price mt-1 break-words text-[clamp(24px,6vw,32px)] font-black leading-tight text-emerald-300 tabular-nums">{effectivePrice ? `${effectiveOriginalPrice && discount > 0 ? "Por " : ""}${asMoney(effectivePrice)}` : "Valor após a escolha"}</p>
           </div>
           {discount > 0 && !(selectedPriceModel && modelHasVipPrice) && <span className="text-sm font-bold text-emerald-300">{discount}% OFF</span>}
         </div>
