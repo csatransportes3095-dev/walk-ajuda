@@ -7,7 +7,22 @@ const {chromium,webkit}=createRequire(import.meta.url)(process.env.LOAN_BROWSER)
 const dist=path.resolve("tmp/admin-loan-limit-production-dist"),shots=path.resolve("artifacts/admin-loan-limit-production");
 await mkdir(shots,{recursive:true});
 const mime={".html":"text/html; charset=utf-8",".js":"text/javascript",".css":"text/css",".woff2":"font/woff2",".svg":"image/svg+xml"};
-const server=createServer(async(req,res)=>{try{const pathname=new URL(req.url,"http://127.0.0.1").pathname;const file=path.resolve(dist,"."+(pathname==="/"?"/index.html":pathname));if(!file.startsWith(dist+path.sep))return res.writeHead(403).end();res.writeHead(200,{"content-type":mime[path.extname(file)]||"application/octet-stream"}).end(await readFile(file));}catch{res.writeHead(404).end();}});
+// Read files before sending HTTP headers. Missing optional assets must
+// receive a normal 404 instead of crashing the isolated test server.
+const server=createServer(async(req,res)=>{
+  try {
+    const pathname=new URL(req.url,"http://127.0.0.1").pathname;
+    const file=path.resolve(dist,"."+(pathname==="/"?"/index.html":decodeURIComponent(pathname)));
+    if(!file.startsWith(dist+path.sep))return res.writeHead(403).end();
+    const body=await readFile(file);
+    res.writeHead(200,{"content-type":mime[path.extname(file)]||"application/octet-stream"}).end(body);
+  } catch(error) {
+    if(res.headersSent){res.destroy();return;}
+    if(error?.code==="ENOENT"||error?.code==="EISDIR")return res.writeHead(404).end();
+    console.error("Fixture server error:",error?.code||error?.message);
+    res.writeHead(500).end();
+  }
+});
 await new Promise(r=>server.listen(0,"127.0.0.1",r));
 const origin="http://127.0.0.1:"+server.address().port;
 const groups=[[0,2],[100,50],[150,1],[180,50],[275.5,1],[1000,1],[2750,1],[4000,2]];
