@@ -1,0 +1,34 @@
+name: H2 ADM - filtro de limite dos clientes
+on:
+  pull_request:
+    branches: [fix/h2ads-proxy-failover-20261213]
+    paths:
+      - 'client/src/pages/AdminLoans.tsx'
+      - 'client/src/lib/adminLoanLimitFilter.ts'
+      - 'server/adminLoanLimitFilter.test.ts'
+      - '.github/workflows/h2-admin-loan-limit-filter.yml'
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Preserve financial engine and customer access
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          git diff --exit-code "$BASE_SHA" HEAD -- server/routers server/loans server/db.ts server/_core drizzle workers scripts shared client ':!client/src/pages/AdminLoans.tsx' ':!client/src/lib/adminLoanLimitFilter.ts'
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - name: Validate exact limit filters and existing loan regressions
+        run: pnpm exec vitest run server/adminLoanLimitFilter.test.ts server/adminLoanClientCard.test.ts server/loanClientDisplay.test.ts server/loanCustomerPresentation.test.ts server/loans/manualPixSelection.test.ts server/loans/paymentMode.test.ts server/loans/loanPixView.test.ts
+      - run: pnpm build

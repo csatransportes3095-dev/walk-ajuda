@@ -1,3 +1,4 @@
+import { adminLoanLimitCents, adminLoanLimitOptions, filterAdminLoanClientsByLimit } from "@/lib/adminLoanLimitFilter";
 import {isCustomerInterestProof,readCustomerInterestProof} from "@shared/loanInterestProof";
 import { encodeWhatsappMessage } from "@shared/whatsappMessageText";
 import { useState, useEffect, useRef, useCallback } from "react";
@@ -3432,17 +3433,19 @@ function EditLoanModal({ loan, editPassword, onClose, onSuccess }: { loan: any; 
 // ─── Clientes ────────────────────────────────────────────────────────────────
 function ClientsTab() {
   const [search, setSearch] = useState("");
-  const [filterMode, setFilterMode] = useState<"all" | "sem_limite" | "desabilitado" | "arquivados">("all");
+  const [filterMode, setFilterMode] = useState<"all" | "desabilitado" | "arquivados">("all");
+  const [limitFilter, setLimitFilter] = useState("all");
   const [editClient, setEditClient] = useState<any | null>(null);
   const [showCreate, setShowCreate] = useState(false);
   const [scoreClient, setScoreClient] = useState<any | null>(null);
   const utils = trpc.useUtils();
-  const { data: clientsRaw = [], isLoading } = trpc.loans.listClients.useQuery({ search, archived: filterMode === "arquivados" });
-  const clients = (clientsRaw as any[]).filter((c) => {
-    if (filterMode === "sem_limite") return parseFloat(c.creditLimit || 0) === 0;
-    if (filterMode === "desabilitado") return !c.loanEnabled;
-    return true;
-  });
+  const clientsQuery = trpc.loans.listClients.useQuery({ search, archived: filterMode === "arquivados" });
+  const { data: clientsRaw = [], isLoading, isError, isFetching } = clientsQuery;
+  const scopedClients = (clientsRaw as any[]).filter(c => filterMode !== "desabilitado" || !c.loanEnabled);
+  const limitOptions = adminLoanLimitOptions(scopedClients, limitFilter);
+  const clients = filterAdminLoanClientsByLimit(scopedClients, limitFilter);
+  const zeroLimitCount = (clientsRaw as any[]).filter(c => adminLoanLimitCents(c.creditLimit) === 0).length;
+  const allFilters = filterMode === "all" && limitFilter === "all";
   const { data: profiles = [] } = trpc.loans.listProfiles.useQuery();
 
   const toggleEnabled = trpc.loans.toggleLoanEnabled.useMutation({
@@ -3471,13 +3474,13 @@ function ClientsTab() {
           <Search className="absolute left-2.5 top-2.5 w-4 h-4 text-muted-foreground" />
           <Input placeholder="Buscar por nome, CPF ou telefone..." className="pl-8 h-9 bg-card/60" value={search} onChange={(e) => setSearch(e.target.value)} />
         </div>
-        <div className="flex gap-1">
-          <Button size="sm" variant={filterMode === "all" ? "default" : "outline"} className={`h-9 text-xs ${filterMode !== "all" ? "bg-transparent border-border text-muted-foreground hover:text-foreground" : ""}`} onClick={() => setFilterMode("all")}>
+        <div className="flex flex-wrap gap-1">
+          <Button size="sm" aria-pressed={allFilters} variant={allFilters ? "default" : "outline"} className={`h-9 text-xs ${!allFilters ? "bg-transparent border-border text-muted-foreground hover:text-foreground" : ""}`} onClick={() => { setFilterMode("all"); setLimitFilter("all"); }}>
             Todos
           </Button>
           <Button size="sm" variant={filterMode === "arquivados" ? "default" : "outline"} className="h-9 text-xs" onClick={() => setFilterMode("arquivados")}>Arquivados</Button>
-          <Button size="sm" variant={filterMode === "sem_limite" ? "default" : "outline"} className={`h-9 text-xs gap-1 ${filterMode === "sem_limite" ? "bg-amber-600 hover:bg-amber-700 border-amber-600" : "bg-transparent border-amber-500/40 text-amber-400 hover:bg-amber-500/10"}`} onClick={() => setFilterMode(filterMode === "sem_limite" ? "all" : "sem_limite")}>
-            💰 Limite R$0 ({(clientsRaw as any[]).filter((c) => parseFloat(c.creditLimit || 0) === 0).length})
+          <Button size="sm" aria-pressed={filterMode === "all" && limitFilter === "0"} variant={filterMode === "all" && limitFilter === "0" ? "default" : "outline"} className={`h-9 text-xs gap-1 ${filterMode === "all" && limitFilter === "0" ? "bg-amber-600 hover:bg-amber-700 border-amber-600" : "bg-transparent border-amber-500/40 text-amber-400 hover:bg-amber-500/10"}`} onClick={() => { setFilterMode("all"); setLimitFilter(filterMode === "all" && limitFilter === "0" ? "all" : "0"); }}>
+            💰 Limite R$0 ({isLoading || isError ? "—" : zeroLimitCount})
           </Button>
           <Button size="sm" variant={filterMode === "desabilitado" ? "default" : "outline"} className={`h-9 text-xs gap-1 ${filterMode === "desabilitado" ? "bg-red-700 hover:bg-red-800 border-red-700" : "bg-transparent border-red-500/40 text-red-400 hover:bg-red-500/10"}`} onClick={() => setFilterMode(filterMode === "desabilitado" ? "all" : "desabilitado")}>
             🔴 Desabilitado ({(clientsRaw as any[]).filter((c) => !c.loanEnabled).length})
@@ -3499,12 +3502,34 @@ function ClientsTab() {
         </Button>
       </div>
 
+      <div className="rounded-xl border border-cyan-500/25 bg-card/60 p-3 space-y-2" data-testid="admin-loan-limit-filter">
+        <div className="flex flex-wrap items-end gap-2">
+          <div className="min-w-0 flex-1 basis-[180px] sm:max-w-xs">
+            <label htmlFor="admin-loan-limit-select" className="mb-1.5 block text-sm font-semibold text-cyan-300">Filtrar por limite de crédito</label>
+            <select id="admin-loan-limit-select" value={limitFilter} onChange={event => setLimitFilter(event.target.value)}
+              disabled={isLoading || isError}
+              className="min-h-11 w-full rounded-lg border border-border bg-background px-3 py-2 text-sm text-foreground focus-visible:outline-2 focus-visible:outline-cyan-400 disabled:opacity-60">
+              <option value="all">Todos os limites{!isLoading && !isError ? ` (${scopedClients.length})` : ""}</option>
+              {limitOptions.map(option => <option key={option.key} value={option.key}>{fmt(option.cents / 100)}{!isLoading && !isError ? ` (${option.count})` : ""}</option>)}
+            </select>
+          </div>
+          {limitFilter !== "all" && <Button type="button" size="sm" variant="outline" className="min-h-11 gap-1" onClick={() => setLimitFilter("all")}><X className="h-4 w-4" />Limpar limite</Button>}
+        </div>
+        <p className="text-xs text-muted-foreground" role="status">
+          {isError ? "Não foi possível confirmar os limites." : isLoading || isFetching ? "Atualizando lista de clientes..." : `Mostrando ${clients.length} de ${scopedClients.length} cliente(s).`}
+        </p>
+        {isError && <Button type="button" size="sm" variant="outline" onClick={() => void clientsQuery.refetch()}>Tentar novamente</Button>}
+      </div>
+
       {isLoading && <div className="text-center py-8"><RefreshCw className="w-5 h-5 animate-spin mx-auto text-muted-foreground" /></div>}
+      {!isLoading && !isFetching && !isError && clients.length === 0 && (
+        <div className="rounded-lg border border-border bg-card/40 p-4 text-center text-sm text-muted-foreground">Nenhum cliente encontrado com os filtros selecionados.</div>
+      )}
 
       <div className="space-y-2">
         {(clients as any[]).map((c) => filterMode === "arquivados" ? (
           <Card key={c.id} className="p-3 flex items-center justify-between gap-2">
-            <span className="font-semibold">{c.name} · Arquivado</span>
+            <div className="min-w-0"><span className="font-semibold break-words">{c.name} · Arquivado</span><p className="text-xs text-muted-foreground">Limite: {fmt(c.creditLimit)}</p></div>
             <Button size="sm" variant="outline" disabled={restoreArchivedClient.isPending} onClick={() => restoreArchivedClient.mutate({ id: c.id })}>Restaurar</Button>
           </Card>
         ) : (
