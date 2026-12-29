@@ -28,9 +28,8 @@ jobs:
           import {execFileSync} from "node:child_process";
           import {readFileSync} from "node:fs";
           const base=execFileSync("git",["show",process.env.BASE_SHA+":Dockerfile"],{encoding:"utf8"});
-          const anchor="    && pnpm run build";
-          assert.equal(base.split(anchor).length,2);
-          assert.equal(readFileSync("Dockerfile","utf8"),base.replace(anchor,"    && node scripts/patch-admin-loan-limit-overview-20261229.mjs "+String.fromCharCode(92)+"\n"+anchor));
+          // The V3 patch is already in the Dockerfile. Keep the entire pipeline unchanged for layout-only updates.
+          assert.equal(readFileSync("Dockerfile","utf8"),base);
           JS
       - uses: pnpm/action-setup@v4
       - uses: actions/setup-node@v4
