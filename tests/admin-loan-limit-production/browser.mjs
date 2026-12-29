@@ -32,7 +32,7 @@ rows.push({id:rows.length+1,name:"Cliente fictício sem limite",status:"ativo",p
 const results=[];
 for(const [engine,type] of [["chromium",chromium],["webkit",webkit]]){
 const browser=await type.launch({headless:true});
-try{for(const width of [320,390,1280]){
+try{for(const width of [320,360,390,430,768,1280]){
 const name=engine+"-"+width,ctx=await browser.newContext({viewport:{width,height:900},locale:"pt-BR"}),page=await ctx.newPage();
 const errors=[],writes=[],unexpected=[];page.on("pageerror",e=>errors.push(e.message));
 await ctx.route("**/*",async route=>{
@@ -51,8 +51,35 @@ try{
  await page.goto(origin);
  const panel=page.getByTestId("admin-loan-limit-filter"),buttons=panel.getByTestId("admin-loan-limit-group"),sections=page.getByTestId("admin-loan-limit-section");
  await buttons.first().waitFor();
- assert.equal(await buttons.count(),groups.length+1);
+ const nav=page.getByTestId("admin-loan-premium-navigation");
+ assert.equal(await nav.getByRole("button").count(),12);
+ assert.equal(await nav.getByRole("button",{name:"Clientes",exact:true}).getAttribute("aria-current"),"page");
+ await nav.getByRole("button",{name:"PIX",exact:true}).click();
+ assert.equal(await nav.getByRole("button",{name:"PIX",exact:true}).getAttribute("aria-current"),"page");
+ await nav.getByRole("button",{name:"Clientes",exact:true}).click();
+ assert.equal(await buttons.count(),4);
  assert.equal(await sections.count(),groups.length+1);
+ const summary=page.getByTestId("admin-loan-client-summary");
+ assert.equal(await summary.getByTestId("admin-loan-kpi-clients").innerText(),String(rows.length));
+ assert.equal(await summary.getByTestId("admin-loan-kpi-active").innerText(),"1");
+ assert.equal(await summary.getByTestId("admin-loan-kpi-open").innerText(),"1");
+ assert.equal((await summary.getByTestId("admin-loan-kpi-limit").innerText()).replace(/\s/g,""),groups.reduce((sum,[a,n])=>sum+a*n,0).toLocaleString("pt-BR",{style:"currency",currency:"BRL"}).replace(/\s/g,""));
+ assert.match(await summary.innerText(),/1 não informado/);
+ const select=panel.getByTestId("admin-loan-limit-select"), expand=panel.getByTestId("admin-loan-expand-limits");
+ assert.equal(await select.locator("option").count(),groups.length+2);
+ const docWidth=await page.evaluate(()=>({scroll:document.documentElement.scrollWidth,viewport:innerWidth}));
+ assert.ok(docWidth.scroll<=docWidth.viewport+1,JSON.stringify(docWidth));
+ const top=await page.evaluate(()=>{const y=id=>document.querySelector('[data-testid="'+id+'"]').getBoundingClientRect().top;return [y("admin-loan-premium-navigation"),y("admin-loan-client-summary"),y("admin-loan-existing-filters"),y("admin-loan-limit-filter"),y("admin-loan-bulk-actions")];});
+ assert.deepEqual(top,[...top].sort((a,b)=>a-b));
+ await page.screenshot({path:path.join(shots,name+"-premium.png"),animations:"disabled"});
+ await select.selectOption("400000");
+ assert.equal(await sections.count(),1);
+ assert.equal(await buttons.count(),4);
+ assert.equal(await buttons.filter({hasText:"4.000,00"}).getAttribute("aria-pressed"),"true");
+ await panel.getByRole("button",{name:"Todos os limites",exact:true}).click();
+ assert.equal(await sections.count(),groups.length+1);
+ await expand.click();
+ assert.equal(await buttons.count(),groups.length+1);
  const pick=amount=>buttons.filter({hasText:amount.toLocaleString("pt-BR",{style:"currency",currency:"BRL"})});
  assert.match(await pick(100).innerText(),/50 clientes/);
  assert.match(await pick(180).innerText(),/50 clientes/);
@@ -80,11 +107,19 @@ try{
  assert.equal(await sections.count(),groups.length+1);
  const existing=page.getByTestId("admin-loan-existing-filters");
  assert.ok(await existing.getByRole("button",{name:/Com pedido H2/}).isVisible());
+ assert.equal(await existing.getByRole("button",{name:/Parcelas abertas/}).count(),0);
+ const more=page.getByTestId("admin-loan-more-filters");await more.click();
+ assert.equal(await more.getAttribute("aria-expanded"),"true");
  assert.ok(await existing.getByRole("button",{name:/Parcelas abertas/}).isVisible());
  await existing.getByRole("button",{name:/Parcelas abertas/}).click();
  assert.equal(await sections.count(),1);
  assert.match(await sections.first().innerText(),/1 cliente/);
  assert.ok(await page.getByRole("button",{name:/Desativar acesso/}).isDisabled());
+ await more.click();assert.ok(await page.getByText("Filtro ativo: Parcelas abertas",{exact:true}).isVisible());
+ await existing.getByRole("button",{name:/Todos \(/}).click();
+ assert.equal(await sections.count(),groups.length+1);
+ await panel.getByTestId("admin-loan-expand-limits").click();assert.equal(await buttons.count(),4);
+ assert.ok(await page.getByRole("button",{name:/Novo Cliente/}).isVisible());assert.ok(await page.getByRole("button",{name:/Sync Gastos/}).isVisible());
  assert.deepEqual(errors,[]);assert.deepEqual(writes,[]);assert.deepEqual(unexpected,[]);
  results.push({name,status:"passed"});console.log("PASS "+name);
 }catch(error){results.push({name,status:"failed",error:String(error)});console.error("FAIL "+name+": "+error.message);await page.screenshot({path:path.join(shots,name+"-failure.png"),fullPage:false}).catch(()=>{});}
