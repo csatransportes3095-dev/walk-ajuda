@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { readFileSync } from "node:fs";
-import { adminLoanLimitCents, adminLoanLimitOptions, filterAdminLoanClientsByLimit } from "../client/src/lib/adminLoanLimitFilter";
+import { adminLoanLimitCents, adminLoanLimitOptions, filterAdminLoanClientsByLimit, groupAdminLoanClientsByLimit } from "../client/src/lib/adminLoanLimitFilter";
 
 describe("ADM Empréstimos — filtro exato por limite cadastrado", () => {
   const rows = Object.freeze([
@@ -41,6 +41,7 @@ describe("ADM Empréstimos — filtro exato por limite cadastrado", () => {
     expect(filterAdminLoanClientsByLimit(rows,"10001").map(r=>r.id)).toEqual([6]);
     expect(filterAdminLoanClientsByLimit(rows,"0").map(r=>r.id)).toEqual([4]);
     expect(filterAdminLoanClientsByLimit(rows,"invalid")).toEqual([]);
+    expect(filterAdminLoanClientsByLimit(rows,"unknown").map(r=>r.id)).toEqual([7]);
   });
   it("combina a seleção com a busca e o status já aplicados sem reordenar a lista", () => {
     const disabled = rows.filter(row => !row.loanEnabled);
@@ -57,15 +58,45 @@ describe("ADM Empréstimos — filtro exato por limite cadastrado", () => {
     expect(adminLoanLimitOptions([])).toEqual([]);
     expect(filterAdminLoanClientsByLimit(updated,"all")).toBe(updated);
   });
-  it("liga o seletor ao mesmo conjunto de clientes exibido e mantém as ações existentes", () => {
+  it("entrega automaticamente os grupos com todos os clientes e contagens, sem busca por nome", () => {
+    const sample = [
+      ...Array.from({length:50},(_,i)=>({id:i+1,name:"Fixture A "+i,creditLimit:"100.00"})),
+      ...Array.from({length:50},(_,i)=>({id:i+51,name:"Fixture B "+i,creditLimit:"180.00"})),
+      {id:101,name:"Fixture C",creditLimit:"1000.00"},
+      {id:102,name:"Fixture D",creditLimit:"4000.00"},
+      {id:103,name:"Fixture E",creditLimit:"4000.00"},
+      {id:104,name:"Fixture sem limite confirmado",creditLimit:null},
+    ];
+    const groups=groupAdminLoanClientsByLimit(sample);
+    expect(groups.map(g=>[g.key,g.rows.length])).toEqual([["10000",50],["18000",50],["100000",1],["400000",2],["unknown",1]]);
+    expect(groups.flatMap(g=>g.rows.map(r=>r.id)).sort((a,b)=>a-b)).toEqual(sample.map(r=>r.id));
+    expect(groups[3].rows.map(r=>r.name)).toEqual(["Fixture D","Fixture E"]);
+    expect(groups[4].cents).toBeNull();
+    expect(groupAdminLoanClientsByLimit(rows).map(g=>[g.key,g.rows.map(r=>r.id)])).toEqual([
+      ["0",[4]],["10000",[2,3]],["10001",[6]],["20000",[1]],["35050",[5]],["500000",[8]],["unknown",[7]],
+    ]);
+    expect(groupAdminLoanClientsByLimit([])).toEqual([]);
+  });
+  it("atualiza grupos e mantém o valor exato após mudança do cadastro ou do escopo",()=>{
+    expect(groupAdminLoanClientsByLimit(rows.filter(r=>!r.loanEnabled)).map(g=>[g.key,g.rows.length])).toEqual([["0",1],["10000",1],["unknown",1]]);
+    const changed=rows.map(r=>r.id===2?{...r,creditLimit:"180.00"}:r);
+    expect(groupAdminLoanClientsByLimit(changed).find(g=>g.key==="18000")?.rows.map(r=>r.id)).toEqual([2]);
+    expect(groupAdminLoanClientsByLimit(changed).find(g=>g.key==="10000")?.rows.map(r=>r.id)).toEqual([3]);
+  });
+  it("liga os grupos ao mesmo conjunto de clientes exibido e mantém as ações existentes", () => {
     const page=readFileSync("client/src/pages/AdminLoans.tsx","utf8");
     const tab=page.slice(page.indexOf("function ClientsTab() {"),page.indexOf("function ClientScoreHistoryModal("));
     expect(tab).toContain('trpc.loans.listClients.useQuery({ search, archived: filterMode === "arquivados" })');
-    expect(tab).toContain("adminLoanLimitOptions(scopedClients, limitFilter)");
+    expect(tab).toContain('const [search, setSearch] = useState("")');
+    expect(tab).toContain('const [limitFilter, setLimitFilter] = useState("all")');
+    expect(tab).toContain("groupAdminLoanClientsByLimit(scopedClients)");
     expect(tab).toContain("filterAdminLoanClientsByLimit(scopedClients, limitFilter)");
-    expect(tab).toContain('value={limitFilter} onChange={event => setLimitFilter(event.target.value)}');
-    expect(tab).toContain("option.count");
-    expect(tab).toContain('(clients as any[]).map((c) =>');
+    expect(tab).toContain('limitFilter === "all" ? limitGroups : limitGroups.filter(group => group.key === limitFilter)');
+    expect(tab).toContain('setLimitFilter(limitFilter === group.key ? "all" : group.key)');
+    expect(tab).toContain("group.rows.length");
+    expect(tab).toContain("visibleLimitGroups.map(group =>");
+    expect(tab).toContain("group.rows.map((c) =>");
+    expect(tab).toContain("confirmedLimits && visibleLimitGroups.map");
     expect(tab).toContain('setLimitFilter("all")');
     expect(tab).toContain('adminLoanLimitCents(c.creditLimit) === 0');
     expect(tab).toContain("toggleEnabled.mutate");

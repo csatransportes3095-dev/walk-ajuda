@@ -33,6 +33,24 @@ export function filterAdminLoanClientsByLimit<T extends AdminLoanLimitRow>(rows:
   if (selected === "all") return rows;
   return rows.filter(row => {
     const cents = adminLoanLimitCents(row.creditLimit);
-    return cents !== null && String(cents) === selected;
+    return selected === "unknown" ? cents === null : cents !== null && String(cents) === selected;
   });
+}
+
+// One group for each actual credit limit. Keep invalid/missing entries visible
+// in a separate group instead of silently treating them as zero or dropping them.
+export type AdminLoanLimitGroup<T> = { key: string; cents: number | null; rows: T[] };
+export function groupAdminLoanClientsByLimit<T extends AdminLoanLimitRow>(rows: readonly T[]): AdminLoanLimitGroup<T>[] {
+  const groups = new Map<string, AdminLoanLimitGroup<T>>();
+  for (const row of rows) {
+    const cents = adminLoanLimitCents(row.creditLimit);
+    const key = cents === null ? "unknown" : String(cents);
+    let group = groups.get(key);
+    if (!group) {
+      group = { key, cents, rows: [] };
+      groups.set(key, group);
+    }
+    group.rows.push(row);
+  }
+  return [...groups.values()].sort((a,b) => a.cents === null ? (b.cents === null ? 0 : 1) : b.cents === null ? -1 : a.cents - b.cents);
 }

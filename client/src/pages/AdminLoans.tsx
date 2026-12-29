@@ -1,4 +1,4 @@
-import { adminLoanLimitCents, adminLoanLimitOptions, filterAdminLoanClientsByLimit } from "@/lib/adminLoanLimitFilter";
+import { adminLoanLimitCents, groupAdminLoanClientsByLimit, filterAdminLoanClientsByLimit } from "@/lib/adminLoanLimitFilter";
 import {isCustomerInterestProof,readCustomerInterestProof} from "@shared/loanInterestProof";
 import { encodeWhatsappMessage } from "@shared/whatsappMessageText";
 import { useState, useEffect, useRef, useCallback } from "react";
@@ -3442,8 +3442,11 @@ function ClientsTab() {
   const clientsQuery = trpc.loans.listClients.useQuery({ search, archived: filterMode === "arquivados" });
   const { data: clientsRaw = [], isLoading, isError, isFetching } = clientsQuery;
   const scopedClients = (clientsRaw as any[]).filter(c => filterMode !== "desabilitado" || !c.loanEnabled);
-  const limitOptions = adminLoanLimitOptions(scopedClients, limitFilter);
+  const limitGroups = groupAdminLoanClientsByLimit(scopedClients);
   const clients = filterAdminLoanClientsByLimit(scopedClients, limitFilter);
+  const visibleLimitGroups = limitFilter === "all" ? limitGroups : limitGroups.filter(group => group.key === limitFilter);
+  const selectedLimitLabel = limitFilter === "unknown" ? "Limite não informado" : limitFilter === "all" ? "Todos os limites" : fmt(Number(limitFilter) / 100);
+  const confirmedLimits = !isLoading && !isFetching && !isError;
   const zeroLimitCount = (clientsRaw as any[]).filter(c => adminLoanLimitCents(c.creditLimit) === 0).length;
   const allFilters = filterMode === "all" && limitFilter === "all";
   const { data: profiles = [] } = trpc.loans.listProfiles.useQuery();
@@ -3502,34 +3505,45 @@ function ClientsTab() {
         </Button>
       </div>
 
-      <div className="rounded-xl border border-cyan-500/25 bg-card/60 p-3 space-y-2" data-testid="admin-loan-limit-filter">
-        <div className="flex flex-wrap items-end gap-2">
-          <div className="min-w-0 flex-1 basis-[180px] sm:max-w-xs">
-            <label htmlFor="admin-loan-limit-select" className="mb-1.5 block text-sm font-semibold text-cyan-300">Filtrar por limite de crédito</label>
-            <select id="admin-loan-limit-select" value={limitFilter} onChange={event => setLimitFilter(event.target.value)}
-              disabled={isLoading || isError}
-              className="min-h-11 w-full rounded-lg border border-border bg-background px-3 py-2 text-sm text-foreground focus-visible:outline-2 focus-visible:outline-cyan-400 disabled:opacity-60">
-              <option value="all">Todos os limites{!isLoading && !isError ? ` (${scopedClients.length})` : ""}</option>
-              {limitOptions.map(option => <option key={option.key} value={option.key}>{fmt(option.cents / 100)}{!isLoading && !isError ? ` (${option.count})` : ""}</option>)}
-            </select>
+      <section aria-labelledby="admin-loan-limit-title" className="rounded-xl border border-cyan-500/25 bg-card/60 p-3 space-y-3" data-testid="admin-loan-limit-filter">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="min-w-0">
+            <h2 id="admin-loan-limit-title" className="text-base font-bold text-cyan-300">Clientes por limite de crédito</h2>
+            <p className="text-xs text-muted-foreground">Os clientes já aparecem separados pelo limite cadastrado. Selecione um grupo para ver somente seus clientes.</p>
           </div>
-          {limitFilter !== "all" && <Button type="button" size="sm" variant="outline" className="min-h-11 gap-1" onClick={() => setLimitFilter("all")}><X className="h-4 w-4" />Limpar limite</Button>}
+          {limitFilter !== "all" && <Button type="button" size="sm" variant="outline" className="min-h-11 gap-1" onClick={() => setLimitFilter("all")}><X className="h-4 w-4" />Ver todos os grupos</Button>}
         </div>
+        {confirmedLimits && <div className="grid grid-cols-2 gap-2 sm:grid-cols-3 lg:grid-cols-4" data-testid="admin-loan-limit-groups">
+          {limitGroups.map(group => (
+            <button key={group.key} type="button" aria-pressed={limitFilter === group.key} data-testid="admin-loan-limit-group"
+              onClick={() => setLimitFilter(limitFilter === group.key ? "all" : group.key)}
+              className={`min-h-16 min-w-0 rounded-lg border p-2.5 text-left focus-visible:outline-2 focus-visible:outline-cyan-400 ${limitFilter === group.key ? "border-cyan-400 bg-cyan-500/15" : "border-border bg-background/60 hover:border-cyan-500/60"}`}>
+              <span className="block break-words text-sm font-bold text-emerald-300 sm:text-base">{group.cents === null ? "Não informado" : fmt(group.cents / 100)}</span>
+              <span className="mt-1 block text-xs text-muted-foreground">{group.rows.length} {group.rows.length === 1 ? "cliente" : "clientes"}</span>
+            </button>
+          ))}
+        </div>}
         <p className="text-xs text-muted-foreground" role="status">
-          {isError ? "Não foi possível confirmar os limites." : isLoading || isFetching ? "Atualizando lista de clientes..." : `Mostrando ${clients.length} de ${scopedClients.length} cliente(s).`}
+          {isError ? "Não foi possível confirmar os limites." : isLoading || isFetching ? "Atualizando lista de clientes..." : `${selectedLimitLabel} · ${clients.length} de ${scopedClients.length} cliente(s) · ${limitGroups.length} grupo(s) no resultado atual.`}
         </p>
         {isError && <Button type="button" size="sm" variant="outline" onClick={() => void clientsQuery.refetch()}>Tentar novamente</Button>}
-      </div>
+      </section>
 
       {isLoading && <div className="text-center py-8"><RefreshCw className="w-5 h-5 animate-spin mx-auto text-muted-foreground" /></div>}
       {!isLoading && !isFetching && !isError && clients.length === 0 && (
         <div className="rounded-lg border border-border bg-card/40 p-4 text-center text-sm text-muted-foreground">Nenhum cliente encontrado com os filtros selecionados.</div>
       )}
 
-      <div className="space-y-2">
-        {(clients as any[]).map((c) => filterMode === "arquivados" ? (
+      <div className="space-y-4" data-testid="admin-loan-grouped-clients">
+        {confirmedLimits && visibleLimitGroups.map(group => (
+          <section key={group.key} aria-label={group.cents === null ? "Limite não informado" : "Limite " + fmt(group.cents / 100)} data-testid="admin-loan-limit-section" className="space-y-2">
+            <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-cyan-500/25 bg-cyan-500/5 px-3 py-2.5">
+              <h3 className="break-words font-bold text-cyan-200">{group.cents === null ? "Limite não informado" : "Limite " + fmt(group.cents / 100)}</h3>
+              <span className="text-xs font-semibold text-muted-foreground">{group.rows.length} {group.rows.length === 1 ? "cliente" : "clientes"}</span>
+            </div>
+            {group.rows.map((c) => filterMode === "arquivados" ? (
           <Card key={c.id} className="p-3 flex items-center justify-between gap-2">
-            <div className="min-w-0"><span className="font-semibold break-words">{c.name} · Arquivado</span><p className="text-xs text-muted-foreground">Limite: {fmt(c.creditLimit)}</p></div>
+            <div className="min-w-0"><span className="font-semibold break-words">{c.name} · Arquivado</span><p className="text-xs text-muted-foreground">Limite: {adminLoanLimitCents(c.creditLimit) === null ? "Não informado" : fmt(c.creditLimit)}</p></div>
             <Button size="sm" variant="outline" disabled={restoreArchivedClient.isPending} onClick={() => restoreArchivedClient.mutate({ id: c.id })}>Restaurar</Button>
           </Card>
         ) : (
@@ -3546,7 +3560,7 @@ function ClientsTab() {
                 <div className="grid grid-cols-2 md:grid-cols-3 gap-x-4 gap-y-0.5 text-xs text-muted-foreground">
                   {c.cpf && <span>CPF: {c.cpf}</span>}
                   {c.phone && <span>Tel: {c.phone}</span>}
-                  <span>Limite: {fmt(c.creditLimit)}</span>
+                  <span>Limite: {adminLoanLimitCents(c.creditLimit) === null ? "Não informado" : fmt(c.creditLimit)}</span>
                   <span>Taxa: {parseFloat(c.interestRate).toFixed(1)}%</span>
                   <span>Prazo: {c.maxDays} dias</span>
                 </div>
@@ -3575,6 +3589,8 @@ function ClientsTab() {
               </div>
             </div>
           </Card>
+            ))}
+          </section>
         ))}
       </div>
 
