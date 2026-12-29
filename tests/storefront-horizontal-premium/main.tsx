@@ -44,6 +44,26 @@ const item: StorefrontCatalogItem = {
     ],
   },
 };
+// Synthetic catalog fixtures: exercise every price row without touching real prices.
+if (scenario === "de-por") {
+  item.option.priceModels = [
+    model(301, "Plano A", "299,00", { originalPrice: "700,00" }),
+    model(302, "Plano B", "500,00", { originalPrice: "800,00" }),
+    model(303, "Plano C", "950,00", { originalPrice: "1.200,00" }),
+  ];
+}
+if (scenario === "de-por-tiers") {
+  item.option.priceModels = [];
+  item.option.warrantyTiers = [
+    { id: 401, warrantyLabel: "20 corridas ou 15 dias", warrantyType: "dias", warrantyValue: 15, price: "299,00", originalPrice: "700,00" },
+    { id: 402, warrantyLabel: "30 corridas ou 30 dias", warrantyType: "dias", warrantyValue: 30, price: "500,00", originalPrice: "800,00" },
+  ];
+}
+if (scenario === "de-por-single") {
+  item.option.priceModels = [];
+  item.option.price = "299,00";
+  item.option.originalPrice = "700,00";
+}
 if (scenario === "generic") {
   item.option.warranty = "20 corridas ou 15 dias";
   item.option.priceModels = [model(301, "Categoria completa", "200,00")];
