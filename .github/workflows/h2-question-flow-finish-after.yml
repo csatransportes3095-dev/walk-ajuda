@@ -1,0 +1,52 @@
+name: H2 - encerrar questionario em pergunta especifica
+on:
+  pull_request:
+    branches: [fix/h2ads-proxy-failover-20261213]
+    paths:
+      - 'client/src/lib/conditionalQuestionFlow.ts'
+      - 'client/src/pages/AdminProducts.tsx'
+      - 'server/questionFlowFinishAfter.test.ts'
+      - '.github/workflows/h2-question-flow-finish-after.yml'
+permissions:
+  contents: read
+jobs:
+  flow:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Preserve checkout, customer data, payments and all other application files
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          git diff --exit-code "$BASE_SHA" HEAD -- client server shared drizzle workers scripts Dockerfile ':!client/src/pages/AdminProducts.tsx' ':!client/src/lib/conditionalQuestionFlow.ts' ':!server/questionFlowFinishAfter.test.ts'
+          node --input-type=module <<'JS'
+          import assert from "node:assert/strict";
+          import {execFileSync} from "node:child_process";
+          import {readFileSync} from "node:fs";
+          const p="client/src/pages/AdminProducts.tsx";
+          const old=execFileSync("git",["show",process.env.BASE_SHA+":"+p],{encoding:"utf8",maxBuffer:4*1024*1024});
+          const next=readFileSync(p,"utf8");
+          const begin=s=>s.indexOf("function QuestionFlowEditor(");
+          const end=s=>s.indexOf("\nfunction OptionCard(",begin(s));
+          assert.ok(begin(old)>0&&begin(next)>0&&end(old)>begin(old)&&end(next)>begin(next));
+          assert.equal(next.slice(0,begin(next)).replace('import { getFinishAfterTargets, resolveFinishAfterTarget } from "@/lib/conditionalQuestionFlow";\n','').replace(/export $/,""),old.slice(0,begin(old)));
+          assert.equal(next.slice(end(next)),old.slice(end(old)));
+          JS
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - name: Question flow and existing blocking rules
+        run: pnpm exec vitest run server/questionFlowFinishAfter.test.ts server/questionBlockingBotCoupon.test.ts
+      - name: Verify generated question flow in the Render patch chain
+        run: node tests/admin-loan-limit-production/verify-build.mjs
+      - name: Recheck generated source
+        run: pnpm exec vitest run server/questionFlowFinishAfter.test.ts
+      - name: Build production
+        run: pnpm build
