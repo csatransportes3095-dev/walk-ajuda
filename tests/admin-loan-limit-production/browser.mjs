@@ -1,0 +1,82 @@
+import assert from "node:assert/strict";
+import {createServer} from "node:http";
+import {readFile,mkdir,writeFile} from "node:fs/promises";
+import {createRequire} from "node:module";
+import path from "node:path";
+const {chromium,webkit}=createRequire(import.meta.url)(process.env.LOAN_BROWSER);
+const dist=path.resolve("tmp/admin-loan-limit-production-dist"),shots=path.resolve("artifacts/admin-loan-limit-production");
+await mkdir(shots,{recursive:true});
+const mime={".html":"text/html; charset=utf-8",".js":"text/javascript",".css":"text/css",".woff2":"font/woff2",".svg":"image/svg+xml"};
+const server=createServer(async(req,res)=>{try{const pathname=new URL(req.url,"http://127.0.0.1").pathname;const file=path.resolve(dist,"."+(pathname==="/"?"/index.html":pathname));if(!file.startsWith(dist+path.sep))return res.writeHead(403).end();res.writeHead(200,{"content-type":mime[path.extname(file)]||"application/octet-stream"}).end(await readFile(file));}catch{res.writeHead(404).end();}});
+await new Promise(r=>server.listen(0,"127.0.0.1",r));
+const origin="http://127.0.0.1:"+server.address().port;
+const groups=[[0,2],[100,50],[150,1],[180,50],[275.5,1],[1000,1],[2750,1],[4000,2]];
+const rows=[];
+for(const [amount,count] of groups)for(let i=0;i<count;i++){const id=rows.length+1;rows.push({id,name:"Cliente fictício "+id,phone:"",cpf:"",status:"ativo",profileSlug:"bronze",creditLimit:amount.toFixed(2),creditLimitManual:id===3?1:0,interestRate:"10",maxDays:30,loanEnabled:id%2===0?0:1,openInstallmentCount:id===3?1:0});}
+rows.push({id:rows.length+1,name:"Cliente fictício sem limite",status:"ativo",profileSlug:"bronze",creditLimit:null,interestRate:"10",maxDays:30,loanEnabled:0,openInstallmentCount:0});
+const results=[];
+for(const [engine,type] of [["chromium",chromium],["webkit",webkit]]){
+const browser=await type.launch({headless:true});
+try{for(const width of [320,390,1280]){
+const name=engine+"-"+width,ctx=await browser.newContext({viewport:{width,height:900},locale:"pt-BR"}),page=await ctx.newPage();
+const errors=[],writes=[],unexpected=[];page.on("pageerror",e=>errors.push(e.message));
+await ctx.route("**/*",async route=>{
+ const url=new URL(route.request().url());if(url.origin!==origin)return route.abort();
+ if(!url.pathname.startsWith("/mock-trpc/"))return route.continue();
+ const proc=url.pathname.split("/").pop();
+ const reply=data=>route.fulfill({contentType:"application/json",body:JSON.stringify({result:{data:{json:data}}})});
+ if(route.request().method()!=="GET"){writes.push(proc);return route.fulfill({status:400,body:"Writes disabled"});}
+ if(proc==="loans.listClients"){const x=JSON.parse(url.searchParams.get("input")||"{}").json||{};return reply(rows.filter(r=>!x.search||r.name.includes(x.search)));}
+ if(proc==="customers.list")return reply([]);
+ if(proc==="loans.listLoans")return reply([{id:7,clientId:3,status:"aprovado"}]);
+ if(proc==="loans.listProfiles")return reply([]);
+ unexpected.push(proc);return route.fulfill({status:404,body:"Unexpected fixture procedure"});
+});
+try{
+ await page.goto(origin);
+ const panel=page.getByTestId("admin-loan-limit-filter"),buttons=panel.getByTestId("admin-loan-limit-group"),sections=page.getByTestId("admin-loan-limit-section");
+ await buttons.first().waitFor();
+ assert.equal(await buttons.count(),groups.length+1);
+ assert.equal(await sections.count(),groups.length+1);
+ const pick=amount=>buttons.filter({hasText:amount.toLocaleString("pt-BR",{style:"currency",currency:"BRL"})});
+ assert.match(await pick(100).innerText(),/50 clientes/);
+ assert.match(await pick(180).innerText(),/50 clientes/);
+ assert.match(await pick(1000).innerText(),/1 cliente/);
+ assert.match(await pick(4000).innerText(),/2 clientes/);
+ assert.match(await pick(2750).innerText(),/1 cliente/);
+ const geometry=async()=>{const r=await panel.evaluate(el=>({w:el.scrollWidth,c:el.clientWidth,left:el.getBoundingClientRect().left,right:el.getBoundingClientRect().right,v:innerWidth,children:[...el.querySelectorAll("button")].map(b=>({w:b.scrollWidth,c:b.clientWidth,h:b.getBoundingClientRect().height}))}));assert.ok(r.w<=r.c+1&&r.left>=-1&&r.right<=r.v+1,JSON.stringify(r));for(const b of r.children)assert.ok(b.w<=b.c+1&&b.h>=40,JSON.stringify(b));};
+ await geometry();
+ await panel.screenshot({path:path.join(shots,name+"-overview.png"),animations:"disabled"});
+ await pick(4000).click();
+ assert.equal(await sections.count(),1);
+ assert.match(await sections.first().innerText(),/2 clientes/);
+ assert.equal(await sections.first().getByRole("checkbox").count(),2);
+ await page.getByRole("button",{name:/Selecionar tudo \(2\)/}).click();
+ assert.ok(await page.getByText("2 selecionado(s)",{exact:true}).isVisible());
+ await pick(100).click();
+ assert.equal(await sections.count(),1);
+ assert.equal(await sections.first().getByRole("checkbox").count(),50);
+ assert.ok(await page.getByText("0 selecionado(s)",{exact:true}).isVisible());
+ const protectedCard=sections.first().getByText("Cliente fictício 3",{exact:true}).locator("xpath=ancestor::div[contains(@class,'bg-card/60')][1]");
+ // Existing access guard must remain intact for the client with open installments.
+ assert.ok(await protectedCard.getByRole("switch").isDisabled());
+ assert.ok(await page.getByRole("button",{name:/Desativar acesso/}).isDisabled());
+ await page.getByRole("button",{name:"Todos os limites",exact:true}).click();
+ assert.equal(await sections.count(),groups.length+1);
+ const existing=page.getByTestId("admin-loan-existing-filters");
+ assert.ok(await existing.getByRole("button",{name:/Com pedido H2/}).isVisible());
+ assert.ok(await existing.getByRole("button",{name:/Parcelas abertas/}).isVisible());
+ await existing.getByRole("button",{name:/Parcelas abertas/}).click();
+ assert.equal(await sections.count(),1);
+ assert.match(await sections.first().innerText(),/1 cliente/);
+ assert.ok(await page.getByRole("button",{name:/Desativar acesso/}).isDisabled());
+ assert.deepEqual(errors,[]);assert.deepEqual(writes,[]);assert.deepEqual(unexpected,[]);
+ results.push({name,status:"passed"});console.log("PASS "+name);
+}catch(error){results.push({name,status:"failed",error:String(error)});console.error("FAIL "+name+": "+error.message);await page.screenshot({path:path.join(shots,name+"-failure.png"),fullPage:false}).catch(()=>{});}
+finally{await ctx.close();}
+}}finally{await browser.close();}
+}
+await new Promise(r=>server.close(r));
+await writeFile(path.join(shots,"report.json"),JSON.stringify(results,null,2));
+console.log(results.filter(r=>r.status==="passed").length+"/"+results.length+" browser scenarios passed");
+if(results.some(r=>r.status==="failed"))process.exitCode=1;
