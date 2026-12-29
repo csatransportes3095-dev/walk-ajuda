@@ -1,0 +1,63 @@
+name: H2 ADM - limites no build real do Render
+on:
+  pull_request:
+    branches: [fix/h2ads-proxy-failover-20261213]
+    paths:
+      - 'Dockerfile'
+      - 'scripts/patch-admin-loan-limit-overview-20261229.mjs'
+      - 'tests/admin-loan-limit-production/**'
+      - '.github/workflows/h2-admin-loan-limit-production.yml'
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Guard existing application and operational scripts
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          git diff --exit-code "$BASE_SHA" HEAD -- client server shared drizzle workers scripts ':!scripts/patch-admin-loan-limit-overview-20261229.mjs'
+          node --input-type=module <<'JS'
+          import assert from "node:assert/strict";
+          import {execFileSync} from "node:child_process";
+          import {readFileSync} from "node:fs";
+          const base=execFileSync("git",["show",process.env.BASE_SHA+":Dockerfile"],{encoding:"utf8"});
+          const anchor="    && pnpm run build";
+          assert.equal(base.split(anchor).length,2);
+          assert.equal(readFileSync("Dockerfile","utf8"),base.replace(anchor,"    && node scripts/patch-admin-loan-limit-overview-20261229.mjs "+String.fromCharCode(92)+"\n"+anchor));
+          JS
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - name: Baseline filter and financial regressions
+        run: pnpm exec vitest run server/adminLoanLimitFilter.test.ts server/adminLoanClientCard.test.ts server/loanClientDisplay.test.ts server/loanCustomerPresentation.test.ts server/loans/manualPixSelection.test.ts server/loans/paymentMode.test.ts server/loans/loanPixView.test.ts
+      - name: Reproduce exact Docker patch chain and preserve protections
+        run: node tests/admin-loan-limit-production/verify-build.mjs
+      - name: Build final production source
+        run: pnpm build
+      - name: Build actual generated client tab with production CSS
+        run: pnpm exec vite build --config tests/admin-loan-limit-production/vite.config.ts
+      - name: Install isolated browser runner
+        run: |
+          npm install --prefix "$RUNNER_TEMP/loan-admin-browser" --ignore-scripts --no-audit --no-fund --save-exact playwright@1.56.1
+          node "$RUNNER_TEMP/loan-admin-browser/node_modules/playwright/cli.js" install --with-deps chromium webkit
+      - name: Verify grouped values, mobile layout and financial controls
+        env:
+          LOAN_BROWSER: ${{ runner.temp }}/loan-admin-browser/node_modules/playwright
+        run: node tests/admin-loan-limit-production/browser.mjs
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: admin-loan-limit-production
+          path: artifacts/admin-loan-limit-production
+          if-no-files-found: warn
+          retention-days: 14
