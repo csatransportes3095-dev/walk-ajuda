@@ -19,8 +19,27 @@ const v3=execFileSync("git",["show","af8ce2662d9f8ed73b53733f0071fadb4e04878f:"+
 execFileSync(process.execPath,["--input-type=module","-e",v3],{stdio:"inherit"});
 const approved=readFileSync(path,"utf8");
 writeFileSync(path,before,"utf8");
+// Generate the exact deployed V4 from the same pre-patch tree.
+const v4=execFileSync("git",["show","6858d1b08e28b80c112c7804b3babd8d5c5a478b:"+finalPatch],{encoding:"utf8"});
+execFileSync(process.execPath,["--input-type=module","-e",v4],{stdio:"inherit"});
+const deployed=readFileSync(path,"utf8");
+writeFileSync(path,before,"utf8");
 execFileSync(process.execPath,[finalPatch],{stdio:"inherit"});
 const after=readFileSync(path,"utf8");
+const portraitStart=after.indexOf("  // ADMIN_LOAN_CLIENT_PORTRAITS_V5");
+const portraitEnd=after.indexOf("  // END_ADMIN_LOAN_CLIENT_PORTRAITS_V5",portraitStart);
+assert.ok(portraitStart>=0&&portraitEnd>portraitStart);
+const endMarker="  // END_ADMIN_LOAN_CLIENT_PORTRAITS_V5\n\n";
+let normalized=after.slice(0,portraitStart)+after.slice(portraitEnd+endMarker.length);
+assert.equal(normalized.split("const { data: mainCustomers = [], isLoading: ordersLoading, isError: customerPhotoQueryError, isPlaceholderData: customerPhotoPlaceholder } = trpc.customers.list.useQuery(undefined, {").length,2);
+normalized=normalized.replace("const { data: mainCustomers = [], isLoading: ordersLoading, isError: customerPhotoQueryError, isPlaceholderData: customerPhotoPlaceholder } = trpc.customers.list.useQuery(undefined, {",()=>"const { data: mainCustomers = [], isLoading: ordersLoading } = trpc.customers.list.useQuery(undefined, {");
+assert.equal(normalized.split("                <div className=\"mb-2 flex min-w-0 items-start gap-2.5\">\n                  {renderClientPortrait(c)}\n                  <div className=\"min-w-0 flex-1\">\n                    <span className=\"block min-w-0 break-words text-sm font-semibold text-foreground\">{c.name}</span>\n                    <div className=\"mt-1 flex min-w-0 flex-wrap items-center gap-1.5\">").length,2);
+normalized=normalized.replace("                <div className=\"mb-2 flex min-w-0 items-start gap-2.5\">\n                  {renderClientPortrait(c)}\n                  <div className=\"min-w-0 flex-1\">\n                    <span className=\"block min-w-0 break-words text-sm font-semibold text-foreground\">{c.name}</span>\n                    <div className=\"mt-1 flex min-w-0 flex-wrap items-center gap-1.5\">",()=>"                <div className=\"flex items-center gap-2 flex-wrap mb-1\">\n                  <span className=\"min-w-0 break-words text-sm font-semibold text-foreground\">{c.name}</span>");
+assert.equal(normalized.split("                    </div>\n                  </div>\n                </div>\n                <div className=\"grid min-w-0 grid-cols-1 gap-x-3 gap-y-1 text-xs text-muted-foreground min-[390px]:grid-cols-2 md:grid-cols-3 [&>span]:min-w-0 [&>span]:break-words\">").length,2);
+normalized=normalized.replace("                    </div>\n                  </div>\n                </div>\n                <div className=\"grid min-w-0 grid-cols-1 gap-x-3 gap-y-1 text-xs text-muted-foreground min-[390px]:grid-cols-2 md:grid-cols-3 [&>span]:min-w-0 [&>span]:break-words\">",()=>"                </div>\n                <div className=\"grid min-w-0 grid-cols-1 gap-x-3 gap-y-1 text-xs text-muted-foreground min-[390px]:grid-cols-2 md:grid-cols-3 [&>span]:min-w-0 [&>span]:break-words\">");
+assert.equal(normalized,deployed,"Only portrait display, read-query status and the card header may differ from deployed V4");
+assert.ok(after.includes('data-testid="admin-loan-client-photo"'));
+assert.ok(after.includes('loading="lazy" decoding="async" referrerPolicy="no-referrer"'));
 const first=before.indexOf("function ClientsTab() {");
 const end=before.indexOf("\nfunction ClientScoreHistoryModal(",first);
 const firstAfter=after.indexOf("export function ClientsTab() {");
