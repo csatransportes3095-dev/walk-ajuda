@@ -1,0 +1,66 @@
+name: H2 ADM - vencimentos do dia apos juros
+on:
+  pull_request:
+    branches: [fix/h2ads-proxy-failover-20261213]
+    paths:
+      - 'server/routers/loans.ts'
+      - 'server/loans/dashboardDueToday.test.ts'
+      - '.github/workflows/h2-loan-dashboard-due-today.yml'
+permissions:
+  contents: read
+jobs:
+  due-today-isolated:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    services:
+      mysql:
+        image: mysql:8.4
+        env:
+          MYSQL_ROOT_PASSWORD: loan_ci_root_only
+          MYSQL_DATABASE: loan_ci
+          MYSQL_USER: loan_ci
+          MYSQL_PASSWORD: loan_ci_only
+        ports:
+          - 3306:3306
+        options: >-
+          --health-cmd="mysqladmin ping -h 127.0.0.1 --silent"
+          --health-interval=10s
+          --health-timeout=5s
+          --health-retries=15
+    env:
+      LOAN_SETTLEMENT_TEST: '1'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Guard exact read-only change and all existing protected files
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          git diff --exit-code "$BASE_SHA" HEAD -- client shared drizzle workers scripts Dockerfile server ':!server/routers/loans.ts' ':!server/loans/dashboardDueToday.test.ts'
+          node --input-type=module <<'JS'
+          import assert from "node:assert/strict";
+          import {execFileSync} from "node:child_process";
+          import {readFileSync} from "node:fs";
+          const path="server/routers/loans.ts";
+          const base=execFileSync("git",["show",process.env.BASE_SHA+":"+path],{encoding:"utf8",maxBuffer:4*1024*1024});
+          const original="    // A Receber Hoje = soma das parcelas pendentes com vencimento hoje\n    const dueToday = await qRows(db, drizzleSql`\n      SELECT COALESCE(SUM(li.amount), 0) as totalDueToday\n      FROM loanInstallments li\n      INNER JOIN loans l ON l.id = li.loanId\n      WHERE li.dueDate = ${today}\n        AND li.status NOT IN ('pago')\n        AND l.status NOT IN ('cancelado','reprovado')\n    `);";
+          const replacement="    // A Receber Hoje: excluir ciclos liquidados integralmente ou somente juros.\n    // A nova parcela rolada continua em aberto na sua própria data de vencimento.\n    const dueToday = await qRows(db, drizzleSql`\n      SELECT COALESCE(SUM(li.amount), 0) as totalDueToday\n      FROM loanInstallments li\n      INNER JOIN loans l ON l.id = li.loanId\n      WHERE li.dueDate = ${today}\n        AND li.status NOT IN ('pago','pago_juros')\n        AND l.status NOT IN ('cancelado','reprovado')\n    `);";
+          assert.equal(base.split(original).length,2);
+          assert.equal(readFileSync(path,"utf8"),base.replace(original,()=>replacement));
+          JS
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - name: Exact production SQL, accounting and payment regressions
+        run: pnpm exec vitest run --no-file-parallelism server/loans/dashboardDueToday.test.ts server/loans/dashboardAccounting.test.ts server/loans/paymentQuote.test.ts server/loans/paymentSettlement.test.ts server/loans/manualInterestReversal.test.ts server/loans/paymentHistoryGuard.test.ts server/loans/validraSettlement.test.ts server/loans/validraPayments.test.ts server/loans/manualPixSelection.test.ts
+      - name: Reproduce existing Render build patches
+        run: node tests/admin-loan-limit-production/verify-build.mjs
+      - name: Recheck final generated router and UI
+        run: pnpm exec vitest run server/loans/dashboardDueToday.test.ts
+      - name: Build final production source
+        run: pnpm build

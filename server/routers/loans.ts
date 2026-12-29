@@ -2462,13 +2462,14 @@ export const loanRouter = router({
     // Lucro a Receber = Lucro Total Previsto - Lucro Recebido (nunca negativo)
     const lucroAReceber = Math.max(0, totalExpectedProfit - totalInterestReceived);
 
-    // A Receber Hoje = soma das parcelas pendentes com vencimento hoje
+    // A Receber Hoje: excluir ciclos liquidados integralmente ou somente juros.
+    // A nova parcela rolada continua em aberto na sua própria data de vencimento.
     const dueToday = await qRows(db, drizzleSql`
       SELECT COALESCE(SUM(li.amount), 0) as totalDueToday
       FROM loanInstallments li
       INNER JOIN loans l ON l.id = li.loanId
       WHERE li.dueDate = ${today}
-        AND li.status NOT IN ('pago')
+        AND li.status NOT IN ('pago','pago_juros')
         AND l.status NOT IN ('cancelado','reprovado')
     `);
     const totalDueToday = parseFloat(dueToday[0]?.totalDueToday || 0);
