@@ -7,6 +7,7 @@ import AdminHeader from "@/components/AdminHeader";
 import ProductManifestEditor from "@/components/ProductManifestEditor";
 import StorefrontWallpaperEditor, { type StorefrontWallpaperDraft } from "@/components/StorefrontWallpaperEditor";
 import React from "react";
+import { getFinishAfterTargets, resolveFinishAfterTarget } from "@/lib/conditionalQuestionFlow";
 
 const whiteInputStyle: React.CSSProperties = {
   backgroundColor: '#ffffff', color: '#000000', fontSize: '14px',
@@ -313,7 +314,7 @@ function OptionPriceModelsEditor({ optionId }: { optionId: number }) {
 // Componente completo para cada opção: documentos dinâmicos + perguntas
 // Configuração de fluxo por resposta: metadados no JSON de opções já existente.
 // Perguntas cadastradas e seus IDs não são modificados.
-function QuestionFlowEditor({ question, questions, save }: {
+export function QuestionFlowEditor({ question, questions, save }: {
   question: QuestionType;
   questions: QuestionType[];
   save: (id: number, options: string) => Promise<void>;
@@ -324,32 +325,57 @@ function QuestionFlowEditor({ question, questions, save }: {
       if (Array.isArray(raw)) return raw.map((item: any) => typeof item === 'string' ? { label: item } : { ...item });
     } catch {}
     return (question.options || '').split(',').map(label => label.trim()).filter(Boolean).map(label => ({ label }));
-  })() as Array<{label:string; color?:string; blocking?:boolean; flowAction?:string; flowTarget?:number; flowMessage?:string}>;
+  })() as Array<{label:string; color?:string; blocking?:boolean; flowAction?:string; flowTarget?:number; flowMessage?:string; flowTargetSourceId?:number; flowTargetPath?:string}>;
   const [rows, setRows] = useState(parsed);
   const [saving, setSaving] = useState(false);
   const updateRow = (idx: number, patch: object) => setRows(prev => prev.map((row, i) => i === idx ? { ...row, ...patch } : row));
+  const endpointFor = (row: typeof rows[number]) => resolveFinishAfterTarget(questions, question.id, row.label, row);
   if (question.fieldType !== 'select' || !parsed.length) return null;
   return <div className="mt-2 ml-6 rounded-lg border border-purple-500/30 bg-purple-500/5 p-3 space-y-3">
     <p className="text-xs font-bold text-purple-300">Controle de fluxo por resposta</p>
     <p className="text-[10px] text-gray-400">Sem configuração: segue o formulário atual. Encerrar termina apenas as perguntas, não o pedido.</p>
     {rows.map((row, i) => <div key={i} className="rounded border border-white/10 p-2 space-y-2">
       <p className="text-xs text-white">{row.label}</p>
-      <select aria-label={`Ação quando responder ${row.label}`} style={whiteInputStyle} value={row.flowAction || 'continue'} onChange={e => updateRow(i, {flowAction:e.target.value})}>
+      <select aria-label={`Ação quando responder ${row.label}`} style={whiteInputStyle} value={row.flowAction || 'continue'} onChange={e => updateRow(i, {
+        flowAction:e.target.value,
+        ...(e.target.value === 'finish_after' || row.flowAction === 'finish_after' ? {flowTarget:undefined,flowTargetSourceId:undefined,flowTargetPath:undefined} : {}),
+      })}>
         <option value="continue">Continuar normalmente</option>
         <option value="jump">Pular para pergunta</option>
         <option value="finish">Encerrar questionário</option>
+        <option value="finish_after">Encerrar após uma pergunta específica</option>
         <option value="message">Encerrar com mensagem</option>
       </select>
       {row.flowAction === 'jump' && <select aria-label="Pergunta de destino" style={whiteInputStyle} value={row.flowTarget || ''} onChange={e => updateRow(i, {flowTarget:Number(e.target.value)})}>
         <option value="">Selecionar pergunta</option>
         {questions.filter(q => q.id !== question.id && !q.parentQuestionId && q.sortOrder > question.sortOrder).map(q => <option key={q.id} value={q.id}>{q.question}</option>)}
       </select>}
+      {row.flowAction === 'finish_after' && <div className="space-y-2">
+        <label className="block text-xs font-semibold text-cyan-200">
+          Última pergunta quando responder {row.label}
+          <select aria-label={`Última pergunta quando responder ${row.label}`} style={whiteInputStyle} value={endpointFor(row)?.id || ''} onChange={e => {
+            const destination = getFinishAfterTargets(questions, question.id, row.label).find(t => t.id === Number(e.target.value));
+            updateRow(i, {flowTarget:destination?.id,flowTargetSourceId:question.id,flowTargetPath:destination?.path});
+          }}>
+            <option value="">Selecionar última pergunta</option>
+            {getFinishAfterTargets(questions, question.id, row.label).map(t => <option key={t.id} value={t.id}>{t.label}</option>)}
+          </select>
+        </label>
+        <p className="text-[11px] text-gray-300">Segue a sequência normal. Ao chegar à pergunta escolhida e concluir a resposta, termina o questionário. Se o caminho não passar por ela, continua normalmente. O pedido e as etapas de cadastro permanecem.</p>
+        {!endpointFor(row) && <p role="status" className="text-[11px] text-amber-300">Escolha uma pergunta posterior compatível com esta resposta. Destinos removidos ou ambíguos precisam ser configurados novamente.</p>}
+      </div>}
       {row.flowAction === 'message' && <input aria-label="Mensagem de encerramento" style={whiteInputStyle} value={row.flowMessage || ''} placeholder="Mensagem apresentada ao cliente" onChange={e => updateRow(i, {flowMessage:e.target.value})}/>}
     </div>)}
-    <button type="button" disabled={saving || rows.some(r => r.flowAction === 'jump' && !r.flowTarget)} onClick={async () => {
+    <button type="button" disabled={saving || rows.some(r => (r.flowAction === 'jump' && !r.flowTarget) || (r.flowAction === 'finish_after' && !endpointFor(r)))} onClick={async () => {
       setSaving(true);
       try {
-        await save(question.id, JSON.stringify(rows));
+        const savedRows = rows.map(row => {
+          if (row.flowAction !== 'finish_after') return row;
+          const destination = endpointFor(row);
+          if (!destination) throw new Error('Selecione uma última pergunta válida.');
+          return {...row,flowTarget:destination.id,flowTargetSourceId:question.id,flowTargetPath:destination.path};
+        });
+        await save(question.id, JSON.stringify(savedRows));
         toast.success('Fluxo salvo sem alterar as perguntas');
       } catch (error: any) { toast.error(error?.message || 'Erro ao salvar fluxo'); }
       finally { setSaving(false); }
