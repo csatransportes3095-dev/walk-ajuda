@@ -19,7 +19,21 @@ describe("cards de dados do cliente no ADM de empréstimos", () => {
     expect(adminLoans).toContain('label="Telefone"');
     expect(adminLoans).toContain('label="CPF"');
     expect(adminLoans).toContain('label="Chave PIX do cliente"');
-    expect(adminLoans).toContain('label="Quem indicou"');
+    // The existing referrer card is now a dedicated photo/name/phone
+    // container rather than a ClientInfoCard with a label prop.
+    const start = adminLoans.indexOf('<div className="min-w-0 rounded-2xl border border-fuchsia-400/45 bg-fuchsia-500/15 p-3 sm:col-span-2">');
+    expect(start).toBeGreaterThanOrEqual(0);
+    const end = adminLoans.indexOf('<div className="mb-3 flex flex-wrap items-center gap-2">', start);
+    expect(end).toBeGreaterThan(start);
+    const referrerCard = adminLoans.slice(start, end);
+    expect(referrerCard).toContain('🤝 Quem indicou</span>');
+    expect(referrerCard).toContain('src={referrerPhotoUrl}');
+    expect(referrerCard).toContain('{referrerInitials}');
+    expect(referrerCard).toContain("{referrerName || 'Não informado'}");
+    expect(referrerCard).toContain('Telefone do indicador: ${referrerPhoneFormatted}');
+    expect(referrerCard).toContain('Indicador não informado no cadastro principal');
+    expect(adminLoans).toContain("const referrerName = String(loan.clientReferredBy || '').trim();");
+    expect(adminLoans).toContain("const referrerPhone = String(loan.clientReferredByPhone || '').trim();");
   });
 
   it("liga cópia ao telefone, CPF e chave PIX do cliente", () => {
