@@ -164,10 +164,21 @@ for(const [engine,type] of [["chromium",chromium],["webkit",webkit]]){
    page.once("dialog",d=>d.accept());
    await rules.getByRole("button",{name:"Excluir pergunta",exact:true}).click();
    await rules.getByRole("heading",{name:"Pergunta inicial editada",exact:true}).waitFor();
-   await rules.getByText("Mais ações",{exact:true}).click();
-   await rules.getByRole("button",{name:"Mover para baixo",exact:true}).click();
    await page.waitForFunction(()=>!document.querySelector('[data-testid="question-studio"] button[aria-label="Fechar construtor"]')?.disabled);
+   // Regression: after deleting the selected child, the replacement root must
+   // start with a closed action menu, not inherit the deleted child's open state.
+   const menu=rules.getByTestId("studio-more-actions");
+   assert.equal(await menu.getAttribute("open"),null);
+   await menu.locator("summary").click();
+   await menu.getByRole("button",{name:"Mover para baixo",exact:true}).click();
+   await page.waitForFunction(()=>{
+     const buttons=Array.from(document.querySelectorAll('[data-testid="question-studio-list"] [data-testid^="studio-question-"]'));
+     return buttons[0]?.getAttribute("data-testid")==="studio-question-3"&&!document.querySelector('[data-testid="question-studio"] button[aria-label="Fechar construtor"]')?.disabled;
+   });
    assert.equal(writes.at(-1).proc,"productQuestions.reorder");
+   assert.deepEqual(rows.filter(q=>!q.parentQuestionId).map(q=>q.id),[3,1,4]);
+   assert.deepEqual(rows.filter(q=>q.parentQuestionId===1).map(q=>q.id),[2,5]);
+   assert.deepEqual(JSON.parse(rows.find(q=>q.id===1).options),saved);
    await rules.getByRole("button",{name:"Copiar perguntas de outro produto",exact:true}).click();
    await rules.getByTestId("studio-managed-copy").getByRole("button",{name:/Outro formulário/}).click();
    page.once("dialog",d=>d.accept());
