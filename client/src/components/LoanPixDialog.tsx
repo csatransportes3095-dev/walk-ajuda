@@ -15,6 +15,8 @@ export function LoanPixDialog({token,installmentId,installmentNumber,preferredPu
   const [charge,setCharge]=useState<LoanPixViewCharge|null>(null);
   const [seconds,setSeconds]=useState(0);
   const started=useRef(0);
+  // An in-flight recovery must not restart the previous QR's countdown.
+  const chargeStarted=useRef(0);
   const notified=useRef(false);
   const releasedNotified=useRef<string|null>(null);
   const [expiredReference,setExpiredReference]=useState<string|null>(null);
@@ -28,8 +30,9 @@ export function LoanPixDialog({token,installmentId,installmentNumber,preferredPu
     retry:false,
     onSuccess:result=>{
       if(result.status==="pending"&&result.pixCopyPaste)setExpiredReference(null);
+      chargeStarted.current=started.current;
       setCharge(result);
-      setSeconds(loanPixRemainingSeconds(result.expiresAt,result.serverNow,performance.now()-started.current));
+      setSeconds(loanPixRemainingSeconds(result.expiresAt,result.serverNow,performance.now()-chargeStarted.current));
       void statusQuery.refetch();
     },
     onError:(error,input)=>{
@@ -41,7 +44,7 @@ export function LoanPixDialog({token,installmentId,installmentNumber,preferredPu
   });
   useEffect(()=>{
     if (!charge)return;
-    const update=()=>setSeconds(loanPixRemainingSeconds(charge.expiresAt,charge.serverNow,performance.now()-started.current));
+    const update=()=>setSeconds(loanPixRemainingSeconds(charge.expiresAt,charge.serverNow,performance.now()-chargeStarted.current));
     update();const timer=window.setInterval(update,250);
     return()=>window.clearInterval(timer);
   },[charge]);
@@ -98,7 +101,7 @@ export function LoanPixDialog({token,installmentId,installmentNumber,preferredPu
   };
   const copy=async()=>{
     if (!charge || !canCopyLoanPix(charge,status,
-      loanPixRemainingSeconds(charge.expiresAt,charge.serverNow,performance.now()-started.current),statusQuery.isError))return;
+      loanPixRemainingSeconds(charge.expiresAt,charge.serverNow,performance.now()-chargeStarted.current),statusQuery.isError))return;
     try { await navigator.clipboard.writeText(charge.pixCopyPaste!);toast.success("PIX copia e cola copiado!"); }
     catch { toast.error("Não foi possível copiar. Selecione o código manualmente."); }
   };
