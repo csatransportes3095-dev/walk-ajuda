@@ -9,13 +9,15 @@ import {Dialog,DialogContent,DialogDescription,DialogHeader,DialogTitle} from "@
 import {canCopyLoanPix,loanPixCanStart,loanPixCanResume,loanPixCanAutoRecover,loanPixRemainingSeconds,loanPixStatusText,
   type LoanPixViewCharge,type LoanPixPurpose} from "@/lib/loanPixView";
 
-type Props={token:string;installmentId:number;installmentNumber:number;preferredPurpose?:"interest";onClose:()=>void;onSettled:()=>void};
+type Props={token:string;installmentId:number;installmentNumber:number;preferredPurpose?:"interest";onClose:()=>void;onSettled:()=>void;onReleased?:()=>void};
 const money=(cents:number)=> (cents/100).toLocaleString("pt-BR",{style:"currency",currency:"BRL"});
-export function LoanPixDialog({token,installmentId,installmentNumber,preferredPurpose,onClose,onSettled}:Props){
+export function LoanPixDialog({token,installmentId,installmentNumber,preferredPurpose,onClose,onSettled,onReleased}:Props){
   const [charge,setCharge]=useState<LoanPixViewCharge|null>(null);
   const [seconds,setSeconds]=useState(0);
   const started=useRef(0);
   const notified=useRef(false);
+  const releasedNotified=useRef<string|null>(null);
+  const [expiredReference,setExpiredReference]=useState<string|null>(null);
   const requestBusy=useRef(false);
   const lastAutoRead=useRef<{externalId:string;at:number}|null>(null);
   const statusQuery=trpc.loans.getLoanPixStatus.useQuery({token,installmentId},{
@@ -25,6 +27,7 @@ export function LoanPixDialog({token,installmentId,installmentNumber,preferredPu
   const create=trpc.loans.createLoanPix.useMutation({
     retry:false,
     onSuccess:result=>{
+      if(result.status==="pending"&&result.pixCopyPaste)setExpiredReference(null);
       setCharge(result);
       setSeconds(loanPixRemainingSeconds(result.expiresAt,result.serverNow,performance.now()-started.current));
       void statusQuery.refetch();
@@ -47,6 +50,12 @@ export function LoanPixDialog({token,installmentId,installmentNumber,preferredPu
       notified.current=true;setCharge(null);onSettled();
     }
   },[status?.settled,onSettled]);
+  useEffect(()=>{
+    const a=status?.attempt;
+    if(a?.state==="released"&&!a.active&&releasedNotified.current!==a.externalId){
+      releasedNotified.current=a.externalId;onReleased?.();
+    }
+  },[status?.attempt,onReleased]);
   // No storage and no new bank charge from effects, timers or status polling.
   useEffect(()=>{
     if (charge&&status&&(status.mode!=="automatic"||status.settled||
@@ -55,11 +64,15 @@ export function LoanPixDialog({token,installmentId,installmentNumber,preferredPu
   },[charge,status]);
   const showCode=canCopyLoanPix(charge,status,seconds,statusQuery.isError);
   const canGenerate=!!status&&!statusQuery.isError&&!create.isPending;
-  const expired=!!charge&&charge.status==="pending"&&seconds<=0;
+  const expired=!!status?.attempt?.active&&(expiredReference===status.attempt.externalId||
+    (!!charge?.pixCopyPaste&&charge.externalId===status.attempt.externalId&&charge.status==="pending"&&seconds<=0));
+  useEffect(()=>{
+    if(charge?.pixCopyPaste&&charge.status==="pending"&&seconds<=0)setExpiredReference(charge.externalId);
+  },[charge,seconds]);
   const recoveryId=loanPixCanAutoRecover(status)?status!.attempt!.externalId:null;
   const recoveryPurpose=loanPixCanAutoRecover(status)?status!.attempt!.purpose:null;
   const codeAlreadyReceived=!!charge?.pixCopyPaste&&charge.externalId===recoveryId&&seconds>0;
-  const shouldRecover=!!recoveryId&&!!recoveryPurpose&&!showCode&&!expired&&!codeAlreadyReceived;
+  const shouldRecover=!!recoveryId&&!!recoveryPurpose&&!showCode&&!codeAlreadyReceived;
   const mutate=create.mutate;
   useEffect(()=>{
     if (!shouldRecover||!recoveryId||!recoveryPurpose||create.isPending||statusQuery.isFetching||statusQuery.isError) return;
@@ -80,7 +93,7 @@ export function LoanPixDialog({token,installmentId,installmentNumber,preferredPu
       if (!loanPixCanResume(status)||status?.attempt?.externalId!==resumeExternalId) return;
     } else if (!loanPixCanStart(status,purpose)) return;
     requestBusy.current=true;
-    setCharge(null);setSeconds(0);started.current=performance.now();
+    setCharge(null);setSeconds(0);setExpiredReference(null);started.current=performance.now();
     mutate({token,installmentId,purpose,resumeExternalId});
   };
   const copy=async()=>{
@@ -98,7 +111,7 @@ export function LoanPixDialog({token,installmentId,installmentNumber,preferredPu
       <DialogHeader className="loan-pix-header pr-10 text-left">
         <DialogTitle className="loan-pix-title flex min-w-0 items-center gap-3 text-left leading-tight font-black">
           <span className="loan-pix-brand-icon" aria-hidden="true"><QrCode className="size-5"/></span>
-          <span className="min-w-0">{preferredPurpose==="interest"?"PIX somente juros":"PIX automático"} · Parcela #{installmentNumber}</span>
+          <span className="min-w-0">{(status?.attempt?.active?status.attempt.purpose:preferredPurpose)==="interest"?"PIX somente juros":"PIX automático"} · Parcela #{installmentNumber}</span>
         </DialogTitle>
         <DialogDescription className="sr-only">Pagamento individual do empréstimo e consulta da confirmação bancária.</DialogDescription>
       </DialogHeader>
@@ -124,9 +137,9 @@ export function LoanPixDialog({token,installmentId,installmentNumber,preferredPu
         <textarea aria-label="Código PIX copia e cola" readOnly value={charge.pixCopyPaste!} rows={3} className="loan-pix-copy-code w-full rounded-lg border bg-background p-2 font-mono text-xs break-all" onFocus={event=>event.currentTarget.select()}/>
         <Button className="loan-pix-primary w-full min-w-0 min-h-11 h-auto whitespace-normal gap-2" onClick={()=>void copy()}><Copy className="w-4 h-4"/>Copiar PIX</Button>
       </div>}
-      {expired&&!paid&&<p className="rounded-lg border border-amber-500/30 p-3 text-sm text-amber-400">Validade encerrada. Aguarde a confirmação de encerramento pelo banco antes de gerar outro PIX.</p>}
+      {expired&&!paid&&<p className="rounded-lg border border-amber-500/30 p-3 text-sm text-amber-400">Validade encerrada. Conferindo automaticamente no banco. Um novo PIX só será liberado após a confirmação de que o anterior não foi pago.</p>}
       {!paid&&!inReview&&!statusQuery.isError&&status?.mode==="automatic"&&<>
-        {preferredPurpose!=="interest"&&loanPixCanStart(status,"full")&&<Button className="loan-pix-primary w-full min-w-0 min-h-12 h-auto whitespace-normal" disabled={!canGenerate} onClick={()=>issue("full")}><QrCode className="size-5" aria-hidden="true"/><span className="min-w-0 flex-1">Gerar PIX integral · {money(status.quotes.full!)}</span><ChevronRight className="size-4" aria-hidden="true"/></Button>}
+        {preferredPurpose!=="interest"&&loanPixCanStart(status,"full")&&<Button className="loan-pix-primary w-full min-w-0 min-h-12 h-auto whitespace-normal" disabled={!canGenerate} onClick={()=>issue("full")}><QrCode className="size-5" aria-hidden="true"/><span className="min-w-0 flex-1">{status.attempt?.state==="released"?"Gerar novo PIX integral":"Gerar PIX integral"} · {money(status.quotes.full!)}</span><ChevronRight className="size-4" aria-hidden="true"/></Button>}
         {loanPixCanStart(status,"interest")&&<Button variant="outline" className="loan-pix-secondary w-full min-w-0 min-h-11 h-auto whitespace-normal" disabled={!canGenerate} onClick={()=>issue("interest")}>Pagar somente juros · {money(status.quotes.interest!)}</Button>}
         {loanPixCanStart(status,"interest")&&<p className="text-xs text-muted-foreground">O principal não é quitado: uma nova parcela será criada conforme as condições do contrato.</p>}
         {!active&&(status.quoteWindowBlocked?.full||status.quoteWindowBlocked?.interest)&&<p role="status" className="rounded-lg border border-amber-500/30 p-3 text-xs text-amber-400">O valor está prestes a mudar. A tela será atualizada automaticamente; confirme o novo valor quando estiver disponível.</p>}
