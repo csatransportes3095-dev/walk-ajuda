@@ -220,6 +220,7 @@ for(const [engine,type] of [["chromium",chromium],["webkit",webkit]]){
    await list.getByTestId("studio-question-2").click();
    const beforeShared=writes.length;
    for(const answer of ["1","2"]){
+    await rules.getByRole("button",{name:"Configurar resposta "+answer,exact:true}).click();
     await rules.getByLabel("Ação quando responder "+answer,{exact:true}).selectOption("jump");
     const dest=rules.getByLabel("Destino quando responder "+answer,{exact:true});
     assert.equal(await dest.locator('option[value="2"]').count(),0);
@@ -233,13 +234,53 @@ for(const [engine,type] of [["chromium",chromium],["webkit",webkit]]){
    await preview.getByRole("button",{name:"2",exact:true}).click();
    await preview.getByText("Detalhes comuns",{exact:true}).waitFor();
    assert.equal(writes.length,beforeShared);
-   await showArea("Editar pergunta");
-   await rules.getByRole("button",{name:"Salvar alterações",exact:true}).click();
-   await rules.getByText("Fluxos desta pergunta salvos e conferidos.",{exact:true}).waitFor();
+   const saveBar=studio.getByTestId("studio-save-bar");
+   await saveBar.getByRole("button",{name:"Salvar alterações",exact:true}).waitFor({state:"visible"});
+   await saveBar.getByRole("button",{name:"Salvar alterações",exact:true}).click();
+   await studio.getByText("Fluxos desta pergunta salvos e conferidos.",{exact:true}).waitFor();
    assert.equal(writes.length,beforeShared+1);
    assert.equal(rows.length,4);assert.equal(rows[2].parentQuestionId,2);assert.equal(rows[2].triggerOption,"OUTRA");
    const sharedRows=JSON.parse(rows[1].options);
    for(const row of sharedRows.slice(0,2)){assert.equal(row.flowTarget,3);assert.equal(row.flowTargetMode,"shared_subquestion");assert.equal(row.flowTargetSourceId,2);}
+   // Keep a single visible answer editor, explain a missing endpoint, and
+   // permit saving a complete draft from the list or simulator without writes on navigation.
+   await showArea("Editar pergunta");
+   const finishRow=rules.getByTestId("studio-answer-2");
+   await finishRow.getByRole("button",{name:"Configurar resposta OUTRA",exact:true}).click();
+   assert.equal(await rules.getByLabel("Ação quando responder 1",{exact:true}).count(),0);
+   const beforeFinish=writes.length;
+   await finishRow.getByRole("button",{name:"Finalizar perguntas",exact:true}).click();
+   await finishRow.getByRole("checkbox",{name:"Mostrar mensagem antes do cadastro quando responder OUTRA"}).check();
+   await finishRow.getByRole("textbox",{name:"Mensagem quando responder OUTRA"}).fill("Seu questionário foi concluído.");
+   await finishRow.getByRole("combobox",{name:"Ação quando responder OUTRA",exact:true}).selectOption("finish_after");
+   await saveBar.getByText("Resposta OUTRA: Escolha a última pergunta antes de salvar.",{exact:true}).waitFor();
+   assert.equal(await saveBar.getByRole("button",{name:"Salvar alterações",exact:true}).isDisabled(),true);
+   await showArea("Lista de perguntas");await saveBar.getByRole("button",{name:"Revisar pendência"}).click();
+   await finishRow.getByRole("combobox",{name:"Última pergunta quando responder OUTRA",exact:true}).selectOption("3");
+   await showArea("Lista de perguntas");
+   assert.equal(writes.length,beforeFinish);
+   await saveBar.getByRole("button",{name:"Salvar alterações",exact:true}).click();
+   await studio.getByText("Fluxos desta pergunta salvos e conferidos.",{exact:true}).waitFor();
+   assert.equal(writes.length,beforeFinish+1);
+   const finishSaved=JSON.parse(rows[1].options);
+   assert.equal(finishSaved[2].flowAction,"finish_after");assert.equal(finishSaved[2].flowTarget,3);
+   assert.equal(finishSaved[0].flowTargetMode,"shared_subquestion");
+   assert.equal(finishSaved[1].flowTargetMode,"shared_subquestion");
+   await showArea("Editar pergunta");
+   // Clicking the already selected group must not erase its configured endpoint.
+   await finishRow.getByRole("button",{name:"Finalizar perguntas",exact:true}).click();
+   const finishAction=finishRow.getByRole("combobox",{name:"Ação quando responder OUTRA",exact:true});
+   assert.equal(await finishAction.inputValue(),"finish_after");
+   assert.equal(await finishRow.getByRole("combobox",{name:"Última pergunta quando responder OUTRA",exact:true}).inputValue(),"3");
+   assert.equal(await saveBar.getByRole("button",{name:"Salvar alterações",exact:true}).isDisabled(),true);
+   await finishAction.selectOption("finish");
+   await finishRow.getByRole("checkbox",{name:"Mostrar mensagem antes do cadastro quando responder OUTRA"}).check();
+   assert.equal(await finishRow.getByRole("textbox",{name:"Mensagem quando responder OUTRA"}).inputValue(),"Seu questionário foi concluído.");
+   await saveBar.getByRole("button",{name:"Salvar alterações",exact:true}).click();
+   await studio.getByText("Fluxos desta pergunta salvos e conferidos.",{exact:true}).waitFor();
+   assert.equal(JSON.parse(rows[1].options)[2].flowAction,"message");
+   assert.equal(writes.length,beforeFinish+2);
+   await studio.screenshot({path:path.join(shots,name+"-clear-actions.png"),animations:"disabled"});
    assert.deepEqual(errors,[]);assert.deepEqual(unexpected,[]);
    results.push({name,status:"passed"});console.log("PASS "+name);
   }catch(error){results.push({name,status:"failed",error:String(error)});console.error("FAIL "+name+" "+error.stack);await page.screenshot({path:path.join(shots,name+"-failure.png")}).catch(()=>{});}
