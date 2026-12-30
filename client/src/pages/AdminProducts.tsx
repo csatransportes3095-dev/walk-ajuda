@@ -330,6 +330,12 @@ export function QuestionFlowEditor({ question: entryQuestion, questions: entryQu
   const [search,setSearch] = useState("");
   const [collapsed,setCollapsed] = useState<Set<number>>(()=>new Set());
   const [mobilePane,setMobilePane] = useState<"questions"|"rules"|"preview">("rules");
+  // Presentation only: one area at a time is the default for the unified ADM.
+  // The original desktop workspace remains available as an optional view.
+  const [fullView,setFullView] = useState(false);
+  const showFull = !management || fullView;
+  const workspaceRef = useRef<HTMLDivElement>(null);
+  useEffect(()=>{if(!showFull&&workspaceRef.current)workspaceRef.current.scrollTop=0;},[mobilePane,selectedId,showFull]);
   const [tools,setTools] = useState<typeof import("@/lib/conditionalQuestionFlow")|null>(null);
   const [vehicleKind,setVehicleKind] = useState<((label:string)=>string|null|undefined)>(()=>()=>null);
   const [loadError,setLoadError] = useState(false);
@@ -513,25 +519,26 @@ export function QuestionFlowEditor({ question: entryQuestion, questions: entryQu
   };
   const previewRows=preview?.next&&tools?tools.studioOptions(preview.next).rows:[];
   return <>
-    {!opened&&<button type="button" className={management?primary:button} onClick={()=>{setOpened(true);setMobilePane("rules");}}>{management?"Gerenciar perguntas":"Abrir construtor visual"}</button>}
+    {!opened&&<button type="button" className={management?primary:button} onClick={()=>{setOpened(true);setFullView(false);setMobilePane(management&&questions.length?"questions":"rules");}}>{management?"Gerenciar perguntas":"Abrir construtor visual"}</button>}
     <dialog ref={dialogRef} aria-labelledby={titleId} onCancel={event=>{event.preventDefault();closeStudio();}}
-      data-testid="question-studio" className="fixed inset-0 m-auto flex h-[94dvh] max-h-[900px] w-[96vw] max-w-[1440px] min-w-0 flex-col overflow-hidden rounded-2xl border border-violet-500/30 bg-slate-950 p-0 text-slate-100 shadow-2xl backdrop:bg-black/80 [&:not([open])]:hidden">
+      data-testid="question-studio" className={"fixed inset-0 m-auto flex h-[94dvh] max-h-[900px] w-[96vw] min-w-0 flex-col overflow-hidden rounded-2xl border border-violet-500/30 bg-slate-950 p-0 text-slate-100 shadow-2xl backdrop:bg-black/80 [&:not([open])]:hidden "+(showFull?"max-w-[1440px]":"max-w-[900px]")}>
       <header className="shrink-0 border-b border-slate-800 px-3 py-3 sm:px-5">
         <div className="flex min-w-0 items-start justify-between gap-3">
-          <div className="min-w-0"><p className="text-[10px] font-bold uppercase tracking-widest text-violet-300">Cards de serviço · formulário atual</p><h2 id={titleId} className="text-lg font-bold sm:text-2xl">{management?"H2 Flow Studio · Perguntas do formulário":"Construtor visual de perguntas"}</h2><p className="text-xs text-slate-400">Escolha uma pergunta, configure cada resposta e teste o caminho.</p></div>
+          <div className="min-w-0"><p className="text-[10px] font-bold uppercase tracking-widest text-violet-300">Cards de serviço · formulário atual</p><h2 id={titleId} className="text-lg font-bold sm:text-2xl">{management?"Perguntas do formulário":"Construtor visual de perguntas"}</h2><p className="text-xs text-slate-400">{management?(mobilePane==="questions"&&!showFull?"Escolha uma pergunta para editar ou crie uma nova.":mobilePane==="preview"&&!showFull?"Teste o formulário sem alterar os dados.":"Edite a pergunta e escolha o que acontece após cada resposta."):"Escolha uma pergunta, configure cada resposta e teste o caminho."}</p></div>
           <button type="button" onClick={closeStudio} disabled={locked} className={button} aria-label="Fechar construtor"><X className="mx-auto h-5 w-5"/></button>
         </div>
-        <div className="mt-3 flex flex-wrap gap-2 text-xs text-slate-300"><span className="rounded-lg bg-slate-800 px-2 py-1">{questions.length} perguntas</span><span className="rounded-lg bg-violet-500/15 px-2 py-1 text-violet-200">{savedRules.length} regras de fluxo</span><span className="rounded-lg bg-slate-800 px-2 py-1">{audit.length} avisos de estrutura</span>{draft&&<span className="text-amber-300">Rascunho não salvo</span>}</div>
+        <div className="mt-3 flex flex-wrap items-center gap-2 text-xs text-slate-300"><span className="rounded-lg bg-slate-800 px-2 py-1">{questions.length} perguntas</span>{showFull&&<><span className="rounded-lg bg-violet-500/15 px-2 py-1 text-violet-200">{savedRules.length} regras de fluxo</span><span className="rounded-lg bg-slate-800 px-2 py-1">{audit.length} avisos de estrutura</span></>}{draft&&<span className="text-amber-300">Rascunho não salvo</span>}{management&&<button type="button" data-testid="studio-view-toggle" aria-pressed={fullView} disabled={locked} onClick={()=>setFullView(v=>!v)} className={button+" ml-auto hidden lg:block"}>{fullView?"Visão simples":"Visão completa"}</button>}</div>
         {loadError&&<p role="alert" className="mt-2 text-xs text-rose-300">Não foi possível carregar o simulador. Feche e abra novamente.</p>}
-        {!validOption&&<p role="alert" className="mt-2 text-xs text-amber-300">Opção não identificada. Use o formulário avançado.</p>}
+        {!validOption&&<p role="alert" className="mt-2 text-xs text-amber-300">Opção não identificada. Confira o formulário antes de continuar.</p>}
         {query.isError&&<button className={button} type="button" onClick={()=>void query.refetch()}>Falha ao consultar. Tentar novamente</button>}
-        <nav aria-label="Áreas do construtor" className="mt-3 grid grid-cols-3 gap-1 lg:hidden">
-          {([["questions","Perguntas"],["rules","Fluxos"],["preview","Simular"]] as const).map(([id,label])=><button key={id} type="button" aria-pressed={mobilePane===id} onClick={()=>setMobilePane(id)} className={button+" "+(mobilePane===id?"border-violet-400 bg-violet-500/20":"")}>{label}</button>)}
+        <nav aria-label="Áreas do construtor" className={"mt-3 grid grid-cols-3 gap-1 "+(showFull?"lg:hidden":"")}>
+          {([["questions",management?"Lista de perguntas":"Perguntas"],["rules",management?"Editar pergunta":"Fluxos"],["preview",management?"Testar formulário":"Simular"]] as const).map(([id,label])=><button key={id} type="button" aria-pressed={mobilePane===id} disabled={locked} onClick={()=>setMobilePane(id)} className={button+" break-words !px-2 "+(mobilePane===id?"border-violet-400 bg-violet-500/20":"")}>{label}</button>)}
         </nav>
       </header>
-      <div className="grid min-h-0 flex-1 min-w-0 overflow-y-auto lg:grid-cols-[minmax(0,1fr)_minmax(0,1.8fr)_minmax(0,1fr)] lg:overflow-hidden">
-        <aside data-testid="question-studio-list" className={(mobilePane==="questions"?"block":"hidden")+" min-w-0 space-y-3 border-slate-800 p-3 lg:block lg:overflow-y-auto lg:border-r"}>
-          <div className="flex items-center justify-between gap-2"><h3 className="text-sm font-bold">Perguntas</h3><button type="button" disabled={!ready||locked} className={button} onClick={()=>beginCreate(null,"")}><Plus className="mr-1 inline h-4 w-4"/>Nova</button></div>
+      <div ref={workspaceRef} data-testid="studio-workspace" className={"grid min-h-0 flex-1 min-w-0 overflow-y-auto "+(showFull?"lg:grid-cols-[minmax(0,1fr)_minmax(0,1.8fr)_minmax(0,1fr)] lg:overflow-hidden":"grid-cols-1")}>
+        <aside data-testid="question-studio-list" className={(mobilePane==="questions"?"block":"hidden")+" min-w-0 space-y-3 p-3 sm:p-4 "+(showFull?"border-slate-800 lg:block lg:overflow-y-auto lg:border-r":"w-full max-w-[840px] mx-auto")}>
+          <div className="flex items-center justify-between gap-2"><h3 className="text-sm font-bold">Perguntas</h3><button type="button" disabled={!ready||locked} className={button} onClick={()=>beginCreate(null,"")}><Plus className="mr-1 inline h-4 w-4"/>{management?"Nova pergunta":"Nova"}</button></div>
+          {management&&!management.active&&management.global(openManagement,ready&&!locked)}
           <input className={control} aria-label="Buscar pergunta" placeholder="Buscar por texto ou P…" value={search} onChange={e=>setSearch(e.target.value)}/>
           <div className="grid grid-cols-2 gap-1">
             <button type="button" className={button+" !px-2"} disabled={!branchIds.length||searching} onClick={()=>setCollapsed(new Set<number>())}>Expandir todos</button>
@@ -555,8 +562,7 @@ export function QuestionFlowEditor({ question: entryQuestion, questions: entryQu
           </ul>
           {!visible.length&&<p className="text-xs text-slate-400">Nenhuma pergunta encontrada.</p>}
         </aside>
-        <section aria-label="Regras da pergunta" data-testid="question-studio-rules" className={(mobilePane==="rules"?"block":"hidden")+" min-w-0 space-y-4 p-3 lg:block lg:overflow-y-auto sm:p-4"}>
-          {management&&!management.active&&management.global(openManagement,ready&&!locked)}
+        <section aria-label="Regras da pergunta" data-testid="question-studio-rules" className={(mobilePane==="rules"?"block":"hidden")+" min-w-0 space-y-4 p-3 sm:p-4 "+(showFull?"lg:block lg:overflow-y-auto":"w-full max-w-[840px] mx-auto")}>
           {notice&&<p role="status" className="rounded-xl border border-violet-500/30 bg-violet-500/10 p-3 text-xs text-violet-100">{notice}</p>}
           {management?.active?<fieldset disabled={management.pending} className="min-w-0 border-0 p-0">{management.panel(questions,refreshManagement)}</fieldset>:creating?<section aria-label="Criar pergunta" className="space-y-3 rounded-xl border border-cyan-500/30 bg-slate-900/70 p-3">
             <h3 className="font-bold">{creating.parentId?"Nova pergunta neste ramo":"Nova pergunta principal"}</h3>
@@ -569,16 +575,17 @@ export function QuestionFlowEditor({ question: entryQuestion, questions: entryQu
             <div className="flex flex-wrap gap-2"><button type="button" className={button} disabled={busy} onClick={()=>setCreating(null)}>Cancelar</button><button type="button" className={primary} disabled={busy||!ready||!creating.question.trim()} onClick={()=>void submitCreate()}>Criar pergunta</button></div>
           </section>:question?<>
             <section className="rounded-xl bg-slate-900/80 p-3">
-              <p className="text-xs font-semibold text-violet-300">P{position.get(question.id)} · {question.parentQuestionId?"Subpergunta":"Pergunta principal"}</p>
+              <p className="text-xs font-semibold text-violet-300">{management?`Pergunta ${position.get(question.id)??"?"} de ${questions.length}`:`P${position.get(question.id)}`} · {question.parentQuestionId?"Subpergunta":"Pergunta principal"}</p>
+              {management&&question.parentQuestionId&&<p className="mt-1 break-words text-xs text-slate-400">Vinculada a: {questions.find(q=>q.id===question.parentQuestionId)?.question||"pergunta não encontrada"}</p>}
               <h3 className="mt-1 break-words text-lg font-bold">{question.question}</h3>
-              <p className="mt-2 text-xs text-slate-400">{question.isRequired===1?"Obrigatória":"Opcional"} · {question.fieldType==="select"?"Seleção":question.fieldType==="audio"?"Áudio":"Texto"}{question.triggerOption?" · Se "+question.triggerOption:""}</p>
+              <p className="mt-2 text-xs text-slate-400">{question.isRequired===1?"Obrigatória":"Opcional"} · {question.fieldType==="select"?(management?"Resposta por opções":"Seleção"):question.fieldType==="audio"?"Áudio":"Texto"}{question.triggerOption?" · Se "+question.triggerOption:""}</p>
               {management&&management.actions(question,questions,openManagement,refreshManagement,ready&&!locked)}
               {incoming.length>0&&<div className="mt-3 space-y-1 border-t border-slate-700 pt-2"><p className="text-xs font-semibold text-cyan-300">Esta pergunta é destino de {incoming.length} regra(s)</p>{incoming.map((r,i)=><button key={i} type="button" className="block w-full break-words text-left text-xs text-cyan-200 underline" onClick={()=>selectQuestion(r.questionId)}>P{position.get(r.questionId)} · {r.answer} · {actionNames[r.action]}</button>)}</div>}
             </section>
-            {question.fieldType!=="select"?<p className="rounded-xl bg-slate-900 p-3 text-sm text-slate-300">Esta pergunta recebe uma resposta livre. As regras por resposta são configuradas nas perguntas de seleção.</p>:!parsed.valid?<p role="alert" className="text-sm text-amber-300">Opções inválidas. Revise a pergunta no formulário avançado.</p>:<>
-              <div><h3 className="text-sm font-bold">Caminhos por resposta ({rows.length})</h3><p className="mt-1 text-xs text-slate-400">Cada resposta pode ter um destino diferente. Use a mesma pergunta principal posterior em vários saltos sem duplicá-la.</p></div>
-              {duplicateAnswers&&<p role="alert" className="text-xs text-amber-300">Há respostas duplicadas. Corrija as opções no editor avançado antes de salvar.</p>}
-              <div className="grid min-w-0 gap-3 xl:grid-cols-2">
+            {question.fieldType!=="select"?<p className="rounded-xl bg-slate-900 p-3 text-sm text-slate-300">Esta pergunta recebe uma resposta livre. As regras por resposta são configuradas nas perguntas de seleção.</p>:!parsed.valid?<p role="alert" className="text-sm text-amber-300">Opções inválidas. {management?"Clique em Editar pergunta para revisar.":"Revise a pergunta no formulário avançado."}</p>:<>
+              <div><h3 className={management?"text-base font-bold":"text-sm font-bold"}>{management?"O que acontece após cada resposta?":`Caminhos por resposta (${rows.length})`}</h3><p className="mt-1 text-xs text-slate-400">{management?"Escolha uma ação. Para acrescentar uma pergunta, use o botão abaixo da resposta.":"Cada resposta pode ter um destino diferente. Use a mesma pergunta principal posterior em vários saltos sem duplicá-la."}</p></div>
+              {duplicateAnswers&&<p role="alert" className="text-xs text-amber-300">Há respostas duplicadas. {management?"Corrija as opções em Editar pergunta antes de salvar.":"Corrija as opções no editor avançado antes de salvar."}</p>}
+              <div className={"grid min-w-0 gap-3 "+(showFull?"xl:grid-cols-2":"grid-cols-1")}>
                 {rows.map((row,i)=>{
                   const children=getChildren(question.id,row.label);
                   const endpoint=selectedEndpoint(row);
@@ -586,7 +593,7 @@ export function QuestionFlowEditor({ question: entryQuestion, questions: entryQu
                     <div><p className="text-[10px] font-bold uppercase tracking-wide text-cyan-300">Quando responder</p><h4 className="mt-1 break-words text-base font-bold">{row.label}</h4>{row.blocking===true&&<p className="mt-1 text-xs font-semibold text-rose-300">Bloqueia pedido · regra preservada</p>}</div>
                     <label className="block space-y-1 text-xs">O que acontece depois?
                       <select aria-label={"Ação quando responder "+row.label} className={control} value={row.flowAction||"continue"} disabled={!ready||locked||stale} onChange={e=>updateRow(i,{flowAction:e.target.value,...(e.target.value==="finish_after"||row.flowAction==="finish_after"?{flowTarget:undefined,flowTargetSourceId:undefined,flowTargetPath:undefined}:{})})}>
-                        <option value="continue">Continuar normalmente</option><option value="jump">Pular para pergunta</option><option value="finish">Encerrar questionário</option><option value="finish_after">Encerrar após uma pergunta específica</option><option value="message">Encerrar com mensagem</option>
+                        <option value="continue">{management?"Seguir a ordem do formulário":"Continuar normalmente"}</option><option value="jump">{management?"Ir para uma pergunta existente":"Pular para pergunta"}</option><option value="finish">Encerrar questionário</option><option value="finish_after">Encerrar após uma pergunta específica</option><option value="message">Encerrar com mensagem</option>
                         {row.flowAction&&!actionNames[row.flowAction]&&<option value={row.flowAction}>Ação antiga desconhecida</option>}
                       </select>
                     </label>
@@ -595,20 +602,20 @@ export function QuestionFlowEditor({ question: entryQuestion, questions: entryQu
                     {row.flowAction==="message"&&<label className="block space-y-1 text-xs">Mensagem ao cliente<textarea aria-label={"Mensagem quando responder "+row.label} className={control} value={row.flowMessage||""} disabled={!ready||locked||stale} onChange={e=>updateRow(i,{flowMessage:e.target.value})}/></label>}
                     {issueFor(row)&&<p role="status" className="text-xs text-amber-300">{issueFor(row)}</p>}
                     {row.flowAction==="finish_after"&&<p className="text-[11px] text-slate-400">Encerra quando a última pergunta for alcançada e concluída. Caso não seja alcançada, segue normalmente.</p>}
-                    <div className="space-y-1 border-t border-slate-700 pt-2"><p className="text-xs font-semibold text-slate-300">Subperguntas vinculadas ({children.length})</p>{children.map(child=><button key={child.id} type="button" onClick={()=>selectQuestion(child.id)} className="block w-full break-words rounded-lg bg-cyan-500/10 p-2 text-left text-xs text-cyan-200">↳ {titleFor(child)}{!child.triggerOption?" · qualquer resposta":""}</button>)}<button type="button" className={button+" w-full"} disabled={!ready||locked} onClick={()=>beginCreate(question.id,row.label)}>+ Criar pergunta neste ramo</button></div>
+                    <div className="space-y-1 border-t border-slate-700 pt-2"><p className="text-xs font-semibold text-slate-300">{management?"Perguntas deste caminho":"Subperguntas vinculadas"} ({children.length})</p>{children.map(child=><button key={child.id} type="button" onClick={()=>selectQuestion(child.id)} className="block w-full break-words rounded-lg bg-cyan-500/10 p-2 text-left text-xs text-cyan-200">↳ {titleFor(child)}{!child.triggerOption?" · qualquer resposta":""}</button>)}<button type="button" className={button+" w-full"} disabled={!ready||locked} onClick={()=>beginCreate(question.id,row.label)}>{management?"+ Adicionar pergunta para esta resposta":"+ Criar pergunta neste ramo"}</button></div>
                     {children.length>0&&["jump","finish","message"].includes(row.flowAction||"")&&<p className="text-[11px] text-amber-300">A ação pode pular as subperguntas vinculadas. Teste o caminho.</p>}
                   </section>;
                 })}
               </div>
               <div className="sticky bottom-0 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-700 bg-slate-950 p-3">
                 <span className="text-xs text-slate-400">{stale?"Dados alterados; descarte e revise.":draft?"Alterações não salvas":"Configuração atual"}</span>
-                <div className="flex flex-wrap gap-2">{draft&&<button type="button" className={button} disabled={busy} onClick={discard}>Descartar</button>}<button type="button" className={primary} disabled={!canSave} onClick={()=>void runSave()}>{busy?"Salvando…":"Salvar fluxos"}</button></div>
+                <div className="flex flex-wrap gap-2">{draft&&<button type="button" className={button} disabled={busy} onClick={discard}>Descartar</button>}<button type="button" className={primary} disabled={!canSave} onClick={()=>void runSave()}>{busy?"Salvando…":management?"Salvar alterações":"Salvar fluxos"}</button></div>
               </div>
             </>}
           </>:<div className="space-y-3 rounded-xl border border-slate-800 p-4"><p className="text-sm text-slate-400">{questions.length?"Selecione uma pergunta na lista.":"Este formulário ainda não tem perguntas."}</p>{management&&!questions.length&&<button type="button" className={primary} disabled={!ready||locked} onClick={()=>beginCreate(null,"")}>Criar primeira pergunta</button>}</div>}
         </section>
-        <aside data-testid="question-studio-preview" className={(mobilePane==="preview"?"block":"hidden")+" min-w-0 space-y-3 border-slate-800 p-3 lg:block lg:overflow-y-auto lg:border-l"}>
-          <div><h3 className="text-sm font-bold">Simulador do caminho</h3><p className="mt-1 text-xs text-slate-400">Do início do formulário, com as regras em edição. Não cria pedido, não envia áudio e não executa bloqueios externos.</p></div>
+        <aside data-testid="question-studio-preview" className={(mobilePane==="preview"?"block":"hidden")+" min-w-0 space-y-3 p-3 sm:p-4 "+(showFull?"border-slate-800 lg:block lg:overflow-y-auto lg:border-l":"w-full max-w-[840px] mx-auto")}>
+          <div><h3 className="text-sm font-bold">{management?"Teste do formulário":"Simulador do caminho"}</h3><p className="mt-1 text-xs text-slate-400">Do início do formulário, com as regras em edição. Não cria pedido, não envia áudio e não executa bloqueios externos.</p></div>
           {draft&&<p className="text-xs text-amber-300">Prévia do rascunho não salvo.</p>}
           {preview&&<div className="space-y-2">
             {preview.path.map((q,i)=><div key={q.id} className={"rounded-lg border p-2 "+(preview.next?.id===q.id?"border-cyan-500/60 bg-cyan-500/10":"border-slate-800 bg-slate-900")}><p className="text-[10px] font-bold text-slate-400">Etapa {i+1} · P{position.get(q.id)}</p><p className="break-words text-xs font-semibold">{q.question}</p>{Object.prototype.hasOwnProperty.call(answers,q.id)&&<p className="mt-1 break-words text-xs text-emerald-300">{answers[q.id]||"Sem resposta"}</p>}</div>)}
