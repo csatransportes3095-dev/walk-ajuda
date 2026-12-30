@@ -386,7 +386,7 @@ export function QuestionFlowEditor({ question: entryQuestion, questions: entryQu
   const graph=tools?.studioOrderedTree(questions)||questions;
   const position=new Map(graph.map((q,i)=>[q.id,i+1]));
   const titleFor=(q:QuestionType)=>"P"+(position.get(q.id)||"?")+" · "+q.question;
-  const activeResponseIndex=activeResponse?.questionId===question?.id?Math.min(activeResponse.index,Math.max(0,rows.length-1)):0;
+  const activeResponseIndex=activeResponse&&question&&activeResponse.questionId===question.id?Math.min(activeResponse.index,Math.max(0,rows.length-1)):0;
   const firstIssueIndex=rows.findIndex(row=>!!issueFor(row));
   const describeIssue=(row:typeof rows[number])=>{
     const issue=issueFor(row);
@@ -638,8 +638,8 @@ export function QuestionFlowEditor({ question: entryQuestion, questions: entryQu
                     {management?<div className="space-y-3 border-t border-slate-700 pt-3">
                       <p className="text-sm font-semibold">O cliente deve...</p>
                       <div role="group" aria-label={"Tipo de caminho para "+row.label} className="grid grid-cols-2 gap-2">
-                        <button type="button" aria-pressed={knownAction&&!finishing} disabled={!ready||locked||stale} onClick={()=>chooseAction(i,"continue")} className={button+" "+(knownAction&&!finishing?"border-violet-400 bg-violet-500/20":"")}>Continuar perguntas</button>
-                        <button type="button" aria-pressed={knownAction&&finishing} disabled={!ready||locked||stale} onClick={()=>chooseAction(i,"finish")} className={button+" "+(knownAction&&finishing?"border-violet-400 bg-violet-500/20":"")}>Finalizar perguntas</button>
+                        <button type="button" aria-pressed={knownAction&&!finishing} disabled={!ready||locked||stale} onClick={()=>{if(!knownAction||finishing)chooseAction(i,"continue");}} className={button+" "+(knownAction&&!finishing?"border-violet-400 bg-violet-500/20":"")}>Continuar perguntas</button>
+                        <button type="button" aria-pressed={knownAction&&finishing} disabled={!ready||locked||stale} onClick={()=>{if(!knownAction||!finishing)chooseAction(i,"finish");}} className={button+" "+(knownAction&&finishing?"border-violet-400 bg-violet-500/20":"")}>Finalizar perguntas</button>
                       </div>
                       {knownAction&&<label className="block space-y-1 text-xs text-slate-300">{finishing?"Quando finalizar?":"Qual é a próxima pergunta?"}
                         <select aria-label={"Ação quando responder "+row.label} className={control} value={action==="message"?"finish":action} disabled={!ready||locked||stale} onChange={e=>chooseAction(i,e.target.value)}>
@@ -699,7 +699,7 @@ export function QuestionFlowEditor({ question: entryQuestion, questions: entryQu
           <div className="min-w-0 flex-1">
             <p className={"text-xs font-semibold "+(draft?"text-amber-300":"text-slate-300")}>{draft?"Alterações não salvas":"Nenhuma alteração pendente"}</p>
             {draft&&saveReason&&<p role="status" className="mt-1 break-words text-[11px] text-amber-200">{saveReason}</p>}
-            {draft&&firstIssueIndex>=0&&!stale&&<button type="button" disabled={locked} className="mt-1 min-h-8 text-xs font-semibold text-violet-300 underline" onClick={()=>{if(question)setActiveResponse({questionId:question.id,index:firstIssueIndex});setMobilePane("rules");}}>Revisar pendência</button>}
+            {draft&&firstIssueIndex>=0&&!stale&&<button type="button" disabled={locked} className="mt-1 min-h-8 text-xs font-semibold text-violet-300 underline" onClick={()=>{if(question)setActiveResponse({questionId:question.id,index:firstIssueIndex});setMobilePane("rules");window.requestAnimationFrame(()=>workspaceRef.current?.querySelector(`[data-testid="studio-answer-${firstIssueIndex}"]`)?.scrollIntoView({block:"nearest"}));}}>Revisar pendência</button>}
           </div>
           <div className="flex shrink-0 flex-wrap items-center gap-2">{draft&&<button type="button" className={button} disabled={locked} onClick={discard}>Descartar</button>}<button type="button" className={primary} disabled={!canSave} onClick={()=>void runSave()}>{busy?"Salvando…":"Salvar alterações"}</button></div>
         </div>}
