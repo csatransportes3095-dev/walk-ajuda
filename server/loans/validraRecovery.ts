@@ -94,20 +94,21 @@ async function recoverOne(db:any,externalId:string,provider:Reader,hooks:LoanPix
       : await provider.getChargeByExternalId(binding);
     if (charge.external_id!==externalId || charge.amount!==validraAmount(attempt.quote.amountCents) ||
         (attempt.chargeId && charge.id!==attempt.chargeId)) throw new Error("loan_pix_bank_binding_mismatch");
-    if (attempt.state==="review" && data[0].review_reason==="provider_status_requires_review" && attempt.chargeId) {
-      // Repair only this issuance classification, never a financial divergence.
+    const issuanceReviewReason=data[0].review_reason;
+    if (attempt.state==="review" && ["provider_status_requires_review","provider_expiry_mismatch"].includes(issuanceReviewReason) && attempt.chargeId) {
+      // Repair only these issuance classifications, never a financial divergence.
       // Preserve the attempt, events and notices; no changes to the installment.
       const checkedAt=new Date(Math.max(now.getTime(),Date.now()));
       const assessment=assessLoanPixCharge(attempt,charge,checkedAt);
       const eligible=sql`external_id=${externalId} AND charge_id=${attempt.chargeId} AND state='review'
-        AND review_reason='provider_status_requires_review' AND paid_end_to_end_id IS NULL
+        AND review_reason=${issuanceReviewReason} AND paid_end_to_end_id IS NULL
         AND provider_paid_at IS NULL AND active_installment_id=installment_id`;
       if (verifiedUnpaidLoanPixTerminal(attempt,charge,checkedAt)) {
         await db.execute(sql`UPDATE loan_pix_attempts SET state='released',active_installment_id=NULL,
           review_reason='verified_unpaid_after_review' WHERE ${eligible}`);
         return null;
       }
-      if (assessment.state==="pending" || assessment.state==="posting") {
+      if (issuanceReviewReason==="provider_status_requires_review" && (assessment.state==="pending" || assessment.state==="posting")) {
         const result=await db.execute(sql`UPDATE loan_pix_attempts SET state=${assessment.state},review_reason=${assessment.reason} WHERE ${eligible}`);
         return affected(result)===1?15:null;
       }
@@ -117,6 +118,9 @@ async function recoverOne(db:any,externalId:string,provider:Reader,hooks:LoanPix
         await db.execute(sql`UPDATE loan_pix_attempts SET review_reason='provider_payment_requires_review' WHERE ${eligible}`);
         return null;
       }
+      // A prior expiry mismatch must not become a payable QR again.
+      // Continue reading the same reference until terminal proof or money evidence.
+      if (issuanceReviewReason==="provider_expiry_mismatch") return 60;
       if (assessment.reason && assessment.reason!=="provider_status_requires_review") {
         await db.execute(sql`UPDATE loan_pix_attempts SET review_reason=${assessment.reason} WHERE ${eligible}`);
         return null;
@@ -190,12 +194,12 @@ export async function runLoanPixRecovery(db:any,provider:Reader,hooks:LoanPixRec
       AND a.active_installment_id=a.installment_id`);
   // Restore the queue for issuance reviews that older versions left closed.
   await db.execute(sql`INSERT IGNORE INTO loan_pix_recovery_jobs (external_id)
-    SELECT external_id FROM loan_pix_attempts WHERE state='review' AND review_reason='provider_status_requires_review'
+    SELECT external_id FROM loan_pix_attempts WHERE state='review' AND review_reason IN ('provider_status_requires_review','provider_expiry_mismatch')
       AND charge_id IS NOT NULL AND paid_end_to_end_id IS NULL AND provider_paid_at IS NULL AND active_installment_id=installment_id`);
   await db.execute(sql`UPDATE loan_pix_recovery_jobs j JOIN loan_pix_attempts a ON a.external_id=j.external_id
     SET j.next_check_at=NOW(3)
     WHERE j.next_check_at IS NULL AND j.lease_token IS NULL
-      AND a.state='review' AND a.review_reason='provider_status_requires_review'
+      AND a.state='review' AND a.review_reason IN ('provider_status_requires_review','provider_expiry_mismatch')
       AND a.charge_id IS NOT NULL AND a.paid_end_to_end_id IS NULL AND a.provider_paid_at IS NULL
       AND a.active_installment_id=a.installment_id`);
   const due=await rows(db,sql`SELECT external_id,generation,failures FROM loan_pix_recovery_jobs
