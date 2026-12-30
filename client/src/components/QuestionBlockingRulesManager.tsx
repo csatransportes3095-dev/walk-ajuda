@@ -4,7 +4,7 @@ import { trpc } from "@/lib/trpc";
 import { toast } from "sonner";
 import {
   buildBlockingCatalog, blockingQuestionIndex, filterBlockingQuestions, filterBlockingRules,
-  emptyBlockingFilters, parseBlockingOptions, selectableBlockingQuestion,
+  emptyBlockingFilters, parseBlockingOptions, selectableBlockingQuestion, blockingAnswerLabel,
   type BlockingRule as Rule, type BlockingQuestion, type BlockingFilters, type BlockingStatus, type CatalogProduct,
 } from "@/lib/questionBlockingAdminView";
 
@@ -91,7 +91,8 @@ export default function QuestionBlockingRulesManager(){
   const ready=settingsQuery.isSuccess&&!settingsQuery.isError&&validRules(raw);
   const selectedQuestion=questionId===null?null:catalogIndex.get(questionId)||null;
   const selectedOptions=parseBlockingOptions(selectedQuestion?.options||null);
-  const choiceValid=!!selectedQuestion&&selectableBlockingQuestion(selectedQuestion)&&selectedOptions.some(o=>o.label===answer);
+  const choiceValid=!!selectedQuestion&&selectableBlockingQuestion(selectedQuestion)&&blockingAnswerLabel(selectedQuestion,answer)===answer;
+  const existingForAnswer=selectedQuestion&&choiceValid&&!editingRule?rules.filter(rule=>rule.questionId===questionId&&blockingAnswerLabel(selectedQuestion,rule.answer)===answer):[];
   const visibleQuestions=filterBlockingQuestions(catalog.filter(q=>catalogIndex.get(q.id)===q),questionFilters);
   const ruleRows=filterBlockingRules(rules,index,ruleFilters,status);
   const activeCount=rules.filter(r=>r.enabled).length;
@@ -120,7 +121,7 @@ export default function QuestionBlockingRulesManager(){
     setQuestionId(null);setAnswer("");setTitle("Antes de continuar");setMessage("");setButtonLabel("Voltar e alterar resposta");
   };
   const beginEdit=(rule:Rule)=>{
-    resetForm();setEditingRule(rule);setQuestionId(rule.questionId);setAnswer(rule.answer);
+    resetForm();setEditingRule(rule);setQuestionId(rule.questionId);const q=catalogIndex.get(rule.questionId);setAnswer(q?blockingAnswerLabel(q,rule.answer)||rule.answer:rule.answer);
     setTitle(rule.title);setMessage(rule.message);setButtonLabel(rule.buttonLabel);setTab("form");
   };
   // Existing admin read API, used only on demand for references absent from
@@ -169,6 +170,7 @@ export default function QuestionBlockingRulesManager(){
   };
   const addRule=async()=>{
     if(!catalogReady||!questionId||!choiceValid){toast.error("Escolha uma pergunta e uma resposta válidas.");return;}
+    if(existingForAnswer.length){toast.error("Já existe regra para esta resposta. Edite a regra cadastrada.");return;}
     if(!message.trim()){toast.error("Escreva a mensagem que o cliente deve receber.");return;}
     const key=editingRule?.id||`${questionId}:${answer.trim().toLocaleUpperCase("pt-BR")}`;
     const previous=rules.find(rule=>rule.id===key);
@@ -219,7 +221,7 @@ export default function QuestionBlockingRulesManager(){
               {Array.from(groups.entries()).map(([key,group])=><section key={key} className="space-y-2" aria-label={group.label}>
                 <h3 className="break-words text-sm font-bold text-slate-300">{group.label}</h3>
                 {group.rows.map(({rule,question:q},i)=>{
-                  const available=!!q&&selectableBlockingQuestion(q)&&parseBlockingOptions(q.options).some(o=>o.label===rule.answer);
+                  const available=!!q&&selectableBlockingQuestion(q)&&blockingAnswerLabel(q,rule.answer)!==undefined;
                   return <article key={rule.id+":"+i} data-testid="blocking-rule" className="min-w-0 space-y-3 rounded-xl border border-slate-800 bg-slate-900/60 p-3">
                     <div className="flex flex-wrap items-start justify-between gap-2">
                       <h4 className="min-w-0 flex-1 break-words text-sm font-semibold">{q?.question||(!catalogReady?"Nome ainda indisponível":"Pergunta não localizada")}</h4>
@@ -262,7 +264,10 @@ export default function QuestionBlockingRulesManager(){
                     <option value="">Selecione a resposta</option>{selectedOptions.map((opt,i)=><option key={i} value={opt.label}>{opt.label}{opt.blocking?" · já marcada como bloqueante":""}</option>)}
                   </select>
                 </label>
-                {choiceValid&&<>
+                {existingForAnswer.length>0&&<div className="space-y-2 rounded-lg border border-amber-500/30 p-3 text-sm text-amber-200">
+                  {existingForAnswer.length===1?<><p>Esta resposta já tem uma regra cadastrada.</p><button type="button" className={button} onClick={()=>beginEdit(existingForAnswer[0])}>Editar regra existente</button></>:<p>Há mais de uma regra para esta resposta. Revise as regras cadastradas antes de criar outra.</p>}
+                </div>}
+                {choiceValid&&!existingForAnswer.length&&<>
                   <h3 className="font-bold">3. O que o cliente verá?</h3>
                   <label className="block space-y-1 text-sm">Título<input className={field} value={title} disabled={busy} onChange={e=>setTitle(e.target.value)}/></label>
                   <label className="block space-y-1 text-sm">Explicação para o cliente<textarea className={field} value={message} disabled={busy} onChange={e=>setMessage(e.target.value)} rows={4} placeholder="Explique por que não é possível continuar com esta resposta."/></label>
