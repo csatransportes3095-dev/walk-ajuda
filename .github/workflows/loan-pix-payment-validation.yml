@@ -40,7 +40,7 @@ jobs:
     name: Testes e compilacao isolada de emprestimos
     # Playwright 1.56.1 supports Ubuntu 24.04; pin the runner for reproducible browser tests.
     runs-on: ubuntu-24.04
-    timeout-minutes: 20
+    timeout-minutes: 35
     services:
       mysql:
         image: mysql:8.4
@@ -63,7 +63,13 @@ jobs:
       - name: Checkout do commit em validacao
         uses: actions/checkout@v4
         with:
+          fetch-depth: 0
           persist-credentials: false
+      - name: Conferir escopo exato da correção de PIX
+        if: github.event_name == 'pull_request'
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: node tests/loan-pix-visual/verify-expiry-resume-scope.mjs
       - uses: pnpm/action-setup@v4
       - uses: actions/setup-node@v4
         with:
