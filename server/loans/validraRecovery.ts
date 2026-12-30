@@ -180,6 +180,14 @@ export async function runLoanPixRecovery(db:any,provider:Reader,hooks:LoanPixRec
   // Discover attempts even if the server crashed before receiving a webhook.
   await db.execute(sql`INSERT IGNORE INTO loan_pix_recovery_jobs (external_id)
     SELECT external_id FROM loan_pix_attempts WHERE state IN ('reserved','posting','pending','awaiting_settlement')`);
+  // Reopen a closed queue entry if its durable attempt is still active.
+  // Never generate a charge here. The normal recovery lease and bank binding
+  // still protect all releases and settlements.
+  await db.execute(sql`UPDATE loan_pix_recovery_jobs j JOIN loan_pix_attempts a ON a.external_id=j.external_id
+    SET j.next_check_at=NOW(3)
+    WHERE j.next_check_at IS NULL AND (j.lease_until IS NULL OR j.lease_until<NOW(3))
+      AND a.state IN ('reserved','posting','pending','awaiting_settlement')
+      AND a.active_installment_id=a.installment_id`);
   // Restore the queue for issuance reviews that older versions left closed.
   await db.execute(sql`INSERT IGNORE INTO loan_pix_recovery_jobs (external_id)
     SELECT external_id FROM loan_pix_attempts WHERE state='review' AND review_reason='provider_status_requires_review'
