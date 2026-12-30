@@ -587,7 +587,7 @@ function LoansTab({onOpenPix}:{onOpenPix:(externalId:string)=>void}) {
 
   // Mapeia a aba selecionada para o filtro de status
   const tabStatusFilter = loanTab;
-  const { data: loans = [], isLoading } = trpc.loans.listLoans.useQuery({ search, status: tabStatusFilter },{refetchOnWindowFocus:true,refetchInterval:30000});
+  const { data: loans = [], isLoading } = trpc.loans.listLoans.useQuery({ search, status: tabStatusFilter },{refetchOnWindowFocus:true});
   // Alertas de score D
   const { data: scoreDAlerts = [] } = trpc.loans.getScoreDAlerts.useQuery();
   // Aplica taxas automáticas ao montar o componente
