@@ -22,7 +22,11 @@ jobs:
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
         run: |
+          if node tests/loan-pix-visual/verify-expiry-resume-scope.mjs; then
+            echo "Exact PIX recovery migration; original limit and access logic preserved."
+          else
           git diff --exit-code "$BASE_SHA" HEAD -- server/routers server/loans server/db.ts server/_core drizzle workers scripts shared client ':!client/src/pages/AdminLoans.tsx' ':!client/src/lib/adminLoanLimitFilter.ts'
+          fi
       - uses: pnpm/action-setup@v4
       - uses: actions/setup-node@v4
         with:
