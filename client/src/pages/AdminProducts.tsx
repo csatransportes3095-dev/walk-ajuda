@@ -364,7 +364,7 @@ export function QuestionFlowEditor({ question: entryQuestion, questions: entryQu
   const primary="min-h-11 rounded-xl bg-violet-600 px-4 py-2 text-sm font-semibold text-white hover:bg-violet-500 focus-visible:outline-2 focus-visible:outline-violet-300 disabled:opacity-50";
   const actionNames:Record<string,string>={continue:"Continuar normalmente",jump:"Pular para pergunta",finish:"Encerrar questionário",finish_after:"Encerrar após uma pergunta específica",message:"Encerrar com mensagem"};
   const parsed=question&&tools?tools.studioOptions(question):{rows:[],valid:false};
-  const rows=draft?.id===question?.id?draft.rows:parsed.rows;
+  const rows=draft&&question&&draft.id===question.id?draft.rows:parsed.rows;
   const signature=tools?.studioSignature(questions)||"";
   const stale=!!draft&&draft.signature!==signature;
   const duplicateAnswers=!!tools&&new Set(rows.map(r=>tools.normalizeFlowValue(r.label))).size!==rows.length;
@@ -382,6 +382,7 @@ export function QuestionFlowEditor({ question: entryQuestion, questions: entryQu
   const preview=tools?.studioPreview(previewQuestions,answers,vehicleKind);
   const incoming=question?savedRules.filter(r=>r.targetQuestionId===question.id):[];
   const clearPreview=()=>{setAnswers({});setAnswerText("");};
+  useEffect(()=>{setAnswers({});setAnswerText("");},[signature]);
   const discard=()=>{setDraft(null);setCreating(null);setNotice("");clearPreview();};
   const closeStudio=()=>{
     if(busyRef.current)return;
@@ -455,7 +456,10 @@ export function QuestionFlowEditor({ question: entryQuestion, questions: entryQu
       await utils.products.list.invalidate();
       if(!verified.isSuccess||!verified.data?.some(q=>q.id===id&&q.parentQuestionId===creating.parentId))throw new Error("Nova pergunta não confirmada na leitura. Confira antes de repetir.");
       setCreating(null);setSelectedId(id);clearPreview();setNotice("Pergunta criada neste formulário.");toast.success("Pergunta criada");
-    }catch(error:any){setNotice((writeStarted?"Confira a lista antes de repetir. ":"")+(error?.message||"Erro ao criar."));}
+    }catch(error:any){
+      if(writeStarted){setCreating(null);await query.refetch().catch(()=>{});}
+      setNotice((writeStarted?"Confira a lista antes de criar novamente. ":"")+(error?.message||"Erro ao criar."));
+    }
     finally{busyRef.current=false;setBusy(false);}
   };
   const respond=(value:string)=>{
@@ -494,7 +498,7 @@ export function QuestionFlowEditor({ question: entryQuestion, questions: entryQu
             {!filtered.length&&<p className="text-xs text-slate-400">Nenhuma pergunta encontrada.</p>}
           </div>
         </aside>
-        <main data-testid="question-studio-rules" className={(mobilePane==="rules"?"block":"hidden")+" min-w-0 space-y-4 p-3 lg:block lg:overflow-y-auto sm:p-4"}>
+        <section aria-label="Regras da pergunta" data-testid="question-studio-rules" className={(mobilePane==="rules"?"block":"hidden")+" min-w-0 space-y-4 p-3 lg:block lg:overflow-y-auto sm:p-4"}>
           {notice&&<p role="status" className="rounded-xl border border-violet-500/30 bg-violet-500/10 p-3 text-xs text-violet-100">{notice}</p>}
           {creating?<section aria-label="Criar pergunta" className="space-y-3 rounded-xl border border-cyan-500/30 bg-slate-900/70 p-3">
             <h3 className="font-bold">{creating.parentId?"Nova pergunta neste ramo":"Nova pergunta principal"}</h3>
@@ -543,7 +547,7 @@ export function QuestionFlowEditor({ question: entryQuestion, questions: entryQu
               </div>
             </>}
           </>:<p className="text-sm text-slate-400">Selecione uma pergunta na lista.</p>}
-        </main>
+        </section>
         <aside data-testid="question-studio-preview" className={(mobilePane==="preview"?"block":"hidden")+" min-w-0 space-y-3 border-slate-800 p-3 lg:block lg:overflow-y-auto lg:border-l"}>
           <div><h3 className="text-sm font-bold">Simulador do caminho</h3><p className="mt-1 text-xs text-slate-400">Do início do formulário, com as regras em edição. Não cria pedido, não envia áudio e não executa bloqueios externos.</p></div>
           {draft&&<p className="text-xs text-amber-300">Prévia do rascunho não salvo.</p>}

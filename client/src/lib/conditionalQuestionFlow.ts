@@ -236,7 +236,7 @@ export function studioPreview<T extends StudioQuestion>(
     path.push(q);
     if(!Object.prototype.hasOwnProperty.call(answers,q.id)||q.isRequired===1&&!answers[q.id]?.trim())return {path,next:q,status:"answer" as const,message:null};
     const row=studioOptions(q).rows.find(r=>r.label===answers[q.id]);
-    if(row?.blocking===true)return {path,next:null,status:"blocked" as const,message:"Esta resposta bloqueia o pedido."};
+    if(!vehicleKind(q.question)&&row?.blocking===true)return {path,next:null,status:"blocked" as const,message:"Esta resposta bloqueia o pedido."};
   }
   return {path,next:null,status:state.message?"message" as const:"finished" as const,message:state.message};
 }
