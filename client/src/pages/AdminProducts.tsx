@@ -326,6 +326,7 @@ export function QuestionFlowEditor({ question: entryQuestion, questions: entryQu
   const [opened,setOpened] = useState(true);
   const [selectedId,setSelectedId] = useState(entryQuestion.id);
   const [search,setSearch] = useState("");
+  const [collapsed,setCollapsed] = useState<Set<number>>(()=>new Set());
   const [mobilePane,setMobilePane] = useState<"questions"|"rules"|"preview">("rules");
   const [tools,setTools] = useState<typeof import("@/lib/conditionalQuestionFlow")|null>(null);
   const [vehicleKind,setVehicleKind] = useState<((label:string)=>string|null|undefined)>(()=>()=>null);
@@ -375,9 +376,29 @@ export function QuestionFlowEditor({ question: entryQuestion, questions: entryQu
   const position=new Map(graph.map((q,i)=>[q.id,i+1]));
   const titleFor=(q:QuestionType)=>"P"+(position.get(q.id)||"?")+" · "+q.question;
   const getChildren=(id:number,label:string)=>questions.filter(q=>q.parentQuestionId===id&&(!q.triggerOption||tools?.normalizeFlowValue(q.triggerOption)===tools?.normalizeFlowValue(label))).sort((a,b)=>a.sortOrder-b.sortOrder);
-  const filtered=graph.filter(q=>!search.trim()||titleFor(q).toLocaleLowerCase("pt-BR").includes(search.trim().toLocaleLowerCase("pt-BR"))||String(q.id)===search.trim());
+  const searching=!!search.trim();
+  const navigation=tools?.studioTreeNavigation(graph,collapsed,search);
+  const visible=navigation?.visible??graph.filter(q=>!searching||titleFor(q).toLocaleLowerCase("pt-BR").includes(search.trim().toLocaleLowerCase("pt-BR"))||String(q.id)===search.trim()).map((q,i)=>({question:q,number:position.get(q.id)||i+1,parentId:null,depth:0,childCount:0,detached:false,matched:false,expanded:false}));
+  const branchIds=navigation?.nodes.filter(node=>node.childCount>0).map(node=>node.question.id)||[];
+  const toggleBranch=(id:number)=>setCollapsed(prev=>{const next=new Set(prev);if(next.has(id))next.delete(id);else next.add(id);return next;});
+  // Reveal a selected question reached from an audit, a shared destination,
+  // or a just-created child. Manual collapse and temporary search stay local.
+  useEffect(()=>{
+    if(!navigation)return;
+    const byId=new Map(navigation.nodes.map(node=>[node.question.id,node]));
+    const ancestors:number[]=[];
+    let current=byId.get(selectedId);
+    while(current&&current.parentId!==null){ancestors.push(current.parentId);current=byId.get(current.parentId);}
+    setCollapsed(prev=>{
+      if(!ancestors.some(id=>prev.has(id)))return prev;
+      const next=new Set(prev);ancestors.forEach(id=>next.delete(id));return next;
+    });
+    if(searching&&!visible.some(node=>node.question.id===selectedId))setSearch("");
+  },[selectedId,signature,tools]);
   const audit=tools?.studioAudit(questions)||[];
   const savedRules=tools?.extractFlowRules(questions)||[];
+  const incomingCounts=new Map<number,number>();
+  for(const rule of savedRules)if(rule.targetQuestionId!=null)incomingCounts.set(rule.targetQuestionId,(incomingCounts.get(rule.targetQuestionId)||0)+1);
   const previewQuestions=question&&draft?.id===question.id?questions.map(q=>q.id===question.id?{...q,options:JSON.stringify(rows)}:q):questions;
   const preview=tools?.studioPreview(previewQuestions,answers,vehicleKind);
   const incoming=question?savedRules.filter(r=>r.targetQuestionId===question.id):[];
@@ -493,10 +514,27 @@ export function QuestionFlowEditor({ question: entryQuestion, questions: entryQu
         <aside data-testid="question-studio-list" className={(mobilePane==="questions"?"block":"hidden")+" min-w-0 space-y-3 border-slate-800 p-3 lg:block lg:overflow-y-auto lg:border-r"}>
           <div className="flex items-center justify-between gap-2"><h3 className="text-sm font-bold">Perguntas</h3><button type="button" disabled={!ready||busy} className={button} onClick={()=>beginCreate(null,"")}><Plus className="mr-1 inline h-4 w-4"/>Nova</button></div>
           <input className={control} aria-label="Buscar pergunta" placeholder="Buscar por texto ou P…" value={search} onChange={e=>setSearch(e.target.value)}/>
-          <div className="space-y-1">
-            {filtered.map(q=><button key={q.id} type="button" aria-pressed={q.id===selectedId} data-testid={"studio-question-"+q.id} onClick={()=>selectQuestion(q.id)} className={"block w-full min-w-0 rounded-xl border p-3 text-left "+(q.id===selectedId?"border-violet-400/70 bg-violet-500/15":"border-slate-800 bg-slate-900/70 hover:border-slate-600")}><span className="block text-[10px] font-bold text-violet-300">P{position.get(q.id)} {q.parentQuestionId?"· Ramo de P"+(position.get(q.parentQuestionId)||"?"):"· Principal"}</span><span className="mt-1 block break-words text-sm font-semibold">{q.question}</span>{q.triggerOption&&<span className="mt-1 block break-words text-[11px] text-cyan-300">Se: {q.triggerOption}</span>}</button>)}
-            {!filtered.length&&<p className="text-xs text-slate-400">Nenhuma pergunta encontrada.</p>}
+          <div className="grid grid-cols-2 gap-1">
+            <button type="button" className={button+" !px-2"} disabled={!branchIds.length||searching} onClick={()=>setCollapsed(new Set<number>())}>Expandir todos</button>
+            <button type="button" className={button+" !px-2"} disabled={!branchIds.length||searching} onClick={()=>setCollapsed(new Set(branchIds))}>Recolher todos</button>
           </div>
+          {searching&&<p role="status" className="text-xs text-slate-400">{navigation?.matchedCount??visible.length} resultado(s). A busca mostra também o caminho até cada resultado.</p>}
+          <ul aria-label="Árvore de perguntas" className="space-y-1">
+            {visible.map(node=>{
+              const q=node.question, count=incomingCounts.get(q.id)||0;
+              return <li key={q.id} className="flex min-w-0 items-start gap-1" style={{paddingInlineStart:Math.min(node.depth,3)*6}}>
+                {node.childCount>0&&<button type="button" data-testid={"studio-toggle-"+q.id} aria-expanded={node.expanded} aria-label={(node.expanded?"Recolher":"Expandir")+" subperguntas de P"+node.number} disabled={searching} className={button+" min-w-11 shrink-0 !px-2"} onClick={()=>toggleBranch(q.id)}><span aria-hidden="true">{node.expanded?"−":"+"}</span></button>}
+                <button type="button" aria-pressed={q.id===selectedId} data-testid={"studio-question-"+q.id} onClick={()=>selectQuestion(q.id)} className={"block min-w-0 flex-1 rounded-xl border p-3 text-left "+(q.id===selectedId?"border-violet-400/70 bg-violet-500/15":"border-slate-800 bg-slate-900/70 hover:border-slate-600")}>
+                  <span className="block break-words text-[10px] font-bold text-violet-300">P{node.number} {node.detached?"· Vínculo inconsistente":q.parentQuestionId?"· Ramo de P"+(position.get(q.parentQuestionId)||"?")+" · Nível "+node.depth:"· Principal"}</span>
+                  <span className="mt-1 block break-words text-sm font-semibold">{q.question}</span>
+                  {q.triggerOption&&<span className="mt-1 block break-words text-[11px] text-cyan-300">Se: {q.triggerOption}</span>}
+                  {node.childCount>0&&<span className="mt-1 block text-[11px] text-slate-400">{node.childCount} subpergunta(s) direta(s)</span>}
+                  {count>0&&<span className="mt-1 block text-[11px] text-cyan-200">{count} regra(s) de destino</span>}
+                </button>
+              </li>;
+            })}
+          </ul>
+          {!visible.length&&<p className="text-xs text-slate-400">Nenhuma pergunta encontrada.</p>}
         </aside>
         <section aria-label="Regras da pergunta" data-testid="question-studio-rules" className={(mobilePane==="rules"?"block":"hidden")+" min-w-0 space-y-4 p-3 lg:block lg:overflow-y-auto sm:p-4"}>
           {notice&&<p role="status" className="rounded-xl border border-violet-500/30 bg-violet-500/10 p-3 text-xs text-violet-100">{notice}</p>}

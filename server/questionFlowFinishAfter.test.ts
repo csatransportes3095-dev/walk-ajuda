@@ -143,3 +143,41 @@ describe("visual question studio preserves the live flow engine",()=>{
     expect(studioSignature(qs)).not.toBe(studioSignature(qs.map(q=>({...q,sortOrder:q.sortOrder+1}))));
   });
 });
+
+
+describe("ADM expandable tree navigation",()=>{
+  const make=(id:number,question:string,sortOrder:number,parentQuestionId:number|null=null,triggerOption:string|null=null)=>({id,question,sortOrder,parentQuestionId,triggerOption,fieldType:"text",options:null,isRequired:1});
+  it("collapses only descendants and preserves stable P numbers and arbitrary depths",async()=>{
+    const {studioOrderedTree,studioTreeNavigation}=await import("../client/src/lib/conditionalQuestionFlow");
+    const qs=studioOrderedTree([make(4,"Profunda",3,3),make(1,"Raiz",0),make(2,"Ramo",1,1,"SIM"),make(3,"Nível três",2,2),make(5,"Destino",4)]);
+    const full=studioTreeNavigation(qs,new Set<number>(),"");
+    expect(full.visible.map(n=>[n.question.id,n.number,n.depth])).toEqual([[1,1,0],[2,2,1],[3,3,2],[4,4,3],[5,5,0]]);
+    expect(full.nodes[0].childCount).toBe(1);
+    expect(studioTreeNavigation(qs,new Set([2]),"").visible.map(n=>n.question.id)).toEqual([1,2,5]);
+    expect(studioTreeNavigation(qs,new Set([1]),"").visible.map(n=>[n.question.id,n.number])).toEqual([[1,1],[5,5]]);
+  });
+  it("search reveals ancestors, matches accents and exact P numbers, and never modifies collapse state",async()=>{
+    const {studioOrderedTree,studioTreeNavigation}=await import("../client/src/lib/conditionalQuestionFlow");
+    const qs=studioOrderedTree([make(1,"Raiz",0),make(2,"Opções",1,1),make(3,"Detalhe",2,2,"NÃO"),make(4,"Outra",3)]);
+    const collapsed=new Set([1,2]);
+    const hit=studioTreeNavigation(qs,collapsed,"opcoes");
+    expect(hit.matchedCount).toBe(1);
+    expect(hit.visible.map(n=>n.question.id)).toEqual([1,2]);
+    expect(hit.visible[0].expanded).toBe(true);
+    expect(hit.visible[1].expanded).toBe(false);
+    expect(studioTreeNavigation(qs,collapsed,"P3").visible.map(n=>n.question.id)).toEqual([1,2,3]);
+    expect(studioTreeNavigation(qs,collapsed,"nao").visible.map(n=>n.question.id)).toEqual([1,2,3]);
+    expect(studioTreeNavigation(qs,collapsed,"inexistente").visible).toEqual([]);
+    expect([...collapsed]).toEqual([1,2]);
+    expect(studioTreeNavigation(qs,collapsed,"").visible.map(n=>n.question.id)).toEqual([1,4]);
+  });
+  it("exposes broken parent links and cycles once without creating duplicate visual nodes",async()=>{
+    const {studioOrderedTree,studioTreeNavigation}=await import("../client/src/lib/conditionalQuestionFlow");
+    const qs=studioOrderedTree([make(1,"Raiz",0),make(2,"Órfã",1,999),make(3,"Ciclo A",2,4),make(4,"Ciclo B",3,3),make(5,"Auto vínculo",4,5)]);
+    const result=studioTreeNavigation(qs,new Set<number>(),"");
+    expect(result.visible.map(n=>n.question.id)).toEqual([1,2,3,4,5]);
+    expect(result.visible.filter(n=>n.detached).map(n=>n.question.id)).toEqual([2,3,5]);
+    expect(result.visible.find(n=>n.question.id===4)?.depth).toBe(1);
+    expect(studioTreeNavigation([...qs,qs[0]],new Set<number>(),"").visible).toHaveLength(5);
+  });
+});
