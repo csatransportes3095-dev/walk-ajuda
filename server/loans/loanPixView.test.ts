@@ -1,7 +1,7 @@
 import {describe,it,expect} from "vitest";
 import fs from "node:fs";
 import path from "node:path";
-import {canCopyLoanPix,loanPixCanStart,loanPixCanResume,loanPixCanAutoRecover,loanPixRemainingSeconds,loanPixStatusText,type LoanPixViewCharge,type LoanPixViewStatus} from "../../client/src/lib/loanPixView";
+import {canCopyLoanPix,loanPixCanStart,loanPixCanResume,loanPixCanAutoRecover,loanPixRemainingSeconds,loanPixStatusText,loanPixResumeTarget,type LoanPixResumeTarget,type LoanPixViewCharge,type LoanPixViewStatus} from "../../client/src/lib/loanPixView";
 const charge:LoanPixViewCharge={externalId:"loan_example",purpose:"full",status:"pending",amountCents:12500,pixCopyPaste:"mock-code",
   expiresAt:"2026-12-04T22:05:00Z",serverNow:"2026-12-04T22:00:00Z"};
 const status:LoanPixViewStatus={mode:"automatic",serverNow:charge.serverNow,installmentStatus:"pendente",settled:false,
@@ -48,6 +48,13 @@ describe("loan PIX customer view",()=>{
     expect(loanPixStatusText({...status,settled:true,attempt:null})).toBe("Pagamento registrado");
     expect(loanPixStatusText({...status,settled:true,attempt:{...status.attempt!,state:"review"}})).toContain("análise");
   });
+  it("auto opens exactly one existing payable candidate and never guesses among several",()=>{
+    const target:LoanPixResumeTarget={id:1,number:3,loanId:7,amountCents:8400,purpose:"full",state:"pending"};
+    expect(loanPixResumeTarget([target])).toEqual(target);
+    expect(loanPixResumeTarget([{...target,id:0}])).toBeNull();
+    expect(loanPixResumeTarget([])).toBeNull();
+    expect(loanPixResumeTarget([target,{...target,id:2}])).toBeNull();
+  });
   it("polls without posting a charge and binds recovery to the original attempt",()=>{
     const root=path.resolve(import.meta.dirname,"../..");
     const router=fs.readFileSync(path.join(root,"server/routers/loans.ts"),"utf8");
@@ -60,6 +67,11 @@ describe("loan PIX customer view",()=>{
     expect(dialog).toContain("refetchInterval:5000");
     expect(dialog).toContain("resumeExternalId:recoveryId,resumeOnly:true");
     expect(router).toContain("new Date(), !input.resumeOnly");
+    expect(router).toContain('"terminalUnpaid" in result && result.terminalUnpaid');
+    expect(router).toContain("await reconcileLoanPixPayment(db,attempt.externalId,provider,loanPixSettlementHooks)");
+    expect(router).toContain('a.customer_id=${Number(mainCustomer.id)}');
+    expect(router).toContain("a.active_installment_id=a.installment_id");
+    expect(dialog).toContain("const shouldRecover=!!recoveryId&&!!recoveryPurpose&&!showCode&&!codeAlreadyReceived");
     expect(dialog).not.toContain(">Recuperar PIX anterior");
     expect(dialog).not.toContain(">Atualizar situação");
     expect(dialog).toContain("QRCodeSVG value={charge.pixCopyPaste!}");
