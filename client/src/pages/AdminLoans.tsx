@@ -124,6 +124,7 @@ type EditableLoanStatus = "pendente" | "aprovado" | "reprovado" | "cancelado" | 
 
 export default function AdminLoans() {
   const [tab, setTab] = useState<TabId>("dashboard");
+  const [pixReference,setPixReference]=useState("");
   return (
     <div className="min-h-screen bg-background">
       <AdminHeader title="Empréstimos" icon="💳" backTo="/admin/codes" />
@@ -146,19 +147,19 @@ export default function AdminLoans() {
           ] as [TabId, string][]).map(([id, label]) => (
             <Button key={id} size="sm" variant={tab === id ? "default" : "outline"}
               className={tab !== id ? "bg-transparent border-border text-muted-foreground hover:text-foreground" : ""}
-              onClick={() => setTab(id)}>
+              onClick={() => {setPixReference("");setTab(id);}}>
               {label}
             </Button>
           ))}
         </div>
 
         {tab === "dashboard" && <DashboardTab />}
-        {tab === "loans"     && <LoansTab />}
+        {tab === "loans"     && <LoansTab onOpenPix={externalId=>{setPixReference(externalId);setTab("pixreconciliation");}}/>}
         {tab === "clients"   && <ClientsTab />}
         {tab === "access"    && <AccessControlTab />}
         {tab === "profiles"  && <ProfilesTab />}
         {tab === "pix"       && <PixTab />}
-        {tab === "pixreconciliation" && <LoanPixReconciliation />}
+        {tab === "pixreconciliation" && <LoanPixReconciliation key={pixReference||"all"} initialExternalId={pixReference}/> }
         {tab === "latefee"  && <LateFeeTab />}
         {tab === "h2score" && <H2ScoreTab />}
         {tab === "financeiro" && <FinanceiroTab />}
@@ -484,7 +485,7 @@ function ClientInfoCard({
 }
 
 // ─── Empréstimos ─────────────────────────────────────────────────────────────
-function LoansTab() {
+function LoansTab({onOpenPix}:{onOpenPix:(externalId:string)=>void}) {
   const [search, setSearch] = useState("");
   const [loanTab, setLoanTab] = useState<"ativos" | "finalizados" | "aguardando_pagamento" | "atrasado" | "em_analise" | "pago_hoje" | "todos" | "pendente" | "aprovado" | "solicitacoes_novas" | "arquivados">("ativos");
   const [statusFilter, setStatusFilter] = useState("todos");
@@ -586,7 +587,7 @@ function LoansTab() {
 
   // Mapeia a aba selecionada para o filtro de status
   const tabStatusFilter = loanTab;
-  const { data: loans = [], isLoading } = trpc.loans.listLoans.useQuery({ search, status: tabStatusFilter });
+  const { data: loans = [], isLoading } = trpc.loans.listLoans.useQuery({ search, status: tabStatusFilter },{refetchOnWindowFocus:true,refetchInterval:30000});
   // Alertas de score D
   const { data: scoreDAlerts = [] } = trpc.loans.getScoreDAlerts.useQuery();
   // Aplica taxas automáticas ao montar o componente
@@ -1022,6 +1023,7 @@ function LoansTab() {
           const h2ColorClass = h2Color === 'cyan' ? 'border-cyan-400/35 bg-cyan-500/10' : h2Color === 'amber' ? 'border-amber-400/35 bg-amber-500/10' : h2Color === 'slate' ? 'border-slate-300/35 bg-slate-400/10' : 'border-orange-400/35 bg-orange-500/10';
           const h2BarClass = h2Color === 'cyan' ? 'bg-cyan-400' : h2Color === 'amber' ? 'bg-amber-400' : h2Color === 'slate' ? 'bg-slate-300' : 'bg-orange-400';
           const focusInst = loan.focusInstallment as any | null;
+          const focusPix=loan.focusPixAttempt as {externalId:string;state:string;amountCents:number;active:boolean;reviewReason:string|null;hasBankCharge:boolean}|undefined;
           const focusReason = String(focusInst?.focusReason || '');
           const focusIsReview = focusReason === 'proof_review';
           const focusIsOverdue = focusReason === 'overdue';
@@ -1367,6 +1369,13 @@ function LoansTab() {
                       </div>
                     </div>
 
+                    {focusPix&&<div data-testid="loan-focus-pix" className="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-cyan-500/30 bg-cyan-950/30 p-3">
+                      <div className="min-w-0 flex-1"><p className="text-xs font-bold text-cyan-200">PIX da parcela · {fmt(focusPix.amountCents/100)}</p>
+                        <p className="mt-1 text-xs text-white/75">{focusPix.reviewReason==="bank_activity_after_release"||focusPix.reviewReason==="bank_activity_after_settlement"?"Movimentação bancária requer análise":focusPix.state==="review"?"Em análise financeira":focusPix.state==="settled"?"Pagamento confirmado":focusPix.state==="released"?"Cobrança encerrada sem pagamento":focusPix.state==="awaiting_settlement"?"Recebido pelo banco · conferindo baixa":focusPix.state==="reserved"?"Emissão ainda não concluída":"PIX anterior aguardando confirmação bancária"}</p>
+                        {focusPix.active&&<p className="mt-1 text-xs text-amber-300">Confira a cobrança antes de registrar pagamento manual.</p>}
+                      </div>
+                      <Button type="button" variant="outline" size="sm" className="max-w-full whitespace-normal" onClick={()=>onOpenPix(focusPix.externalId)}>Ver conciliação PIX</Button>
+                    </div>}
                     {!focusIsLastPaid && (
                       <div className={`mt-3 grid gap-2 border-t border-white/10 pt-3 ${
                         focusIsReview && focusInst.proofUrl ? 'grid-cols-2 sm:grid-cols-4' : 'grid-cols-2 sm:grid-cols-3'
