@@ -558,7 +558,7 @@ export function QuestionFlowEditor({ question: entryQuestion, questions: entryQu
         <section aria-label="Regras da pergunta" data-testid="question-studio-rules" className={(mobilePane==="rules"?"block":"hidden")+" min-w-0 space-y-4 p-3 lg:block lg:overflow-y-auto sm:p-4"}>
           {management&&!management.active&&management.global(openManagement,ready&&!locked)}
           {notice&&<p role="status" className="rounded-xl border border-violet-500/30 bg-violet-500/10 p-3 text-xs text-violet-100">{notice}</p>}
-          {management?.active?management.panel(questions,refreshManagement):creating?<section aria-label="Criar pergunta" className="space-y-3 rounded-xl border border-cyan-500/30 bg-slate-900/70 p-3">
+          {management?.active?<fieldset disabled={management.pending} className="min-w-0 border-0 p-0">{management.panel(questions,refreshManagement)}</fieldset>:creating?<section aria-label="Criar pergunta" className="space-y-3 rounded-xl border border-cyan-500/30 bg-slate-900/70 p-3">
             <h3 className="font-bold">{creating.parentId?"Nova pergunta neste ramo":"Nova pergunta principal"}</h3>
             {creating.parentId&&<p className="text-xs text-cyan-300">P{position.get(creating.parentId)} · Se: {creating.trigger}</p>}
             <label className="block space-y-1 text-xs">Pergunta<input aria-label="Texto da nova pergunta" className={control} value={creating.question} onChange={e=>setCreating({...creating,question:e.target.value})}/></label>
@@ -838,7 +838,9 @@ export function QuestionFormManager({opt,productId,allProducts}:{
                         if (!copyFromOptionId) return;
                         const latest=await refresh();
                         if (!window.confirm(`Substituir TODAS as ${latest.length} perguntas atuais pelas da opção selecionada?`)) return;
-                        const result=await copyFromMut.mutateAsync({fromOptionId:copyFromOptionId,toOptionId:opt.id,toProductId:productId});
+                        const source=copyFromOptionId;
+                        cancel();
+                        const result=await copyFromMut.mutateAsync({fromOptionId:source,toOptionId:opt.id,toProductId:productId});
                         if(!result.success)throw new Error("Cópia não confirmada.");
                         const confirmed=await refresh();
                         if(confirmed.length!==result.count)throw new Error("Confira as perguntas copiadas antes de repetir.");
@@ -873,11 +875,13 @@ export function QuestionFormManager({opt,productId,allProducts}:{
                 <Button onClick={() => void write(async () => {
                   if (!newQText.trim()) { toast.error("Pergunta obrigatória"); return; }
                   if (newQPresentation === 'audio' && !newQPromptAudioFile) { toast.error('Escolha o áudio da pergunta.'); return; }
+                  let writeStarted=false;
                   try {
                     const latest=await refresh();
                     if(newQParentId&&!latest.some(q=>q.id===newQParentId&&questionLabels(q).includes(newQTriggerOption)))throw new Error("A resposta de origem mudou. Selecione o ramo novamente.");
                     const labels=newQOptions.split(",").map(x=>x.trim()).filter(Boolean);
                     if(newQType==="select"&&(labels.length<2||new Set(labels.map(normalizeManagerLabel)).size!==labels.length))throw new Error("Informe pelo menos duas respostas distintas.");
+                    writeStarted=true;
                     const created = await createQMut.mutateAsync({
                       productId, optionId: opt.id, question: newQText, fieldType: newQType,
                       options: newQType === 'select' ? (() => {
@@ -903,7 +907,10 @@ export function QuestionFormManager({opt,productId,allProducts}:{
                     setNewActive(false);
                     setOptionColors({}); setBlockingOptions({}); setNewQText(''); setNewQOptions(''); setNewQRequired(true); setNewQParentId(null); setNewQTriggerOption(''); setNewQPresentation('text'); setNewQShowTextWithAudio(false); setNewQPromptAudioFile(null); setNewQHelpText(''); setNewQAudioMin('1'); setNewQAudioMax('120'); setNewQAllowRerecord(true); setNewQAllowFileUpload(true);
                     toast.success('Pergunta criada!');
-                  } catch (error: any) { toast.error(error?.message || 'Erro ao criar a pergunta.'); }
+                  } catch (error: any) {
+                    if(writeStarted){cancel();await refresh().catch(()=>{});}
+                    toast.error((writeStarted?"Confira se a pergunta foi criada antes de repetir. ":"")+(error?.message||"Erro ao criar a pergunta."));
+                  }
                 })} className="bg-purple-600 hover:bg-purple-700 text-white text-xs" size="sm" disabled={writing || createQMut.isPending || uploadQuestionPromptAudioMut.isPending}>
                   <Plus className="w-3 h-3" /> Criar pergunta
                 </Button>
@@ -1056,11 +1063,13 @@ export function QuestionFormManager({opt,productId,allProducts}:{
                                 toast.error('Envie o áudio da pergunta antes de salvar.');
                                 return;
                               }
+                              let writeStarted=false;
                               try {
                                 const latest=await refresh();
                                 const live=latest.find(item=>item.id===q.id);
                                 if(!live||JSON.stringify(live)!==editBaseline.current)throw new Error("A pergunta mudou. Cancele e abra novamente antes de salvar.");
                                 const editedOptions=preserveEditedOptions(live,editQType,editQOptions,latest);
+                                writeStarted=true;
                                 const result=await updateQMut.mutateAsync({
                                   id: q.id,
                                   question: editQText,
@@ -1089,7 +1098,10 @@ export function QuestionFormManager({opt,productId,allProducts}:{
                                 setEditQPromptAudioFile(null);
                                 setEditingQId(null);
                                 toast.success('Pergunta atualizada!');
-                              } catch (error: any) { toast.error(error?.message || 'Erro ao salvar a pergunta.'); }
+                              } catch (error: any) {
+                                if(writeStarted){cancel();await refresh(q.id).catch(()=>{});}
+                                toast.error((writeStarted?"Confira a gravação antes de repetir. ":"")+(error?.message||"Erro ao salvar a pergunta."));
+                              }
                             })}
                             disabled={!editQText.trim() || writing || updateQMut.isPending}
                             className="px-3 py-1.5 bg-purple-600 hover:bg-purple-700 disabled:opacity-50 text-white rounded text-xs font-semibold"
