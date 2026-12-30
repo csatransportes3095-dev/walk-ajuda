@@ -314,75 +314,254 @@ function OptionPriceModelsEditor({ optionId }: { optionId: number }) {
 // Componente completo para cada opção: documentos dinâmicos + perguntas
 // Configuração de fluxo por resposta: metadados no JSON de opções já existente.
 // Perguntas cadastradas e seus IDs não são modificados.
-export function QuestionFlowEditor({ question, questions, save }: {
+export function QuestionFlowEditor({ question: entryQuestion, questions: entryQuestions, save }: {
   question: QuestionType;
   questions: QuestionType[];
   save: (id: number, options: string) => Promise<void>;
 }) {
-  const parsed = (() => {
-    try {
-      const raw = JSON.parse(question.options || '[]');
-      if (Array.isArray(raw)) return raw.map((item: any) => typeof item === 'string' ? { label: item } : { ...item });
-    } catch {}
-    return (question.options || '').split(',').map(label => label.trim()).filter(Boolean).map(label => ({ label }));
-  })() as Array<{label:string; color?:string; blocking?:boolean; flowAction?:string; flowTarget?:number; flowMessage?:string; flowTargetSourceId?:number; flowTargetPath?:string}>;
-  const [rows, setRows] = useState(parsed);
-  const [saving, setSaving] = useState(false);
-  const updateRow = (idx: number, patch: object) => setRows(prev => prev.map((row, i) => i === idx ? { ...row, ...patch } : row));
-  const endpointFor = (row: typeof rows[number]) => resolveFinishAfterTarget(questions, question.id, row.label, row);
-  if (question.fieldType !== 'select' || !parsed.length) return null;
-  return <div className="mt-2 ml-6 rounded-lg border border-purple-500/30 bg-purple-500/5 p-3 space-y-3">
-    <p className="text-xs font-bold text-purple-300">Controle de fluxo por resposta</p>
-    <p className="text-[10px] text-gray-400">Sem configuração: segue o formulário atual. Encerrar termina apenas as perguntas, não o pedido.</p>
-    {rows.map((row, i) => <div key={i} className="rounded border border-white/10 p-2 space-y-2">
-      <p className="text-xs text-white">{row.label}</p>
-      <select aria-label={`Ação quando responder ${row.label}`} style={whiteInputStyle} value={row.flowAction || 'continue'} onChange={e => updateRow(i, {
-        flowAction:e.target.value,
-        ...(e.target.value === 'finish_after' || row.flowAction === 'finish_after' ? {flowTarget:undefined,flowTargetSourceId:undefined,flowTargetPath:undefined} : {}),
-      })}>
-        <option value="continue">Continuar normalmente</option>
-        <option value="jump">Pular para pergunta</option>
-        <option value="finish">Encerrar questionário</option>
-        <option value="finish_after">Encerrar após uma pergunta específica</option>
-        <option value="message">Encerrar com mensagem</option>
-      </select>
-      {row.flowAction === 'jump' && <select aria-label="Pergunta de destino" style={whiteInputStyle} value={row.flowTarget || ''} onChange={e => updateRow(i, {flowTarget:Number(e.target.value)})}>
-        <option value="">Selecionar pergunta</option>
-        {questions.filter(q => q.id !== question.id && !q.parentQuestionId && q.sortOrder > question.sortOrder).map(q => <option key={q.id} value={q.id}>{q.question}</option>)}
-      </select>}
-      {row.flowAction === 'finish_after' && <div className="space-y-2">
-        <label className="block text-xs font-semibold text-cyan-200">
-          Última pergunta quando responder {row.label}
-          <select aria-label={`Última pergunta quando responder ${row.label}`} style={whiteInputStyle} value={endpointFor(row)?.id || ''} onChange={e => {
-            const destination = getFinishAfterTargets(questions, question.id, row.label).find(t => t.id === Number(e.target.value));
-            updateRow(i, {flowTarget:destination?.id,flowTargetSourceId:question.id,flowTargetPath:destination?.path});
-          }}>
-            <option value="">Selecionar última pergunta</option>
-            {getFinishAfterTargets(questions, question.id, row.label).map(t => <option key={t.id} value={t.id}>{t.label}</option>)}
-          </select>
-        </label>
-        <p className="text-[11px] text-gray-300">Segue a sequência normal. Ao chegar à pergunta escolhida e concluir a resposta, termina o questionário. Se o caminho não passar por ela, continua normalmente. O pedido e as etapas de cadastro permanecem.</p>
-        {!endpointFor(row) && <p role="status" className="text-[11px] text-amber-300">Escolha uma pergunta posterior compatível com esta resposta. Destinos removidos ou ambíguos precisam ser configurados novamente.</p>}
-      </div>}
-      {row.flowAction === 'message' && <input aria-label="Mensagem de encerramento" style={whiteInputStyle} value={row.flowMessage || ''} placeholder="Mensagem apresentada ao cliente" onChange={e => updateRow(i, {flowMessage:e.target.value})}/>}
-    </div>)}
-    <button type="button" disabled={saving || rows.some(r => (r.flowAction === 'jump' && !r.flowTarget) || (r.flowAction === 'finish_after' && !endpointFor(r)))} onClick={async () => {
-      setSaving(true);
-      try {
-        const savedRows = rows.map(row => {
-          if (row.flowAction !== 'finish_after') return row;
-          const destination = endpointFor(row);
-          if (!destination) throw new Error('Selecione uma última pergunta válida.');
-          return {...row,flowTarget:destination.id,flowTargetSourceId:question.id,flowTargetPath:destination.path};
-        });
-        await save(question.id, JSON.stringify(savedRows));
-        toast.success('Fluxo salvo sem alterar as perguntas');
-      } catch (error: any) { toast.error(error?.message || 'Erro ao salvar fluxo'); }
-      finally { setSaving(false); }
-    }} className="px-3 py-2 text-xs rounded bg-purple-600 text-white disabled:opacity-50">
-      {saving ? 'Salvando...' : 'Salvar fluxo'}
-    </button>
-  </div>;
+  // A real modal in the browser top layer: no nested indentation, DOM
+  // relocation, or changes to the legacy tree, audio editor, or copy controls.
+  const dialogRef = useRef<HTMLDialogElement>(null);
+  const titleId = React.useId();
+  const [opened,setOpened] = useState(true);
+  const [selectedId,setSelectedId] = useState(entryQuestion.id);
+  const [search,setSearch] = useState("");
+  const [mobilePane,setMobilePane] = useState<"questions"|"rules"|"preview">("rules");
+  const [tools,setTools] = useState<typeof import("@/lib/conditionalQuestionFlow")|null>(null);
+  const [vehicleKind,setVehicleKind] = useState<((label:string)=>string|null|undefined)>(()=>()=>null);
+  const [loadError,setLoadError] = useState(false);
+  const [draft,setDraft] = useState<{id:number;signature:string;rows:import("@/lib/conditionalQuestionFlow").StudioOption[]}|null>(null);
+  const [busy,setBusy] = useState(false);
+  const busyRef = useRef(false);
+  const [notice,setNotice] = useState("");
+  const [answers,setAnswers] = useState<Record<number,string>>({});
+  const [answerText,setAnswerText] = useState("");
+  const [creating,setCreating] = useState<{parentId:number|null;trigger:string;question:string;type:"text"|"select"|"textarea";options:string;required:boolean}|null>(null);
+  const optionId = entryQuestion.optionId;
+  const validOption = Number.isSafeInteger(optionId) && Number(optionId)>0;
+  const utils = trpc.useUtils();
+  const query = trpc.productQuestions.listByOption.useQuery({optionId:Number(optionId)||0},{enabled:opened&&validOption,staleTime:0,refetchOnMount:"always",refetchOnWindowFocus:false});
+  const createMutation = trpc.productQuestions.create.useMutation();
+  const questions = (query.data || entryQuestions) as QuestionType[];
+  const question = questions.find(q=>q.id===selectedId) || null;
+  const ready = validOption && query.isSuccess && !query.isError && !query.isFetching && !!tools;
+  useEffect(()=>{
+    let current=true;
+    // Load the actual resolver and catalog only for the visual workspace.
+    Promise.all([import("@/lib/conditionalQuestionFlow"),import("@shared/vehicleCatalog")])
+      .then(([engine,catalog])=>{if(current){setTools(engine);setVehicleKind(()=>catalog.getVehicleQuestionKind);}})
+      .catch(()=>{if(current)setLoadError(true);});
+    return ()=>{current=false;};
+  },[]);
+  useEffect(()=>{
+    const dialog=dialogRef.current;
+    if(!dialog)return;
+    if(opened&&!dialog.open)dialog.showModal();
+    else if(!opened&&dialog.open)dialog.close();
+  },[opened]);
+  const control="min-h-11 w-full min-w-0 rounded-xl border border-slate-600 bg-slate-950 px-3 py-2 text-sm text-slate-100 focus-visible:outline-2 focus-visible:outline-violet-400 disabled:opacity-50";
+  const button="min-h-11 rounded-xl border border-slate-700 bg-slate-900 px-3 py-2 text-xs font-semibold text-slate-100 hover:bg-slate-800 focus-visible:outline-2 focus-visible:outline-violet-400 disabled:opacity-50";
+  const primary="min-h-11 rounded-xl bg-violet-600 px-4 py-2 text-sm font-semibold text-white hover:bg-violet-500 focus-visible:outline-2 focus-visible:outline-violet-300 disabled:opacity-50";
+  const actionNames:Record<string,string>={continue:"Continuar normalmente",jump:"Pular para pergunta",finish:"Encerrar questionário",finish_after:"Encerrar após uma pergunta específica",message:"Encerrar com mensagem"};
+  const parsed=question&&tools?tools.studioOptions(question):{rows:[],valid:false};
+  const rows=draft?.id===question?.id?draft.rows:parsed.rows;
+  const signature=tools?.studioSignature(questions)||"";
+  const stale=!!draft&&draft.signature!==signature;
+  const duplicateAnswers=!!tools&&new Set(rows.map(r=>tools.normalizeFlowValue(r.label))).size!==rows.length;
+  const selectedEndpoint=(row:typeof rows[number])=>question?resolveFinishAfterTarget(questions,question.id,row.label,row):null;
+  const issueFor=(row:typeof rows[number])=>tools&&question?tools.studioRuleIssue(questions,question,row):null;
+  const canSave=ready&&!!question&&!!draft&&!stale&&!duplicateAnswers&&parsed.valid&&!rows.some(issueFor)&&!busy;
+  const graph=tools?.studioOrderedTree(questions)||questions;
+  const position=new Map(graph.map((q,i)=>[q.id,i+1]));
+  const titleFor=(q:QuestionType)=>"P"+(position.get(q.id)||"?")+" · "+q.question;
+  const getChildren=(id:number,label:string)=>questions.filter(q=>q.parentQuestionId===id&&(!q.triggerOption||tools?.normalizeFlowValue(q.triggerOption)===tools?.normalizeFlowValue(label))).sort((a,b)=>a.sortOrder-b.sortOrder);
+  const filtered=graph.filter(q=>!search.trim()||titleFor(q).toLocaleLowerCase("pt-BR").includes(search.trim().toLocaleLowerCase("pt-BR"))||String(q.id)===search.trim());
+  const audit=tools?.studioAudit(questions)||[];
+  const savedRules=tools?.extractFlowRules(questions)||[];
+  const previewQuestions=question&&draft?.id===question.id?questions.map(q=>q.id===question.id?{...q,options:JSON.stringify(rows)}:q):questions;
+  const preview=tools?.studioPreview(previewQuestions,answers,vehicleKind);
+  const incoming=question?savedRules.filter(r=>r.targetQuestionId===question.id):[];
+  const clearPreview=()=>{setAnswers({});setAnswerText("");};
+  const discard=()=>{setDraft(null);setCreating(null);setNotice("");clearPreview();};
+  const closeStudio=()=>{
+    if(busyRef.current)return;
+    if((draft||creating)&&!window.confirm("Descartar as alterações não salvas do construtor?"))return;
+    discard();setOpened(false);
+  };
+  const selectQuestion=(id:number)=>{
+    if(busyRef.current||id===selectedId){setMobilePane("rules");return;}
+    if((draft||creating)&&!window.confirm("Descartar as alterações não salvas desta pergunta?"))return;
+    discard();setSelectedId(id);setMobilePane("rules");
+  };
+  const updateRow=(idx:number,patch:object)=>{
+    if(!question||!tools||!ready||busyRef.current||stale||creating)return;
+    const updated=rows.map((row,i)=>i===idx?{...row,...patch}:row);
+    setDraft({id:question.id,signature:draft?.signature||signature,rows:updated});
+    clearPreview();setNotice("");
+  };
+  const runSave=async()=>{
+    if(!canSave||!question||!tools||!draft||busyRef.current)return;
+    busyRef.current=true;setBusy(true);setNotice("");
+    let writeStarted=false;
+    try{
+      const fresh=await query.refetch();
+      if(!fresh.isSuccess||!fresh.data)throw new Error("Não foi possível confirmar a versão atual do formulário.");
+      const latest=fresh.data as QuestionType[];
+      if(tools.studioSignature(latest)!==draft.signature)throw new Error("O formulário foi alterado. Descarte o rascunho e revise a versão atual antes de salvar.");
+      const savedRows=rows.map(row=>{
+        if(row.flowAction!=="finish_after")return row;
+        const destination=resolveFinishAfterTarget(latest,question.id,row.label,row);
+        if(!destination)throw new Error("Selecione uma última pergunta válida.");
+        return {...row,flowTarget:destination.id,flowTargetSourceId:question.id,flowTargetPath:destination.path};
+      });
+      const encoded=JSON.stringify(savedRows);
+      writeStarted=true;
+      await save(question.id, JSON.stringify(savedRows));
+      const verified=await query.refetch();
+      if(!verified.isSuccess||verified.data?.find(q=>q.id===question.id)?.options!==encoded)throw new Error("Não foi possível confirmar o valor gravado. Atualize e confira antes de repetir.");
+      setDraft(null);clearPreview();setNotice("Fluxos desta pergunta salvos e conferidos.");
+      toast.success("Fluxos salvos");
+    }catch(error:any){setNotice((writeStarted?"Confira a gravação antes de tentar novamente. ":"")+(error?.message||"Erro ao salvar."));}
+    finally{busyRef.current=false;setBusy(false);}
+  };
+  const beginCreate=(parentId:number|null,trigger:string)=>{
+    if(!ready||busyRef.current)return;
+    if(draft){setNotice("Salve ou descarte os fluxos em edição antes de criar uma pergunta.");return;}
+    if(creating&&!window.confirm("Descartar a nova pergunta que ainda não foi criada?"))return;
+    setCreating({parentId,trigger,question:"",type:"text",options:"",required:true});
+    setMobilePane("rules");setNotice("");
+  };
+  const submitCreate=async()=>{
+    if(!creating||!tools||!ready||busyRef.current||draft||!creating.question.trim())return;
+    const labels=creating.options.split(",").map(x=>x.trim()).filter(Boolean);
+    if(creating.type==="select"&&(labels.length<2||new Set(labels.map(tools.normalizeFlowValue)).size!==labels.length)){setNotice("Informe pelo menos duas respostas distintas.");return;}
+    busyRef.current=true;setBusy(true);setNotice("");
+    let writeStarted=false;
+    try{
+      const fresh=await query.refetch();
+      if(!fresh.isSuccess||!fresh.data)throw new Error("Não foi possível consultar o formulário atual.");
+      const latest=fresh.data as QuestionType[];
+      if(!latest.some(q=>q.id===entryQuestion.id&&q.productId===entryQuestion.productId&&q.optionId===optionId))throw new Error("Opção de origem não confirmada.");
+      if(creating.parentId){
+        const parent=latest.find(q=>q.id===creating.parentId);
+        if(!parent||!tools.studioOptions(parent).rows.some(r=>r.label===creating.trigger))throw new Error("A resposta que ativa este ramo mudou. Selecione o ramo novamente.");
+      }
+      const sortOrder=Math.max(-1,...latest.map(q=>q.sortOrder))+1;
+      writeStarted=true;
+      const result=await createMutation.mutateAsync({productId:entryQuestion.productId,optionId:Number(optionId),question:creating.question.trim(),fieldType:creating.type,options:creating.type==="select"?JSON.stringify(labels.map(label=>({label}))):undefined,isRequired:creating.required,sortOrder,parentQuestionId:creating.parentId,triggerOption:creating.parentId?creating.trigger:null,questionPresentation:"text"});
+      if(!result.success||!result.question)throw new Error(result.message||"Criação não confirmada.");
+      const id=result.question.id;
+      const verified=await query.refetch();
+      await utils.products.list.invalidate();
+      if(!verified.isSuccess||!verified.data?.some(q=>q.id===id&&q.parentQuestionId===creating.parentId))throw new Error("Nova pergunta não confirmada na leitura. Confira antes de repetir.");
+      setCreating(null);setSelectedId(id);clearPreview();setNotice("Pergunta criada neste formulário.");toast.success("Pergunta criada");
+    }catch(error:any){setNotice((writeStarted?"Confira a lista antes de repetir. ":"")+(error?.message||"Erro ao criar."));}
+    finally{busyRef.current=false;setBusy(false);}
+  };
+  const respond=(value:string)=>{
+    if(!preview?.next)return;
+    setAnswers(prev=>({...prev,[preview.next!.id]:value}));setAnswerText("");
+  };
+  const backPreview=()=>{
+    const last=preview?.path.filter(q=>Object.prototype.hasOwnProperty.call(answers,q.id)).at(-1);
+    if(!last)return;
+    setAnswers(prev=>{const next={...prev};delete next[last.id];return next;});setAnswerText("");
+  };
+  const previewRows=preview?.next&&tools?tools.studioOptions(preview.next).rows:[];
+  return <>
+    {!opened&&<button type="button" className={button} onClick={()=>{setOpened(true);setMobilePane("rules");}}>Abrir construtor visual</button>}
+    <dialog ref={dialogRef} aria-labelledby={titleId} onCancel={event=>{event.preventDefault();closeStudio();}}
+      data-testid="question-studio" className="fixed inset-0 m-auto flex h-[94dvh] max-h-[900px] w-[96vw] max-w-[1440px] min-w-0 flex-col overflow-hidden rounded-2xl border border-violet-500/30 bg-slate-950 p-0 text-slate-100 shadow-2xl backdrop:bg-black/80 [&:not([open])]:hidden">
+      <header className="shrink-0 border-b border-slate-800 px-3 py-3 sm:px-5">
+        <div className="flex min-w-0 items-start justify-between gap-3">
+          <div className="min-w-0"><p className="text-[10px] font-bold uppercase tracking-widest text-violet-300">Cards de serviço · formulário atual</p><h2 id={titleId} className="text-lg font-bold sm:text-2xl">Construtor visual de perguntas</h2><p className="text-xs text-slate-400">Escolha uma pergunta, configure cada resposta e teste o caminho.</p></div>
+          <button type="button" onClick={closeStudio} disabled={busy} className={button} aria-label="Fechar construtor"><X className="mx-auto h-5 w-5"/></button>
+        </div>
+        <div className="mt-3 flex flex-wrap gap-2 text-xs text-slate-300"><span className="rounded-lg bg-slate-800 px-2 py-1">{questions.length} perguntas</span><span className="rounded-lg bg-violet-500/15 px-2 py-1 text-violet-200">{savedRules.length} regras de fluxo</span><span className="rounded-lg bg-slate-800 px-2 py-1">{audit.length} avisos de estrutura</span>{draft&&<span className="text-amber-300">Rascunho não salvo</span>}</div>
+        {loadError&&<p role="alert" className="mt-2 text-xs text-rose-300">Não foi possível carregar o simulador. Feche e abra novamente.</p>}
+        {!validOption&&<p role="alert" className="mt-2 text-xs text-amber-300">Opção não identificada. Use o formulário avançado.</p>}
+        {query.isError&&<button className={button} type="button" onClick={()=>void query.refetch()}>Falha ao consultar. Tentar novamente</button>}
+        <nav aria-label="Áreas do construtor" className="mt-3 grid grid-cols-3 gap-1 lg:hidden">
+          {([["questions","Perguntas"],["rules","Fluxos"],["preview","Simular"]] as const).map(([id,label])=><button key={id} type="button" aria-pressed={mobilePane===id} onClick={()=>setMobilePane(id)} className={button+" "+(mobilePane===id?"border-violet-400 bg-violet-500/20":"")}>{label}</button>)}
+        </nav>
+      </header>
+      <div className="grid min-h-0 flex-1 min-w-0 overflow-y-auto lg:grid-cols-[minmax(0,1fr)_minmax(0,1.8fr)_minmax(0,1fr)] lg:overflow-hidden">
+        <aside data-testid="question-studio-list" className={(mobilePane==="questions"?"block":"hidden")+" min-w-0 space-y-3 border-slate-800 p-3 lg:block lg:overflow-y-auto lg:border-r"}>
+          <div className="flex items-center justify-between gap-2"><h3 className="text-sm font-bold">Perguntas</h3><button type="button" disabled={!ready||busy} className={button} onClick={()=>beginCreate(null,"")}><Plus className="mr-1 inline h-4 w-4"/>Nova</button></div>
+          <input className={control} aria-label="Buscar pergunta" placeholder="Buscar por texto ou P…" value={search} onChange={e=>setSearch(e.target.value)}/>
+          <div className="space-y-1">
+            {filtered.map(q=><button key={q.id} type="button" aria-pressed={q.id===selectedId} data-testid={"studio-question-"+q.id} onClick={()=>selectQuestion(q.id)} className={"block w-full min-w-0 rounded-xl border p-3 text-left "+(q.id===selectedId?"border-violet-400/70 bg-violet-500/15":"border-slate-800 bg-slate-900/70 hover:border-slate-600")}><span className="block text-[10px] font-bold text-violet-300">P{position.get(q.id)} {q.parentQuestionId?"· Ramo de P"+(position.get(q.parentQuestionId)||"?"):"· Principal"}</span><span className="mt-1 block break-words text-sm font-semibold">{q.question}</span>{q.triggerOption&&<span className="mt-1 block break-words text-[11px] text-cyan-300">Se: {q.triggerOption}</span>}</button>)}
+            {!filtered.length&&<p className="text-xs text-slate-400">Nenhuma pergunta encontrada.</p>}
+          </div>
+        </aside>
+        <main data-testid="question-studio-rules" className={(mobilePane==="rules"?"block":"hidden")+" min-w-0 space-y-4 p-3 lg:block lg:overflow-y-auto sm:p-4"}>
+          {notice&&<p role="status" className="rounded-xl border border-violet-500/30 bg-violet-500/10 p-3 text-xs text-violet-100">{notice}</p>}
+          {creating?<section aria-label="Criar pergunta" className="space-y-3 rounded-xl border border-cyan-500/30 bg-slate-900/70 p-3">
+            <h3 className="font-bold">{creating.parentId?"Nova pergunta neste ramo":"Nova pergunta principal"}</h3>
+            {creating.parentId&&<p className="text-xs text-cyan-300">P{position.get(creating.parentId)} · Se: {creating.trigger}</p>}
+            <label className="block space-y-1 text-xs">Pergunta<input aria-label="Texto da nova pergunta" className={control} value={creating.question} onChange={e=>setCreating({...creating,question:e.target.value})}/></label>
+            <label className="block space-y-1 text-xs">Tipo de resposta<select aria-label="Tipo da nova pergunta" className={control} value={creating.type} onChange={e=>setCreating({...creating,type:e.target.value as typeof creating.type})}><option value="text">Texto</option><option value="select">Opções</option><option value="textarea">Texto longo</option></select></label>
+            {creating.type==="select"&&<label className="block space-y-1 text-xs">Respostas separadas por vírgula<input aria-label="Respostas da nova pergunta" className={control} value={creating.options} placeholder="SIM, NÃO" onChange={e=>setCreating({...creating,options:e.target.value})}/></label>}
+            <label className="flex min-h-11 items-center gap-2 text-sm"><input type="checkbox" checked={creating.required} onChange={e=>setCreating({...creating,required:e.target.checked})}/>Resposta obrigatória</label>
+            <p className="text-xs text-slate-400">Criação rápida em texto. Para áudio, cores, edição e outras configurações, use o formulário avançado original.</p>
+            <div className="flex flex-wrap gap-2"><button type="button" className={button} disabled={busy} onClick={()=>setCreating(null)}>Cancelar</button><button type="button" className={primary} disabled={busy||!ready||!creating.question.trim()} onClick={()=>void submitCreate()}>Criar pergunta</button></div>
+          </section>:question?<>
+            <section className="rounded-xl bg-slate-900/80 p-3">
+              <p className="text-xs font-semibold text-violet-300">P{position.get(question.id)} · {question.parentQuestionId?"Subpergunta":"Pergunta principal"}</p>
+              <h3 className="mt-1 break-words text-lg font-bold">{question.question}</h3>
+              <p className="mt-2 text-xs text-slate-400">{question.isRequired===1?"Obrigatória":"Opcional"} · {question.fieldType==="select"?"Seleção":question.fieldType==="audio"?"Áudio":"Texto"}{question.triggerOption?" · Se "+question.triggerOption:""}</p>
+              {incoming.length>0&&<div className="mt-3 space-y-1 border-t border-slate-700 pt-2"><p className="text-xs font-semibold text-cyan-300">Esta pergunta é destino de {incoming.length} regra(s)</p>{incoming.map((r,i)=><button key={i} type="button" className="block w-full break-words text-left text-xs text-cyan-200 underline" onClick={()=>selectQuestion(r.questionId)}>P{position.get(r.questionId)} · {r.answer} · {actionNames[r.action]}</button>)}</div>}
+            </section>
+            {question.fieldType!=="select"?<p className="rounded-xl bg-slate-900 p-3 text-sm text-slate-300">Esta pergunta recebe uma resposta livre. As regras por resposta são configuradas nas perguntas de seleção.</p>:!parsed.valid?<p role="alert" className="text-sm text-amber-300">Opções inválidas. Revise a pergunta no formulário avançado.</p>:<>
+              <div><h3 className="text-sm font-bold">Caminhos por resposta ({rows.length})</h3><p className="mt-1 text-xs text-slate-400">Cada resposta pode ter um destino diferente. Use a mesma pergunta principal posterior em vários saltos sem duplicá-la.</p></div>
+              {duplicateAnswers&&<p role="alert" className="text-xs text-amber-300">Há respostas duplicadas. Corrija as opções no editor avançado antes de salvar.</p>}
+              <div className="grid min-w-0 gap-3 xl:grid-cols-2">
+                {rows.map((row,i)=>{
+                  const children=getChildren(question.id,row.label);
+                  const endpoint=selectedEndpoint(row);
+                  return <section key={i} data-testid={"studio-answer-"+i} className="min-w-0 space-y-3 rounded-xl border border-slate-700 bg-slate-900/70 p-3">
+                    <div><p className="text-[10px] font-bold uppercase tracking-wide text-cyan-300">Quando responder</p><h4 className="mt-1 break-words text-base font-bold">{row.label}</h4>{row.blocking===true&&<p className="mt-1 text-xs font-semibold text-rose-300">Bloqueia pedido · regra preservada</p>}</div>
+                    <label className="block space-y-1 text-xs">O que acontece depois?
+                      <select aria-label={"Ação quando responder "+row.label} className={control} value={row.flowAction||"continue"} disabled={!ready||busy||stale} onChange={e=>updateRow(i,{flowAction:e.target.value,...(e.target.value==="finish_after"||row.flowAction==="finish_after"?{flowTarget:undefined,flowTargetSourceId:undefined,flowTargetPath:undefined}:{})})}>
+                        <option value="continue">Continuar normalmente</option><option value="jump">Pular para pergunta</option><option value="finish">Encerrar questionário</option><option value="finish_after">Encerrar após uma pergunta específica</option><option value="message">Encerrar com mensagem</option>
+                        {row.flowAction&&!actionNames[row.flowAction]&&<option value={row.flowAction}>Ação antiga desconhecida</option>}
+                      </select>
+                    </label>
+                    {row.flowAction==="jump"&&<label className="block space-y-1 text-xs">Reutilizar pergunta existente<select aria-label={"Destino quando responder "+row.label} className={control} value={row.flowTarget||""} disabled={!ready||busy||stale} onChange={e=>updateRow(i,{flowTarget:Number(e.target.value)})}><option value="">Escolher destino</option>{tools?.studioJumpTargets(questions,question).map(q=><option key={q.id} value={q.id}>{titleFor(q)}</option>)}</select></label>}
+                    {row.flowAction==="finish_after"&&<label className="block space-y-1 text-xs">Última pergunta<select aria-label={"Última pergunta quando responder "+row.label} className={control} value={endpoint?.id||""} disabled={!ready||busy||stale} onChange={e=>{const destination=getFinishAfterTargets(questions, question.id, row.label).find(t=>t.id===Number(e.target.value));updateRow(i,{flowTarget:destination?.id,flowTargetSourceId:question.id,flowTargetPath:destination?.path});}}><option value="">Escolher última pergunta</option>{getFinishAfterTargets(questions, question.id, row.label).map(t=><option key={t.id} value={t.id}>P{position.get(t.id)} · {t.label}</option>)}</select></label>}
+                    {row.flowAction==="message"&&<label className="block space-y-1 text-xs">Mensagem ao cliente<textarea aria-label={"Mensagem quando responder "+row.label} className={control} value={row.flowMessage||""} disabled={!ready||busy||stale} onChange={e=>updateRow(i,{flowMessage:e.target.value})}/></label>}
+                    {issueFor(row)&&<p role="status" className="text-xs text-amber-300">{issueFor(row)}</p>}
+                    {row.flowAction==="finish_after"&&<p className="text-[11px] text-slate-400">Encerra quando a última pergunta for alcançada e concluída. Caso não seja alcançada, segue normalmente.</p>}
+                    <div className="space-y-1 border-t border-slate-700 pt-2"><p className="text-xs font-semibold text-slate-300">Subperguntas vinculadas ({children.length})</p>{children.map(child=><button key={child.id} type="button" onClick={()=>selectQuestion(child.id)} className="block w-full break-words rounded-lg bg-cyan-500/10 p-2 text-left text-xs text-cyan-200">↳ {titleFor(child)}{!child.triggerOption?" · qualquer resposta":""}</button>)}<button type="button" className={button+" w-full"} disabled={!ready||busy} onClick={()=>beginCreate(question.id,row.label)}>+ Criar pergunta neste ramo</button></div>
+                    {children.length>0&&["jump","finish","message"].includes(row.flowAction||"")&&<p className="text-[11px] text-amber-300">A ação pode pular as subperguntas vinculadas. Teste o caminho.</p>}
+                  </section>;
+                })}
+              </div>
+              <div className="sticky bottom-0 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-700 bg-slate-950 p-3">
+                <span className="text-xs text-slate-400">{stale?"Dados alterados; descarte e revise.":draft?"Alterações não salvas":"Configuração atual"}</span>
+                <div className="flex flex-wrap gap-2">{draft&&<button type="button" className={button} disabled={busy} onClick={discard}>Descartar</button>}<button type="button" className={primary} disabled={!canSave} onClick={()=>void runSave()}>{busy?"Salvando…":"Salvar fluxos"}</button></div>
+              </div>
+            </>}
+          </>:<p className="text-sm text-slate-400">Selecione uma pergunta na lista.</p>}
+        </main>
+        <aside data-testid="question-studio-preview" className={(mobilePane==="preview"?"block":"hidden")+" min-w-0 space-y-3 border-slate-800 p-3 lg:block lg:overflow-y-auto lg:border-l"}>
+          <div><h3 className="text-sm font-bold">Simulador do caminho</h3><p className="mt-1 text-xs text-slate-400">Do início do formulário, com as regras em edição. Não cria pedido, não envia áudio e não executa bloqueios externos.</p></div>
+          {draft&&<p className="text-xs text-amber-300">Prévia do rascunho não salvo.</p>}
+          {preview&&<div className="space-y-2">
+            {preview.path.map((q,i)=><div key={q.id} className={"rounded-lg border p-2 "+(preview.next?.id===q.id?"border-cyan-500/60 bg-cyan-500/10":"border-slate-800 bg-slate-900")}><p className="text-[10px] font-bold text-slate-400">Etapa {i+1} · P{position.get(q.id)}</p><p className="break-words text-xs font-semibold">{q.question}</p>{Object.prototype.hasOwnProperty.call(answers,q.id)&&<p className="mt-1 break-words text-xs text-emerald-300">{answers[q.id]||"Sem resposta"}</p>}</div>)}
+            {preview.status==="answer"&&preview.next&&<div className="space-y-2">
+              {vehicleKind(preview.next.question)&&<p className="text-[11px] text-amber-300">Simulação de caminho; catálogo de veículo não reproduzido aqui.</p>}
+              {previewRows.length>0?previewRows.map((row,i)=><button key={i} type="button" className={button+" w-full break-words text-left"} onClick={()=>respond(row.label)}>{row.label}</button>):preview.next.fieldType==="audio"?<button type="button" className={button+" w-full"} onClick={()=>respond("Áudio anexado")}>Simular resposta em áudio</button>:<><input aria-label="Resposta de teste" className={control} value={answerText} onChange={e=>setAnswerText(e.target.value)} placeholder="Digite uma resposta de teste"/><button type="button" className={button+" w-full"} disabled={preview.next.isRequired===1&&!answerText.trim()} onClick={()=>respond(answerText)}>Responder</button></>}
+            </div>}
+            {preview.status!=="answer"&&<div role="status" className={"rounded-xl border p-3 text-sm "+(preview.status==="blocked"?"border-rose-500/40 text-rose-300":"border-emerald-500/40 text-emerald-300")}>{preview.status==="blocked"?"Pedido bloqueado na simulação":"Questionário encerrado na simulação"}{preview.message&&<p className="mt-1 break-words text-xs">{preview.message}</p>}</div>}
+            <div className="flex flex-wrap gap-2"><button type="button" className={button} disabled={!Object.keys(answers).length} onClick={backPreview}>Voltar resposta</button><button type="button" className={button} onClick={clearPreview}>Reiniciar</button></div>
+          </div>}
+          <section className="space-y-2 border-t border-slate-800 pt-3"><h3 className="text-sm font-bold">Auditoria da estrutura salva</h3>{audit.length===0?<p className="text-xs text-emerald-300">Nenhum aviso nas verificações estruturais.</p>:audit.map((issue,i)=><button type="button" key={i} onClick={()=>selectQuestion(issue.questionId)} className="block w-full break-words rounded-lg border border-amber-500/25 bg-amber-500/10 p-2 text-left text-xs text-amber-200">P{position.get(issue.questionId)||"?"} · {issue.message}</button>)}</section>
+        </aside>
+      </div>
+      <footer className="shrink-0 border-t border-slate-800 px-3 py-2 text-[11px] text-slate-400">As regras do cliente permanecem iguais. Feche o construtor para editar áudio, cores, textos, ordenação e demais recursos do formulário avançado.</footer>
+    </dialog>
+  </>;
 }
 
 function OptionCard({ opt, product, productId, onUpdate, onAutoScheduleChange, onDelete, allProducts, isFirst, isLast, onMoveUp, onMoveDown, saving = false }: {

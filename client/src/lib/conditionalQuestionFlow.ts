@@ -128,3 +128,115 @@ export function applyQuestionFlow<T extends {id:number}>(ordered:T[],answers:Rec
  }
  return {questions:result,ended:false,message:null};
 }
+
+
+// H2 QUESTION STUDIO: read-only inspection and draft helpers. The production
+// resolver above remains byte-identical; nothing here creates an order.
+export type StudioQuestion = FlowQuestion & {
+  question: string; sortOrder: number; parentQuestionId: number | null;
+  triggerOption: string | null; isRequired: number; optionId?: number | null;
+  productId?: number;
+};
+export type StudioOption = {
+  label: string; flowAction?: string; flowTarget?: number; flowTargetSourceId?: number;
+  flowTargetPath?: string; flowMessage?: string; blocking?: boolean; color?: string | null;
+  [key: string]: unknown;
+};
+export function studioOptions(q: Pick<StudioQuestion,"fieldType"|"options">): {rows: StudioOption[]; valid: boolean} {
+  if (q.fieldType !== "select") return {rows:[],valid:true};
+  const raw=q.options || "";
+  try {
+    const parsed:unknown=JSON.parse(raw);
+    if (!Array.isArray(parsed)) return {rows:[],valid:false};
+    if (parsed.some(x=>!(typeof x==="string"&&x.trim() || x&&typeof x==="object"&&typeof x.label==="string"&&x.label.trim()))) return {rows:[],valid:false};
+    return {rows:parsed.map(x=>typeof x==="string"?{label:x}:{...x}),valid:true};
+  } catch {
+    if (/^\s*[\[{"]/.test(raw)) return {rows:[],valid:false};
+    return {rows:raw.split(",").map(label=>label.trim()).filter(Boolean).map(label=>({label})),valid:true};
+  }
+}
+export function studioOrderedTree<T extends StudioQuestion>(questions:T[]): T[] {
+  const result:T[]=[], seen=new Set<number>();
+  const sorted=[...questions].sort((a,b)=>a.sortOrder-b.sortOrder);
+  const visit=(q:T)=>{
+    if(seen.has(q.id))return;
+    seen.add(q.id);result.push(q);
+    sorted.filter(child=>child.parentQuestionId===q.id).forEach(visit);
+  };
+  sorted.filter(q=>!q.parentQuestionId).forEach(visit);
+  // Broken records are listed for diagnosis, never silently discarded.
+  sorted.forEach(visit);
+  return result;
+}
+export function studioSignature(questions: StudioQuestion[]): string {
+  return JSON.stringify([...questions].sort((a,b)=>a.id-b.id).map(q=>[
+    q.id,q.productId,q.optionId,q.question,q.fieldType,q.options,q.parentQuestionId,
+    q.triggerOption,q.sortOrder,q.isRequired,
+  ]));
+}
+export function studioJumpTargets<T extends StudioQuestion>(questions:T[], source:T):T[]{
+  // Same target restrictions as the existing editor.
+  return questions.filter(q=>q.id!==source.id&&!q.parentQuestionId&&q.sortOrder>source.sortOrder);
+}
+export function studioRuleIssue(questions:StudioQuestion[],source:StudioQuestion,row:StudioOption):string|null {
+  if(row.flowAction==="jump"&&!studioJumpTargets(questions,source).some(q=>q.id===Number(row.flowTarget)))return "Destino do salto inválido ou removido.";
+  if(row.flowAction==="finish_after"&&!resolveFinishAfterTarget(questions,source.id,row.label,row))return "Última pergunta inválida, removida ou ambígua.";
+  if(row.flowAction&&!["continue","jump","finish","message","finish_after"].includes(row.flowAction))return "Ação desconhecida; revise antes de salvar.";
+  return null;
+}
+export function studioAudit(questions:StudioQuestion[]){
+  const issues:Array<{questionId:number;message:string}>=[];
+  const byId=new Map(questions.map(q=>[q.id,q]));
+  for(const q of questions){
+    if(q.parentQuestionId&&!byId.has(q.parentQuestionId))issues.push({questionId:q.id,message:"Pergunta-pai não encontrada."});
+    const seen=new Set<number>();
+    let cur:StudioQuestion|undefined=q;
+    while(cur){
+      if(seen.has(cur.id)){issues.push({questionId:q.id,message:"Vínculo circular na árvore."});break;}
+      seen.add(cur.id);cur=cur.parentQuestionId?byId.get(cur.parentQuestionId):undefined;
+    }
+    const parsed=studioOptions(q);
+    if(!parsed.valid)issues.push({questionId:q.id,message:"Opções em formato inválido; revise no editor avançado."});
+    const labels=parsed.rows.map(r=>normalizeFlowValue(r.label));
+    if(new Set(labels).size!==labels.length)issues.push({questionId:q.id,message:"Respostas duplicadas após normalização."});
+    if(q.parentQuestionId&&q.triggerOption){
+      const parent=byId.get(q.parentQuestionId);
+      if(parent?.fieldType==="select"&&!studioOptions(parent).rows.some(r=>normalizeFlowValue(r.label)===normalizeFlowValue(q.triggerOption)))issues.push({questionId:q.id,message:"Resposta que ativa este ramo não existe mais na pergunta-pai."});
+    }
+    for(const row of parsed.rows){
+      const issue=studioRuleIssue(questions,q,row);
+      if(issue)issues.push({questionId:q.id,message:row.label+": "+issue});
+    }
+  }
+  if(byId.size!==questions.length)issues.push({questionId:questions[0]?.id||0,message:"IDs de pergunta duplicados."});
+  return issues;
+}
+export function studioPreview<T extends StudioQuestion>(
+  questions:T[], answers:Record<number,string>, vehicleKind:(label:string)=>string|null|undefined=()=>null,
+) {
+  const ordered:T[]=[], seen=new Set<number>();
+  // Match the visible questionnaire's ordering and vehicle-model rule.
+  // This is a simulation only: no uploads, customer sessions, or checkout.
+  const append=(q:T)=>{
+    if(seen.has(q.id))return;
+    seen.add(q.id);ordered.push(q);
+    const raw=questions.filter(c=>c.parentQuestionId===q.id).sort((a,b)=>a.sortOrder-b.sortOrder);
+    const models=vehicleKind(q.question)==="brand"?raw.filter(c=>vehicleKind(c.question)==="model"):[];
+    const children=models.length?[models[0],...raw.filter(c=>vehicleKind(c.question)!=="model")]:raw;
+    const answer=answers[q.id]?.trim()||"";
+    for(const child of children){
+      const generic=vehicleKind(q.question)==="brand"&&vehicleKind(child.question)==="model";
+      if(generic?!!answer:(!child.triggerOption||normalizeFlowValue(answer)===normalizeFlowValue(child.triggerOption)))append(child);
+    }
+  };
+  questions.filter(q=>!q.parentQuestionId).sort((a,b)=>a.sortOrder-b.sortOrder).forEach(append);
+  const state=applyQuestionFlow(ordered,answers,extractFlowRules(questions));
+  const path:T[]=[];
+  for(const q of state.questions){
+    path.push(q);
+    if(!Object.prototype.hasOwnProperty.call(answers,q.id)||q.isRequired===1&&!answers[q.id]?.trim())return {path,next:q,status:"answer" as const,message:null};
+    const row=studioOptions(q).rows.find(r=>r.label===answers[q.id]);
+    if(row?.blocking===true)return {path,next:null,status:"blocked" as const,message:"Esta resposta bloqueia o pedido."};
+  }
+  return {path,next:null,status:state.message?"message" as const:"finished" as const,message:state.message};
+}

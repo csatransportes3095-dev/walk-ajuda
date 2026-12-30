@@ -91,3 +91,55 @@ describe("finish after a specific question",()=>{
   expect(home).toContain("!includedFlowAnswers.has(q.id)");
  });
 });
+
+
+describe("visual question studio preserves the live flow engine",()=>{
+  it("shows both answers and preserves metadata on rule editing",async()=>{
+    const {studioOptions}=await import("../client/src/lib/conditionalQuestionFlow");
+    const q={fieldType:"select",options:JSON.stringify([{label:"SIM",color:"#00ff00",blocking:true,custom:{keep:1}},{label:"NÃO",flowAction:"message",flowMessage:"Fim"}])};
+    const parsed=studioOptions(q);
+    expect(parsed.valid).toBe(true);
+    expect(parsed.rows.map((r,i)=>i===1?{...r,flowAction:"finish"}:r)[0]).toEqual(JSON.parse(q.options)[0]);
+    expect(studioOptions({fieldType:"select",options:"SIM, NÃO"}).rows).toEqual([{label:"SIM"},{label:"NÃO"}]);
+    expect(studioOptions({fieldType:"select",options:'[{"invalid":1}]'}).valid).toBe(false);
+  });
+  it("allows multiple answers to share one existing later root, without making duplicate questions",async()=>{
+    const {studioJumpTargets,studioPreview}=await import("../client/src/lib/conditionalQuestionFlow");
+    const source={id:1,question:"Origem",fieldType:"select",options:JSON.stringify([{label:"SIM",flowAction:"jump",flowTarget:3},{label:"NÃO",flowAction:"jump",flowTarget:3}]),sortOrder:0,parentQuestionId:null,triggerOption:null,isRequired:1};
+    const branch={...source,id:2,question:"Outra etapa",fieldType:"text",options:null,sortOrder:1};
+    const target={...branch,id:3,question:"Destino comum",sortOrder:2};
+    const qs=[source,branch,target];
+    expect(studioJumpTargets(qs,source).map(q=>q.id)).toEqual([2,3]);
+    for(const answer of ["SIM","NÃO"]){
+      expect(studioPreview(qs,{1:answer}).path.map(q=>q.id)).toEqual([1,3]);
+      expect(studioPreview(qs,{1:answer}).next?.id).toBe(3);
+      expect(studioPreview(qs,{1:answer,3:"ok"}).status).toBe("finished");
+    }
+    expect(qs).toHaveLength(3);
+  });
+  it("stops at required endpoints, follows branches, and preserves inline blocking precedence",async()=>{
+    const {studioPreview}=await import("../client/src/lib/conditionalQuestionFlow");
+    const qs=configured.map(q=>({...q,isRequired:1}));
+    expect(studioPreview(qs,{}).next?.id).toBe(1);
+    expect(studioPreview(qs,{1:"NÃO",3:"NÃO"}).next?.id).toBe(4);
+    expect(studioPreview(qs,{1:"NÃO",3:"NÃO",4:"ok"}).status).toBe("finished");
+    const blocked=qs.map(q=>q.id===1?{...q,options:JSON.stringify([{...meta,blocking:true}])}:q);
+    expect(studioPreview(blocked,{1:"NÃO"}).status).toBe("blocked");
+  });
+  it("reports invalid targets, missing parents, cycles and duplicate normalized answers",async()=>{
+    const {studioAudit,studioOrderedTree,studioSignature}=await import("../client/src/lib/conditionalQuestionFlow");
+    const qs=[
+      {...source,isRequired:1,options:JSON.stringify([{label:"NÃO",flowAction:"jump",flowTarget:900},{label:"NAO"}])},
+      {...deep,isRequired:1,parentQuestionId:999},
+      {...childNo,isRequired:1,parentQuestionId:3},
+    ];
+    const issues=studioAudit(qs);
+    expect(issues.some(i=>i.message.includes("duplicadas"))).toBe(true);
+    expect(issues.some(i=>i.message.includes("salto inválido"))).toBe(true);
+    expect(issues.some(i=>i.message.includes("pai não encontrada"))).toBe(true);
+    expect(issues.some(i=>i.message.includes("circular"))).toBe(true);
+    expect(studioOrderedTree(qs).map(q=>q.id).sort()).toEqual([1,3,4]);
+    expect(studioSignature(qs)).toBe(studioSignature([...qs].reverse()));
+    expect(studioSignature(qs)).not.toBe(studioSignature(qs.map(q=>({...q,sortOrder:q.sortOrder+1}))));
+  });
+});
