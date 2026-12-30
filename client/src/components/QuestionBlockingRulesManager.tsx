@@ -115,6 +115,10 @@ export default function QuestionBlockingRulesManager(){
     setQuestionFilters({...emptyBlockingFilters});setQuestionLimit(25);
   };
   const goNew=()=>{resetForm();setTab("form");};
+  const changeQuestion=()=>{
+    if(message.trim()&&!window.confirm("Trocar a pergunta e limpar a mensagem em edição?"))return;
+    setQuestionId(null);setAnswer("");setTitle("Antes de continuar");setMessage("");setButtonLabel("Voltar e alterar resposta");
+  };
   const beginEdit=(rule:Rule)=>{
     resetForm();setEditingRule(rule);setQuestionId(rule.questionId);setAnswer(rule.answer);
     setTitle(rule.title);setMessage(rule.message);setButtonLabel(rule.buttonLabel);setTab("form");
@@ -168,16 +172,20 @@ export default function QuestionBlockingRulesManager(){
     if(!message.trim()){toast.error("Escreva a mensagem que o cliente deve receber.");return;}
     const key=editingRule?.id||`${questionId}:${answer.trim().toLocaleUpperCase("pt-BR")}`;
     const previous=rules.find(rule=>rule.id===key);
+    if(editingRule&&(!previous||JSON.stringify(previous)!==JSON.stringify(editingRule))){
+      toast.error("Esta regra foi alterada. Volte à lista e abra novamente.");
+      return;
+    }
     const next:Rule={...previous,id:key,questionId,answer:editingRule?editingRule.answer:answer.trim(),title:title.trim()||"Antes de continuar",message:message.trim(),buttonLabel:buttonLabel.trim()||"Voltar e alterar resposta",enabled:editingRule?editingRule.enabled:true};
     if(await persist([...rules.filter(rule=>rule.id!==key),next])){resetForm();setTab("rules");}
   };
   if(!isAdminProducts)return null;
   return <>
-    <button type="button" onClick={()=>{setTab("rules");setLegacy([]);setLookupNote("");setOpen(true);}} className="fixed bottom-5 right-5 z-[80] rounded-full border border-red-400/40 bg-red-950/95 px-4 py-3 text-xs font-black text-red-200 shadow-2xl hover:bg-red-900">
+    <button type="button" onClick={()=>{setTab("rules");setLegacy([]);setLookupNote("");setOpen(true);void settingsQuery.refetch();}} className="fixed bottom-5 right-5 z-[80] rounded-full border border-red-400/40 bg-red-950/95 px-4 py-3 text-xs font-black text-red-200 shadow-2xl hover:bg-red-900">
       🚫 Regras de bloqueio {activeCount>0?`(${activeCount})`:""}
     </button>
     {open&&createPortal(
-      <div className="fixed inset-0 z-[120] flex items-center justify-center bg-black/80 p-2 sm:p-4 backdrop-blur-sm">
+      <div className="fixed inset-0 z-[120] flex items-center justify-center bg-black/80 p-2 sm:p-4 backdrop-blur-sm" onMouseDown={e=>{if(e.target===e.currentTarget&&!busy&&!lookupBusy)setOpen(false);}}>
         <div role="dialog" aria-modal="true" aria-labelledby="blocking-title" data-testid="blocking-manager" className="flex max-h-[94dvh] w-full max-w-3xl min-w-0 flex-col overflow-hidden rounded-2xl border border-red-500/35 bg-[#080b14] text-white shadow-2xl">
           <header className="shrink-0 space-y-3 border-b border-slate-800 p-3 sm:p-5">
             <div className="flex min-w-0 items-start justify-between gap-2">
@@ -224,7 +232,7 @@ export default function QuestionBlockingRulesManager(){
                     <p className="break-words whitespace-pre-wrap text-sm leading-relaxed text-slate-300">{rule.message}</p>
                     <details className="text-xs text-slate-400"><summary className="cursor-pointer text-slate-300">Detalhes da regra</summary><p className="mt-2 break-words">Código: #{rule.questionId}</p><p className="mt-1 break-words">Título: {rule.title}</p><p className="mt-1 break-words">Botão: {rule.buttonLabel}</p></details>
                     <div className="flex flex-wrap gap-2">
-                      <button type="button" disabled={busy||!ready||!available} className={button} onClick={()=>beginEdit(rule)}>Editar mensagem</button>
+                      <button type="button" disabled={busy||!ready||!catalogReady||!available} className={button} onClick={()=>beginEdit(rule)}>Editar mensagem</button>
                       <button type="button" disabled={busy||!ready} className={button} onClick={()=>void persist(rules.map(item=>item.id===rule.id?{...item,enabled:!item.enabled}:item))}>{rule.enabled?"Desativar":"Ativar"}</button>
                       <button type="button" disabled={busy||!ready} className={button+" text-red-300"} onClick={()=>{if(window.confirm("Excluir esta regra de bloqueio?"))void persist(rules.filter(item=>item.id!==rule.id));}}>Excluir</button>
                     </div>
@@ -233,8 +241,8 @@ export default function QuestionBlockingRulesManager(){
               </section>)}
               {ruleRows.length>ruleLimit&&<button type="button" className={button+" w-full"} onClick={()=>setRuleLimit(n=>n+25)}>Mostrar mais regras</button>}
             </>:<div className="space-y-4">
-              <h3 className="font-bold">{editingRule?"Editar mensagem da regra":"1. Escolha a pergunta"}</h3>
-              {!editingRule&&<>
+              <h3 className="font-bold">{editingRule?"Editar mensagem da regra":selectedQuestion?"Pergunta escolhida":"1. Escolha a pergunta"}</h3>
+              {!editingRule&&!selectedQuestion&&<>
                 <Filters value={questionFilters} onChange={v=>{setQuestionFilters(v);setQuestionLimit(25);}} products={catalogProducts} placeholder="Buscar pergunta ou código"/>
                 <p role="status" className="text-xs text-slate-400">{visibleQuestions.length} perguntas disponíveis</p>
                 <div aria-label="Perguntas disponíveis" className="space-y-2">
@@ -247,7 +255,7 @@ export default function QuestionBlockingRulesManager(){
                 {!visibleQuestions.length&&catalogReady&&<p className="text-sm text-slate-400">Nenhuma pergunta de seleção corresponde aos filtros.</p>}
               </>}
               {selectedQuestion&&<section data-testid="blocking-selected" className="space-y-3 rounded-xl border border-red-500/30 bg-red-950/15 p-3 sm:p-4">
-                <p className="break-words text-xs text-slate-400">{selectedQuestion.productName} / {selectedQuestion.optionName}</p>
+                <div className="flex flex-wrap items-center justify-between gap-2"><p className="break-words text-xs text-slate-400">{selectedQuestion.productName} / {selectedQuestion.optionName}</p>{!editingRule&&<button type="button" disabled={busy} className={button} onClick={changeQuestion}>Trocar pergunta</button>}</div>
                 <h3 className="break-words font-semibold">{selectedQuestion.question}</h3>
                 <label className="block space-y-1 text-sm">2. Qual resposta impede continuar?
                   <select aria-label="Resposta que bloqueia" className={field} disabled={busy||!!editingRule} value={answer} onChange={e=>setAnswer(e.target.value)}>
