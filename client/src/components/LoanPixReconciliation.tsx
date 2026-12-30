@@ -34,13 +34,13 @@ const reasons:Record<string,string>={
 function Field({label,value}:{label:string;value:string|number|null|undefined}){
   return <div className="min-w-0"><p className="text-xs text-muted-foreground">{label}</p><p className="break-all text-sm">{value??"—"}</p></div>;
 }
-export function LoanPixReconciliation(){
+export function LoanPixReconciliation({initialExternalId=""}:{initialExternalId?:string}={}){
   const [filter,setFilter]=useState<Filter>("all");
   const [purpose,setPurpose]=useState<"all"|"full"|"interest">("all");
-  const [draft,setDraft]=useState("");
-  const [search,setSearch]=useState("");
+  const [draft,setDraft]=useState(initialExternalId);
+  const [search,setSearch]=useState(initialExternalId);
   const [page,setPage]=useState(1);
-  const [selected,setSelected]=useState<string|null>(null);
+  const [selected,setSelected]=useState<string|null>(initialExternalId||null);
   const [action,setAction]=useState<"inspect"|"queue"|"readiness"|null>(null);
   const list=trpc.loans.listAdminLoanPix.useQuery({filter,purpose,search,page,pageSize:20},{retry:false,refetchInterval:30000});
   const detail=trpc.loans.getAdminLoanPixDetail.useQuery({externalId:selected||""},{enabled:!!selected,retry:false,refetchInterval:15000});
