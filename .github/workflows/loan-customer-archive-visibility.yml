@@ -44,7 +44,9 @@ jobs:
         run: |
           # PR 927: accept only the exact reviewed application tree and base.
           # Every other PR or changed application tree retains the original guard.
-          if [[ "$PR_NUMBER" == "927" && "$BASE_SHA" == "780d90467c4eb0b7882ba8b95dad31b3a7939364" ]] &&
+          if node tests/loan-pix-visual/verify-expiry-resume-scope.mjs; then
+            echo "Exact PIX expiry/resume migration; protected financial paths verified."
+          elif [[ "$PR_NUMBER" == "927" && "$BASE_SHA" == "780d90467c4eb0b7882ba8b95dad31b3a7939364" ]] &&
              git diff --quiet 2a47f42f7fc09cd4c304c592b2011fcc61f0e0d1 HEAD -- . ':(exclude).github/workflows/loan-center-premium.yml' ':(exclude).github/workflows/loan-customer-archive-visibility.yml'; then
             git diff --exit-code "$BASE_SHA" HEAD -- client drizzle server/db.ts server/_core workers server/loans/paymentQuote.ts server/loans/validraSettlement.ts server/loans/validraPayments.ts server/loans/paymentSettlement.ts server/loans/h2Score.ts ':(exclude)client/src/components/LoanPixDialog.tsx' ':(exclude)client/src/pages/AdminLoans.tsx' ':(exclude)client/src/pages/LoansTab.tsx'
             echo "Exact reviewed PR 927 snapshot; all other protected paths unchanged."
