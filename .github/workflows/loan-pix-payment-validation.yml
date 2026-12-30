@@ -1,6 +1,16 @@
 name: H2 Emprestimos - validacao isolada
 
 on:
+  pull_request:
+    branches: [fix/h2ads-proxy-failover-20261213]
+    paths:
+      - 'server/loans/**'
+      - 'server/routers/loans.ts'
+      - 'client/src/pages/LoansTab.tsx'
+      - 'client/src/components/LoanPixDialog.tsx'
+      - 'client/src/lib/loanPixView.ts'
+      - 'tests/loan-pix-visual/**'
+      - '.github/workflows/loan-pix-payment-validation.yml'
   push:
     branches:
       - feat/loan-pix-payment-foundation-20261204
@@ -113,6 +123,10 @@ jobs:
             client/src/pages/AdminLoans.tsx \
             --format=esm --target=es2022 --outbase=. \
             --outdir="$RUNNER_TEMP/h2-loan-compile"
+      - name: Verificar cadeia de patches e build de producao
+        run: |
+          node tests/admin-loan-limit-production/verify-build.mjs
+          pnpm build
       - name: Compilar tela PIX real em ambiente de simulacao
         run: pnpm exec vite build --config tests/loan-pix-visual/vite.config.ts --outDir "$RUNNER_TEMP/loan-pix-visual-dist"
       - name: Preparar Chromium para validacao visual
