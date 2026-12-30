@@ -164,7 +164,7 @@ async function scenario(name,width,height,{purpose="full",ttl=300000,transition=
 
 // The actual ADM reconciliation component is mounted in the same isolated
 // Vite harness. Every tRPC request is intercepted. No real network or money.
-async function adminScenario(name,width,height,{ready=true,empty=false,failure=false}={}){
+async function adminScenario(name,width,height,{ready=true,empty=false,failure=false,direct=false}={}){
   const context=await browser.newContext({viewport:{width,height},locale:"pt-BR",deviceScaleFactor:1});
   const page=await context.newPage();
   const errors=[],unexpected=[],requests=[],writes=[];
@@ -262,8 +262,16 @@ async function adminScenario(name,width,height,{ready=true,empty=false,failure=f
     await geometry(details);
   }
   try{
-    await page.goto(origin+"/?view=admin");
+    await page.goto(origin+"/?view=admin"+(direct?"&reference="+sample[2].externalId:""));
     await heading.waitFor();
+    if(direct){
+      await details.getByText("End-to-End",{exact:true}).waitFor();
+      assert.equal(await page.getByRole("textbox",{name:"Buscar cobrança"}).inputValue(),sample[2].externalId);
+      assert.equal(writes.length,0,"opening an exact ADM reference must never write");
+      await details.getByRole("button",{name:"Close",exact:true}).click();await details.waitFor({state:"hidden"});
+      await page.getByRole("textbox",{name:"Buscar cobrança"}).fill("");
+      await page.getByRole("button",{name:"Buscar",exact:true}).click();
+    }
     if(failure){
       await page.getByRole("alert").waitFor();
       assert.equal(await page.getByText("Valor liquidado registrado",{exact:true}).count(),0);
@@ -447,6 +455,7 @@ try{
   await scenario("celular-mudanca-modo",390,844,{transition:"manual"});
   await adminScenario("adm-desktop",1280,900);
   await adminScenario("adm-celular",390,844);
+  await adminScenario("adm-referencia-direta",390,844,{direct:true});
   await adminScenario("adm-celular-bloqueado",320,640,{ready:false});
   await adminScenario("adm-vazio",390,844,{empty:true,ready:false});
   await adminScenario("adm-falha-consulta",390,844,{failure:true,ready:false});
