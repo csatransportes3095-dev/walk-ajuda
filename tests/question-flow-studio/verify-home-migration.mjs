@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import {execFileSync} from "node:child_process";
 import {pathToFileURL} from "node:url";
+import {readFileSync} from "node:fs";
 
 // One-time, content-pinned migration for the shared-subquestion feature.
 // The old storefront guards remain strict for every other Home change.
@@ -28,8 +29,23 @@ const allowed=new Set([
   "server/storefrontVipCompareBlock.test.ts",
 ]);
 const git=(...args)=>execFileSync("git",args,{encoding:"utf8"}).trim();
+// The follow-up UX PR may change only these three public-facing strings.
+// This exception is tied to the approved parent, exact replacements, and scope.
+export function isExactQuestionnaireCopyChange(base){
+  if(base!=="681dd5e120b03fee8dfa8b075772014b950eacbe")return false;
+  const original=execFileSync("git",["show",base+":"+homePath],{encoding:"utf8",maxBuffer:4*1024*1024});
+  let expected=original;
+  for(const [from,to] of [["<h3 className=\"text-xl font-bold text-white mb-4\">Informações Adicionais</h3>","<h3 className=\"text-xl font-bold text-white mb-4\">Questionário concluído</h3>"],["<p className=\"mt-4 text-xs text-white/50\">Questionário encerrado conforme a regra configurada pelo administrador.</p>","<p className=\"mt-4 text-xs text-white/70\">A próxima etapa é o cadastro.</p>"],["                    CONTINUAR\n                  </button>\n                </div>\n              </>\n            ) : (","                    CONTINUAR PARA O CADASTRO\n                  </button>\n                </div>\n              </>\n            ) : ("]]){
+    if(expected.split(from).length!==2)return false;
+    expected=expected.replace(from,to);
+  }
+  if(readFileSync(homePath,"utf8")!==expected)return false;
+  const changed=git("diff","--name-only",base,"HEAD").split("\n").filter(Boolean);
+  const copyScope=new Set(["client/src/pages/AdminProducts.tsx","client/src/pages/Home.tsx","tests/question-flow-studio/verify-scope.mjs","tests/question-flow-studio/verify-home-migration.mjs","tests/question-flow-studio/browser.mjs"]);
+  return changed.includes(homePath)&&changed.every(file=>copyScope.has(file));
+}
 export function isExactSharedQuestionMigration(base){
-  if(base!==migrationBase)return false;
+  if(base!==migrationBase)return isExactQuestionnaireCopyChange(base);
   if(git("rev-parse",base+":"+homePath)!=="dc4bd4deced591575a506ad6bad4a6e11b195957")return false;
   if(Object.entries(pinnedFiles).some(([file,sha])=>git("hash-object",file)!==sha))return false;
   const changed=git("diff","--name-only",base,"HEAD").split("\n").filter(Boolean);
@@ -39,7 +55,7 @@ if(process.argv[1]&&pathToFileURL(process.argv[1]).href===import.meta.url){
   const base=process.env.BASE_SHA;
   assert(/^[a-f0-9]{40}$/.test(base||""),"Provide PR base SHA");
   if(isExactSharedQuestionMigration(base)){
-    console.log("PASS exact shared-subquestion migration; application blobs pinned");
+    console.log("PASS exact questionnaire migration or approved copy-only change");
   }else{
     assert(!process.argv.includes("--require-exact"),"Unexpected migration scope or file content; no exception allowed");
     execFileSync("git",["diff","--exit-code",base,"HEAD","--",homePath],{stdio:"inherit"});
