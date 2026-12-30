@@ -1,0 +1,55 @@
+name: H2 ADM - regras de bloqueio organizadas
+on:
+  pull_request:
+    branches: [fix/h2ads-proxy-failover-20261213]
+    paths:
+      - 'client/src/components/QuestionBlockingRulesManager.tsx'
+      - 'client/src/lib/questionBlockingAdminView.ts'
+      - 'server/questionBlockingAdminView.test.ts'
+      - 'tests/question-blocking-admin/**'
+      - '.github/workflows/h2-question-blocking-admin.yml'
+permissions:
+  contents: read
+jobs:
+  blocking-admin:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Preserve customer blocking, checkout, API and all unrelated application files
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          git diff --exit-code "$BASE_SHA" HEAD -- client server shared drizzle workers scripts Dockerfile ':!client/src/components/QuestionBlockingRulesManager.tsx' ':!client/src/lib/questionBlockingAdminView.ts' ':!server/questionBlockingAdminView.test.ts'
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - name: Existing blocking and flow regressions plus new filters
+        run: pnpm exec vitest run server/questionBlockingBotCoupon.test.ts server/questionFlowFinishAfter.test.ts server/questionBlockingAdminView.test.ts
+      - name: Reproduce production patch chain
+        run: node tests/admin-loan-limit-production/verify-build.mjs
+      - name: Build production
+        run: pnpm build
+      - name: Build real blocking manager with production CSS
+        run: pnpm exec vite build --config tests/question-blocking-admin/vite.config.ts
+      - name: Install isolated browsers
+        run: |
+          npm install --prefix "$RUNNER_TEMP/question-blocking-browser" --ignore-scripts --no-audit --no-fund --save-exact playwright@1.56.1
+          node "$RUNNER_TEMP/question-blocking-browser/node_modules/playwright/cli.js" install --with-deps chromium webkit
+      - name: Verify selection, exact references, filters, and explicit writes
+        env:
+          BLOCKING_BROWSER: ${{ runner.temp }}/question-blocking-browser/node_modules/playwright
+        run: node tests/question-blocking-admin/browser.mjs
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: question-blocking-admin-validation
+          path: artifacts/question-blocking-admin
+          if-no-files-found: warn
+          retention-days: 14
