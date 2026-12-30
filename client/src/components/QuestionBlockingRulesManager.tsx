@@ -270,9 +270,9 @@ export default function QuestionBlockingRulesManager(){
                 </div>}
                 {choiceValid&&!existingForAnswer.length&&<>
                   <h3 className="font-bold">3. O que o cliente verá?</h3>
-                  <label className="block space-y-1 text-sm">Título<input className={field} value={title} disabled={busy} onChange={e=>setTitle(e.target.value)}/></label>
-                  <label className="block space-y-1 text-sm">Explicação para o cliente<textarea className={field} value={message} disabled={busy} onChange={e=>setMessage(e.target.value)} rows={4} placeholder="Explique por que não é possível continuar com esta resposta."/></label>
-                  <label className="block space-y-1 text-sm">Texto do botão de retorno<input className={field} value={buttonLabel} disabled={busy} onChange={e=>setButtonLabel(e.target.value)}/></label>
+                  <label className="block space-y-1 text-sm">Título<input aria-label="Título da mensagem de bloqueio" className={field} value={title} disabled={busy} onChange={e=>setTitle(e.target.value)}/></label>
+                  <label className="block space-y-1 text-sm">Explicação para o cliente<textarea aria-label="Explicação para o cliente" className={field} value={message} disabled={busy} onChange={e=>setMessage(e.target.value)} rows={4} placeholder="Explique por que não é possível continuar com esta resposta."/></label>
+                  <label className="block space-y-1 text-sm">Texto do botão de retorno<input aria-label="Texto do botão de retorno" className={field} value={buttonLabel} disabled={busy} onChange={e=>setButtonLabel(e.target.value)}/></label>
                   <details className="rounded-lg border border-slate-700 p-3"><summary className="cursor-pointer text-sm font-semibold">Prévia da mensagem</summary><div className="mt-3 space-y-2 rounded-lg bg-slate-950 p-3"><p className="break-words font-bold text-red-300">{title||"Antes de continuar"}</p><p className="break-words whitespace-pre-wrap text-sm text-slate-300">{message||"Sua explicação aparecerá aqui."}</p><p className="break-words rounded-lg bg-slate-800 p-2 text-center text-sm">{buttonLabel||"Voltar e alterar resposta"}</p></div></details>
                   <button type="button" disabled={busy||!ready||!catalogReady||!message.trim()} onClick={()=>void addRule()} className={primary+" w-full"}>{busy?"Salvando…":editingRule?"Salvar alterações":"Salvar regra de bloqueio"}</button>
                 </>}
