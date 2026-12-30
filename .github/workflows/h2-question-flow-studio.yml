@@ -24,22 +24,7 @@ jobs:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
         run: |
           git diff --exit-code "$BASE_SHA" HEAD -- client server shared drizzle workers scripts Dockerfile ':!client/src/pages/AdminProducts.tsx' ':!client/src/lib/conditionalQuestionFlow.ts' ':!server/questionFlowFinishAfter.test.ts'
-          node --input-type=module <<'JS'
-          import assert from "node:assert/strict";
-          import {execFileSync} from "node:child_process";
-          import {readFileSync} from "node:fs";
-          const old=p=>execFileSync("git",["show",process.env.BASE_SHA+":"+p],{encoding:"utf8",maxBuffer:4*1024*1024});
-          const p="client/src/pages/AdminProducts.tsx",before=old(p),after=readFileSync(p,"utf8");
-          const start=s=>s.indexOf("export function QuestionFlowEditor(");
-          const end=s=>s.indexOf("\nfunction OptionCard(",start(s));
-          assert.ok(start(before)>0&&start(after)>0&&end(before)>start(before)&&end(after)>start(after));
-          assert.equal(before.slice(0,start(before)),after.slice(0,start(after)));
-          assert.equal(before.slice(end(before)),after.slice(end(after)));
-          const engine="client/src/lib/conditionalQuestionFlow.ts";
-          assert.ok(readFileSync(engine,"utf8").startsWith(old(engine)),"Existing runtime resolver must stay byte-identical");
-          const tests="server/questionFlowFinishAfter.test.ts";
-          assert.ok(readFileSync(tests,"utf8").startsWith(old(tests)),"Existing regression assertions must remain");
-          JS
+          node tests/question-flow-studio/verify-scope.mjs
       - uses: pnpm/action-setup@v4
       - uses: actions/setup-node@v4
         with:
