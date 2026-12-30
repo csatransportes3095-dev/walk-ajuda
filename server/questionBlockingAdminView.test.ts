@@ -1,5 +1,5 @@
 import {describe,it,expect} from "vitest";
-import {buildBlockingCatalog,blockingQuestionIndex,filterBlockingQuestions,filterBlockingRules,emptyBlockingFilters,parseBlockingOptions,type BlockingRule} from "../client/src/lib/questionBlockingAdminView";
+import {buildBlockingCatalog,blockingQuestionIndex,filterBlockingQuestions,filterBlockingRules,emptyBlockingFilters,parseBlockingOptions,blockingAnswerLabel,type BlockingRule} from "../client/src/lib/questionBlockingAdminView";
 const products=[
  {id:10,name:"Serviços Gerais",options:[{id:20,label:"Cadastro",questions:[
    {id:1,question:"Você aceita a condição?",fieldType:"select",options:'[{"label":"SIM"},{"label":"NÃO","blocking":true}]'},
@@ -26,6 +26,9 @@ describe("visualização administrativa de regras de bloqueio",()=>{
    expect(filterBlockingQuestions(catalog,{...emptyBlockingFilters,search:"observacao"})).toEqual([]);
    expect(filterBlockingQuestions(catalog,{...emptyBlockingFilters,search:"horario",productId:"11"}).map(q=>q.id)).toEqual([4]);
    expect(parseBlockingOptions(catalog[0].options)[1]).toMatchObject({label:"NÃO",blocking:true});
+   expect(blockingAnswerLabel(catalog[0],"NAO")).toBe("NÃO");
+   expect(blockingAnswerLabel(catalog[0],"NÃO TENHO CUPOM")).toBeUndefined();
+   expect(blockingAnswerLabel({...catalog[0],options:"NAO, NÃO"},"NÃO")).toBeUndefined();
  });
  it("busca códigos e mensagens sem modificar as regras nem resolver referências por texto parecido",()=>{
    const index=blockingQuestionIndex(catalog);const snapshot=JSON.stringify(rules);
