@@ -267,7 +267,13 @@ for(const [engine,type] of [["chromium",chromium],["webkit",webkit]]){
    assert.equal(finishSaved[0].flowTargetMode,"shared_subquestion");
    assert.equal(finishSaved[1].flowTargetMode,"shared_subquestion");
    await showArea("Editar pergunta");
+   // Clicking the already selected group must not erase its configured endpoint.
    await finishRow.getByRole("button",{name:"Finalizar perguntas",exact:true}).click();
+   const finishAction=finishRow.getByRole("combobox",{name:"Ação quando responder OUTRA",exact:true});
+   assert.equal(await finishAction.inputValue(),"finish_after");
+   assert.equal(await finishRow.getByRole("combobox",{name:"Última pergunta quando responder OUTRA",exact:true}).inputValue(),"3");
+   assert.equal(await saveBar.getByRole("button",{name:"Salvar alterações",exact:true}).isDisabled(),true);
+   await finishAction.selectOption("finish");
    await finishRow.getByRole("checkbox",{name:"Mostrar mensagem antes do cadastro quando responder OUTRA"}).check();
    assert.equal(await finishRow.getByRole("textbox",{name:"Mensagem quando responder OUTRA"}).inputValue(),"Seu questionário foi concluído.");
    await saveBar.getByRole("button",{name:"Salvar alterações",exact:true}).click();
