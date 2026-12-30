@@ -2575,7 +2575,7 @@ export const loanRouter = router({
       session = await requireLoanRouteAccess(db, input.token);
     } catch (error: any) {
       if (error?.message?.includes('Atualize foto')) {
-        return { enabled: false, profileIncomplete: true, message: error.message, client: null, loans: [], pixConfig: null, receiptPaymentMode: null, automaticReady: false };
+        return { enabled: false, profileIncomplete: true, message: error.message, client: null, loans: [], pixConfig: null, receiptPaymentMode: null, automaticReady: false, activePixTargets: [] };
       }
       throw error;
     }
@@ -2685,6 +2685,28 @@ export const loanRouter = router({
     }));
 
     const receiptPaymentMode = await readLoanPaymentMode(db);
+    // Only expose IDs of this authenticated customer's existing active attempts.
+    // No payment code, new charge, or bank call in the loan overview.
+    let activePixTargets: {id:number;number:number;loanId:number;amountCents:number;purpose:"full"|"interest";state:"posting"|"pending"}[]=[];
+    const visiblePixLoanIds=customerVisibleLoans.map((l:any)=>Number(l.id)).filter((id:number)=>Number.isSafeInteger(id)&&id>0);
+    if(LOAN_AUTOMATIC_READY&&receiptPaymentMode==="automatic"&&!isSystemRestoreLocked()&&mainCustomer&&!mainCustomer.blocked&&
+        !["bloqueado","inativo"].includes(String(client.status))&&visiblePixLoanIds.length){
+      try{
+        await ensureLoanPixAttemptStorage(db);
+        const activeRows=await qRows(db,drizzleSql`SELECT a.installment_id,a.loan_id,a.amount_cents,a.purpose,a.state,i.installmentNumber
+          FROM loan_pix_attempts a JOIN loanInstallments i ON i.id=a.installment_id AND i.loanId=a.loan_id
+          JOIN loans l ON l.id=a.loan_id JOIN loanClients lc ON lc.id=l.clientId
+          WHERE a.customer_id=${Number(mainCustomer.id)}
+          AND l.id IN (${drizzleSql.raw(visiblePixLoanIds.join(","))}) AND l.clientId IN (${relatedClientIdsSql})
+          AND a.active_installment_id=a.installment_id AND a.state IN ('posting','pending')
+          AND a.purpose IN ('full','interest') AND i.status IN ('pendente','atrasado')
+          AND l.status NOT IN ('pago','cancelado','reprovado','pendente') AND l.pixSentAt IS NOT NULL
+          AND lc.status NOT IN ('bloqueado','inativo')
+          ORDER BY i.dueDate,i.id`);
+        activePixTargets=activeRows.map((r:any)=>({id:Number(r.installment_id),number:Number(r.installmentNumber),loanId:Number(r.loan_id),
+          amountCents:Number(r.amount_cents),purpose:r.purpose,state:r.state}));
+      }catch{console.warn("[LoanPix] active overview unavailable");}
+    }
     // Never send the fixed receiving key to the browser in automatic mode.
     const pixRows = manualLoanPaymentVisible(receiptPaymentMode)
       ? await qRows(db, drizzleSql`SELECT * FROM loanPixConfig WHERE isActive=1 ORDER BY id DESC LIMIT 1`)
@@ -2776,6 +2798,7 @@ export const loanRouter = router({
 
     return {
       enabled: true, client, loans: loansWithStatus, pixConfig, receiptPaymentMode, automaticReady: LOAN_AUTOMATIC_READY,
+      activePixTargets,
       clientScore: { score, scorePct, scoreLabel, scoreColor },
       h2Score,
       nextInstallment,
@@ -2975,11 +2998,26 @@ export const loanRouter = router({
     });
     const provider = new ValidraPayClient();
     const result = await fetchOrCreateLoanPixCharge(db, attempt.externalId, provider, new Date(), !input.resumeOnly);
+    // An observed unpaid terminal charge must pass the same locked settlement
+    // reconciliation as the worker, with a fresh bank GET. Never release from
+    // the UI countdown, and never POST a replacement from this request.
+    if ("terminalUnpaid" in result && result.terminalUnpaid) {
+      if(isSystemRestoreLocked())throw new TRPCError({code:"PRECONDITION_FAILED"});
+      await ensureLoanH2ScoreTables(db);
+      await reconcileLoanPixPayment(db,attempt.externalId,provider,loanPixSettlementHooks);
+      const reconciled=await readLoanPixAttempt(db,attempt.externalId);
+      return {status:reconciled.state,externalId:reconciled.externalId,purpose:reconciled.quote.purpose,
+        serverNow:new Date().toISOString(),amountCents:reconciled.quote.amountCents,pixCopyPaste:null,qrCode:null,expiresAt:null};
+    }
     // Recheck ownership, mode and the financial amount after network I/O, before showing any QR.
     if (result.charge) {
       const stillPayable = await withLoanPaymentTransaction(db, input.installmentId, async (tx, { loan, installment }) => {
         if (await readLoanPaymentMode(tx) !== "automatic" || isSystemRestoreLocked()) return false;
-        try { return sameLoanPixQuote(result.attempt.quote, quoteLoanPix(await readOwnedQuoteInput(tx, loan, installment), new Date())); }
+        try {
+          const current=await readActiveLoanPixAttempt(tx,input.installmentId);
+          return current?.externalId===attempt.externalId&&current.state==="pending"&&
+            sameLoanPixQuote(result.attempt.quote, quoteLoanPix(await readOwnedQuoteInput(tx, loan, installment), new Date()));
+        }
         catch { return false; }
       });
       if (!stillPayable) return { status: "review" as const, externalId:attempt.externalId, purpose:attempt.quote.purpose, serverNow:new Date().toISOString(), amountCents: attempt.quote.amountCents, pixCopyPaste: null, qrCode: null, expiresAt: null };
