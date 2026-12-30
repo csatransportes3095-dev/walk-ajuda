@@ -1,3 +1,4 @@
+import {matchExactBlockingOption} from "./questionBlockingMatch";
 // Administrative display only. Never use search normalization to match a
 // blocking rule to a different question or to change its persisted answer.
 export type BlockingRule = {
@@ -28,6 +29,12 @@ export function parseBlockingOptions(raw:string|null):Array<{label:string;blocki
     }).filter(item=>item.label.trim());
   }catch{}
   return raw.split(",").map(label=>({label:label.trim()})).filter(item=>item.label);
+}
+// Resolve an old answer spelling only within the SAME question and only
+// when a single complete option matches the existing runtime normalization.
+export function blockingAnswerLabel(q:BlockingQuestion,answer:string):string|undefined{
+  const matches=parseBlockingOptions(q.options).filter(opt=>matchExactBlockingOption(answer,[opt]));
+  return matches.length===1?matches[0].label:undefined;
 }
 export function buildBlockingCatalog(products:CatalogProduct[]):BlockingQuestion[]{
   return products.flatMap(product=>(product.options||[]).flatMap(option=>(option.questions||[]).map(q=>({
