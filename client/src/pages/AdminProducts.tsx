@@ -781,13 +781,20 @@ export function QuestionFormManager({opt,productId,allProducts}:{
     global:(open,enabled)=>allProducts?.some(p=>p.options.some(o=>o.id!==opt.id))?<button type="button" className={actionClass+" w-full"} disabled={!enabled} onClick={()=>open(()=>setShowCopyModal(true))}>Copiar perguntas de outro produto</button>:null,
     actions:(q,questions,open,refresh,enabled)=><div className="mt-3 flex flex-wrap gap-2">
       <button type="button" disabled={!enabled} className={actionClass} onClick={()=>open(()=>{editBaseline.current=JSON.stringify(q);startEditingQuestion(q);})}>Editar pergunta</button>
-      <details className="min-w-0 flex-1">
+      {/* A different question must not inherit the previous question's open menu. */}
+      <details key={q.id} data-testid="studio-more-actions" className="min-w-0 flex-1">
         <summary className="cursor-pointer rounded-lg border border-slate-700 px-3 py-3 text-xs">Mais ações</summary>
         <div className="mt-2 flex flex-wrap gap-2">
           <button type="button" disabled={!enabled} className={actionClass} onClick={()=>open(()=>{startNew(null,"");setNewQText(q.question);setNewQType(q.fieldType as typeof newQType);setNewQOptions(questionLabels(q).join(", "));setNewQRequired(q.isRequired===1);})}>Copiar para nova pergunta</button>
-          {!q.parentQuestionId&&(["up","down"] as const).map(dir=><button key={dir} type="button" disabled={!enabled||(dir==="up"?questions[0]?.id===q.id:questions.at(-1)?.id===q.id)} className={actionClass} onClick={()=>open(()=>void write(async()=>{
-            const latest=[...await refresh()],index=latest.findIndex(item=>item.id===q.id),other=index+(dir==="up"?-1:1);
-            if(index<0||other<0||other>=latest.length)throw new Error("Posição alterada. Revise a lista.");
+          {!q.parentQuestionId&&(["up","down"] as const).map(dir=><button key={dir} type="button" disabled={!enabled||(dir==="up"?questions.find(item=>!item.parentQuestionId)?.id===q.id:questions.filter(item=>!item.parentQuestionId).at(-1)?.id===q.id)} className={actionClass} onClick={()=>open(()=>void write(async()=>{
+            // Move between adjacent principal questions, not into an invisible
+            // position occupied by a child. Preserve the children's relative order.
+            const latest=[...await refresh()];
+            const roots=latest.filter(item=>!item.parentQuestionId);
+            const rootIndex=roots.findIndex(item=>item.id===q.id);
+            const neighbor=rootIndex<0?undefined:roots[rootIndex+(dir==="up"?-1:1)];
+            if(!neighbor)throw new Error("Posição alterada. Revise a lista.");
+            const index=latest.findIndex(item=>item.id===q.id),other=latest.findIndex(item=>item.id===neighbor.id);
             [latest[index],latest[other]]=[latest[other],latest[index]];
             const items=latest.map((item,i)=>({id:item.id,sortOrder:i+1}));
             const result=await reorderQMut.mutateAsync({items});if(!result.success)throw new Error("Ordenação não confirmada.");
