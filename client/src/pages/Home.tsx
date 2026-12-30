@@ -4183,11 +4183,11 @@ export default function Home() {
               <>
                 <div className="px-6 py-8 text-center">
                   <div className="mx-auto mb-4 flex h-14 w-14 items-center justify-center rounded-full border border-cyan-400/40 bg-cyan-500/10 text-2xl">✅</div>
-                  <h3 className="text-xl font-bold text-white mb-4">Informações Adicionais</h3>
+                  <h3 className="text-xl font-bold text-white mb-4">Questionário concluído</h3>
                   <div className="rounded-xl border border-cyan-400/40 bg-cyan-500/10 px-4 py-5 text-base leading-relaxed text-cyan-100">
                     {questionFlowEndMessage}
                   </div>
-                  <p className="mt-4 text-xs text-white/50">Questionário encerrado conforme a regra configurada pelo administrador.</p>
+                  <p className="mt-4 text-xs text-white/70">A próxima etapa é o cadastro.</p>
                 </div>
                 <div className="px-6 pb-6">
                   <button
@@ -4200,7 +4200,7 @@ export default function Home() {
                     className="w-full px-4 py-3 font-bold rounded-xl transition-all duration-200 active:scale-95"
                     style={{ backgroundColor: '#2563EB', color: '#FFFFFF', boxShadow: '0 0 16px rgba(37,99,235,0.5)', border: '1px solid rgba(37,99,235,0.6)' }}
                   >
-                    CONTINUAR
+                    CONTINUAR PARA O CADASTRO
                   </button>
                 </div>
               </>
