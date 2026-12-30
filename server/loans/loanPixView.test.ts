@@ -72,6 +72,9 @@ describe("loan PIX customer view",()=>{
     expect(router).toContain('a.customer_id=${Number(mainCustomer.id)}');
     expect(router).toContain("a.active_installment_id=a.installment_id");
     expect(dialog).toContain("const shouldRecover=!!recoveryId&&!!recoveryPurpose&&!showCode&&!codeAlreadyReceived");
+    expect(dialog).toContain("chargeStarted.current=started.current");
+    expect(dialog).toContain("loanPixRemainingSeconds(charge.expiresAt,charge.serverNow,performance.now()-chargeStarted.current)");
+    expect(dialog).not.toContain("loanPixRemainingSeconds(charge.expiresAt,charge.serverNow,performance.now()-started.current)");
     expect(dialog).not.toContain(">Recuperar PIX anterior");
     expect(dialog).not.toContain(">Atualizar situação");
     expect(dialog).toContain("QRCodeSVG value={charge.pixCopyPaste!}");
