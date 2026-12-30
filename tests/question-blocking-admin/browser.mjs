@@ -89,6 +89,7 @@ try{
     assert.deepEqual(rows.find(r=>r.questionId===3).custom,{keep:3});
     assert.equal(rows.find(r=>r.questionId===3).message,"Mensagem revisada");
     assert.equal(rows.find(r=>r.questionId===3).id,"3:NAO");assert.equal(rows.find(r=>r.questionId===3).answer,"NAO");
+    assert.deepEqual(rows.map(r=>r.id),initial.map(r=>r.id));
     assert.deepEqual(rows.find(r=>r.questionId===99),initial.find(r=>r.questionId===99));
     // New rule: filter to a different product, select one question, then answer.
     await modal.getByRole("button",{name:"+ Nova regra",exact:true}).click();
