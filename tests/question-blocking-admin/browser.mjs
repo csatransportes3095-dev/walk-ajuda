@@ -82,9 +82,20 @@ try{
     // An existing inactive rule is edited in place, retaining its identity and status.
     const inactive=cards.filter({has:page.getByText("Inativa",{exact:true})});
     await inactive.getByRole("button",{name:"Editar mensagem"}).click();
-    await modal.getByLabel("Explicação para o cliente",{exact:true}).fill("Mensagem revisada");
-    await modal.getByRole("button",{name:"Salvar alterações"}).click();
-    await modal.getByText("Mensagem revisada",{exact:true}).waitFor();
+    await modal.getByRole("heading",{name:"Editar mensagem da regra",exact:true}).waitFor();
+    const edit=modal.getByTestId("blocking-selected");
+    await edit.waitFor();
+    const editAnswer=edit.getByRole("combobox",{name:"Resposta que bloqueia",exact:true});
+    assert.equal(await editAnswer.inputValue(),"NÃO");
+    assert.equal(await editAnswer.isDisabled(),true);
+    const editMessage=edit.getByRole("textbox",{name:"Explicação para o cliente",exact:true});
+    await editMessage.waitFor();
+    assert.equal(await editMessage.inputValue(),"Confira a condição");
+    assert.equal(await edit.getByRole("textbox",{name:"Título da mensagem de bloqueio",exact:true}).inputValue(),"Antes de continuar");
+    assert.equal(await edit.getByRole("textbox",{name:"Texto do botão de retorno",exact:true}).inputValue(),"Voltar");
+    await editMessage.fill("Mensagem revisada");
+    await edit.getByRole("button",{name:"Salvar alterações",exact:true}).click();
+    await cards.getByText("Mensagem revisada",{exact:true}).waitFor();
     assert.equal(writes.length,1);assert.equal(rows.find(r=>r.questionId===3).enabled,false);
     assert.deepEqual(rows.find(r=>r.questionId===3).custom,{keep:3});
     assert.equal(rows.find(r=>r.questionId===3).message,"Mensagem revisada");
@@ -101,10 +112,12 @@ try{
     const selected=modal.getByTestId("blocking-selected");
     await selected.waitFor();await modal.getByRole("textbox",{name:"Buscar pergunta ou código",exact:true}).waitFor({state:"hidden"});
     await selected.getByRole("combobox",{name:"Resposta que bloqueia"}).selectOption("NÃO");
-    await selected.getByLabel("Explicação para o cliente",{exact:true}).fill("Escolha um horário válido");
+    const createMessage=selected.getByRole("textbox",{name:"Explicação para o cliente",exact:true});
+    await createMessage.waitFor();assert.equal(await createMessage.inputValue(),"");
+    await createMessage.fill("Escolha um horário válido");
     await page.screenshot({path:path.join(shots,name+"-create.png"),animations:"disabled"});
     await selected.getByRole("button",{name:"Salvar regra de bloqueio"}).click();
-    await modal.getByText("Escolha um horário válido",{exact:true}).waitFor();
+    await cards.getByText("Escolha um horário válido",{exact:true}).waitFor();
     assert.equal(writes.length,2);assert.equal(rows.length,6);assert.equal(rows.find(r=>r.questionId===4).answer,"NÃO");
     const added=cards.filter({has:page.getByText("Confirmação de horário",{exact:true})});
     await added.getByRole("button",{name:"Desativar",exact:true}).click();await added.getByText("Inativa",{exact:true}).waitFor();
