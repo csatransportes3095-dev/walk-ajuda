@@ -181,3 +181,66 @@ describe("ADM expandable tree navigation",()=>{
     expect(studioTreeNavigation([...qs,qs[0]],new Set<number>(),"").visible).toHaveLength(5);
   });
 });
+
+
+describe("explicit shared subquestions",()=>{
+  const row=(id:number,question:string,sortOrder:number,parentQuestionId:number|null=null,triggerOption:string|null=null,options:string|null=null)=>({id,question,sortOrder,parentQuestionId,triggerOption,fieldType:options?"select":"text",options,isRequired:1});
+  const root=row(10,"Escolha um serviço",0,null,null,'["A","B"]');
+  const source=row(11,"Escolha uma modalidade",7,10,"A",'["1","2","3","OUTRA"]');
+  const target=row(12,"Detalhes complementares",8,11,"OUTRA",'["SIM","NÃO"]');
+  const deep=row(13,"Descreva os detalhes",9,12,"SIM");
+  const other=row(14,"Outro caminho",10,10,"B");
+  const later=row(15,"Última pergunta",20);
+  const tree=[root,source,target,deep,other,later];
+  it("offers children and later siblings under reached ancestors, not self, ancestors or unreached parents",async()=>{
+    const {getSharedSubquestionTargets,studioJumpTargets}=await import("../client/src/lib/conditionalQuestionFlow");
+    expect(getSharedSubquestionTargets(tree,11).map(t=>t.id)).toEqual([12,14]);
+    expect(getSharedSubquestionTargets(tree,10).map(t=>t.id)).toEqual([11,14]);
+    expect(studioJumpTargets(tree,source).map(t=>t.id)).toEqual([12,14,15]);
+  });
+  async function configured(){
+    const {getSharedSubquestionTargets}=await import("../client/src/lib/conditionalQuestionFlow");
+    const dest=getSharedSubquestionTargets(tree,11).find(t=>t.id===12)!;
+    const options=[...["1","2","3"].map(label=>({label,flowAction:"jump",flowTarget:12,flowTargetMode:"shared_subquestion",flowTargetSourceId:11,flowTargetPath:dest.path})),{label:"OUTRA"}];
+    return tree.map(q=>q.id!==11?q:{...q,options:JSON.stringify(options)});
+  }
+  it("reuses the same child from multiple answers, preserves descendants and excludes inactive branches",async()=>{
+    const {resolveSharedQuestionFlow,studioPreview,studioAudit}=await import("../client/src/lib/conditionalQuestionFlow");
+    const qs=await configured();
+    for(const answer of ["1","2","3","OUTRA"]){
+      const responses={10:"A",11:answer,12:"SIM"};
+      expect(resolveSharedQuestionFlow(qs,responses)?.questions.map(q=>q.id)).toEqual([10,11,12,13,15]);
+      expect(studioPreview(qs,{10:"A",11:answer}).next?.id).toBe(12);
+    }
+    expect(resolveSharedQuestionFlow(qs,{10:"B",11:"1",12:"SIM"})?.questions.map(q=>q.id)).toEqual([10,14,15]);
+    expect(resolveSharedQuestionFlow(qs,{10:"A",11:"1",12:"NÃO"})?.questions.map(q=>q.id)).toEqual([10,11,12,15]);
+    expect(studioAudit(qs)).toEqual([]);
+    expect(qs.find(q=>q.id===12)?.triggerOption).toBe("OUTRA");
+  });
+  it("preserves blocking and finish, rejects removed/ambiguous/backward destinations, and resolves copied exact paths",async()=>{
+    const {resolveSharedQuestionFlow,extractFlowRules,studioPreview,studioAudit,sharedQuestionDepth}=await import("../client/src/lib/conditionalQuestionFlow");
+    const qs=await configured();
+    const copied=qs.map(q=>({...q,id:q.id+100,parentQuestionId:q.parentQuestionId?q.parentQuestionId+100:null}));
+    expect(extractFlowRules(copied).filter(r=>r.sharedSubquestion).map(r=>r.targetQuestionId)).toEqual([112,112,112]);
+    expect(resolveSharedQuestionFlow(copied,{110:"A",111:"1"})?.questions.map(q=>q.id)).toEqual([110,111,112,115]);
+    expect(extractFlowRules([...copied,{...copied[2],id:212}]).filter(r=>r.sharedSubquestion)).toEqual([]);
+    const removed=qs.filter(q=>q.id!==12);
+    expect(resolveSharedQuestionFlow(removed,{10:"A",11:"1"})).toBeNull();
+    expect(studioAudit(removed).some(i=>i.message.includes("salto inválido"))).toBe(true);
+    const invalid=qs.map(q=>q.id!==11?q:{...q,options:JSON.stringify(JSON.parse(q.options!).map((r:any)=>({...r,flowTarget:11})))});
+    expect(resolveSharedQuestionFlow(invalid,{10:"A",11:"1"})).toBeNull();
+    const blocked=qs.map(q=>q.id===12?{...q,options:'[{"label":"SIM","blocking":true},{"label":"NÃO"}]'}:q);
+    expect(studioPreview(blocked,{10:"A",11:"1",12:"SIM"}).status).toBe("blocked");
+    const ended=qs.map(q=>q.id===12?{...q,options:'[{"label":"SIM","flowAction":"finish"},{"label":"NÃO"}]'}:q);
+    expect(resolveSharedQuestionFlow(ended,{10:"A",11:"1",12:"SIM"})?.questions.map(q=>q.id)).toEqual([10,11,12]);
+    expect(sharedQuestionDepth(qs,13)).toBe(3);
+  });
+  it("keeps legacy forms on the original engine and connects customer modal, preflight and submission",async()=>{
+    const {resolveSharedQuestionFlow}=await import("../client/src/lib/conditionalQuestionFlow");
+    expect(resolveSharedQuestionFlow(tree,{10:"A",11:"1"})).toBeNull();
+    const home=readFileSync("client/src/pages/Home.tsx","utf8");
+    expect(home).toContain("resolveSharedQuestionFlow(allQsModal,answers,getVehicleQuestionKind)??applyQuestionFlow");
+    expect(home).toContain("effectiveFlowQuestions=resolveSharedQuestionFlow(optQuestions");
+    expect(home).toContain("if(sharedFlow)sharedFlow.questions.forEach(q=>addWithDepth");
+  });
+});

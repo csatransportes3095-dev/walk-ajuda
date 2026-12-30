@@ -213,6 +213,34 @@ for(const [engine,type] of [["chromium",chromium],["webkit",webkit]]){
    await rules.getByRole("button",{name:"Criar pergunta",exact:true}).click();
    await rules.getByRole("heading",{name:"Primeira pergunta",exact:true}).waitFor();assert.equal(rows.length,1);
    assert.deepEqual(errors,[]);assert.deepEqual(unexpected,[]);
+   await studio.getByRole("button",{name:"Fechar construtor"}).click();await studio.waitFor({state:"hidden"});
+   rows.splice(0,rows.length,q(1,"Escolha do serviço",0,"select","A, B"),q(2,"Modalidade",1,"select","1, 2, OUTRA",1,"A"),q(3,"Detalhes comuns",2,"text",null,2,"OUTRA"),q(4,"Etapa final",3,"text",null));
+   await page.goto(origin+"?managed=1");
+   await page.getByRole("button",{name:"Gerenciar perguntas",exact:true}).click();
+   await list.getByTestId("studio-question-2").click();
+   const beforeShared=writes.length;
+   for(const answer of ["1","2"]){
+    await rules.getByLabel("Ação quando responder "+answer,{exact:true}).selectOption("jump");
+    const dest=rules.getByLabel("Destino quando responder "+answer,{exact:true});
+    assert.equal(await dest.locator('option[value="2"]').count(),0);
+    await dest.selectOption("3");
+   }
+   await showArea("Testar formulário");
+   await preview.getByRole("button",{name:"A",exact:true}).click();
+   await preview.getByRole("button",{name:"1",exact:true}).click();
+   await preview.getByText("Detalhes comuns",{exact:true}).waitFor();
+   await preview.getByRole("button",{name:"Voltar resposta"}).click();
+   await preview.getByRole("button",{name:"2",exact:true}).click();
+   await preview.getByText("Detalhes comuns",{exact:true}).waitFor();
+   assert.equal(writes.length,beforeShared);
+   await showArea("Editar pergunta");
+   await rules.getByRole("button",{name:"Salvar alterações",exact:true}).click();
+   await rules.getByText("Fluxos desta pergunta salvos e conferidos.",{exact:true}).waitFor();
+   assert.equal(writes.length,beforeShared+1);
+   assert.equal(rows.length,4);assert.equal(rows[2].parentQuestionId,2);assert.equal(rows[2].triggerOption,"OUTRA");
+   const sharedRows=JSON.parse(rows[1].options);
+   for(const row of sharedRows.slice(0,2)){assert.equal(row.flowTarget,3);assert.equal(row.flowTargetMode,"shared_subquestion");assert.equal(row.flowTargetSourceId,2);}
+   assert.deepEqual(errors,[]);assert.deepEqual(unexpected,[]);
    results.push({name,status:"passed"});console.log("PASS "+name);
   }catch(error){results.push({name,status:"failed",error:String(error)});console.error("FAIL "+name+" "+error.stack);await page.screenshot({path:path.join(shots,name+"-failure.png")}).catch(()=>{});}
   finally{await ctx.close();}

@@ -20,7 +20,12 @@ describe("comparação SEM VIP x COM VIP na vitrine", () => {
     expect(actions).toBeGreaterThan(benefit);
     const normalBlock=source.slice(normal,benefit);
     expect(normalBlock).toContain('modelHasVipPrice ? "Valor normal" : "Valor final"');
-    expect(normalBlock).toContain('effectivePrice ? asMoney(effectivePrice)');
+    // The deployed card now prefixes discounted prices with 'Por '.
+    // Keep asserting the actual effective price, original price and fallback.
+    expect(normalBlock).toContain('effectivePrice ? `${effectiveOriginalPrice && discount > 0 ? "Por " : ""}${asMoney(effectivePrice)}` : "Valor após a escolha"');
+    expect(normalBlock).toContain('effectiveOriginalPrice && discount > 0');
+    expect(normalBlock).toContain('data-testid="storefront-original-price"');
+    expect(normalBlock).toContain('De {asMoney(effectiveOriginalPrice)}');
     expect(normalBlock).toContain("const normalPrice = selectedPriceModel.price");
     expect(normalBlock).toContain("applyVipBenefitToPrice(normalPrice, selectedPriceModel, true)");
     expect(normalBlock).toContain("!promoOverrides && selectedPriceModel && hasVipBenefit(selectedPriceModel)");

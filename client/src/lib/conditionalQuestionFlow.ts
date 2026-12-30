@@ -1,7 +1,7 @@
 export const normalizeFlowValue = (value: string | null | undefined) =>
   String(value || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').trim().toLocaleUpperCase('pt-BR');
 
-export type FlowRule = { questionId: number; answer: string; action: 'continue'|'jump'|'finish'|'message'|'finish_after'; targetQuestionId?: number|null; message?: string|null };
+export type FlowRule = { questionId: number; answer: string; action: 'continue'|'jump'|'finish'|'message'|'finish_after'; targetQuestionId?: number|null; message?: string|null; sharedSubquestion?: true };
 
 // The existing option JSON is the only persisted configuration. IDs identify
 // questions in the original form; an exact, unique tree path permits copies
@@ -104,6 +104,10 @@ export function extractFlowRules(questions: FlowQuestion[]): FlowRule[] {
             // Invalid, deleted, or ambiguous destinations never cut the form short.
             return target ? [{questionId:q.id,answer:String(x.label),action:'finish_after',targetQuestionId:target.id}] : [];
           }
+          if(x.flowAction==="jump"&&x.flowTargetMode==="shared_subquestion"){
+            const target=resolveSharedSubquestionTarget(questions,q.id,x);
+            return target?[{questionId:q.id,answer:String(x.label),action:"jump",targetQuestionId:target.id,sharedSubquestion:true}]:[];
+          }
           return [{questionId:q.id,answer:String(x.label),action:x.flowAction,targetQuestionId:Number(x.flowTarget)||null,message:x.flowMessage||null}];
         });
     }catch{return [];}
@@ -139,7 +143,7 @@ export type StudioQuestion = FlowQuestion & {
 };
 export type StudioOption = {
   label: string; flowAction?: string; flowTarget?: number; flowTargetSourceId?: number;
-  flowTargetPath?: string; flowMessage?: string; blocking?: boolean; color?: string | null;
+  flowTargetPath?: string; flowTargetMode?: string; flowMessage?: string; blocking?: boolean; color?: string | null;
   [key: string]: unknown;
 };
 export function studioOptions(q: Pick<StudioQuestion,"fieldType"|"options">): {rows: StudioOption[]; valid: boolean} {
@@ -175,11 +179,15 @@ export function studioSignature(questions: StudioQuestion[]): string {
   ]));
 }
 export function studioJumpTargets<T extends StudioQuestion>(questions:T[], source:T):T[]{
-  // Same target restrictions as the existing editor.
-  return questions.filter(q=>q.id!==source.id&&!q.parentQuestionId&&q.sortOrder>source.sortOrder);
+  const nested=new Set(getSharedSubquestionTargets(questions,source.id).map(t=>t.id));
+  return questions.filter(q=>q.id!==source.id&&(!q.parentQuestionId?q.sortOrder>source.sortOrder:nested.has(q.id)));
+}
+export function studioSelectedJumpTarget(questions:StudioQuestion[],source:StudioQuestion,row:StudioOption):number|undefined{
+  if(row.flowTargetMode==="shared_subquestion")return resolveSharedSubquestionTarget(questions,source.id,row)?.id;
+  return questions.find(q=>!q.parentQuestionId&&q.id!==source.id&&q.sortOrder>source.sortOrder&&q.id===Number(row.flowTarget))?.id;
 }
 export function studioRuleIssue(questions:StudioQuestion[],source:StudioQuestion,row:StudioOption):string|null {
-  if(row.flowAction==="jump"&&!studioJumpTargets(questions,source).some(q=>q.id===Number(row.flowTarget)))return "Destino do salto inválido ou removido.";
+  if(row.flowAction==="jump"&&studioSelectedJumpTarget(questions,source,row)===undefined)return "Destino do salto inválido ou removido.";
   if(row.flowAction==="finish_after"&&!resolveFinishAfterTarget(questions,source.id,row.label,row))return "Última pergunta inválida, removida ou ambígua.";
   if(row.flowAction&&!["continue","jump","finish","message","finish_after"].includes(row.flowAction))return "Ação desconhecida; revise antes de salvar.";
   return null;
@@ -230,7 +238,7 @@ export function studioPreview<T extends StudioQuestion>(
     }
   };
   questions.filter(q=>!q.parentQuestionId).sort((a,b)=>a.sortOrder-b.sortOrder).forEach(append);
-  const state=applyQuestionFlow(ordered,answers,extractFlowRules(questions));
+  const state=resolveSharedQuestionFlow(questions,answers,vehicleKind)??applyQuestionFlow(ordered,answers,extractFlowRules(questions));
   const path:T[]=[];
   for(const q of state.questions){
     path.push(q);
@@ -285,4 +293,103 @@ export function studioTreeNavigation<T extends StudioQuestion>(
     }
   }
   return {nodes,visible,matchedCount:nodes.filter(n=>n.matched).length};
+}
+
+
+// Explicit shared links preserve the stored parent and trigger. Legacy jumps
+// are unchanged. A shared link may only move forward to a child of the source
+// or of one of its ancestors; unrelated unanswered parents cannot be skipped.
+type SharedSubquestionMeta = FinishAfterMeta & {flowTargetMode?: string|null};
+function structuralOrder<T extends FlowQuestion>(questions:T[], vehicleKind:(label:string)=>string|null|undefined=()=>null):T[]{
+  const children=new Map<number|null,T[]>();
+  for(const q of questions){
+    const parent=q.parentQuestionId||null;
+    const siblings=children.get(parent)||[];siblings.push(q);children.set(parent,siblings);
+  }
+  const ordered:T[]=[],seen=new Set<number>();
+  const sorted=(xs:T[])=>[...xs].sort((a,b)=>(a.sortOrder??0)-(b.sortOrder??0));
+  const stack=sorted(children.get(null)||[]).reverse();
+  while(stack.length){
+    const q=stack.pop()!;
+    if(seen.has(q.id))continue;
+    seen.add(q.id);ordered.push(q);
+    const raw=sorted(children.get(q.id)||[]);
+    const models=vehicleKind(q.question||"")==="brand"?raw.filter(c=>vehicleKind(c.question||"")==="model"):[];
+    const next=models.length?[models[0],...raw.filter(c=>vehicleKind(c.question||"")!=="model")]:raw;
+    for(let i=next.length-1;i>=0;i--)stack.push(next[i]);
+  }
+  return ordered;
+}
+export function getSharedSubquestionTargets(questions:FlowQuestion[],sourceId:number):FinishAfterTarget[]{
+  const byId=new Map(questions.map(q=>[q.id,q]));
+  if(byId.size!==questions.length)return [];
+  const source=byId.get(sourceId);
+  if(!source||!questionPath(source,byId))return [];
+  const ancestors=new Set<number>();
+  let current:FlowQuestion|undefined=source;
+  while(current){if(ancestors.has(current.id))return [];ancestors.add(current.id);current=current.parentQuestionId?byId.get(current.parentQuestionId):undefined;}
+  const order=structuralOrder(questions),sourceIndex=order.findIndex(q=>q.id===sourceId);
+  if(sourceIndex<0)return [];
+  return order.slice(sourceIndex+1).flatMap(q=>{
+    if(!q.parentQuestionId||!ancestors.has(q.parentQuestionId))return [];
+    const path=questionPath(q,byId);
+    return path?[{id:q.id,label:path.map(([label,,trigger])=>trigger?label+" (se "+trigger+")":label).join(" → "),path:JSON.stringify(path)}]:[];
+  });
+}
+export function resolveSharedSubquestionTarget(questions:FlowQuestion[],sourceId:number,meta:SharedSubquestionMeta):FinishAfterTarget|null{
+  if(meta.flowTargetMode!=="shared_subquestion")return null;
+  const targets=getSharedSubquestionTargets(questions,sourceId);
+  if(meta.flowTargetSourceId===sourceId)return targets.find(t=>t.id===Number(meta.flowTarget))||null;
+  if(!meta.flowTargetPath)return null;
+  const matches=targets.filter(t=>t.path===meta.flowTargetPath);
+  return matches.length===1?matches[0]:null;
+}
+// Forms with no valid explicit shared links use their original runtime.
+export function resolveSharedQuestionFlow<T extends FlowQuestion>(
+  questions:T[],answers:Record<number,string>,vehicleKind:(label:string)=>string|null|undefined=()=>null,
+):{questions:T[];ended:boolean;message:string|null}|null{
+  const rules=extractFlowRules(questions);
+  if(!rules.some(r=>r.sharedSubquestion))return null;
+  const order=structuralOrder(questions,vehicleKind),position=new Map(order.map((q,i)=>[q.id,i]));
+  const byId=new Map(order.map(q=>[q.id,q])),visited=new Set<number>(),endpoints=new Set<number>();
+  const result:T[]=[];
+  let index=0,forced:number|null=null;
+  const naturallyVisible=(q:T)=>{
+    if(!q.parentQuestionId)return true;
+    if(!visited.has(q.parentQuestionId))return false;
+    const parent=byId.get(q.parentQuestionId);
+    const value=answers[q.parentQuestionId]?.trim()||"";
+    if(parent&&vehicleKind(parent.question||"")==="brand"&&vehicleKind(q.question||"")==="model")return !!value;
+    return !q.triggerOption||normalizeFlowValue(q.triggerOption)===normalizeFlowValue(value);
+  };
+  while(index<order.length){
+    const q=order[index];
+    const explicitlyReached=forced===q.id&&!!q.parentQuestionId&&visited.has(q.parentQuestionId);
+    forced=null;
+    if(visited.has(q.id)||(!explicitlyReached&&!naturallyVisible(q))){index++;continue;}
+    visited.add(q.id);result.push(q);
+    const answer=answers[q.id]?.trim();
+    const rule=answer?rules.find(r=>r.questionId===q.id&&normalizeFlowValue(r.answer)===normalizeFlowValue(answer)):undefined;
+    if(rule?.action==="finish"||rule?.action==="message")return {questions:result,ended:true,message:rule.action==="message"?rule.message||null:null};
+    if(endpoints.has(q.id))return {questions:result,ended:false,message:null};
+    if(rule?.action==="finish_after"&&rule.targetQuestionId!=null&&!visited.has(rule.targetQuestionId))endpoints.add(rule.targetQuestionId);
+    if(rule?.action==="jump"&&rule.targetQuestionId!=null){
+      const next=position.get(rule.targetQuestionId),target=byId.get(rule.targetQuestionId);
+      if(next!==undefined&&next>index&&target){
+        if(rule.sharedSubquestion&&target.parentQuestionId&&visited.has(target.parentQuestionId)){
+          forced=target.id;index=next;continue;
+        }
+        if(!rule.sharedSubquestion&&naturallyVisible(target)){index=next;continue;}
+      }
+    }
+    index++;
+  }
+  return {questions:result,ended:false,message:null};
+}
+export function sharedQuestionDepth(questions:FlowQuestion[],id:number):number{
+  const byId=new Map(questions.map(q=>[q.id,q])),seen=new Set<number>();let depth=0,current=byId.get(id);
+  while(current?.parentQuestionId&&!seen.has(current.id)){
+    seen.add(current.id);const parent=byId.get(current.parentQuestionId);if(!parent)break;depth++;current=parent;
+  }
+  return depth;
 }
