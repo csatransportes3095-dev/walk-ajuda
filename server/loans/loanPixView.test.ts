@@ -77,5 +77,10 @@ describe("loan PIX customer view",()=>{
     expect(dialog).toContain("QRCodeSVG value={charge.pixCopyPaste!}");
     expect(dialog).not.toContain("localStorage");
     expect(dialog).not.toContain("sessionStorage");
+    const admin=fs.readFileSync(path.join(root,"client/src/pages/AdminLoans.tsx"),"utf8");
+    const reconciliation=fs.readFileSync(path.join(root,"client/src/components/LoanPixReconciliation.tsx"),"utf8");
+    expect(admin).toContain("onOpenPix(focusPix.externalId)");
+    expect(reconciliation).toContain("useState(initialExternalId)");
+    expect(reconciliation).toContain("useState<string|null>(initialExternalId||null)");
   });
 });
