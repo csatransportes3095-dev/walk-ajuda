@@ -77,7 +77,7 @@ async function scenario(name,width,height,{purpose="full",ttl=300000,transition=
   async function shot(suffix){await page.screenshot({path:path.join(shots,name+"-"+suffix+".png"),animations:"disabled"});}
   try{
     await page.goto(origin);
-    const full=page.getByRole("button",{name:/Gerar PIX integral/});
+    const full=page.getByRole("button",{name:/Gerar (?:novo )?PIX integral/});
     const interest=page.getByRole("button",{name:/Pagar somente juros/});
     await full.waitFor();
     await interest.waitFor();
@@ -98,6 +98,14 @@ async function scenario(name,width,height,{purpose="full",ttl=300000,transition=
       await pix.waitFor();
       await qr.waitFor();
       assert.ok(recoveryCount>readsBefore,"reopened dialog must recover automatically");
+      const originalExpiry=expiresAt;
+      const beforeReload=recoveryCount;
+      await page.reload();
+      await pix.waitFor();await qr.waitFor();
+      assert.equal(await pix.inputValue(),code);
+      assert.equal(expiresAt,originalExpiry);
+      assert.equal(postCount,1);
+      assert.ok(recoveryCount>beforeReload,"full page reload must recover the same bank reference");
     }
     const qrBox=await qr.boundingBox();
     assert.ok(qrBox&&qrBox.width>120&&qrBox.width<=232&&Math.abs(qrBox.height-qrBox.width)<2,"QR geometry invalid");
@@ -115,6 +123,10 @@ async function scenario(name,width,height,{purpose="full",ttl=300000,transition=
       await pix.waitFor({state:"hidden"});
       assert.equal(await full.count(),0,"must not issue before bank release");
       await shot("04-expirado");
+      const readsBefore=recoveryCount;
+      await page.waitForTimeout(4000);
+      assert.ok(recoveryCount>readsBefore,"expired code must trigger read-only bank recovery while blocked");
+      assert.equal(postCount,1);assert.equal(await full.count(),0);
       status={...status,canResume:false,attempt:{...status.attempt,state:"released",active:false},
         quotes:{full:15000,interest:3000}};
       await full.waitFor({timeout:12000});
@@ -334,7 +346,7 @@ async function adminScenario(name,width,height,{ready=true,empty=false,failure=f
   }finally{await context.close();}
 }
 
-async function highlightsScenario(name,width,height,mode){
+async function highlightsScenario(name,width,height,mode,resume=false){
   const context=await browser.newContext({viewport:{width,height},locale:"pt-BR",deviceScaleFactor:1,timezoneId:"America/Sao_Paulo"});
   const page=await context.newPage(),errors=[],unexpected=[];
   page.on("pageerror",e=>errors.push(e.message));
@@ -346,6 +358,7 @@ async function highlightsScenario(name,width,height,mode){
     {id:4,loanId:7,installmentNumber:4,dueDate:"2026-12-10",status:"pendente",amount:3.25},
   ];
   if(mode==="manual")installments.push({id:5,loanId:7,installmentNumber:5,dueDate:"2026-12-05",status:"pago",amount:3.25,paidAt:"2026-12-05T07:00:00Z"});
+  let resumeReads=0;const resumeExpiry=new Date(Date.now()+300000).toISOString();
   const loan={id:7,status:"aprovado",amount:50,totalAmount:65,totalInstallments:20,paidInstallments:mode==="manual"?2:1,paymentType:"diario",workDays:"seg_sab",releaseDate:"2026-12-05",pixSentAt:"2026-12-05T06:00:00Z",dueDate:"2026-12-29"};
   await context.route("**/*",async route=>{
     const url=new URL(route.request().url());
@@ -353,18 +366,42 @@ async function highlightsScenario(name,width,height,mode){
     if(!url.pathname.startsWith("/mock-trpc/"))return route.continue();
     const procedure=url.pathname.split("/").pop();
     const result=data=>route.fulfill({contentType:"application/json",body:response(data)});
-    if(procedure==="loans.getClientLoanInfo")return result({enabled:true,client:{id:1,creditLimit:50,allowedPaymentTypes:"diario",client_pix_key:"CHAVE-FICTICIA",client_pix_name:"Cliente ficticio"},loans:[loan],receiptPaymentMode:mode,automaticReady:true,pixConfig:null});
+    if(procedure==="loans.getClientLoanInfo")return result({enabled:true,client:{id:1,creditLimit:50,allowedPaymentTypes:"diario",client_pix_key:"CHAVE-FICTICIA",client_pix_name:"Cliente ficticio"},loans:[loan],receiptPaymentMode:mode,automaticReady:true,pixConfig:null,activePixTargets:resume?[{id:3,number:3,loanId:7,amountCents:325,purpose:"full",state:"pending"}]:[]});
     if(procedure==="loans.getLateFeeConfig")return result({enabled:true,fee_after_18h:10,fee_after_20h:10,fee_after_midnight_pct:100});
     if(procedure==="loans.getClientInstallments")return result({loan,installments});
     if(procedure==="loans.getLoanPixStatus"){
       const input=JSON.parse(url.searchParams.get("input")||"{}").json;
+      if(resume&&input.installmentId===3)return result({...makeStatus(),canResume:true,quotes:{full:null,interest:null},attempt:{externalId,purpose:"full",amountCents:325,state:"pending",active:true}});
       assert.equal(input.installmentId,2);
       return result({...makeStatus(),quotes:{full:325,interest:null}});
+    }
+    if(resume&&procedure==="loans.createLoanPix"){
+      const input=JSON.parse(route.request().postData()||"{}").json;
+      assert.equal(input.installmentId,3);assert.equal(input.resumeExternalId,externalId);assert.equal(input.resumeOnly,true);
+      resumeReads++;
+      return result({externalId,purpose:"full",status:"pending",amountCents:325,pixCopyPaste:code,qrCode:null,expiresAt:resumeExpiry,serverNow:now()});
     }
     unexpected.push(procedure);return route.fulfill({status:404,body:"Unexpected mock procedure"});
   });
   try{
     await page.goto(origin+"?view=highlights");
+    if(resume){
+      const qrDialog=page.getByRole("dialog");
+      const pix=qrDialog.getByRole("textbox",{name:"Código PIX copia e cola"});
+      await qrDialog.getByRole("heading",{name:"PIX automático · Parcela #3",exact:true}).waitFor();
+      await pix.waitFor();assert.equal(await pix.inputValue(),code);
+      const reads=resumeReads;
+      await page.reload();
+      await pix.waitFor();assert.equal(await pix.inputValue(),code);assert.ok(resumeReads>reads);
+      await qrDialog.getByRole("button",{name:"Fechar",exact:true}).click();
+      await qrDialog.waitFor({state:"hidden"});
+      const previous=page.getByTestId("loan-existing-pix");
+      await previous.getByText("PIX gerado · Parcela #3",{exact:true}).waitFor();
+      await previous.getByRole("button",{name:"Ver PIX desta parcela"}).click();
+      await pix.waitFor();assert.equal(await pix.inputValue(),code);
+      await qrDialog.getByRole("button",{name:"Fechar",exact:true}).click();
+      await qrDialog.waitFor({state:"hidden"});
+    }
     const group=page.getByRole("region",{name:"Parcelas em destaque"});
     await group.getByText(mode==="manual"?"Pago em 05/12/2026 às 04:00":"Pago em 05/12/2026 às 03:24",{exact:true}).waitFor();
     assert.equal(await group.locator('[data-tone="open"]').count(),2);
@@ -415,6 +452,7 @@ try{
   await adminScenario("adm-falha-consulta",390,844,{failure:true,ready:false});
   await highlightsScenario("destaques-desktop",1280,900,"automatic");
   await highlightsScenario("destaques-celular",360,740,"manual");
+  await highlightsScenario("destaques-pix-reabertura-pagina",390,844,"automatic",true);
 }finally{
   await writeFile(path.join(shots,"resultado.json"),JSON.stringify(report,null,2));
   console.log(JSON.stringify(report,null,2));
