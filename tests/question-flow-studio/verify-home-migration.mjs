@@ -7,7 +7,10 @@ import {pathToFileURL} from "node:url";
 // No blanket exclusion of Home.tsx, routes, checkout, or workers.
 const migrationBase="f00ab2ac52ebec983a1b838cfde9b522a1204eec";
 const homePath="client/src/pages/Home.tsx";
+// The two regression-only files are also pinned; they cannot be altered by the exception.
 const pinnedFiles={
+  "scripts/test-storefront-service-hub-browser.mjs":"3342b1e43f31b19373995533471acf44dc44097a",
+  "server/storefrontVipCompareBlock.test.ts":"72059ae12637b87efd7ff3f5bfdd2b5999d134d9",
   [homePath]:"7ed52cb10304b21fa4cc24977b473c445b601597",
   "client/src/lib/conditionalQuestionFlow.ts":"b91d40cc6c544702e0ee3c4f031db55f1d1a06cc",
   "client/src/pages/AdminProducts.tsx":"eb3e9d27fbf594f1e33bb22b0384f89ec282090f",
@@ -38,6 +41,7 @@ if(process.argv[1]&&pathToFileURL(process.argv[1]).href===import.meta.url){
   if(isExactSharedQuestionMigration(base)){
     console.log("PASS exact shared-subquestion migration; application blobs pinned");
   }else{
+    assert(!process.argv.includes("--require-exact"),"Unexpected migration scope or file content; no exception allowed");
     execFileSync("git",["diff","--exit-code",base,"HEAD","--",homePath],{stdio:"inherit"});
     console.log("PASS Home unchanged");
   }
