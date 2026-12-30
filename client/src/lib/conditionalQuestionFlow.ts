@@ -240,3 +240,49 @@ export function studioPreview<T extends StudioQuestion>(
   }
   return {path,next:null,status:state.message?"message" as const:"finished" as const,message:state.message};
 }
+
+
+// ADM-only navigation projection. Parent links form the visual tree; jump and
+// finish-after rules never create extra nodes or mutate the saved questionnaire.
+// The existing studioOrderedTree supplies parent-before-child order. Broken
+// links are exposed as detached roots, not dropped or followed into a cycle.
+type StudioNavigationNode<T extends StudioQuestion> = {
+  question:T; number:number; parentId:number|null; depth:number;
+  childCount:number; detached:boolean; matched:boolean; expanded:boolean;
+};
+export function studioTreeNavigation<T extends StudioQuestion>(
+  ordered:T[], collapsed:ReadonlySet<number>, search:string,
+) {
+  const query=normalizeFlowValue(search);
+  const nodes:StudioNavigationNode<T>[]=[];
+  const byId=new Map<number,StudioNavigationNode<T>>();
+  for(const [index,q] of ordered.entries()){
+    if(byId.has(q.id))continue;
+    const parent=q.parentQuestionId?byId.get(q.parentQuestionId):undefined;
+    const number=index+1;
+    const matched=!!query&&(/^P\d+$/.test(query)
+      ?query==="P"+number
+      :String(q.id)===query||normalizeFlowValue("P"+number+" "+q.question+" "+(q.triggerOption||"")).includes(query));
+    const node:StudioNavigationNode<T>={question:q,number,parentId:parent?.question.id??null,
+      depth:parent?parent.depth+1:0,childCount:0,detached:!!q.parentQuestionId&&!parent,matched,expanded:false};
+    if(parent)parent.childCount++;
+    byId.set(q.id,node);nodes.push(node);
+  }
+  const included=new Set<number>();
+  if(query)for(let i=nodes.length-1;i>=0;i--){
+    const node=nodes[i];
+    if(node.matched||included.has(node.question.id)){
+      included.add(node.question.id);
+      if(node.parentId!==null)included.add(node.parentId);
+    }
+  }
+  const visible:StudioNavigationNode<T>[]=[], visibleIds=new Set<number>();
+  for(const node of nodes){
+    if(query?included.has(node.question.id):node.parentId===null||
+      (visibleIds.has(node.parentId)&&!collapsed.has(node.parentId))){
+      visible.push(node);visibleIds.add(node.question.id);
+      if(node.parentId!==null)byId.get(node.parentId)!.expanded=true;
+    }
+  }
+  return {nodes,visible,matchedCount:nodes.filter(n=>n.matched).length};
+}
