@@ -1,4 +1,4 @@
-import { extractFlowRules, applyQuestionFlow } from "@/lib/conditionalQuestionFlow";
+import { extractFlowRules, applyQuestionFlow, resolveSharedQuestionFlow, sharedQuestionDepth } from "@/lib/conditionalQuestionFlow";
 import { useAssignedCoupons } from "@/hooks/useAssignedCoupons";
 import { AssignedCouponsPanel,giftDiscount } from "@/components/AssignedCouponsPanel";
 import { pickAutomaticCoupon } from "@shared/automaticCouponPolicy";
@@ -1717,7 +1717,8 @@ export default function Home() {
         extractFlowRules(optQuestions),
       ).questions;
 
-      for (const q of activeFlowQuestions) {
+      const effectiveFlowQuestions=resolveSharedQuestionFlow(optQuestions,questionAnswers,getVehicleQuestionKind)?.questions??activeFlowQuestions;
+      for (const q of effectiveFlowQuestions) {
         const hasAudio = q.fieldType === 'audio' && !!questionAudioAnswers[q.id];
         if (q.isRequired === 1 && !(hasAudio || questionAnswers[q.id]?.trim())) {
           reportSubmitFailure(`Responda: ${q.question}`);
@@ -1880,6 +1881,7 @@ export default function Home() {
       };
       // Construir answersArray com ordenação hierárquica (pai → sub → sub-sub) e depth
       const allQs = selectedOption?.questions || [];
+      const sharedFlow=resolveSharedQuestionFlow(allQs,questionAnswers,getVehicleQuestionKind);
       const includedFlowAnswers = new Set(applyQuestionFlow(
         (() => {
           const arranged: ProductQuestion[] = [];
@@ -1896,9 +1898,9 @@ export default function Home() {
         })(), questionAnswers, extractFlowRules(allQs)
       ).questions.map(q=>q.id));
       const orderedAnswers: Array<{ question: string; questionId: number; answer: string; answerType?: string; depth: number; optionsMeta?: string; audioUrl?: string; durationSeconds?: number }> = [];
-      const addWithDepth = (q: ProductQuestion, depth: number) => {
+      const addWithDepth = (q: ProductQuestion, depth: number, shared=false) => {
         const audio = questionAudioAnswers[q.id];
-        if (!includedFlowAnswers.has(q.id) || !isQVisibleFinal(q) || (!audio && !questionAnswers[q.id]?.trim())) return;
+        if (shared ? (!audio && !questionAnswers[q.id]?.trim()) : (!includedFlowAnswers.has(q.id) || !isQVisibleFinal(q) || (!audio && !questionAnswers[q.id]?.trim()))) return;
         const base: { question: string; questionId: number; answer: string; answerType?: string; depth: number; optionsMeta?: string; audioUrl?: string; durationSeconds?: number } = audio
           ? { question: q.question, questionId: q.id, answer: 'Áudio anexado', answerType: 'audio', audioUrl: audio.audioUrl, durationSeconds: audio.durationSeconds, depth }
           : { question: q.question, questionId: q.id, answer: questionAnswers[q.id], depth };
@@ -1906,11 +1908,13 @@ export default function Home() {
           try { const parsed = JSON.parse(q.options); if (Array.isArray(parsed) && parsed[0]?.label !== undefined) base.optionsMeta = q.options; } catch {}
         }
         orderedAnswers.push(base);
+        if(shared)return;
         // Inserir filhos logo após o pai
         allQs.filter(c => c.parentQuestionId === q.id).sort((a, b) => a.sortOrder - b.sortOrder)
           .forEach(child => addWithDepth(child, depth + 1));
       };
-      allQs.filter(q => !q.parentQuestionId).sort((a, b) => a.sortOrder - b.sortOrder)
+      if(sharedFlow)sharedFlow.questions.forEach(q=>addWithDepth(q,sharedQuestionDepth(allQs,q.id),true));
+      else allQs.filter(q => !q.parentQuestionId).sort((a, b) => a.sortOrder - b.sortOrder)
         .forEach(root => addWithDepth(root, 0));
       const answersArray = orderedAnswers;
       // Answers are tied to the option being completed, never to unrelated cart items.
@@ -3798,7 +3802,7 @@ export default function Home() {
 
         // FLOW_STALE_ANSWERS_CLEANUP_20261025
         const flowRules = extractFlowRules(allQsModal);
-        const resolveFlow = (answers: Record<number,string>) => applyQuestionFlow(buildOrderedQs(answers), answers, flowRules);
+        const resolveFlow = (answers: Record<number,string>) => resolveSharedQuestionFlow(allQsModal,answers,getVehicleQuestionKind)??applyQuestionFlow(buildOrderedQs(answers), answers, flowRules);
         const flowState = resolveFlow(questionAnswers);
         const visibleQs = flowState.questions;
         const totalQs = visibleQs.length;
@@ -3822,7 +3826,7 @@ export default function Home() {
           const targetQuestion = visibleQs[targetIndex];
           if (!targetQuestion) return;
 
-          const currentOrder = buildOrderedQs(questionAnswers);
+          const currentOrder = resolveSharedQuestionFlow(allQsModal,questionAnswers,getVehicleQuestionKind)?.questions??buildOrderedQs(questionAnswers);
           const targetPos = currentOrder.findIndex(item => item.id === targetQuestion.id);
           const keepIds = new Set(
             (targetPos >= 0 ? currentOrder.slice(0, targetPos + 1) : visibleQs.slice(0, targetIndex + 1))
@@ -3851,7 +3855,8 @@ export default function Home() {
           const nextAnswers = { ...questionAnswers };
           const clearedIds = new Set<number>();
 
-          const currentOrder = buildOrderedQs(questionAnswers);
+          const sharedFlow=resolveSharedQuestionFlow(allQsModal,questionAnswers,getVehicleQuestionKind);
+          const currentOrder = sharedFlow?.questions??buildOrderedQs(questionAnswers);
           const currentPos = currentOrder.findIndex(item => item.id === questionId);
           if (currentPos >= 0) {
             for (const item of currentOrder.slice(currentPos + 1)) {
@@ -3867,7 +3872,10 @@ export default function Home() {
               clearDescendants(child.id);
             }
           };
-          clearDescendants(questionId);
+          if(sharedFlow&&currentPos>=0){
+            const keep=new Set(currentOrder.slice(0,currentPos+1).map(item=>item.id));
+            for(const item of allQsModal)if(!keep.has(item.id)){delete nextAnswers[item.id];clearedIds.add(item.id);}
+          }else clearDescendants(questionId);
           nextAnswers[questionId] = value;
 
           if (clearedIds.size) {
