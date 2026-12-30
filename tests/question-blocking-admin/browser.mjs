@@ -23,7 +23,7 @@ const products=[{id:10,name:"Serviços gerais",options:[
  {id:21,label:"Renovação",questions:[q(3,"Você aceita a condição?","select","SIM, NÃO",21)]}
 ]},{id:11,name:"Outro produto",options:[{id:22,label:"Agendamento",questions:[q(4,"Confirmação de horário","select","SIM, NÃO",22)]}]}];
 const make=(id,enabled=true)=>({id:id+":NÃO",questionId:id,answer:"NÃO",title:"Antes de continuar",message:"Confira a condição",buttonLabel:"Voltar",enabled,custom:{keep:id}});
-const initial=[make(1),make(3,false),make(2),make(90),make(99)];
+const initial=[make(1),{...make(3,false),id:"3:NAO",answer:"NAO"},make(2),make(90),make(99)];
 const results=[];
 try{
  for(const [engine,type] of [["chromium",chromium],["webkit",webkit]]){
@@ -80,7 +80,7 @@ try{
     await modal.getByText("Pergunta do cadastro antigo",{exact:true}).waitFor();
     assert.equal(writes.length,0);assert.deepEqual([...reads].sort((a,b)=>a-b),[10,11]);
     // An existing inactive rule is edited in place, retaining its identity and status.
-    const inactive=cards.filter({has:modal.getByText("Inativa",{exact:true})});
+    const inactive=cards.filter({has:page.getByText("Inativa",{exact:true})});
     await inactive.getByRole("button",{name:"Editar mensagem"}).click();
     await modal.getByLabel("Explicação para o cliente",{exact:true}).fill("Mensagem revisada");
     await modal.getByRole("button",{name:"Salvar alterações"}).click();
@@ -88,6 +88,7 @@ try{
     assert.equal(writes.length,1);assert.equal(rows.find(r=>r.questionId===3).enabled,false);
     assert.deepEqual(rows.find(r=>r.questionId===3).custom,{keep:3});
     assert.equal(rows.find(r=>r.questionId===3).message,"Mensagem revisada");
+    assert.equal(rows.find(r=>r.questionId===3).id,"3:NAO");assert.equal(rows.find(r=>r.questionId===3).answer,"NAO");
     assert.deepEqual(rows.find(r=>r.questionId===99),initial.find(r=>r.questionId===99));
     // New rule: filter to a different product, select one question, then answer.
     await modal.getByRole("button",{name:"+ Nova regra",exact:true}).click();
@@ -104,7 +105,7 @@ try{
     await selected.getByRole("button",{name:"Salvar regra de bloqueio"}).click();
     await modal.getByText("Escolha um horário válido",{exact:true}).waitFor();
     assert.equal(writes.length,2);assert.equal(rows.length,6);assert.equal(rows.find(r=>r.questionId===4).answer,"NÃO");
-    const added=cards.filter({has:modal.getByText("Confirmação de horário",{exact:true})});
+    const added=cards.filter({has:page.getByText("Confirmação de horário",{exact:true})});
     await added.getByRole("button",{name:"Desativar",exact:true}).click();await added.getByText("Inativa",{exact:true}).waitFor();
     assert.equal(writes.length,3);assert.equal(rows.find(r=>r.questionId===4).enabled,false);
     page.once("dialog",d=>d.accept());await added.getByRole("button",{name:"Excluir",exact:true}).click();
