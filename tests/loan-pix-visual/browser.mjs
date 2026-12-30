@@ -54,6 +54,12 @@ async function scenario(name,width,height,{purpose="full",ttl=300000,transition=
         assert.equal(postCount,1,"recovery must follow the original emission");
         assert.equal(payload.resumeExternalId,externalId,"recovery must reuse the same attempt");
         recoveryCount++;
+        // GET-like recovery cannot revert a bank transition or revive an
+        // expired code. The simulated bank remains authoritative across polls.
+        if(status.attempt&&(!status.attempt.active||status.settled||status.mode!=="automatic"||!status.canResume)){
+          return route.fulfill({contentType:"application/json",body:response({externalId,purpose,status:status.attempt.state,
+            amountCents:status.attempt.amountCents,pixCopyPaste:null,qrCode:null,expiresAt:null,serverNow:now()})});
+        }
       }else{assert.equal(postCount,0,"only one emission is allowed");postCount++;}
       expiresAt??=new Date(Date.now()+ttl).toISOString();
       const amountCents=purpose==="interest"?3000:15000;
@@ -62,7 +68,7 @@ async function scenario(name,width,height,{purpose="full",ttl=300000,transition=
       status={...status,quotes:{full:null,interest:null},canResume:true,
         attempt:{externalId,purpose,amountCents,state,active:true}};
       return route.fulfill({contentType:"application/json",body:response({externalId,purpose,status:state,
-        amountCents,pixCopyPaste:waiting?null:code,qrCode:null,expiresAt,serverNow:now()})});
+        amountCents,pixCopyPaste:waiting||Date.parse(expiresAt)<=Date.now()?null:code,qrCode:null,expiresAt,serverNow:now()})});
     }
     return route.fulfill({status:404,body:"Unexpected mock procedure"});
   });
