@@ -296,5 +296,6 @@ export async function fetchOrCreateLoanPixCharge(db: any, externalId: string, pr
   await db.execute(sql`UPDATE loan_pix_attempts SET charge_id=${charge.id},state=${nextState},review_reason=${assessment.reason}
     WHERE external_id=${externalId} AND (charge_id IS NULL OR charge_id=${charge.id}) AND state IN ('posting','pending')`);
   const current = await readLoanPixAttempt(db, externalId);
-  return { attempt: current, charge: current.state === "pending" && assessment.state === "pending" ? charge : null };
+  return { attempt: current, charge: current.state === "pending" && assessment.state === "pending" ? charge : null,
+    terminalUnpaid: current.state === "pending" && assessment.state === "released" };
 }
