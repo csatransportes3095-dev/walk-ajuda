@@ -23,21 +23,7 @@ jobs:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
         run: |
           git diff --exit-code "$BASE_SHA" HEAD -- client server shared drizzle workers scripts Dockerfile ':!client/src/pages/AdminProducts.tsx' ':!client/src/lib/conditionalQuestionFlow.ts' ':!server/questionFlowFinishAfter.test.ts'
-          node --input-type=module <<'JS'
-          import assert from "node:assert/strict";
-          import {execFileSync} from "node:child_process";
-          import {readFileSync} from "node:fs";
-          const p="client/src/pages/AdminProducts.tsx";
-          const old=execFileSync("git",["show",process.env.BASE_SHA+":"+p],{encoding:"utf8",maxBuffer:4*1024*1024});
-          const next=readFileSync(p,"utf8");
-          const begin=s=>s.indexOf("function QuestionFlowEditor(");
-          const end=s=>s.indexOf("\nfunction OptionCard(",begin(s));
-          assert.ok(begin(old)>0&&begin(next)>0&&end(old)>begin(old)&&end(next)>begin(next));
-          // Original flow import/export is already in the integrated base.
-          // Exact prefix equality replaces the old one-time exception.
-          assert.equal(next.slice(0,begin(next)),old.slice(0,begin(old)));
-          assert.equal(next.slice(end(next)),old.slice(end(old)));
-          JS
+          node tests/question-flow-studio/verify-scope.mjs
       - uses: pnpm/action-setup@v4
       - uses: actions/setup-node@v4
         with:
