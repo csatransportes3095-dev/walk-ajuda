@@ -1,0 +1,73 @@
+name: H2 ADM - construtor visual de perguntas
+on:
+  pull_request:
+    branches: [fix/h2ads-proxy-failover-20261213]
+    paths:
+      - 'client/src/lib/conditionalQuestionFlow.ts'
+      - 'client/src/pages/AdminProducts.tsx'
+      - 'server/questionFlowFinishAfter.test.ts'
+      - 'tests/question-flow-studio/**'
+      - '.github/workflows/h2-question-flow-studio.yml'
+permissions:
+  contents: read
+jobs:
+  studio:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Require exact deployed runtime and advanced editor outside the studio
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          git diff --exit-code "$BASE_SHA" HEAD -- client server shared drizzle workers scripts Dockerfile ':!client/src/pages/AdminProducts.tsx' ':!client/src/lib/conditionalQuestionFlow.ts' ':!server/questionFlowFinishAfter.test.ts'
+          node --input-type=module <<'JS'
+          import assert from "node:assert/strict";
+          import {execFileSync} from "node:child_process";
+          import {readFileSync} from "node:fs";
+          const old=p=>execFileSync("git",["show",process.env.BASE_SHA+":"+p],{encoding:"utf8",maxBuffer:4*1024*1024});
+          const p="client/src/pages/AdminProducts.tsx",before=old(p),after=readFileSync(p,"utf8");
+          const start=s=>s.indexOf("export function QuestionFlowEditor(");
+          const end=s=>s.indexOf("\nfunction OptionCard(",start(s));
+          assert.ok(start(before)>0&&start(after)>0&&end(before)>start(before)&&end(after)>start(after));
+          assert.equal(before.slice(0,start(before)),after.slice(0,start(after)));
+          assert.equal(before.slice(end(before)),after.slice(end(after)));
+          const engine="client/src/lib/conditionalQuestionFlow.ts";
+          assert.ok(readFileSync(engine,"utf8").startsWith(old(engine)),"Existing runtime resolver must stay byte-identical");
+          const tests="server/questionFlowFinishAfter.test.ts";
+          assert.ok(readFileSync(tests,"utf8").startsWith(old(tests)),"Existing regression assertions must remain");
+          JS
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - name: Existing flow and studio regressions
+        run: pnpm exec vitest run server/questionFlowFinishAfter.test.ts server/questionBlockingBotCoupon.test.ts
+      - name: Reproduce final Render patch chain
+        run: node tests/admin-loan-limit-production/verify-build.mjs
+      - name: Recheck generated source and build
+        run: |
+          pnpm exec vitest run server/questionFlowFinishAfter.test.ts
+          pnpm build
+      - name: Build actual admin dialog with production CSS
+        run: pnpm exec vite build --config tests/question-flow-studio/vite.config.ts
+      - name: Install isolated browsers
+        run: |
+          npm install --prefix "$RUNNER_TEMP/question-studio-browser" --ignore-scripts --no-audit --no-fund --save-exact playwright@1.56.1
+          node "$RUNNER_TEMP/question-studio-browser/node_modules/playwright/cli.js" install --with-deps chromium webkit
+      - name: Exercise shared targets, drafts, preview, stale writes and creation on mobile and desktop
+        env:
+          STUDIO_BROWSER: ${{ runner.temp }}/question-studio-browser/node_modules/playwright
+        run: node tests/question-flow-studio/browser.mjs
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: question-flow-studio-validation
+          path: artifacts/question-flow-studio
+          if-no-files-found: warn
+          retention-days: 14

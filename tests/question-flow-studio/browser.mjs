@@ -1,0 +1,109 @@
+import assert from "node:assert/strict";
+import {createServer} from "node:http";
+import {readFile,mkdir,writeFile} from "node:fs/promises";
+import {createRequire} from "node:module";
+import path from "node:path";
+const {chromium,webkit}=createRequire(import.meta.url)(process.env.STUDIO_BROWSER);
+const dist=path.resolve("tmp/question-flow-studio-dist"),shots=path.resolve("artifacts/question-flow-studio");
+await mkdir(shots,{recursive:true});
+const mime={".html":"text/html; charset=utf-8",".js":"text/javascript",".css":"text/css",".woff2":"font/woff2",".svg":"image/svg+xml"};
+// Read files before sending HTTP headers. Missing optional assets must
+// receive a normal 404 instead of crashing the isolated test server.
+const server=createServer(async(req,res)=>{
+  try {
+    const pathname=new URL(req.url,"http://127.0.0.1").pathname;
+    const file=path.resolve(dist,"."+(pathname==="/"?"/index.html":decodeURIComponent(pathname)));
+    if(!file.startsWith(dist+path.sep))return res.writeHead(403).end();
+    const body=await readFile(file);
+    res.writeHead(200,{"content-type":mime[path.extname(file)]||"application/octet-stream"}).end(body);
+  } catch(error) {
+    if(res.headersSent){res.destroy();return;}
+    if(error?.code==="ENOENT"||error?.code==="EISDIR")return res.writeHead(404).end();
+    console.error("Fixture server error:",error?.code||error?.message);
+    res.writeHead(500).end();
+  }
+});
+await new Promise(r=>server.listen(0,"127.0.0.1",r));
+const origin="http://127.0.0.1:"+server.address().port;
+const results=[];
+const initialOptions=JSON.stringify([{label:"SIM",color:"#22c55e",blocking:false,custom:{keep:1}},{label:"NÃO",color:"#ef4444",blocking:false}]);
+const q=(id,question,sortOrder,fieldType,options,parentQuestionId=null,triggerOption=null)=>({id,productId:10,optionId:20,question,sortOrder,fieldType,options,parentQuestionId,triggerOption,isRequired:1,helpText:null,audioMinDurationSeconds:1,audioMaxDurationSeconds:120,allowAudioRerecord:1,allowAudioFileUpload:1,questionPresentation:"text",questionAudioUrl:null,questionAudioStorageKey:null,showQuestionTextWithAudio:0});
+for(const [engine,type] of [["chromium",chromium],["webkit",webkit]]){
+ const browser=await type.launch({headless:true});
+ try{for(const width of [320,390,768,1280]){
+  const name=engine+"-"+width,ctx=await browser.newContext({viewport:{width,height:900},locale:"pt-BR"}),page=await ctx.newPage();
+  const rows=[q(1,"Pergunta inicial",0,"select",initialOptions),q(2,"Detalhes adicionais",1,"select","A, B",1,"SIM"),q(3,"Destino compartilhado",2,"text",null),q(4,"Pergunta final",3,"select",JSON.stringify([{label:"OK"},{label:"BLOQUEAR",blocking:true}]))];
+  const writes=[],errors=[],unexpected=[];let conflictOnRead=false;
+  page.on("pageerror",error=>errors.push(error.message));
+  await ctx.route("**/*",async route=>{
+   const req=route.request(),url=new URL(req.url());
+   if(url.origin!==origin)return route.abort();
+   if(!url.pathname.startsWith("/mock-trpc/"))return route.continue();
+   const proc=url.pathname.split("/").pop(),reply=data=>route.fulfill({contentType:"application/json",body:JSON.stringify({result:{data:{json:data}}})});
+   if(proc==="productQuestions.listByOption"&&req.method()==="GET"){
+    const input=JSON.parse(url.searchParams.get("input")||"{}").json;assert.equal(input.optionId,20);
+    if(conflictOnRead){conflictOnRead=false;rows[3].question="Pergunta alterada por outro ADM";}
+    return reply(rows);
+   }
+   if(proc==="productQuestions.update"&&req.method()==="POST"){
+    const input=req.postDataJSON().json;writes.push({proc,input});assert.deepEqual(Object.keys(input).sort(),["id","options"]);
+    const row=rows.find(q=>q.id===input.id);assert.ok(row);row.options=input.options;return reply({success:true});
+   }
+   if(proc==="productQuestions.create"&&req.method()==="POST"){
+    const input=req.postDataJSON().json;writes.push({proc,input});assert.equal(input.productId,10);assert.equal(input.optionId,20);
+    const created={...q(5,input.question,input.sortOrder,input.fieldType,input.options??null,input.parentQuestionId,input.triggerOption),isRequired:input.isRequired?1:0};
+    rows.push(created);return reply({success:true,question:created});
+   }
+   unexpected.push(proc);return route.fulfill({status:404,body:"Unexpected procedure"});
+  });
+  try{
+   await page.goto(origin);
+   const studio=page.getByTestId("question-studio"),rules=page.getByTestId("question-studio-rules"),preview=page.getByTestId("question-studio-preview"),list=page.getByTestId("question-studio-list");
+   const mobile=width<1024,pane=async(label)=>{if(mobile)await studio.getByRole("navigation",{name:"Áreas do construtor"}).getByRole("button",{name:label,exact:true}).click();};
+   await studio.waitFor({state:"visible"});
+   const yes=rules.getByLabel("Ação quando responder SIM",{exact:true}),no=rules.getByLabel("Ação quando responder NÃO",{exact:true});
+   await yes.selectOption("jump");await rules.getByLabel("Destino quando responder SIM").selectOption("3");
+   await no.selectOption("jump");await rules.getByLabel("Destino quando responder NÃO").selectOption("3");
+   assert.equal(writes.length,0);
+   const bounds=await studio.evaluate(el=>({width:el.clientWidth,scroll:el.scrollWidth,rect:el.getBoundingClientRect().right,viewport:innerWidth}));
+   assert.ok(bounds.scroll<=bounds.width+1&&bounds.rect<=bounds.viewport+1,JSON.stringify(bounds));
+   await studio.screenshot({path:path.join(shots,name+"-rules.png"),animations:"disabled"});
+   await pane("Simular");await preview.getByRole("button",{name:"SIM",exact:true}).click();
+   await preview.getByText("Destino compartilhado",{exact:true}).waitFor();assert.equal(await preview.getByText("Detalhes adicionais",{exact:true}).count(),0);
+   await preview.getByRole("button",{name:"Voltar resposta"}).click();await preview.getByRole("button",{name:"NÃO",exact:true}).click();
+   await preview.getByText("Destino compartilhado",{exact:true}).waitFor();
+   await preview.getByRole("textbox",{name:"Resposta de teste"}).fill("Resposta fictícia");await preview.getByRole("button",{name:"Responder",exact:true}).click();
+   await preview.getByRole("button",{name:"BLOQUEAR",exact:true}).click();
+   await preview.getByText(/Pedido bloqueado na simulação/).waitFor();assert.equal(writes.length,0);
+   await preview.getByRole("button",{name:"Reiniciar"}).click();await pane("Fluxos");
+   await rules.getByRole("button",{name:"Salvar fluxos",exact:true}).click();
+   await rules.getByText("Fluxos desta pergunta salvos e conferidos.",{exact:true}).waitFor();
+   assert.equal(writes.length,1);assert.equal(writes[0].proc,"productQuestions.update");
+   const saved=JSON.parse(rows[0].options);
+   assert.deepEqual(saved[0],{...JSON.parse(initialOptions)[0],flowAction:"jump",flowTarget:3});
+   assert.deepEqual(saved[1],{...JSON.parse(initialOptions)[1],flowAction:"jump",flowTarget:3});assert.equal(rows.length,4);
+   await pane("Perguntas");await list.getByRole("textbox",{name:"Buscar pergunta"}).fill("Destino compartilhado");await list.getByTestId("studio-question-3").click();
+   await rules.getByText("Esta pergunta é destino de 2 regra(s)",{exact:true}).waitFor();
+   await pane("Perguntas");await list.getByRole("textbox",{name:"Buscar pergunta"}).fill("");await list.getByTestId("studio-question-1").click();
+   await yes.selectOption("finish_after");await rules.getByLabel("Última pergunta quando responder SIM").selectOption("2");
+   await pane("Simular");await preview.getByRole("button",{name:"SIM",exact:true}).click();await preview.getByText("Detalhes adicionais",{exact:true}).waitFor();
+   await preview.getByRole("button",{name:"A",exact:true}).click();await preview.getByText(/Questionário encerrado na simulação/).waitFor();assert.equal(writes.length,1);
+   await pane("Fluxos");conflictOnRead=true;await rules.getByRole("button",{name:"Salvar fluxos",exact:true}).click();
+   await rules.getByText(/O formulário foi alterado/).waitFor();assert.equal(writes.length,1);assert.ok(await rules.getByRole("button",{name:"Salvar fluxos",exact:true}).isDisabled());
+   await rules.getByRole("button",{name:"Descartar",exact:true}).click();
+   await rules.getByTestId("studio-answer-1").getByRole("button",{name:"+ Criar pergunta neste ramo",exact:true}).click();
+   await rules.getByRole("textbox",{name:"Texto da nova pergunta"}).fill("Nova pergunta de teste");assert.equal(writes.length,1);
+   await rules.getByRole("button",{name:"Criar pergunta",exact:true}).click();
+   await rules.getByText("Pergunta criada neste formulário.",{exact:true}).waitFor();
+   assert.equal(writes.length,2);assert.equal(writes[1].input.parentQuestionId,1);assert.equal(writes[1].input.triggerOption,"NÃO");assert.equal(rows.length,5);
+   await studio.getByRole("button",{name:"Fechar construtor"}).click();await studio.waitFor({state:"hidden"});
+   await page.getByRole("button",{name:"Abrir construtor visual"}).click();await studio.waitFor({state:"visible"});await pane("Perguntas");await list.getByTestId("studio-question-5").waitFor();
+   assert.deepEqual(errors,[]);assert.deepEqual(unexpected,[]);
+   results.push({name,status:"passed"});console.log("PASS "+name);
+  }catch(error){results.push({name,status:"failed",error:String(error)});console.error("FAIL "+name+" "+error.stack);await page.screenshot({path:path.join(shots,name+"-failure.png")}).catch(()=>{});}
+  finally{await ctx.close();}
+ }}finally{await browser.close();}
+}
+await new Promise(r=>server.close(r));await writeFile(path.join(shots,"report.json"),JSON.stringify(results,null,2));
+console.log(results.filter(r=>r.status==="passed").length+"/"+results.length+" browser scenarios passed");
+if(results.some(r=>r.status==="failed"))process.exitCode=1;
