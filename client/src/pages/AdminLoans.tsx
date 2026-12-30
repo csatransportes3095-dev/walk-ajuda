@@ -123,8 +123,9 @@ type TabId = "dashboard" | "loans" | "clients" | "profiles" | "pix" | "access" |
 type EditableLoanStatus = "pendente" | "aprovado" | "reprovado" | "cancelado" | "pago";
 
 export default function AdminLoans() {
-  const [tab, setTab] = useState<TabId>("dashboard");
+  const [tab, setTabState] = useState<TabId>("dashboard");
   const [pixReference,setPixReference]=useState("");
+  const setTab=(id:TabId)=>{setPixReference("");setTabState(id);};
   return (
     <div className="min-h-screen bg-background">
       <AdminHeader title="Empréstimos" icon="💳" backTo="/admin/codes" />
@@ -147,14 +148,14 @@ export default function AdminLoans() {
           ] as [TabId, string][]).map(([id, label]) => (
             <Button key={id} size="sm" variant={tab === id ? "default" : "outline"}
               className={tab !== id ? "bg-transparent border-border text-muted-foreground hover:text-foreground" : ""}
-              onClick={() => {setPixReference("");setTab(id);}}>
+              onClick={() => setTab(id)}>
               {label}
             </Button>
           ))}
         </div>
 
         {tab === "dashboard" && <DashboardTab />}
-        {tab === "loans"     && <LoansTab onOpenPix={externalId=>{setPixReference(externalId);setTab("pixreconciliation");}}/>}
+        {tab === "loans"     && <LoansTab onOpenPix={externalId=>{setPixReference(externalId);setTabState("pixreconciliation");}}/>}
         {tab === "clients"   && <ClientsTab />}
         {tab === "access"    && <AccessControlTab />}
         {tab === "profiles"  && <ProfilesTab />}
