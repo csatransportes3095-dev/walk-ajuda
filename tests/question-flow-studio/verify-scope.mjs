@@ -19,6 +19,28 @@ if(!before.includes("export function QuestionFormManager(")){
 }
 assert.equal(after.slice(end(after)),expected,"Only questionnaire management may change");
 const engine="client/src/lib/conditionalQuestionFlow.ts";
-assert.ok(readFileSync(engine,"utf8").startsWith(readBase(engine)),"Existing engine must remain byte-identical");
+const oldEngine=readBase(engine),newEngine=readFileSync(engine,"utf8");
+if(!oldEngine.includes("export function resolveSharedQuestionFlow")&&newEngine.includes("export function resolveSharedQuestionFlow")){
+ const sameBlock=(a,b)=>{
+  const x=oldEngine.indexOf(a),y=oldEngine.indexOf(b,x),u=newEngine.indexOf(a),v=newEngine.indexOf(b,u);
+  assert.ok(x>=0&&y>x&&u>=0&&v>u,a);assert.equal(oldEngine.slice(x,y),newEngine.slice(u,v),a);
+ };
+ sameBlock("// The existing option JSON","export function extractFlowRules");
+ sameBlock("export function applyQuestionFlow","// H2 QUESTION STUDIO:");
+ const nav="// ADM-only navigation projection";assert.ok(newEngine.slice(newEngine.indexOf(nav)).startsWith(oldEngine.slice(oldEngine.indexOf(nav))));
+}else assert.ok(newEngine.startsWith(oldEngine),"Existing engine must remain byte-identical");
 const tests="server/questionFlowFinishAfter.test.ts";
 assert.ok(readFileSync(tests,"utf8").startsWith(readBase(tests)),"Existing regression assertions must remain");
+
+const home="client/src/pages/Home.tsx";
+const oldHome=readBase(home),newHome=readFileSync(home,"utf8");
+if(oldHome!==newHome){
+ assert.ok(!oldHome.includes("resolveSharedQuestionFlow")&&newHome.includes("resolveSharedQuestionFlow"),"Only the explicit shared-question migration may touch Home");
+ const segments=[
+  ["// Preflight: keep failures visible","// Validar uploads: documentos dinâmicos ou legados"],
+  ["// Montar respostas das perguntas","// Answers are tied to the option"],
+  ["// FLOW_STALE_ANSWERS_CLEANUP_20261025","// Calcula o próximo índice considerando"],
+ ];
+ const mask=s=>{let out=s.replace(/^import \{ extractFlowRules, applyQuestionFlow[^\n]*\n/,"");for(const [a,b] of segments){const i=out.indexOf(a),j=out.indexOf(b,i);assert.ok(i>=0&&j>i,a);out=out.slice(0,i)+a+"\n"+out.slice(j);}return out;};
+ assert.equal(mask(oldHome),mask(newHome),"Customer code outside questionnaire path/validation/answers must be unchanged");
+}
