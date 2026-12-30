@@ -137,13 +137,32 @@ for(const [engine,type] of [["chromium",chromium],["webkit",webkit]]){
    const manager=page.getByTestId("unified-question-manager");
    await manager.getByRole("button",{name:"Gerenciar perguntas",exact:true}).click();
    await studio.waitFor({state:"visible"});
+   const nav=studio.getByRole("navigation",{name:"Áreas do construtor"});
+   const showArea=label=>nav.getByRole("button",{name:label,exact:true}).click();
+   await list.waitFor({state:"visible"});
+   await rules.waitFor({state:"hidden"});
+   await preview.waitFor({state:"hidden"});
+   const beforeViewWrites=writes.length;
+   await studio.screenshot({path:path.join(shots,name+"-simple-list.png"),animations:"disabled"});
+   if(!mobile){
+     const view=studio.getByTestId("studio-view-toggle");
+     await view.click();
+     await list.waitFor({state:"visible"});await rules.waitFor({state:"visible"});await preview.waitFor({state:"visible"});
+     await view.click();
+     await rules.waitFor({state:"hidden"});await preview.waitFor({state:"hidden"});
+   }
+   await showArea("Testar formulário");await preview.waitFor({state:"visible"});await list.waitFor({state:"hidden"});await rules.waitFor({state:"hidden"});
+   await showArea("Lista de perguntas");await list.getByTestId("studio-question-1").click();
+   await rules.waitFor({state:"visible"});await list.waitFor({state:"hidden"});await preview.waitFor({state:"hidden"});
+   assert.equal(writes.length,beforeViewWrites);
+   await studio.screenshot({path:path.join(shots,name+"-simple-edit.png"),animations:"disabled"});
    await rules.getByRole("button",{name:"Editar pergunta",exact:true}).click();
    const edit=rules.getByTestId("studio-managed-edit");
    await edit.getByRole("textbox",{name:"Texto da pergunta",exact:true}).fill("Pergunta inicial editada");
    await edit.getByRole("button",{name:"Salvar",exact:true}).click();
    await rules.getByRole("heading",{name:"Pergunta inicial editada",exact:true}).waitFor();
    assert.deepEqual(JSON.parse(rows[0].options),saved);
-   await rules.getByTestId("studio-answer-0").getByRole("button",{name:"+ Criar pergunta neste ramo",exact:true}).click();
+   await rules.getByTestId("studio-answer-0").getByRole("button",{name:"+ Adicionar pergunta para esta resposta",exact:true}).click();
    const create=rules.getByTestId("studio-managed-create");
    await create.getByRole("textbox",{name:"Texto da nova pergunta",exact:true}).fill("Nova subpergunta unificada");
    await create.getByRole("combobox",{name:"Tipo da nova pergunta",exact:true}).selectOption("select");
@@ -179,7 +198,8 @@ for(const [engine,type] of [["chromium",chromium],["webkit",webkit]]){
    assert.deepEqual(rows.filter(q=>!q.parentQuestionId).map(q=>q.id),[3,1,4]);
    assert.deepEqual(rows.filter(q=>q.parentQuestionId===1).map(q=>q.id),[2,5]);
    assert.deepEqual(JSON.parse(rows.find(q=>q.id===1).options),saved);
-   await rules.getByRole("button",{name:"Copiar perguntas de outro produto",exact:true}).click();
+   await showArea("Lista de perguntas");
+   await list.getByRole("button",{name:"Copiar perguntas de outro produto",exact:true}).click();
    await rules.getByTestId("studio-managed-copy").getByRole("button",{name:/Outro formulário/}).click();
    page.once("dialog",d=>d.accept());
    await rules.getByTestId("studio-managed-copy").getByRole("button",{name:/Copiar Perguntas/}).click();
