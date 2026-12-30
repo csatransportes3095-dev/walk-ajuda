@@ -1,0 +1,12 @@
+import React from "react";
+import {createRoot} from "react-dom/client";
+import {QueryClient,QueryClientProvider} from "@tanstack/react-query";
+import {httpLink} from "@trpc/client";
+import superjson from "superjson";
+import {trpc} from "@/lib/trpc";
+import QuestionBlockingRulesManager from "@/components/QuestionBlockingRulesManager";
+import {Toaster} from "sonner";
+import "@fixture/production.css";
+const qc=new QueryClient({defaultOptions:{queries:{retry:false,refetchOnWindowFocus:false},mutations:{retry:false}}});
+const client=trpc.createClient({links:[httpLink({url:window.location.origin+"/mock-trpc",transformer:superjson})]});
+createRoot(document.getElementById("root")!).render(<trpc.Provider client={client} queryClient={qc}><QueryClientProvider client={qc}><QuestionBlockingRulesManager/><Toaster/></QueryClientProvider></trpc.Provider>);
