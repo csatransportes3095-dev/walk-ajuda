@@ -43,3 +43,11 @@ export function loanPixStatusText(status:LoanPixViewStatus|undefined) {
     default:return status.mode==="manual" ? "Modo manual ativo" : "Escolha a forma de pagamento";
   }
 }
+
+export type LoanPixResumeTarget={id:number;number:number;loanId:number;amountCents:number;purpose:LoanPixPurpose;state:"posting"|"pending"};
+export function loanPixResumeTarget(targets:LoanPixResumeTarget[]){
+  if(targets.length!==1)return null;
+  const target=targets[0];
+  return Number.isSafeInteger(target.id)&&target.id>0&&Number.isSafeInteger(target.number)&&target.number>0&&
+    ["posting","pending"].includes(target.state)?target:null;
+}

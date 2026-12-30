@@ -57,6 +57,26 @@ describe.runIf(enabled)("manual settlement and reversible admin archive",()=>{
   const [r]=await run(sql`SELECT state,charge_id,active_installment_id FROM loan_pix_attempts`);
   expect((r as any[])[0]).toMatchObject({state:"released",charge_id:charge.id,active_installment_id:null});
  });
+ it.each(["pending","review"])("permits ordinary manual settlement of a verified expired unpaid PIX beyond the original quote window (%s)",async state=>{
+  await attempt(state);
+  if(state==="review")await run(sql`UPDATE loan_pix_attempts SET review_reason='provider_expiry_mismatch',charge_id=${charge.id}`);
+  const provider=bank({...charge,expires_at:"2026-12-04T12:06:00Z"});
+  await manual(provider);
+  const [r]=await run(sql`SELECT state,charge_id,active_installment_id,review_reason FROM loan_pix_attempts`);
+  expect((r as any[])[0]).toMatchObject({state:"released",charge_id:charge.id,active_installment_id:null,review_reason:"verified_unpaid_before_manual"});
+  const [inst]=await run(sql`SELECT status FROM loanInstallments WHERE id=1`);
+  expect((inst as any[])[0].status).toBe("pago");
+ });
+ it("does not clear a financial review even with terminal unpaid provider response",async()=>{
+  await attempt("review");await run(sql`UPDATE loan_pix_attempts SET review_reason='financial_quote_changed',charge_id=${charge.id}`);
+  await expect(manual(bank({...charge,expires_at:"2026-12-04T12:06:00Z"}))).rejects.toMatchObject({code:"CONFLICT"});
+  const [inst]=await run(sql`SELECT status FROM loanInstallments WHERE id=1`);
+  expect((inst as any[])[0].status).toBe("pendente");
+ });
+ it("does not release a prior expiry review with recorded bank money",async()=>{
+  await attempt("review");await run(sql`UPDATE loan_pix_attempts SET review_reason='provider_expiry_mismatch',charge_id=${charge.id},paid_end_to_end_id='E_PREVIOUS'`);
+  await expect(manual(bank({...charge,expires_at:"2026-12-04T12:06:00Z"}))).rejects.toMatchObject({code:"CONFLICT"});
+ });
  it("does not contact the bank for a reservation that never got POST permission",async()=>{
   await attempt("reserved");const provider=bank();await manual(provider);
   expect(provider.getChargeByExternalId).not.toHaveBeenCalled();

@@ -1,10 +1,10 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { drizzle } from "drizzle-orm/mysql2";
 import { sql } from "drizzle-orm";
-import { buildLoanPixReservation, ensureLoanPixAttemptStorage, reserveLoanPixAttempt, readLoanPixAttempt } from "./validraPayments";
+import { buildLoanPixReservation, ensureLoanPixAttemptStorage, reserveLoanPixAttempt, readLoanPixAttempt, readActiveLoanPixAttempt, fetchOrCreateLoanPixCharge } from "./validraPayments";
 import { reconcileLoanPixPayment, type LoanPixSettlementHooks } from "./validraSettlement";
 import type { ValidraCharge } from "../validraPay";
-import { runLoanPixRecovery, ensureLoanPixRecoveryStorage } from "./validraRecovery";
+import { runLoanPixRecovery, ensureLoanPixRecoveryStorage, enqueueVerifiedLoanPixEvent } from "./validraRecovery";
 import { LOAN_PAYMENT_MODE_KEY, readLoanPaymentMode, writeLoanPaymentMode } from "./paymentMode";
 
 const enabled = process.env.LOAN_SETTLEMENT_TEST === "1";
@@ -138,6 +138,59 @@ describe.runIf(enabled)("ValidraPay loan bank settlement (disposable database)",
     expect(s.proofs).toHaveLength(1);
     expect(s.loan.interestOnlyCount).toBe(1);
     expect(await readLoanPaymentMode(d())).toBe("manual");
+  });
+  it("reconciles a resumed expired PIX and frees only its reservation without a financial write",async()=>{
+    const f=await fixture(),expiredAt=new Date(Date.parse(f.charge.expires_at!)+1000);
+    await run(sql`UPDATE loan_pix_attempts SET state='pending' WHERE external_id=${f.attempt.externalId}`);
+    const expired={...f.charge,status:"expired",payment:null,pix_copy_paste:null};
+    const provider={...f.provider,createCharge:vi.fn()};
+    provider.getCharge.mockResolvedValue(expired);
+    const before=await snapshot();
+    const recovered=await fetchOrCreateLoanPixCharge(d(),f.attempt.externalId,provider,expiredAt,false);
+    expect(recovered).toMatchObject({terminalUnpaid:true,charge:null,attempt:{state:"pending"}});
+    expect(await readActiveLoanPixAttempt(d(),1)).not.toBeNull();
+    const outcomes=await Promise.all([reconcileLoanPixPayment(d(),f.attempt.externalId,provider,f.hooks,expiredAt),reconcileLoanPixPayment(d(),f.attempt.externalId,provider,f.hooks,expiredAt)]);
+    expect(outcomes.every(o=>o.status==="released")).toBe(true);
+    expect(await readActiveLoanPixAttempt(d(),1)).toBeNull();
+    expect(await snapshot()).toEqual(before);
+    expect(provider.createCharge).not.toHaveBeenCalled();
+    expect(f.hooks.scoreFull).not.toHaveBeenCalled();
+    // A new reference is permitted only by a later explicit reservation.
+    const replacement=await reserveLoanPixAttempt(d(),{quote:f.attempt.quote,validUntil:new Date(expiredAt.getTime()+330000).toISOString()},expiredAt);
+    expect(replacement.externalId).not.toBe(f.attempt.externalId);
+    // A late bank receipt on the old ID must be flagged, never settle the new attempt.
+    provider.getCharge.mockResolvedValue({...expired,payment:f.charge.payment,paid_after_expiration:true});
+    await enqueueVerifiedLoanPixEvent(d(),{eventId:"evt_"+"c".repeat(26),externalId:f.attempt.externalId,chargeId:f.charge.id,eventType:"charge.paid"});
+    await runLoanPixRecovery(d(),provider,{...f.hooks,deliverNotice:vi.fn().mockResolvedValue("accepted")},expiredAt);
+    const [history]=await run(sql`SELECT state,review_reason FROM loan_pix_attempts WHERE external_id=${f.attempt.externalId}`);
+    expect((history as any[])[0]).toMatchObject({state:"released",review_reason:"bank_activity_after_release"});
+    expect((await readActiveLoanPixAttempt(d(),1))?.externalId).toBe(replacement.externalId);
+    expect(await snapshot()).toEqual(before);
+    expect(f.hooks.scoreFull).not.toHaveBeenCalled();
+  });
+  it("reopens a closed recovery job for an active expired attempt, even without a webhook",async()=>{
+    const f=await fixture(),expiredAt=new Date(Date.parse(f.charge.expires_at!)+1000);
+    await run(sql`UPDATE loan_pix_attempts SET state='pending' WHERE external_id=${f.attempt.externalId}`);
+    await run(sql`INSERT INTO loan_pix_recovery_jobs(external_id,next_check_at) VALUES(${f.attempt.externalId},NULL)`);
+    f.provider.getCharge.mockResolvedValue({...f.charge,status:"expired",payment:null});
+    const before=await snapshot();
+    await runLoanPixRecovery(d(),f.provider,{...f.hooks,deliverNotice:vi.fn().mockResolvedValue("accepted")},expiredAt);
+    expect(await readActiveLoanPixAttempt(d(),1)).toBeNull();
+    expect((await readLoanPixAttempt(d(),f.attempt.externalId)).state).toBe("released");
+    expect(await snapshot()).toEqual(before);
+    expect(f.hooks.scoreFull).not.toHaveBeenCalled();
+  });
+  it("never releases a pending attempt on a late receipt or an unconfirmed terminal status",async()=>{
+    const f=await fixture(),expiredAt=new Date(Date.parse(f.charge.expires_at!)+1000);
+    await run(sql`UPDATE loan_pix_attempts SET state='pending' WHERE external_id=${f.attempt.externalId}`);
+    const before=await snapshot();
+    f.provider.getCharge.mockResolvedValue({...f.charge,status:"active",payment:null});
+    expect((await reconcileLoanPixPayment(d(),f.attempt.externalId,f.provider,f.hooks,expiredAt)).status).toBe("pending");
+    expect(await readActiveLoanPixAttempt(d(),1)).not.toBeNull();
+    f.provider.getCharge.mockResolvedValue({...f.charge,status:"expired",paid_after_expiration:true});
+    expect((await reconcileLoanPixPayment(d(),f.attempt.externalId,f.provider,f.hooks,expiredAt)).status).toBe("review");
+    expect(await readActiveLoanPixAttempt(d(),1)).not.toBeNull();
+    expect(await snapshot()).toEqual(before);
   });
   it("rolls back every write if score recording fails and retries the same bank receipt",async()=>{
     const f=await fixture();

@@ -181,20 +181,27 @@ export function verifiedUnpaidLoanPixTerminal(attempt: LoanPixAttempt, charge: V
       charge.payment !== null || charge.amount_refunded !== "0.00" ||
       charge.paid_after_expiration || charge.paid_after_cancellation) return false;
   const expiry = strictProviderDate(charge.expires_at);
-  return Number.isFinite(expiry) && expiry > Date.parse(attempt.reservedAt) &&
-    expiry <= Date.parse(attempt.validUntil) && (charge.status === "cancelled" || expiry <= now.getTime());
+  const start = strictProviderDate(attempt.reservedAt), limit = strictProviderDate(attempt.validUntil);
+  if (!Number.isFinite(expiry) || !Number.isFinite(start) || !Number.isFinite(limit) ||
+      !Number.isFinite(now.getTime()) || limit <= start || expiry <= start) return false;
+  // The quote window limits presentation and settlement, not release of a
+  // proven terminal unpaid charge. The provider may allocate a later expiry.
+  // Never reuse its QR: wait until the bank's own expiry has passed.
+  if (charge.status === "expired") return expiry <= now.getTime();
+  // Keep the existing cancellation policy unchanged.
+  return expiry <= limit;
 }
 
 export function assessLoanPixCharge(attempt: LoanPixAttempt, charge: ValidraCharge, now: Date) {
   if (charge.external_id !== attempt.externalId || charge.amount !== validraAmount(attempt.quote.amountCents) ||
       (attempt.chargeId && attempt.chargeId !== charge.id)) return { state: "review" as const, reason: "provider_binding_mismatch" };
+  if (verifiedUnpaidLoanPixTerminal(attempt, charge, now)) return { state: "released" as const, reason: null };
   const expiry = strictProviderDate(charge.expires_at);
   const limit = Date.parse(attempt.validUntil);
   const start = Date.parse(attempt.reservedAt);
   if (!Number.isFinite(expiry) || !Number.isFinite(limit) || !Number.isFinite(start) || expiry > limit || expiry <= start) {
     return { state: "review" as const, reason: "provider_expiry_mismatch" };
   }
-  if (verifiedUnpaidLoanPixTerminal(attempt, charge, now)) return { state: "released" as const, reason: null };
   if (validraChargeIsPaid(charge, { externalId: attempt.externalId, amountCents: attempt.quote.amountCents })) {
     const paid = strictProviderDate(charge.payment?.paid_at);
     if (!Number.isFinite(paid) || paid < start || paid > expiry || paid > now.getTime() + 30_000) {
@@ -296,5 +303,6 @@ export async function fetchOrCreateLoanPixCharge(db: any, externalId: string, pr
   await db.execute(sql`UPDATE loan_pix_attempts SET charge_id=${charge.id},state=${nextState},review_reason=${assessment.reason}
     WHERE external_id=${externalId} AND (charge_id IS NULL OR charge_id=${charge.id}) AND state IN ('posting','pending')`);
   const current = await readLoanPixAttempt(db, externalId);
-  return { attempt: current, charge: current.state === "pending" && assessment.state === "pending" ? charge : null };
+  return { attempt: current, charge: current.state === "pending" && assessment.state === "pending" ? charge : null,
+    terminalUnpaid: current.state === "pending" && assessment.state === "released" };
 }

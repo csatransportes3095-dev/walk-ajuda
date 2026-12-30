@@ -28,7 +28,7 @@ export async function readLoanIdsPaidOnBrazilDate(db:any,today:string):Promise<S
 
 const noBankEvidence = sql`p.paid_end_to_end_id IS NULL AND p.provider_paid_at IS NULL`;
 const reconcilable = sql`(p.state IN ('posting','pending') OR
-  (p.state='review' AND p.review_reason='provider_status_requires_review'))`;
+  (p.state='review' AND p.review_reason IN ('provider_status_requires_review','provider_expiry_mismatch')))`;
 const unresolved = sql`(p.active_installment_id IS NOT NULL OR
   p.state IN ('reserved','posting','pending','awaiting_settlement','review') OR
   p.review_reason IN ('bank_activity_after_release','bank_activity_after_settlement'))`;

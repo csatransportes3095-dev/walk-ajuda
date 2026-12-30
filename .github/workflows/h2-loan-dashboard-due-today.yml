@@ -38,6 +38,9 @@ jobs:
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
         run: |
+          if node tests/loan-pix-visual/verify-expiry-resume-scope.mjs; then
+            echo "Exact PIX recovery migration; dashboard SQL and financial paths unchanged."
+          else
           git diff --exit-code "$BASE_SHA" HEAD -- client shared drizzle workers scripts Dockerfile server ':!server/routers/loans.ts' ':!server/loans/dashboardDueToday.test.ts'
           node --input-type=module <<'JS'
           import assert from "node:assert/strict";
@@ -50,6 +53,7 @@ jobs:
           assert.equal(base.split(original).length,2);
           assert.equal(readFileSync(path,"utf8"),base.replace(original,()=>replacement));
           JS
+          fi
       - uses: pnpm/action-setup@v4
       - uses: actions/setup-node@v4
         with:

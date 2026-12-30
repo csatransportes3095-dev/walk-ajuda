@@ -68,6 +68,23 @@ describe("loan-only PIX quote and bank verification", () => {
     expect(assessLoanPixCharge(f.attempt,{...active,payment:{end_to_end_id:"E_TEST",amount:"50.00",paid_at:f.now.toISOString()}},f.now).state).toBe("review");
     expect(assessLoanPixCharge(f.attempt,{...active,expires_at:new Date(f.now.getTime()+360000).toISOString()},f.now).state).toBe("review");
   });
+  it("separates the local quote window from proof of terminal unpaid bank expiry",()=>{
+    const f=fixture();
+    const lateExpiry=new Date(Date.parse(f.attempt.validUntil)+60_000).toISOString();
+    const terminal={...f.charge,status:"expired",expires_at:lateExpiry,pix_copy_paste:null};
+    const after=new Date(Date.parse(lateExpiry)+1000);
+    expect(assessLoanPixCharge(f.attempt,terminal,after).state).toBe("released");
+    expect(assessLoanPixCharge(f.attempt,terminal,f.now).state).toBe("review");
+    expect(assessLoanPixCharge(f.attempt,{...terminal,status:"active",pix_copy_paste:"mock"},after).state).toBe("review");
+    expect(assessLoanPixCharge(f.attempt,{...terminal,status:"cancelled"},after).state).toBe("review");
+    for(const wrong of [{amount:"49.99"},{external_id:"other"},{expires_at:null},{expires_at:f.attempt.reservedAt},
+      {amount_refunded:"1.00"},{paid_after_expiration:true},{paid_after_cancellation:true},
+      {payment:{end_to_end_id:"E_TEST",amount:"50.00",paid_at:lateExpiry}}]){
+      expect(assessLoanPixCharge(f.attempt,{...terminal,...wrong},after).state).toBe("review");
+    }
+    expect(assessLoanPixCharge({...f.attempt,chargeId:"different"},terminal,after).state).toBe("review");
+    expect(assessLoanPixCharge({...f.attempt,validUntil:"invalid"},terminal,after).state).toBe("review");
+  });
   it("allows early payment at the original price and waits for delayed PIX data", () => {
     const now=at("17:00:00");
     const q=quoteLoanPix({...input,installment:{...input.installment,amount:3.25,dueDate:"2026-12-07"}},now);
