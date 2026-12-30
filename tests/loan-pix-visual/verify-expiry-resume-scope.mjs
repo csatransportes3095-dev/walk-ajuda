@@ -3,7 +3,7 @@ import {execFileSync} from "node:child_process";
 import {readFileSync} from "node:fs";
 
 const base="62512c8cd60a11efbc1bfb3a118a8ffc35d7aa48";
-const candidate="be366b1e3b6ea23356d320cb9761edeb72cb8677";
+const candidate="d07a7060636a71553f80b099c917d251b232c2cb";
 const workflowPaths=[".github/workflows/loan-center-premium.yml",".github/workflows/loan-customer-archive-visibility.yml",".github/workflows/h2-loan-dashboard-due-today.yml",".github/workflows/h2-admin-loan-limit-filter.yml",".github/workflows/loan-pix-payment-validation.yml"];
 const allowed=new Set([".github/workflows/loan-pix-payment-validation.yml","client/src/components/LoanPixDialog.tsx","client/src/components/LoanPixReconciliation.tsx","client/src/lib/loanPixView.ts","client/src/pages/AdminLoans.tsx","client/src/pages/LoansTab.tsx","server/loans/loanPixView.test.ts","server/loans/validraPayments.ts","server/loans/validraRecovery.ts","server/loans/validraSettlement.test.ts","server/loans/adminLoanOperations.ts","server/loans/adminLoanOperations.test.ts","server/loans/validraPayments.test.ts","server/loans/validraRecovery.test.ts","server/routers/loans.ts","tests/loan-pix-visual/browser.mjs","tests/loan-pix-visual/main.tsx",".github/workflows/loan-center-premium.yml",".github/workflows/loan-customer-archive-visibility.yml",".github/workflows/h2-loan-dashboard-due-today.yml",".github/workflows/h2-admin-loan-limit-filter.yml","tests/loan-pix-visual/verify-expiry-resume-scope.mjs"]);
 const git=(...args)=>execFileSync("git",args,{encoding:"utf8",maxBuffer:8*1024*1024}).trim();
