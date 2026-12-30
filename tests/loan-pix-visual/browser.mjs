@@ -54,6 +54,9 @@ async function scenario(name,width,height,{purpose="full",ttl=300000,transition=
         assert.equal(postCount,1,"recovery must follow the original emission");
         assert.equal(payload.resumeExternalId,externalId,"recovery must reuse the same attempt");
         recoveryCount++;
+        // Make the expired read visibly asynchronous, like a real bank GET.
+        // The UI must not restart the previous QR's timer while this is pending.
+        if(expiresAt&&Date.parse(expiresAt)<=Date.now())await new Promise(resolve=>setTimeout(resolve,800));
         // GET-like recovery cannot revert a bank transition or revive an
         // expired code. The simulated bank remains authoritative across polls.
         if(status.attempt&&(!status.attempt.active||status.settled||status.mode!=="automatic"||!status.canResume)){
@@ -130,7 +133,10 @@ async function scenario(name,width,height,{purpose="full",ttl=300000,transition=
       assert.equal(await full.count(),0,"must not issue before bank release");
       await shot("04-expirado");
       const readsBefore=recoveryCount;
-      await page.waitForTimeout(4000);
+      for(let i=0;i<10;i++){
+        await page.waitForTimeout(400);
+        assert.equal(await pix.count(),0,"expired QR must stay hidden throughout a new bank read");
+      }
       assert.ok(recoveryCount>readsBefore,"expired code must trigger read-only bank recovery while blocked");
       assert.equal(postCount,1);assert.equal(await full.count(),0);
       status={...status,canResume:false,attempt:{...status.attempt,state:"released",active:false},
