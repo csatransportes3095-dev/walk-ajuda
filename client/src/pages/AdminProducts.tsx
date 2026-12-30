@@ -314,8 +314,10 @@ function OptionPriceModelsEditor({ optionId }: { optionId: number }) {
 // Componente completo para cada opção: documentos dinâmicos + perguntas
 // Configuração de fluxo por resposta: metadados no JSON de opções já existente.
 // Perguntas cadastradas e seus IDs não são modificados.
-export function QuestionFlowEditor({ question: entryQuestion, questions: entryQuestions, save }: {
-  question: QuestionType;
+export function QuestionFlowEditor({ question: entryQuestion, questions: entryQuestions, save, context, management }: {
+  question?: QuestionType;
+  context?: {optionId:number;productId:number};
+  management?: StudioManagement;
   questions: QuestionType[];
   save: (id: number, options: string) => Promise<void>;
 }) {
@@ -323,8 +325,8 @@ export function QuestionFlowEditor({ question: entryQuestion, questions: entryQu
   // relocation, or changes to the legacy tree, audio editor, or copy controls.
   const dialogRef = useRef<HTMLDialogElement>(null);
   const titleId = React.useId();
-  const [opened,setOpened] = useState(true);
-  const [selectedId,setSelectedId] = useState(entryQuestion.id);
+  const [opened,setOpened] = useState(!management);
+  const [selectedId,setSelectedId] = useState<number|null>(entryQuestion?.id??null);
   const [search,setSearch] = useState("");
   const [collapsed,setCollapsed] = useState<Set<number>>(()=>new Set());
   const [mobilePane,setMobilePane] = useState<"questions"|"rules"|"preview">("rules");
@@ -338,7 +340,8 @@ export function QuestionFlowEditor({ question: entryQuestion, questions: entryQu
   const [answers,setAnswers] = useState<Record<number,string>>({});
   const [answerText,setAnswerText] = useState("");
   const [creating,setCreating] = useState<{parentId:number|null;trigger:string;question:string;type:"text"|"select"|"textarea";options:string;required:boolean}|null>(null);
-  const optionId = entryQuestion.optionId;
+  const optionId = context?.optionId??entryQuestion?.optionId;
+  const locked = busy || !!management?.pending;
   const validOption = Number.isSafeInteger(optionId) && Number(optionId)>0;
   const utils = trpc.useUtils();
   const query = trpc.productQuestions.listByOption.useQuery({optionId:Number(optionId)||0},{enabled:opened&&validOption,staleTime:0,refetchOnMount:"always",refetchOnWindowFocus:false});
@@ -368,10 +371,11 @@ export function QuestionFlowEditor({ question: entryQuestion, questions: entryQu
   const rows=draft&&question&&draft.id===question.id?draft.rows:parsed.rows;
   const signature=tools?.studioSignature(questions)||"";
   const stale=!!draft&&draft.signature!==signature;
+  useEffect(()=>{if(management&&opened&&ready&&!draft&&!creating&&!management.active&&!questions.some(q=>q.id===selectedId))setSelectedId(questions[0]?.id??null);},[opened,ready,signature,selectedId,management?.active]);
   const duplicateAnswers=!!tools&&new Set(rows.map(r=>tools.normalizeFlowValue(r.label))).size!==rows.length;
   const selectedEndpoint=(row:typeof rows[number])=>question?resolveFinishAfterTarget(questions,question.id,row.label,row):null;
   const issueFor=(row:typeof rows[number])=>tools&&question?tools.studioRuleIssue(questions,question,row):null;
-  const canSave=ready&&!!question&&!!draft&&!stale&&!duplicateAnswers&&parsed.valid&&!rows.some(issueFor)&&!busy;
+  const canSave=!management?.pending&&ready&&!!question&&!!draft&&!stale&&!duplicateAnswers&&parsed.valid&&!rows.some(issueFor)&&!busy;
   const graph=tools?.studioOrderedTree(questions)||questions;
   const position=new Map(graph.map((q,i)=>[q.id,i+1]));
   const titleFor=(q:QuestionType)=>"P"+(position.get(q.id)||"?")+" · "+q.question;
@@ -387,7 +391,7 @@ export function QuestionFlowEditor({ question: entryQuestion, questions: entryQu
     if(!navigation)return;
     const byId=new Map(navigation.nodes.map(node=>[node.question.id,node]));
     const ancestors:number[]=[];
-    let current=byId.get(selectedId);
+    let current=selectedId===null?undefined:byId.get(selectedId);
     while(current&&current.parentId!==null){ancestors.push(current.parentId);current=byId.get(current.parentId);}
     setCollapsed(prev=>{
       if(!ancestors.some(id=>prev.has(id)))return prev;
@@ -406,17 +410,31 @@ export function QuestionFlowEditor({ question: entryQuestion, questions: entryQu
   useEffect(()=>{setAnswers({});setAnswerText("");},[signature]);
   const discard=()=>{setDraft(null);setCreating(null);setNotice("");clearPreview();};
   const closeStudio=()=>{
-    if(busyRef.current)return;
-    if((draft||creating)&&!window.confirm("Descartar as alterações não salvas do construtor?"))return;
-    discard();setOpened(false);
+    if(busyRef.current||management?.pending)return;
+    if((draft||creating||management?.active)&&!window.confirm("Descartar as alterações não salvas do construtor?"))return;
+    management?.cancel();discard();setOpened(false);
   };
   const selectQuestion=(id:number)=>{
-    if(busyRef.current||id===selectedId){setMobilePane("rules");return;}
-    if((draft||creating)&&!window.confirm("Descartar as alterações não salvas desta pergunta?"))return;
-    discard();setSelectedId(id);setMobilePane("rules");
+    if(busyRef.current||management?.pending)return;
+    if(id===selectedId){setMobilePane("rules");return;}
+    if((draft||creating||management?.active)&&!window.confirm("Descartar as alterações não salvas desta pergunta?"))return;
+    management?.cancel();discard();setSelectedId(id);setMobilePane("rules");
+  };
+  const openManagement=(action:()=>void)=>{
+    if(!ready||busyRef.current||management?.pending)return;
+    if((draft||creating||management?.active)&&!window.confirm("Descartar as alterações não salvas antes de continuar?"))return;
+    management?.cancel();discard();action();setMobilePane("rules");
+  };
+  const refreshManagement:StudioRefresh=async(id)=>{
+    const fresh=await query.refetch();
+    if(!fresh.isSuccess||!fresh.data)throw new Error("Não foi possível conferir as perguntas. Atualize antes de repetir a operação.");
+    const latest=fresh.data as QuestionType[];
+    setSelectedId(previous=>id!==undefined&&latest.some(q=>q.id===id)?id:latest.some(q=>q.id===previous)?previous:latest[0]?.id??null);
+    if(id!==undefined)setSearch("");
+    clearPreview();return latest;
   };
   const updateRow=(idx:number,patch:object)=>{
-    if(!question||!tools||!ready||busyRef.current||stale||creating)return;
+    if(!question||!tools||!ready||busyRef.current||management?.pending||stale||creating)return;
     const updated=rows.map((row,i)=>i===idx?{...row,...patch}:row);
     setDraft({id:question.id,signature:draft?.signature||signature,rows:updated});
     clearPreview();setNotice("");
@@ -447,14 +465,15 @@ export function QuestionFlowEditor({ question: entryQuestion, questions: entryQu
     finally{busyRef.current=false;setBusy(false);}
   };
   const beginCreate=(parentId:number|null,trigger:string)=>{
-    if(!ready||busyRef.current)return;
+    if(!ready||busyRef.current||management?.pending)return;
+    if(management){openManagement(()=>management.create(parentId,trigger));return;}
     if(draft){setNotice("Salve ou descarte os fluxos em edição antes de criar uma pergunta.");return;}
     if(creating&&!window.confirm("Descartar a nova pergunta que ainda não foi criada?"))return;
     setCreating({parentId,trigger,question:"",type:"text",options:"",required:true});
     setMobilePane("rules");setNotice("");
   };
   const submitCreate=async()=>{
-    if(!creating||!tools||!ready||busyRef.current||draft||!creating.question.trim())return;
+    if(!entryQuestion||!creating||!tools||!ready||busyRef.current||draft||!creating.question.trim())return;
     const labels=creating.options.split(",").map(x=>x.trim()).filter(Boolean);
     if(creating.type==="select"&&(labels.length<2||new Set(labels.map(tools.normalizeFlowValue)).size!==labels.length)){setNotice("Informe pelo menos duas respostas distintas.");return;}
     busyRef.current=true;setBusy(true);setNotice("");
@@ -494,13 +513,13 @@ export function QuestionFlowEditor({ question: entryQuestion, questions: entryQu
   };
   const previewRows=preview?.next&&tools?tools.studioOptions(preview.next).rows:[];
   return <>
-    {!opened&&<button type="button" className={button} onClick={()=>{setOpened(true);setMobilePane("rules");}}>Abrir construtor visual</button>}
+    {!opened&&<button type="button" className={management?primary:button} onClick={()=>{setOpened(true);setMobilePane("rules");}}>{management?"Gerenciar perguntas":"Abrir construtor visual"}</button>}
     <dialog ref={dialogRef} aria-labelledby={titleId} onCancel={event=>{event.preventDefault();closeStudio();}}
       data-testid="question-studio" className="fixed inset-0 m-auto flex h-[94dvh] max-h-[900px] w-[96vw] max-w-[1440px] min-w-0 flex-col overflow-hidden rounded-2xl border border-violet-500/30 bg-slate-950 p-0 text-slate-100 shadow-2xl backdrop:bg-black/80 [&:not([open])]:hidden">
       <header className="shrink-0 border-b border-slate-800 px-3 py-3 sm:px-5">
         <div className="flex min-w-0 items-start justify-between gap-3">
-          <div className="min-w-0"><p className="text-[10px] font-bold uppercase tracking-widest text-violet-300">Cards de serviço · formulário atual</p><h2 id={titleId} className="text-lg font-bold sm:text-2xl">Construtor visual de perguntas</h2><p className="text-xs text-slate-400">Escolha uma pergunta, configure cada resposta e teste o caminho.</p></div>
-          <button type="button" onClick={closeStudio} disabled={busy} className={button} aria-label="Fechar construtor"><X className="mx-auto h-5 w-5"/></button>
+          <div className="min-w-0"><p className="text-[10px] font-bold uppercase tracking-widest text-violet-300">Cards de serviço · formulário atual</p><h2 id={titleId} className="text-lg font-bold sm:text-2xl">{management?"H2 Flow Studio · Perguntas do formulário":"Construtor visual de perguntas"}</h2><p className="text-xs text-slate-400">Escolha uma pergunta, configure cada resposta e teste o caminho.</p></div>
+          <button type="button" onClick={closeStudio} disabled={locked} className={button} aria-label="Fechar construtor"><X className="mx-auto h-5 w-5"/></button>
         </div>
         <div className="mt-3 flex flex-wrap gap-2 text-xs text-slate-300"><span className="rounded-lg bg-slate-800 px-2 py-1">{questions.length} perguntas</span><span className="rounded-lg bg-violet-500/15 px-2 py-1 text-violet-200">{savedRules.length} regras de fluxo</span><span className="rounded-lg bg-slate-800 px-2 py-1">{audit.length} avisos de estrutura</span>{draft&&<span className="text-amber-300">Rascunho não salvo</span>}</div>
         {loadError&&<p role="alert" className="mt-2 text-xs text-rose-300">Não foi possível carregar o simulador. Feche e abra novamente.</p>}
@@ -512,7 +531,7 @@ export function QuestionFlowEditor({ question: entryQuestion, questions: entryQu
       </header>
       <div className="grid min-h-0 flex-1 min-w-0 overflow-y-auto lg:grid-cols-[minmax(0,1fr)_minmax(0,1.8fr)_minmax(0,1fr)] lg:overflow-hidden">
         <aside data-testid="question-studio-list" className={(mobilePane==="questions"?"block":"hidden")+" min-w-0 space-y-3 border-slate-800 p-3 lg:block lg:overflow-y-auto lg:border-r"}>
-          <div className="flex items-center justify-between gap-2"><h3 className="text-sm font-bold">Perguntas</h3><button type="button" disabled={!ready||busy} className={button} onClick={()=>beginCreate(null,"")}><Plus className="mr-1 inline h-4 w-4"/>Nova</button></div>
+          <div className="flex items-center justify-between gap-2"><h3 className="text-sm font-bold">Perguntas</h3><button type="button" disabled={!ready||locked} className={button} onClick={()=>beginCreate(null,"")}><Plus className="mr-1 inline h-4 w-4"/>Nova</button></div>
           <input className={control} aria-label="Buscar pergunta" placeholder="Buscar por texto ou P…" value={search} onChange={e=>setSearch(e.target.value)}/>
           <div className="grid grid-cols-2 gap-1">
             <button type="button" className={button+" !px-2"} disabled={!branchIds.length||searching} onClick={()=>setCollapsed(new Set<number>())}>Expandir todos</button>
@@ -537,8 +556,9 @@ export function QuestionFlowEditor({ question: entryQuestion, questions: entryQu
           {!visible.length&&<p className="text-xs text-slate-400">Nenhuma pergunta encontrada.</p>}
         </aside>
         <section aria-label="Regras da pergunta" data-testid="question-studio-rules" className={(mobilePane==="rules"?"block":"hidden")+" min-w-0 space-y-4 p-3 lg:block lg:overflow-y-auto sm:p-4"}>
+          {management&&!management.active&&management.global(openManagement,ready&&!locked)}
           {notice&&<p role="status" className="rounded-xl border border-violet-500/30 bg-violet-500/10 p-3 text-xs text-violet-100">{notice}</p>}
-          {creating?<section aria-label="Criar pergunta" className="space-y-3 rounded-xl border border-cyan-500/30 bg-slate-900/70 p-3">
+          {management?.active?<fieldset disabled={management.pending} className="min-w-0 border-0 p-0">{management.panel(questions,refreshManagement)}</fieldset>:creating?<section aria-label="Criar pergunta" className="space-y-3 rounded-xl border border-cyan-500/30 bg-slate-900/70 p-3">
             <h3 className="font-bold">{creating.parentId?"Nova pergunta neste ramo":"Nova pergunta principal"}</h3>
             {creating.parentId&&<p className="text-xs text-cyan-300">P{position.get(creating.parentId)} · Se: {creating.trigger}</p>}
             <label className="block space-y-1 text-xs">Pergunta<input aria-label="Texto da nova pergunta" className={control} value={creating.question} onChange={e=>setCreating({...creating,question:e.target.value})}/></label>
@@ -552,6 +572,7 @@ export function QuestionFlowEditor({ question: entryQuestion, questions: entryQu
               <p className="text-xs font-semibold text-violet-300">P{position.get(question.id)} · {question.parentQuestionId?"Subpergunta":"Pergunta principal"}</p>
               <h3 className="mt-1 break-words text-lg font-bold">{question.question}</h3>
               <p className="mt-2 text-xs text-slate-400">{question.isRequired===1?"Obrigatória":"Opcional"} · {question.fieldType==="select"?"Seleção":question.fieldType==="audio"?"Áudio":"Texto"}{question.triggerOption?" · Se "+question.triggerOption:""}</p>
+              {management&&management.actions(question,questions,openManagement,refreshManagement,ready&&!locked)}
               {incoming.length>0&&<div className="mt-3 space-y-1 border-t border-slate-700 pt-2"><p className="text-xs font-semibold text-cyan-300">Esta pergunta é destino de {incoming.length} regra(s)</p>{incoming.map((r,i)=><button key={i} type="button" className="block w-full break-words text-left text-xs text-cyan-200 underline" onClick={()=>selectQuestion(r.questionId)}>P{position.get(r.questionId)} · {r.answer} · {actionNames[r.action]}</button>)}</div>}
             </section>
             {question.fieldType!=="select"?<p className="rounded-xl bg-slate-900 p-3 text-sm text-slate-300">Esta pergunta recebe uma resposta livre. As regras por resposta são configuradas nas perguntas de seleção.</p>:!parsed.valid?<p role="alert" className="text-sm text-amber-300">Opções inválidas. Revise a pergunta no formulário avançado.</p>:<>
@@ -564,17 +585,17 @@ export function QuestionFlowEditor({ question: entryQuestion, questions: entryQu
                   return <section key={i} data-testid={"studio-answer-"+i} className="min-w-0 space-y-3 rounded-xl border border-slate-700 bg-slate-900/70 p-3">
                     <div><p className="text-[10px] font-bold uppercase tracking-wide text-cyan-300">Quando responder</p><h4 className="mt-1 break-words text-base font-bold">{row.label}</h4>{row.blocking===true&&<p className="mt-1 text-xs font-semibold text-rose-300">Bloqueia pedido · regra preservada</p>}</div>
                     <label className="block space-y-1 text-xs">O que acontece depois?
-                      <select aria-label={"Ação quando responder "+row.label} className={control} value={row.flowAction||"continue"} disabled={!ready||busy||stale} onChange={e=>updateRow(i,{flowAction:e.target.value,...(e.target.value==="finish_after"||row.flowAction==="finish_after"?{flowTarget:undefined,flowTargetSourceId:undefined,flowTargetPath:undefined}:{})})}>
+                      <select aria-label={"Ação quando responder "+row.label} className={control} value={row.flowAction||"continue"} disabled={!ready||locked||stale} onChange={e=>updateRow(i,{flowAction:e.target.value,...(e.target.value==="finish_after"||row.flowAction==="finish_after"?{flowTarget:undefined,flowTargetSourceId:undefined,flowTargetPath:undefined}:{})})}>
                         <option value="continue">Continuar normalmente</option><option value="jump">Pular para pergunta</option><option value="finish">Encerrar questionário</option><option value="finish_after">Encerrar após uma pergunta específica</option><option value="message">Encerrar com mensagem</option>
                         {row.flowAction&&!actionNames[row.flowAction]&&<option value={row.flowAction}>Ação antiga desconhecida</option>}
                       </select>
                     </label>
-                    {row.flowAction==="jump"&&<label className="block space-y-1 text-xs">Reutilizar pergunta existente<select aria-label={"Destino quando responder "+row.label} className={control} value={row.flowTarget||""} disabled={!ready||busy||stale} onChange={e=>updateRow(i,{flowTarget:Number(e.target.value)})}><option value="">Escolher destino</option>{tools?.studioJumpTargets(questions,question).map(q=><option key={q.id} value={q.id}>{titleFor(q)}</option>)}</select></label>}
-                    {row.flowAction==="finish_after"&&<label className="block space-y-1 text-xs">Última pergunta<select aria-label={"Última pergunta quando responder "+row.label} className={control} value={endpoint?.id||""} disabled={!ready||busy||stale} onChange={e=>{const destination=getFinishAfterTargets(questions, question.id, row.label).find(t=>t.id===Number(e.target.value));updateRow(i,{flowTarget:destination?.id,flowTargetSourceId:question.id,flowTargetPath:destination?.path});}}><option value="">Escolher última pergunta</option>{getFinishAfterTargets(questions, question.id, row.label).map(t=><option key={t.id} value={t.id}>P{position.get(t.id)} · {t.label}</option>)}</select></label>}
-                    {row.flowAction==="message"&&<label className="block space-y-1 text-xs">Mensagem ao cliente<textarea aria-label={"Mensagem quando responder "+row.label} className={control} value={row.flowMessage||""} disabled={!ready||busy||stale} onChange={e=>updateRow(i,{flowMessage:e.target.value})}/></label>}
+                    {row.flowAction==="jump"&&<label className="block space-y-1 text-xs">Reutilizar pergunta existente<select aria-label={"Destino quando responder "+row.label} className={control} value={row.flowTarget||""} disabled={!ready||locked||stale} onChange={e=>updateRow(i,{flowTarget:Number(e.target.value)})}><option value="">Escolher destino</option>{tools?.studioJumpTargets(questions,question).map(q=><option key={q.id} value={q.id}>{titleFor(q)}</option>)}</select></label>}
+                    {row.flowAction==="finish_after"&&<label className="block space-y-1 text-xs">Última pergunta<select aria-label={"Última pergunta quando responder "+row.label} className={control} value={endpoint?.id||""} disabled={!ready||locked||stale} onChange={e=>{const destination=getFinishAfterTargets(questions, question.id, row.label).find(t=>t.id===Number(e.target.value));updateRow(i,{flowTarget:destination?.id,flowTargetSourceId:question.id,flowTargetPath:destination?.path});}}><option value="">Escolher última pergunta</option>{getFinishAfterTargets(questions, question.id, row.label).map(t=><option key={t.id} value={t.id}>P{position.get(t.id)} · {t.label}</option>)}</select></label>}
+                    {row.flowAction==="message"&&<label className="block space-y-1 text-xs">Mensagem ao cliente<textarea aria-label={"Mensagem quando responder "+row.label} className={control} value={row.flowMessage||""} disabled={!ready||locked||stale} onChange={e=>updateRow(i,{flowMessage:e.target.value})}/></label>}
                     {issueFor(row)&&<p role="status" className="text-xs text-amber-300">{issueFor(row)}</p>}
                     {row.flowAction==="finish_after"&&<p className="text-[11px] text-slate-400">Encerra quando a última pergunta for alcançada e concluída. Caso não seja alcançada, segue normalmente.</p>}
-                    <div className="space-y-1 border-t border-slate-700 pt-2"><p className="text-xs font-semibold text-slate-300">Subperguntas vinculadas ({children.length})</p>{children.map(child=><button key={child.id} type="button" onClick={()=>selectQuestion(child.id)} className="block w-full break-words rounded-lg bg-cyan-500/10 p-2 text-left text-xs text-cyan-200">↳ {titleFor(child)}{!child.triggerOption?" · qualquer resposta":""}</button>)}<button type="button" className={button+" w-full"} disabled={!ready||busy} onClick={()=>beginCreate(question.id,row.label)}>+ Criar pergunta neste ramo</button></div>
+                    <div className="space-y-1 border-t border-slate-700 pt-2"><p className="text-xs font-semibold text-slate-300">Subperguntas vinculadas ({children.length})</p>{children.map(child=><button key={child.id} type="button" onClick={()=>selectQuestion(child.id)} className="block w-full break-words rounded-lg bg-cyan-500/10 p-2 text-left text-xs text-cyan-200">↳ {titleFor(child)}{!child.triggerOption?" · qualquer resposta":""}</button>)}<button type="button" className={button+" w-full"} disabled={!ready||locked} onClick={()=>beginCreate(question.id,row.label)}>+ Criar pergunta neste ramo</button></div>
                     {children.length>0&&["jump","finish","message"].includes(row.flowAction||"")&&<p className="text-[11px] text-amber-300">A ação pode pular as subperguntas vinculadas. Teste o caminho.</p>}
                   </section>;
                 })}
@@ -584,7 +605,7 @@ export function QuestionFlowEditor({ question: entryQuestion, questions: entryQu
                 <div className="flex flex-wrap gap-2">{draft&&<button type="button" className={button} disabled={busy} onClick={discard}>Descartar</button>}<button type="button" className={primary} disabled={!canSave} onClick={()=>void runSave()}>{busy?"Salvando…":"Salvar fluxos"}</button></div>
               </div>
             </>}
-          </>:<p className="text-sm text-slate-400">Selecione uma pergunta na lista.</p>}
+          </>:<div className="space-y-3 rounded-xl border border-slate-800 p-4"><p className="text-sm text-slate-400">{questions.length?"Selecione uma pergunta na lista.":"Este formulário ainda não tem perguntas."}</p>{management&&!questions.length&&<button type="button" className={primary} disabled={!ready||locked} onClick={()=>beginCreate(null,"")}>Criar primeira pergunta</button>}</div>}
         </section>
         <aside data-testid="question-studio-preview" className={(mobilePane==="preview"?"block":"hidden")+" min-w-0 space-y-3 border-slate-800 p-3 lg:block lg:overflow-y-auto lg:border-l"}>
           <div><h3 className="text-sm font-bold">Simulador do caminho</h3><p className="mt-1 text-xs text-slate-400">Do início do formulário, com as regras em edição. Não cria pedido, não envia áudio e não executa bloqueios externos.</p></div>
@@ -601,10 +622,511 @@ export function QuestionFlowEditor({ question: entryQuestion, questions: entryQu
           <section className="space-y-2 border-t border-slate-800 pt-3"><h3 className="text-sm font-bold">Auditoria da estrutura salva</h3>{audit.length===0?<p className="text-xs text-emerald-300">Nenhum aviso nas verificações estruturais.</p>:audit.map((issue,i)=><button type="button" key={i} onClick={()=>selectQuestion(issue.questionId)} className="block w-full break-words rounded-lg border border-amber-500/25 bg-amber-500/10 p-2 text-left text-xs text-amber-200">P{position.get(issue.questionId)||"?"} · {issue.message}</button>)}</section>
         </aside>
       </div>
-      <footer className="shrink-0 border-t border-slate-800 px-3 py-2 text-[11px] text-slate-400">As regras do cliente permanecem iguais. Feche o construtor para editar áudio, cores, textos, ordenação e demais recursos do formulário avançado.</footer>
+      <footer className="shrink-0 border-t border-slate-800 px-3 py-2 text-[11px] text-slate-400">{management?"Edite, crie e organize aqui. A simulação não cria pedidos; as alterações são salvas apenas pelas ações explícitas.":"As regras do cliente permanecem iguais. Feche o construtor para editar áudio, cores, textos, ordenação e demais recursos do formulário avançado."}</footer>
     </dialog>
   </>;
 }
+
+type StudioRefresh=(id?:number)=>Promise<QuestionType[]>;
+type StudioOpen=(action:()=>void)=>void;
+type StudioManagement={
+  active:boolean;pending:boolean;cancel:()=>void;create:(parentId:number|null,trigger:string)=>void;
+  global:(open:StudioOpen,enabled:boolean)=>React.ReactNode;
+  actions:(question:QuestionType,questions:QuestionType[],open:StudioOpen,refresh:StudioRefresh,enabled:boolean)=>React.ReactNode;
+  panel:(questions:QuestionType[],refresh:StudioRefresh)=>React.ReactNode;
+};
+function normalizeManagerLabel(value:string){return value.normalize("NFD").replace(/[\u0300-\u036f]/g,"").trim().toLocaleUpperCase("pt-BR");}
+function questionLabels(q:QuestionType):string[]{
+  if(q.fieldType!=="select"||!q.options)return [];
+  try{const parsed=JSON.parse(q.options);if(Array.isArray(parsed))return parsed.map(x=>typeof x==="string"?x:String(x?.label||""));}catch{}
+  return q.options.split(",").map(x=>x.trim()).filter(Boolean);
+}
+function questionHasRules(q:QuestionType){
+  try{const rows=JSON.parse(q.options||"[]");return Array.isArray(rows)&&rows.some(row=>row&&typeof row==="object"&&(row.flowAction||row.blocking));}catch{return false;}
+}
+export function preserveEditedOptions(q:QuestionType,type:string,text:string,questions:QuestionType[]):string|null|undefined{
+  if(type!=="select"){
+    if(q.fieldType==="select"&&(questions.some(child=>child.parentQuestionId===q.id)||questionHasRules(q)))throw new Error("Revise os caminhos e subperguntas antes de mudar o tipo de resposta.");
+    return undefined;
+  }
+  const previous=questionLabels(q),next=text.split(",").map(x=>x.trim()).filter(Boolean);
+  if(q.fieldType==="select"&&text===previous.join(", "))return q.options;
+  if(next.length<2||new Set(next.map(normalizeManagerLabel)).size!==next.length)throw new Error("Informe pelo menos duas respostas distintas.");
+  if(previous.some(label=>label.includes(",")))throw new Error("Uma resposta contém vírgula. Preserve as opções existentes para não alterar os vínculos.");
+  const removed=previous.filter(label=>!next.includes(label));
+  let parsed:unknown;try{parsed=JSON.parse(q.options||"");}catch{}
+  const rows=Array.isArray(parsed)?parsed:[];
+  if(removed.some(label=>questions.some(child=>child.parentQuestionId===q.id&&normalizeManagerLabel(child.triggerOption||"")===normalizeManagerLabel(label))||rows.some(row=>row&&typeof row==="object"&&row.label===label&&(row.flowAction||row.blocking))))throw new Error("Uma resposta removida possui caminhos ou bloqueios. Revise seus vínculos antes de alterar as opções.");
+  if(!Array.isArray(parsed))return text;
+  return JSON.stringify(next.map(label=>rows.find(row=>(typeof row==="string"?row:row?.label)===label)??label));
+}
+// The original forms now live in the same Studio, rather than a second editor.
+export function QuestionFormManager({opt,productId,allProducts}:{
+  opt:Pick<OptionType,"id"|"label"|"questions">;productId:number;
+  allProducts?:Array<{name:string;options:Array<Pick<OptionType,"id"|"label"|"questions">>}>;
+}){
+  const utils=trpc.useUtils();
+  // Question form state
+  const [newQText, setNewQText] = useState("");
+  const [newQType, setNewQType] = useState<"text" | "select" | "textarea" | "audio">("text");
+  const [newQOptions, setNewQOptions] = useState("");
+  const [newQRequired, setNewQRequired] = useState(true);
+  const [newQHelpText, setNewQHelpText] = useState("");
+  const [newQAudioMin, setNewQAudioMin] = useState("1");
+  const [newQAudioMax, setNewQAudioMax] = useState("120");
+  const [newQAllowRerecord, setNewQAllowRerecord] = useState(true);
+  const [newQAllowFileUpload, setNewQAllowFileUpload] = useState(true);
+  const [newQPresentation, setNewQPresentation] = useState<'text' | 'audio'>('text');
+  const [newQShowTextWithAudio, setNewQShowTextWithAudio] = useState(false);
+  const [newQPromptAudioFile, setNewQPromptAudioFile] = useState<File | null>(null);
+  // Pergunta condicional
+  const [newQParentId, setNewQParentId] = useState<number | null>(null);
+  const [newQTriggerOption, setNewQTriggerOption] = useState("");
+  // Cores por opção: { "Sim": "#22c55e", "Não": "#ef4444" }
+  const [optionColors, setOptionColors] = useState<Record<string, string>>({});
+  // Opções bloqueantes: { "Não": true } — bloqueia o pedido se selecionada
+  const [blockingOptions, setBlockingOptions] = useState<Record<string, boolean>>({});
+  const PRESET_COLORS = [
+    { label: 'Verde', value: '#22c55e' },
+    { label: 'Vermelho', value: '#ef4444' },
+    { label: 'Amarelo', value: '#eab308' },
+    { label: 'Azul', value: '#3b82f6' },
+    { label: 'Roxo', value: '#a855f7' },
+    { label: 'Laranja', value: '#f97316' },
+    { label: 'Cinza', value: '#6b7280' },
+  ];
+
+  const createQMut = trpc.productQuestions.create.useMutation({
+    onSuccess: () => { utils.products.list.invalidate(); }
+  });
+  const uploadQuestionPromptAudioMut = trpc.productQuestions.uploadPromptAudio.useMutation({
+    onSuccess: () => { utils.products.list.invalidate(); toast.success('Áudio da pergunta enviado!'); },
+    onError: (error) => toast.error(error.message || 'Erro ao enviar o áudio da pergunta.'),
+  });
+  const removeQuestionPromptAudioMut = trpc.productQuestions.removePromptAudio.useMutation({
+    onSuccess: () => { utils.products.list.invalidate(); toast.success('Pergunta em áudio removida.'); },
+    onError: (error) => toast.error(error.message || 'Erro ao remover o áudio da pergunta.'),
+  });
+  const deleteQMut = trpc.productQuestions.delete.useMutation({
+    onSuccess: () => { utils.products.list.invalidate(); }
+  });
+
+  // Edição de pergunta existente
+  const [editingQId, setEditingQId] = useState<number | null>(null);
+  const [editQText, setEditQText] = useState("");
+  const [editQType, setEditQType] = useState<"text" | "select" | "textarea" | "audio">("text");
+  const [editQOptions, setEditQOptions] = useState("");
+  const [editQRequired, setEditQRequired] = useState(true);
+  const [editQHelpText, setEditQHelpText] = useState("");
+  const [editQAudioMin, setEditQAudioMin] = useState("1");
+  const [editQAudioMax, setEditQAudioMax] = useState("120");
+  const [editQAllowRerecord, setEditQAllowRerecord] = useState(true);
+  const [editQAllowFileUpload, setEditQAllowFileUpload] = useState(true);
+  const [editQPresentation, setEditQPresentation] = useState<'text' | 'audio'>('text');
+  const [editQShowTextWithAudio, setEditQShowTextWithAudio] = useState(false);
+  const [editQPromptAudioFile, setEditQPromptAudioFile] = useState<File | null>(null);
+  const [editQParentId, setEditQParentId] = useState<number | null>(null);
+  const [editQTriggerOption, setEditQTriggerOption] = useState("");
+  const updateQMut = trpc.productQuestions.update.useMutation({
+    onSuccess: () => { utils.products.list.invalidate(); }
+  });
+  const startEditingQuestion = (question: QuestionType) => {
+    setEditingQId(question.id);
+    setEditQText(question.question);
+    setEditQType(question.fieldType as any);
+    setEditQOptions((() => { try { const p = JSON.parse(question.options || '[]'); return Array.isArray(p) ? p.map((o: any) => typeof o === 'string' ? o : o.label).join(', ') : question.options || ''; } catch { return question.options || ''; } })());
+    setEditQRequired(question.isRequired === 1);
+    setEditQHelpText(question.helpText || '');
+    setEditQAudioMin(String(question.audioMinDurationSeconds || 1));
+    setEditQAudioMax(String(question.audioMaxDurationSeconds || 120));
+    setEditQAllowRerecord(question.allowAudioRerecord !== 0);
+    setEditQAllowFileUpload(question.allowAudioFileUpload !== 0);
+    setEditQPresentation(question.questionPresentation === 'audio' ? 'audio' : 'text');
+    setEditQShowTextWithAudio(question.showQuestionTextWithAudio === 1);
+    setEditQPromptAudioFile(null);
+    setEditQParentId(question.parentQuestionId);
+    setEditQTriggerOption(question.triggerOption || '');
+  };
+  const reorderQMut = trpc.productQuestions.reorder.useMutation({
+    onSuccess: () => { utils.products.list.invalidate(); }
+  });
+
+  // Cópia de perguntas de outro produto
+  const [showCopyModal, setShowCopyModal] = useState(false);
+  const [copyFromOptionId, setCopyFromOptionId] = useState<number | null>(null);
+  const copyFromMut = trpc.productQuestions.copyFromOption.useMutation({
+    onSuccess: () => { utils.products.list.invalidate(); },
+    onError: () => toast.error('Erro ao copiar perguntas'),
+  });
+
+  const [newActive,setNewActive]=useState(false);
+  const [writing,setWriting]=useState(false);
+  const writingRef=useRef(false);
+  const editBaseline=useRef("");
+  const cancel=()=>{setEditingQId(null);setNewActive(false);setShowCopyModal(false);setCopyFromOptionId(null);setEditQPromptAudioFile(null);setNewQPromptAudioFile(null);};
+  const write=async(operation:()=>Promise<void>)=>{
+    if(writingRef.current)return;
+    writingRef.current=true;setWriting(true);
+    try{await operation();}catch(error:any){toast.error(error?.message||"Operação não confirmada. Confira antes de repetir.");}
+    finally{writingRef.current=false;setWriting(false);}
+  };
+  const startNew=(parentId:number|null,trigger:string)=>{
+    setNewQParentId(parentId);setNewQTriggerOption(trigger);setNewQText("");setNewQType("text");setNewQOptions("");setNewQRequired(true);
+    setNewQPresentation("text");setNewQShowTextWithAudio(false);setNewQPromptAudioFile(null);setNewQHelpText("");setNewQAudioMin("1");setNewQAudioMax("120");setNewQAllowRerecord(true);setNewQAllowFileUpload(true);setOptionColors({});setBlockingOptions({});setNewActive(true);
+  };
+  const active=editingQId!==null||newActive||showCopyModal;
+  const actionClass="min-h-11 rounded-lg border border-slate-700 bg-slate-900 px-3 py-2 text-xs font-semibold text-slate-100 disabled:opacity-50";
+  const management:StudioManagement={
+    active,pending:writing,cancel,create:startNew,
+    global:(open,enabled)=>allProducts?.some(p=>p.options.some(o=>o.id!==opt.id))?<button type="button" className={actionClass+" w-full"} disabled={!enabled} onClick={()=>open(()=>setShowCopyModal(true))}>Copiar perguntas de outro produto</button>:null,
+    actions:(q,questions,open,refresh,enabled)=><div className="mt-3 flex flex-wrap gap-2">
+      <button type="button" disabled={!enabled} className={actionClass} onClick={()=>open(()=>{editBaseline.current=JSON.stringify(q);startEditingQuestion(q);})}>Editar pergunta</button>
+      {/* A different question must not inherit the previous question's open menu. */}
+      <details key={q.id} data-testid="studio-more-actions" className="min-w-0 flex-1">
+        <summary className="cursor-pointer rounded-lg border border-slate-700 px-3 py-3 text-xs">Mais ações</summary>
+        <div className="mt-2 flex flex-wrap gap-2">
+          <button type="button" disabled={!enabled} className={actionClass} onClick={()=>open(()=>{startNew(null,"");setNewQText(q.question);setNewQType(q.fieldType as typeof newQType);setNewQOptions(questionLabels(q).join(", "));setNewQRequired(q.isRequired===1);})}>Copiar para nova pergunta</button>
+          {!q.parentQuestionId&&(["up","down"] as const).map(dir=><button key={dir} type="button" disabled={!enabled||(dir==="up"?questions.find(item=>!item.parentQuestionId)?.id===q.id:questions.filter(item=>!item.parentQuestionId).at(-1)?.id===q.id)} className={actionClass} onClick={()=>open(()=>void write(async()=>{
+            // Move between adjacent principal questions, not into an invisible
+            // position occupied by a child. Preserve the children's relative order.
+            const latest=[...await refresh()];
+            const roots=latest.filter(item=>!item.parentQuestionId);
+            const rootIndex=roots.findIndex(item=>item.id===q.id);
+            const neighbor=rootIndex<0?undefined:roots[rootIndex+(dir==="up"?-1:1)];
+            if(!neighbor)throw new Error("Posição alterada. Revise a lista.");
+            const index=latest.findIndex(item=>item.id===q.id),other=latest.findIndex(item=>item.id===neighbor.id);
+            [latest[index],latest[other]]=[latest[other],latest[index]];
+            const items=latest.map((item,i)=>({id:item.id,sortOrder:i+1}));
+            const result=await reorderQMut.mutateAsync({items});if(!result.success)throw new Error("Ordenação não confirmada.");
+            const confirmed=await refresh(q.id);if(items.some(item=>!confirmed.some(v=>v.id===item.id&&v.sortOrder===item.sortOrder)))throw new Error("Confira a ordenação antes de repetir.");
+          }))}>{dir==="up"?"Mover para cima":"Mover para baixo"}</button>)}
+          <button type="button" disabled={!enabled} className={actionClass+" text-red-300"} onClick={()=>open(()=>void write(async()=>{
+            const latest=await refresh();if(!latest.some(item=>item.id===q.id))throw new Error("Pergunta não encontrada.");
+            if(!window.confirm("Excluir esta pergunta? Revise também os filhos e caminhos vinculados."))return;
+            const result=await deleteQMut.mutateAsync({id:q.id});if(!result.success)throw new Error("Exclusão não confirmada.");
+            const confirmed=await refresh();if(confirmed.some(item=>item.id===q.id))throw new Error("Confira a exclusão antes de repetir.");
+            toast.success("Pergunta excluída!");
+          }))}>Excluir pergunta</button>
+        </div>
+      </details>
+    </div>,
+    panel:(questions,refresh)=>{
+      if(showCopyModal)return (
+                <div data-testid="studio-managed-copy" className="min-w-0 bg-gray-900 border border-cyan-500/40 rounded-xl p-4 w-full space-y-4">
+                  <h3 className="text-sm font-bold text-cyan-400">📋 Copiar perguntas de outro produto</h3>
+                  <p className="text-xs text-gray-400">Selecione a opção de origem. As perguntas atuais de <strong className="text-white">{opt.label}</strong> serão substituídas.</p>
+                  <div className="space-y-2 max-h-64 overflow-y-auto">
+                    {allProducts?.flatMap(prod =>
+                      prod.options
+                        .filter(o => o.id !== opt.id)
+                        .map(o => (
+                          <button
+                            key={o.id}
+                            type="button"
+                            onClick={() => setCopyFromOptionId(o.id)}
+                            className={`w-full text-left px-3 py-2 rounded-lg border text-xs transition-colors ${
+                              copyFromOptionId === o.id
+                                ? 'bg-cyan-600/30 border-cyan-500 text-cyan-300'
+                                : 'bg-black/30 border-white/10 text-gray-300 hover:border-cyan-500/50'
+                            }`}
+                          >
+                            <span className="text-gray-500 text-[10px]">{prod.name} /</span> {o.label}
+                            <span className="ml-2 text-gray-500 text-[10px]">({o.questions?.length || 0} perguntas)</span>
+                          </button>
+                        ))
+                    )}
+                  </div>
+                  <div className="flex gap-2 justify-end">
+                    <button type="button" onClick={cancel} disabled={writing} className="px-3 py-1.5 bg-white/10 hover:bg-white/20 text-white rounded text-xs">Cancelar</button>
+                    <button
+                      type="button"
+                      disabled={!copyFromOptionId || writing || copyFromMut.isPending}
+                      onClick={() => void write(async()=>{
+                        if (!copyFromOptionId) return;
+                        const latest=await refresh();
+                        if (!window.confirm(`Substituir TODAS as ${latest.length} perguntas atuais pelas da opção selecionada?`)) return;
+                        const source=copyFromOptionId;
+                        cancel();
+                        const result=await copyFromMut.mutateAsync({fromOptionId:source,toOptionId:opt.id,toProductId:productId});
+                        if(!result.success)throw new Error("Cópia não confirmada.");
+                        const confirmed=await refresh();
+                        if(confirmed.length!==result.count)throw new Error("Confira as perguntas copiadas antes de repetir.");
+                        cancel();toast.success(`${result.count} pergunta(s) copiada(s) com sucesso!`);
+                      })}
+                      className="px-3 py-1.5 bg-cyan-600 hover:bg-cyan-700 disabled:opacity-50 text-white rounded text-xs font-bold"
+                    >
+                      {copyFromMut.isPending ? 'Copiando...' : '✓ Copiar Perguntas'}
+                    </button>
+                  </div>
+                </div>
+      );
+      if(newActive)return (
+            <div data-testid="studio-managed-create" className="min-w-0 space-y-3"><div className="flex flex-wrap items-center justify-between gap-2"><h3 className="font-bold">{newQParentId?"Criar próxima pergunta":"Nova pergunta principal"}</h3><button type="button" disabled={writing} onClick={cancel} className="rounded border border-slate-700 px-3 py-2 text-xs">Cancelar</button></div>
+              <div className="flex flex-wrap gap-2 items-end">
+                <div className="flex-1">
+                  <label className="text-[10px] text-gray-400 block mb-1">Pergunta</label>
+                  <input aria-label="Texto da nova pergunta" value={newQText} onChange={e => setNewQText(e.target.value)} placeholder="Ex: Qual cidade você mora?" style={{ ...whiteInputStyle, fontSize: '12px', padding: '6px 10px' }} />
+                </div>
+                <div className="w-24">
+                  <label className="text-[10px] text-gray-400 block mb-1">Resposta</label>
+                  <select aria-label="Tipo da nova pergunta" value={newQType} onChange={e => setNewQType(e.target.value as any)} style={{ ...whiteInputStyle, fontSize: '12px', padding: '6px 10px' }}>
+                    <option value="text">Texto</option>
+                    <option value="select">Seleção</option>
+                    <option value="textarea">Área Texto</option>
+                    <option value="audio">Áudio</option>
+                  </select>
+                </div>
+                <label className="flex items-center gap-1 text-[10px] cursor-pointer whitespace-nowrap pb-1">
+                  <input type="checkbox" checked={newQRequired} onChange={() => setNewQRequired(!newQRequired)} className="accent-purple-500" /> Obrig.
+                </label>
+                <Button onClick={() => void write(async () => {
+                  if (!newQText.trim()) { toast.error("Pergunta obrigatória"); return; }
+                  if (newQPresentation === 'audio' && !newQPromptAudioFile) { toast.error('Escolha o áudio da pergunta.'); return; }
+                  let writeStarted=false;
+                  try {
+                    const latest=await refresh();
+                    if(newQParentId&&!latest.some(q=>q.id===newQParentId&&questionLabels(q).includes(newQTriggerOption)))throw new Error("A resposta de origem mudou. Selecione o ramo novamente.");
+                    const labels=newQOptions.split(",").map(x=>x.trim()).filter(Boolean);
+                    if(newQType==="select"&&(labels.length<2||new Set(labels.map(normalizeManagerLabel)).size!==labels.length))throw new Error("Informe pelo menos duas respostas distintas.");
+                    writeStarted=true;
+                    const created = await createQMut.mutateAsync({
+                      productId, optionId: opt.id, question: newQText, fieldType: newQType,
+                      options: newQType === 'select' ? (() => {
+                        const opts = newQOptions.split(',').map(o => o.trim()).filter(Boolean);
+                        const hasColors = opts.some(o => optionColors[o]); const hasBlocking = opts.some(o => blockingOptions[o]);
+                        return hasColors || hasBlocking ? JSON.stringify(opts.map(o => ({ label: o, color: optionColors[o] || null, blocking: blockingOptions[o] || false }))) : newQOptions;
+                      })() : undefined,
+                      isRequired: newQRequired, sortOrder: Math.max(-1,...latest.map(q=>q.sortOrder))+1, parentQuestionId: newQParentId || null, triggerOption: newQTriggerOption.trim() || null,
+                      helpText: newQType === 'audio' ? (newQHelpText.trim() || null) : null,
+                      audioMinDurationSeconds: newQType === 'audio' ? Math.max(1, Math.min(300, parseInt(newQAudioMin) || 1)) : undefined,
+                      audioMaxDurationSeconds: newQType === 'audio' ? Math.max(1, Math.min(300, parseInt(newQAudioMax) || 120)) : undefined,
+                      allowAudioRerecord: newQType === 'audio' ? (newQAllowRerecord ? 1 : 0) : undefined,
+                      allowAudioFileUpload: newQType === 'audio' ? (newQAllowFileUpload ? 1 : 0) : undefined,
+                      questionPresentation: 'text', showQuestionTextWithAudio: newQPresentation === 'audio' && newQShowTextWithAudio ? 1 : 0,
+                    });
+                    if (!created.success || !created.question) throw new Error(created.message || 'Não foi possível criar a pergunta.');
+                    if (newQPresentation === 'audio' && newQPromptAudioFile) {
+                      const payload = await readQuestionPromptAudio(newQPromptAudioFile);
+                      await uploadQuestionPromptAudioMut.mutateAsync({ questionId: created.question.id, ...payload });
+                    }
+                    const confirmed=await refresh(created.question.id);
+                    if(!confirmed.some(q=>q.id===created.question.id&&q.parentQuestionId===newQParentId))throw new Error("Criação não confirmada na leitura. Confira antes de repetir.");
+                    setNewActive(false);
+                    setOptionColors({}); setBlockingOptions({}); setNewQText(''); setNewQOptions(''); setNewQRequired(true); setNewQParentId(null); setNewQTriggerOption(''); setNewQPresentation('text'); setNewQShowTextWithAudio(false); setNewQPromptAudioFile(null); setNewQHelpText(''); setNewQAudioMin('1'); setNewQAudioMax('120'); setNewQAllowRerecord(true); setNewQAllowFileUpload(true);
+                    toast.success('Pergunta criada!');
+                  } catch (error: any) {
+                    if(writeStarted){cancel();await refresh().catch(()=>{});}
+                    toast.error((writeStarted?"Confira se a pergunta foi criada antes de repetir. ":"")+(error?.message||"Erro ao criar a pergunta."));
+                  }
+                })} className="bg-purple-600 hover:bg-purple-700 text-white text-xs" size="sm" disabled={writing || createQMut.isPending || uploadQuestionPromptAudioMut.isPending}>
+                  <Plus className="w-3 h-3" /> Criar pergunta
+                </Button>
+              </div>
+              {/* Indicador de sub-pergunta ativa */}
+              {newQParentId && (
+                <div className="flex items-center gap-2 bg-cyan-500/10 border border-cyan-500/30 rounded px-2 py-1">
+                  <span className="text-[10px] text-cyan-400">🔗 Sub-pergunta de: <strong>{questions.find(q => q.id === newQParentId)?.question?.slice(0, 30)}...</strong> quando resposta = <strong>{newQTriggerOption || 'qualquer'}</strong></span>
+                  <button type="button" disabled={writing} onClick={cancel} className="ml-auto text-[10px] text-red-400 hover:text-red-300">✕ Cancelar</button>
+                </div>
+              )}
+              <div className="rounded-lg border border-cyan-500/30 bg-cyan-500/10 p-2 space-y-2">
+                <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
+                  <div><p className="text-[10px] font-bold text-cyan-300 flex items-center gap-1"><Volume2 className="w-3 h-3" /> Como o cliente recebe a pergunta</p><p className="text-[10px] text-gray-400">A resposta escolhida acima continua independente.</p></div>
+                  <select value={newQPresentation} onChange={e => setNewQPresentation(e.target.value as 'text' | 'audio')} style={{ ...whiteInputStyle, width: 'auto', minWidth: '150px', fontSize: '12px', padding: '6px 10px' }}><option value="text">Texto</option><option value="audio">Áudio gravado</option></select>
+                </div>
+                {newQPresentation === 'audio' && <div className="space-y-2"><label className="flex cursor-pointer items-center justify-center gap-2 rounded border border-dashed border-cyan-400/60 bg-black/20 px-3 py-2 text-xs font-bold text-cyan-200 hover:bg-cyan-500/15"><Upload className="w-3 h-3" /> {newQPromptAudioFile ? newQPromptAudioFile.name : 'Enviar áudio da pergunta'}<input type="file" accept="audio/webm,audio/ogg,audio/mp4,audio/mpeg,.webm,.ogg,.m4a,.mp3" className="hidden" onChange={e => setNewQPromptAudioFile(e.target.files?.[0] || null)} /></label><label className="flex items-center gap-1 text-[10px] text-gray-200"><input type="checkbox" checked={newQShowTextWithAudio} onChange={e => setNewQShowTextWithAudio(e.target.checked)} /> Mostrar também o texto da pergunta ao cliente</label></div>}
+              </div>
+              {newQType === 'audio' && (
+                <div className="rounded-lg border border-sky-500/30 bg-sky-500/10 p-2 space-y-2">
+                  <p className="text-[10px] font-bold text-sky-300">Configuração da resposta em áudio</p>
+                  <input value={newQHelpText} onChange={e => setNewQHelpText(e.target.value)} placeholder="Instrução opcional para o cliente" style={{ ...whiteInputStyle, fontSize: '12px', padding: '6px 10px' }} />
+                  <div className="grid grid-cols-2 gap-2"><input type="number" min="1" max="300" value={newQAudioMin} onChange={e => setNewQAudioMin(e.target.value)} placeholder="Mín. segundos" style={{ ...whiteInputStyle, fontSize: '12px', padding: '6px 10px' }} /><input type="number" min="1" max="300" value={newQAudioMax} onChange={e => setNewQAudioMax(e.target.value)} placeholder="Máx. segundos" style={{ ...whiteInputStyle, fontSize: '12px', padding: '6px 10px' }} /></div>
+                  <div className="flex flex-wrap gap-3 text-[10px] text-gray-200"><label className="flex items-center gap-1"><input type="checkbox" checked={newQAllowRerecord} onChange={e => setNewQAllowRerecord(e.target.checked)} /> Permitir regravação</label><label className="flex items-center gap-1"><input type="checkbox" checked={newQAllowFileUpload} onChange={e => setNewQAllowFileUpload(e.target.checked)} /> Permitir enviar arquivo</label></div>
+                </div>
+              )}
+              {newQType === 'select' && (
+                <div className="space-y-2">
+                  <div>
+                    <label className="text-[10px] text-gray-400 block mb-1">Opções (separadas por vírgula)</label>
+                    <input aria-label="Respostas da nova pergunta" value={newQOptions} onChange={e => { setNewQOptions(e.target.value); setOptionColors({}); }} placeholder="Sim, Não" style={{ ...whiteInputStyle, fontSize: '12px', padding: '6px 10px' }} />
+                  </div>
+                  {newQOptions.trim() && (
+                    <div>
+                      <label className="text-[10px] text-gray-400 block mb-1">🎨 Cor de cada opção (opcional)</label>
+                      <div className="space-y-1.5">
+                        {newQOptions.split(',').map(opt => opt.trim()).filter(Boolean).map(opt => (
+                          <div key={opt} className="flex items-center gap-2 flex-wrap">
+                            <span className="text-[11px] text-white/70 w-20 truncate">{opt}</span>
+                            <div className="flex gap-1 flex-wrap">
+                              {PRESET_COLORS.map(pc => (
+                                <button
+                                  key={pc.value}
+                                  type="button"
+                                  onClick={() => setOptionColors(prev => ({ ...prev, [opt]: pc.value }))}
+                                  className="w-5 h-5 rounded-full border-2 transition-all"
+                                  style={{ backgroundColor: pc.value, borderColor: optionColors[opt] === pc.value ? '#fff' : 'transparent', transform: optionColors[opt] === pc.value ? 'scale(1.2)' : 'scale(1)' }}
+                                  title={pc.label}
+                                />
+                              ))}
+                              <button
+                                type="button"
+                                onClick={() => setOptionColors(prev => { const n = {...prev}; delete n[opt]; return n; })}
+                                className="w-5 h-5 rounded-full border border-gray-600 bg-gray-800 text-gray-400 text-[9px] flex items-center justify-center"
+                                title="Sem cor"
+                              >✕</button>
+                            </div>
+                            {optionColors[opt] && (
+                              <span className="text-[10px] px-2 py-0.5 rounded-full font-semibold" style={{ backgroundColor: optionColors[opt] + '33', color: optionColors[opt], border: `1px solid ${optionColors[opt]}66` }}>{opt}</span>
+                            )}
+                            {/* Checkbox de bloqueio */}
+                            <label className="flex items-center gap-1 cursor-pointer ml-auto">
+                              <input
+                                type="checkbox"
+                                checked={!!blockingOptions[opt]}
+                                onChange={(e) => setBlockingOptions(prev => ({ ...prev, [opt]: e.target.checked }))}
+                                className="w-3.5 h-3.5 accent-red-500"
+                              />
+                              <span className="text-[10px] text-red-400 font-semibold">Bloquear pedido</span>
+                            </label>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+                </div>
+              )}
+            </div>
+      );
+      const q=questions.find(item=>item.id===editingQId);
+      if(!q)return <div className="space-y-2"><p role="alert">A pergunta não está mais disponível.</p><button type="button" className={actionClass} disabled={writing} onClick={cancel}>Voltar</button></div>;
+      return (
+                      <div key={q.id} data-testid="studio-managed-edit" className="min-w-0 bg-black/40 border border-purple-500/40 rounded-lg p-3 space-y-3"><h3 className="font-bold">Editar pergunta</h3>
+                        <div className="flex flex-wrap gap-2 items-end">
+                          <div className="flex-1">
+                            <label className="text-[10px] text-gray-400 block mb-1">Pergunta</label>
+                            <input aria-label="Texto da pergunta" value={editQText} onChange={e => setEditQText(e.target.value)} style={{ ...whiteInputStyle, fontSize: '12px', padding: '6px 10px' }} />
+                          </div>
+                          <div className="w-24">
+                            <label className="text-[10px] text-gray-400 block mb-1">Resposta</label>
+                            <select aria-label="Tipo de resposta" value={editQType} onChange={e => setEditQType(e.target.value as any)} style={{ ...whiteInputStyle, fontSize: '12px', padding: '6px 10px' }}>
+                              <option value="text">Texto</option>
+                              <option value="select">Seleção</option>
+                              <option value="textarea">Área Texto</option>
+                              <option value="audio">Áudio</option>
+                            </select>
+                          </div>
+                          <label className="flex items-center gap-1 text-[10px] cursor-pointer whitespace-nowrap pb-1">
+                            <input type="checkbox" checked={editQRequired} onChange={() => setEditQRequired(!editQRequired)} className="accent-purple-500" /> Obrig.
+                          </label>
+                        </div>
+                        <div className="rounded-lg border border-cyan-500/30 bg-cyan-500/10 p-2 space-y-2">
+                          <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
+                            <div>
+                              <p className="text-[10px] font-bold text-cyan-300 flex items-center gap-1"><Volume2 className="w-3 h-3" /> Como o cliente recebe a pergunta</p>
+                              <p className="text-[10px] text-gray-400">Texto mantém o padrão atual. Áudio toca o enunciado antes da resposta.</p>
+                            </div>
+                            <select value={editQPresentation} onChange={e => setEditQPresentation(e.target.value as 'text' | 'audio')} style={{ ...whiteInputStyle, width: 'auto', minWidth: '150px', fontSize: '12px', padding: '6px 10px' }}>
+                              <option value="text">Texto</option>
+                              <option value="audio">Áudio gravado</option>
+                            </select>
+                          </div>
+                          {editQPresentation === 'audio' && (
+                            <div className="space-y-2">
+                              {q.questionAudioUrl && <audio controls preload="metadata" src={q.questionAudioUrl} className="w-full h-8" />}
+                              <label className="flex cursor-pointer items-center justify-center gap-2 rounded border border-dashed border-cyan-400/60 bg-black/20 px-3 py-2 text-xs font-bold text-cyan-200 hover:bg-cyan-500/15">
+                                <Upload className="w-3 h-3" /> {editQPromptAudioFile ? editQPromptAudioFile.name : (q.questionAudioUrl ? 'Trocar áudio da pergunta' : 'Enviar áudio da pergunta')}
+                                <input type="file" accept="audio/webm,audio/ogg,audio/mp4,audio/mpeg,.webm,.ogg,.m4a,.mp3" className="hidden" onChange={e => setEditQPromptAudioFile(e.target.files?.[0] || null)} />
+                              </label>
+                              <label className="flex items-center gap-1 text-[10px] text-gray-200"><input type="checkbox" checked={editQShowTextWithAudio} onChange={e => setEditQShowTextWithAudio(e.target.checked)} /> Mostrar também o texto da pergunta ao cliente</label>
+                            </div>
+                          )}
+                        </div>
+                        {editQType === 'select' && (
+                          <div>
+                            <label className="text-[10px] text-gray-400 block mb-1">Opções (separadas por vírgula)</label>
+                            <input aria-label="Opções da pergunta" value={editQOptions} onChange={e => setEditQOptions(e.target.value)} placeholder="Sim, Não" style={{ ...whiteInputStyle, fontSize: '12px', padding: '6px 10px' }} />
+                          </div>
+                        )}
+                        {editQType === 'audio' && (
+                          <div className="rounded-lg border border-sky-500/30 bg-sky-500/10 p-2 space-y-2">
+                            <p className="text-[10px] font-bold text-sky-300">Configuração da resposta em áudio</p>
+                            <input value={editQHelpText} onChange={e => setEditQHelpText(e.target.value)} placeholder="Instrução opcional para o cliente" style={{ ...whiteInputStyle, fontSize: '12px', padding: '6px 10px' }} />
+                            <div className="grid grid-cols-2 gap-2"><input type="number" min="1" max="300" value={editQAudioMin} onChange={e => setEditQAudioMin(e.target.value)} placeholder="Mín. seg." style={{ ...whiteInputStyle, fontSize: '12px', padding: '6px 10px' }} /><input type="number" min="1" max="300" value={editQAudioMax} onChange={e => setEditQAudioMax(e.target.value)} placeholder="Máx. seg." style={{ ...whiteInputStyle, fontSize: '12px', padding: '6px 10px' }} /></div>
+                            <div className="flex gap-3 text-[10px] text-gray-200"><label className="flex items-center gap-1"><input type="checkbox" checked={editQAllowRerecord} onChange={e => setEditQAllowRerecord(e.target.checked)} /> Permitir regravação</label><label className="flex items-center gap-1"><input type="checkbox" checked={editQAllowFileUpload} onChange={e => setEditQAllowFileUpload(e.target.checked)} /> Permitir enviar arquivo</label></div>
+                          </div>
+                        )}
+                        {/* Indicador de condicional na edição (somente leitura) */}
+                        {editQParentId && (
+                          <div className="flex items-center gap-2 bg-cyan-500/10 border border-cyan-500/30 rounded px-2 py-1">
+                            <span className="text-[10px] text-cyan-400">🔗 Sub-pergunta quando resposta = <strong>{editQTriggerOption || 'qualquer'}</strong></span>
+                            <button type="button" onClick={() => { setEditQParentId(null); setEditQTriggerOption(''); }} className="ml-auto text-[10px] text-red-400 hover:text-red-300">✕ Remover condição</button>
+                          </div>
+                        )}
+                        <div className="flex gap-2 justify-end">
+                          <button type="button" disabled={writing} onClick={cancel} className="px-3 py-1.5 bg-white/10 hover:bg-white/20 text-white rounded text-xs">Cancelar</button>
+                          <button
+                            onClick={() => void write(async () => {
+                              if (editQPresentation === 'audio' && !q.questionAudioUrl && !editQPromptAudioFile) {
+                                toast.error('Envie o áudio da pergunta antes de salvar.');
+                                return;
+                              }
+                              let writeStarted=false;
+                              try {
+                                const latest=await refresh();
+                                const live=latest.find(item=>item.id===q.id);
+                                if(!live||JSON.stringify(live)!==editBaseline.current)throw new Error("A pergunta mudou. Cancele e abra novamente antes de salvar.");
+                                const editedOptions=preserveEditedOptions(live,editQType,editQOptions,latest);
+                                writeStarted=true;
+                                const result=await updateQMut.mutateAsync({
+                                  id: q.id,
+                                  question: editQText,
+                                  fieldType: editQType,
+                                  options: editedOptions,
+                                  isRequired: editQRequired ? 1 : 0,
+                                  parentQuestionId: editQParentId || null,
+                                  triggerOption: editQTriggerOption.trim() || null,
+                                  helpText: editQType === 'audio' ? (editQHelpText.trim() || null) : null,
+                                  audioMinDurationSeconds: editQType === 'audio' ? Math.max(1, Math.min(300, parseInt(editQAudioMin) || 1)) : undefined,
+                                  audioMaxDurationSeconds: editQType === 'audio' ? Math.max(1, Math.min(300, parseInt(editQAudioMax) || 120)) : undefined,
+                                  allowAudioRerecord: editQType === 'audio' ? (editQAllowRerecord ? 1 : 0) : undefined,
+                                  allowAudioFileUpload: editQType === 'audio' ? (editQAllowFileUpload ? 1 : 0) : undefined,
+                                  questionPresentation: editQPresentation,
+                                  showQuestionTextWithAudio: editQPresentation === 'audio' && editQShowTextWithAudio ? 1 : 0,
+                                });
+                                if(!result.success)throw new Error("Edição não confirmada.");
+                                if (editQPromptAudioFile) {
+                                  const payload = await readQuestionPromptAudio(editQPromptAudioFile);
+                                  await uploadQuestionPromptAudioMut.mutateAsync({ questionId: q.id, ...payload });
+                                } else if (editQPresentation === 'text' && q.questionAudioUrl) {
+                                  await removeQuestionPromptAudioMut.mutateAsync({ questionId: q.id });
+                                }
+                                const verified=await refresh(q.id);
+                                if(!verified.some(item=>item.id===q.id&&item.question===editQText&&(editedOptions===undefined||item.options===editedOptions)))throw new Error("Não foi possível confirmar a edição. Confira antes de repetir.");
+                                setEditQPromptAudioFile(null);
+                                setEditingQId(null);
+                                toast.success('Pergunta atualizada!');
+                              } catch (error: any) {
+                                if(writeStarted){cancel();await refresh(q.id).catch(()=>{});}
+                                toast.error((writeStarted?"Confira a gravação antes de repetir. ":"")+(error?.message||"Erro ao salvar a pergunta."));
+                              }
+                            })}
+                            disabled={!editQText.trim() || writing || updateQMut.isPending}
+                            className="px-3 py-1.5 bg-purple-600 hover:bg-purple-700 disabled:opacity-50 text-white rounded text-xs font-semibold"
+                          >
+                            {updateQMut.isPending ? 'Salvando...' : 'Salvar'}
+                          </button>
+                        </div>
+                      </div>
+
+      );
+    },
+  };
+  return <section data-testid="unified-question-manager" className="rounded-xl border border-violet-500/30 bg-slate-950/70 p-4 space-y-3">
+    <div><h3 className="text-sm font-bold text-violet-300">Perguntas do formulário ({opt.questions.length})</h3><p className="mt-1 text-xs text-slate-400">Crie perguntas, organize os caminhos e teste o formulário no mesmo lugar.</p></div>
+    <QuestionFlowEditor question={opt.questions[0]} questions={opt.questions} context={{optionId:opt.id,productId}} management={management} save={async(id,options)=>{const result=await updateQMut.mutateAsync({id,options});if(!result.success)throw new Error("Gravação não confirmada.");}}/>
+  </section>;
+}
+
 
 function OptionCard({ opt, product, productId, onUpdate, onAutoScheduleChange, onDelete, allProducts, isFirst, isLast, onMoveUp, onMoveDown, saving = false }: {
   opt: OptionType; product: ProductWithRelations; productId: number;
@@ -669,36 +1191,6 @@ function OptionCard({ opt, product, productId, onUpdate, onAutoScheduleChange, o
   // Novo documento dinâmico
   const [newDocLabel, setNewDocLabel] = useState("");
 
-  // Question form state
-  const [newQText, setNewQText] = useState("");
-  const [newQType, setNewQType] = useState<"text" | "select" | "textarea" | "audio">("text");
-  const [newQOptions, setNewQOptions] = useState("");
-  const [newQRequired, setNewQRequired] = useState(true);
-  const [newQHelpText, setNewQHelpText] = useState("");
-  const [newQAudioMin, setNewQAudioMin] = useState("1");
-  const [newQAudioMax, setNewQAudioMax] = useState("120");
-  const [newQAllowRerecord, setNewQAllowRerecord] = useState(true);
-  const [newQAllowFileUpload, setNewQAllowFileUpload] = useState(true);
-  const [newQPresentation, setNewQPresentation] = useState<'text' | 'audio'>('text');
-  const [newQShowTextWithAudio, setNewQShowTextWithAudio] = useState(false);
-  const [newQPromptAudioFile, setNewQPromptAudioFile] = useState<File | null>(null);
-  // Pergunta condicional
-  const [newQParentId, setNewQParentId] = useState<number | null>(null);
-  const [newQTriggerOption, setNewQTriggerOption] = useState("");
-  // Cores por opção: { "Sim": "#22c55e", "Não": "#ef4444" }
-  const [optionColors, setOptionColors] = useState<Record<string, string>>({});
-  // Opções bloqueantes: { "Não": true } — bloqueia o pedido se selecionada
-  const [blockingOptions, setBlockingOptions] = useState<Record<string, boolean>>({});
-  const PRESET_COLORS = [
-    { label: 'Verde', value: '#22c55e' },
-    { label: 'Vermelho', value: '#ef4444' },
-    { label: 'Amarelo', value: '#eab308' },
-    { label: 'Azul', value: '#3b82f6' },
-    { label: 'Roxo', value: '#a855f7' },
-    { label: 'Laranja', value: '#f97316' },
-    { label: 'Cinza', value: '#6b7280' },
-  ];
-
   const createDocMut = trpc.optionDocuments.create.useMutation({
     onSuccess: () => { utils.products.list.invalidate(); setNewDocLabel(""); toast.success("Documento adicionado!"); }
   });
@@ -715,82 +1207,6 @@ function OptionCard({ opt, product, productId, onUpdate, onAutoScheduleChange, o
   const removeExampleMut = trpc.optionDocuments.removeExampleImage.useMutation({
     onSuccess: () => { utils.products.list.invalidate(); toast.success("Foto exemplo removida!"); },
   });
-  const createQMut = trpc.productQuestions.create.useMutation({
-    onSuccess: () => { utils.products.list.invalidate(); }
-  });
-  const uploadQuestionPromptAudioMut = trpc.productQuestions.uploadPromptAudio.useMutation({
-    onSuccess: () => { utils.products.list.invalidate(); toast.success('Áudio da pergunta enviado!'); },
-    onError: (error) => toast.error(error.message || 'Erro ao enviar o áudio da pergunta.'),
-  });
-  const removeQuestionPromptAudioMut = trpc.productQuestions.removePromptAudio.useMutation({
-    onSuccess: () => { utils.products.list.invalidate(); toast.success('Pergunta em áudio removida.'); },
-    onError: (error) => toast.error(error.message || 'Erro ao remover o áudio da pergunta.'),
-  });
-  const deleteQMut = trpc.productQuestions.delete.useMutation({
-    onSuccess: () => { utils.products.list.invalidate(); toast.success("Pergunta excluída!"); }
-  });
-
-  // Edição de pergunta existente
-  const [editingQId, setEditingQId] = useState<number | null>(null);
-  const [editQText, setEditQText] = useState("");
-  const [editQType, setEditQType] = useState<"text" | "select" | "textarea" | "audio">("text");
-  const [editQOptions, setEditQOptions] = useState("");
-  const [editQRequired, setEditQRequired] = useState(true);
-  const [editQHelpText, setEditQHelpText] = useState("");
-  const [editQAudioMin, setEditQAudioMin] = useState("1");
-  const [editQAudioMax, setEditQAudioMax] = useState("120");
-  const [editQAllowRerecord, setEditQAllowRerecord] = useState(true);
-  const [editQAllowFileUpload, setEditQAllowFileUpload] = useState(true);
-  const [editQPresentation, setEditQPresentation] = useState<'text' | 'audio'>('text');
-  const [editQShowTextWithAudio, setEditQShowTextWithAudio] = useState(false);
-  const [editQPromptAudioFile, setEditQPromptAudioFile] = useState<File | null>(null);
-  const [editQParentId, setEditQParentId] = useState<number | null>(null);
-  const [editQTriggerOption, setEditQTriggerOption] = useState("");
-  const updateQMut = trpc.productQuestions.update.useMutation({
-    onSuccess: () => { utils.products.list.invalidate(); }
-  });
-  const startEditingQuestion = (question: QuestionType) => {
-    setEditingQId(question.id);
-    setEditQText(question.question);
-    setEditQType(question.fieldType as any);
-    setEditQOptions((() => { try { const p = JSON.parse(question.options || '[]'); return Array.isArray(p) ? p.map((o: any) => typeof o === 'string' ? o : o.label).join(', ') : question.options || ''; } catch { return question.options || ''; } })());
-    setEditQRequired(question.isRequired === 1);
-    setEditQHelpText(question.helpText || '');
-    setEditQAudioMin(String(question.audioMinDurationSeconds || 1));
-    setEditQAudioMax(String(question.audioMaxDurationSeconds || 120));
-    setEditQAllowRerecord(question.allowAudioRerecord !== 0);
-    setEditQAllowFileUpload(question.allowAudioFileUpload !== 0);
-    setEditQPresentation(question.questionPresentation === 'audio' ? 'audio' : 'text');
-    setEditQShowTextWithAudio(question.showQuestionTextWithAudio === 1);
-    setEditQPromptAudioFile(null);
-    setEditQParentId(question.parentQuestionId);
-    setEditQTriggerOption(question.triggerOption || '');
-  };
-  const reorderQMut = trpc.productQuestions.reorder.useMutation({
-    onSuccess: () => { utils.products.list.invalidate(); }
-  });
-
-  // Cópia de perguntas de outro produto
-  const [showCopyModal, setShowCopyModal] = useState(false);
-  const [copyFromOptionId, setCopyFromOptionId] = useState<number | null>(null);
-  const copyFromMut = trpc.productQuestions.copyFromOption.useMutation({
-    onSuccess: (data) => {
-      utils.products.list.invalidate();
-      setShowCopyModal(false);
-      setCopyFromOptionId(null);
-      toast.success(`${data.count} pergunta(s) copiada(s) com sucesso!`);
-    },
-    onError: () => toast.error('Erro ao copiar perguntas'),
-  });
-  const moveQuestion = (questions: QuestionType[], idx: number, dir: 'up' | 'down') => {
-    const arr = [...questions];
-    const swapIdx = dir === 'up' ? idx - 1 : idx + 1;
-    if (swapIdx < 0 || swapIdx >= arr.length) return;
-    [arr[idx], arr[swapIdx]] = [arr[swapIdx], arr[idx]];
-    const items = arr.map((q, i) => ({ id: q.id, sortOrder: i + 1 }));
-    reorderQMut.mutate({ items });
-  };
-
   const [editingDocId, setEditingDocId] = useState<number | null>(null);
   const [editDocLabel, setEditDocLabel] = useState("");
   const [editDocInputSource, setEditDocInputSource] = useState<string>("both");
@@ -854,105 +1270,6 @@ function OptionCard({ opt, product, productId, onUpdate, onAutoScheduleChange, o
   };
 
   const totalQuestions = opt.questions?.length || 0;
-  const [flowEditorId, setFlowEditorId] = useState<number | null>(null);
-  const flowEditor = (question: QuestionType) => <div>
-    <button type="button" className="text-[10px] px-2 py-1 text-purple-300 border border-purple-500/40 rounded hover:bg-purple-500/10" onClick={() => setFlowEditorId(prev => prev === question.id ? null : question.id)}>⚙ Configurar fluxo</button>
-    {flowEditorId === question.id && <QuestionFlowEditor key={question.id} question={question} questions={opt.questions} save={async (id, options) => { await updateQMut.mutateAsync({id,options}); }} />}
-  </div>;
-
-
-
-  // QUESTION_TREE_UNLIMITED_DEPTH_20261024
-  // Renderiza perguntas condicionais como uma arvore recursiva. Assim qualquer
-  // sub-pergunta pode criar filhos e receber as mesmas regras de fluxo.
-  const parseConditionalOptions = (question: QuestionType): string[] => {
-    if (question.fieldType !== 'select' || !question.options) return [];
-    try {
-      const parsed = JSON.parse(question.options);
-      if (Array.isArray(parsed)) return parsed
-        .map((item: any) => typeof item === 'string' ? item : String(item?.label || ''))
-        .map((label: string) => label.trim())
-        .filter(Boolean);
-    } catch {}
-    return question.options.split(',').map(label => label.trim()).filter(Boolean);
-  };
-
-  const conditionalTreeStyle = (depth: number) => {
-    const styles = [
-      { color: '#22d3ee', border: 'rgba(34,211,238,.35)', bg: 'rgba(34,211,238,.05)' },
-      { color: '#c084fc', border: 'rgba(192,132,252,.35)', bg: 'rgba(192,132,252,.05)' },
-      { color: '#34d399', border: 'rgba(52,211,153,.35)', bg: 'rgba(52,211,153,.05)' },
-      { color: '#fbbf24', border: 'rgba(251,191,36,.35)', bg: 'rgba(251,191,36,.05)' },
-    ];
-    return styles[Math.max(0, depth - 1) % styles.length];
-  };
-
-  const renderConditionalQuestion = (question: QuestionType, depth: number): React.ReactNode => {
-    const options = parseConditionalOptions(question);
-    const children = opt.questions
-      .filter(child => child.parentQuestionId === question.id)
-      .sort((a, b) => a.sortOrder - b.sortOrder);
-    const levelStyle = conditionalTreeStyle(depth);
-    const indentRem = Math.min(depth * 1.5, 12);
-    return (
-      <div key={question.id} className="space-y-1" style={{ marginLeft: String(indentRem) + 'rem' }}>
-        <div
-          className="flex items-center gap-2 border-l-2 px-3 py-1.5 rounded-r-lg"
-          style={{ borderColor: levelStyle.border, backgroundColor: levelStyle.bg }}
-        >
-          <span className="text-[10px] shrink-0" style={{ color: levelStyle.color }}>
-            {Array.from({ length: Math.min(depth, 5) }, () => '↳').join('')} se "{question.triggerOption || 'qualquer'}":
-          </span>
-          <span className="text-xs flex-1 truncate">{question.question}</span>
-          <span className="text-[9px] px-1.5 py-0.5 rounded border" style={{ color: levelStyle.color, borderColor: levelStyle.border }}>
-            SUB NÍVEL {depth}
-          </span>
-          <span className="text-[10px] text-gray-500 bg-gray-800 px-1.5 py-0.5 rounded">{question.fieldType}</span>
-          {question.isRequired === 1 && <span className="text-[10px] text-red-400">*</span>}
-          <button
-            onClick={() => startEditingQuestion(question)}
-            className="p-1 text-blue-400/70 hover:text-blue-400 hover:bg-blue-500/10 rounded transition-colors"
-            title="Editar sub-pergunta"
-          >
-            <svg className="w-3 h-3" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M11 5H6a2 2 0 00-2 2v11a2 2 0 002 2h11a2 2 0 002-2v-5m-1.414-9.414a2 2 0 112.828 2.828L11.828 15H9v-2.828l8.586-8.586z" /></svg>
-          </button>
-          <button onClick={() => { if (confirm('Excluir esta sub-pergunta e revisar os filhos vinculados?')) deleteQMut.mutate({ id: question.id }); }} className="p-1 text-red-400 hover:bg-red-500/20 rounded" title="Excluir"><Trash2 className="w-3 h-3" /></button>
-        </div>
-
-        {flowEditor(question)}
-
-        {options.length > 0 && (
-          <div className="flex flex-wrap gap-1" style={{ marginLeft: '1.5rem' }}>
-            {options.map(optionLabel => (
-              <button
-                key={optionLabel}
-                type="button"
-                onClick={() => {
-                  setNewQParentId(question.id);
-                  setNewQTriggerOption(optionLabel);
-                  setNewQText('');
-                  setNewQType('text');
-                  setNewQOptions('');
-                  setNewQRequired(true);
-                  setNewQPresentation('text');
-                  setNewQShowTextWithAudio(false);
-                  setNewQPromptAudioFile(null);
-                }}
-                className="text-[10px] px-2 py-0.5 rounded-full transition-colors border hover:bg-white/10"
-                style={{ color: levelStyle.color, borderColor: levelStyle.border, backgroundColor: levelStyle.bg }}
-                title={'Adicionar outra sub-pergunta quando a resposta for "' + optionLabel + '"'}
-              >
-                + sub nível {depth + 1} se &quot;{optionLabel}&quot;
-              </button>
-            ))}
-          </div>
-        )}
-
-        {children.map(child => renderConditionalQuestion(child, depth + 1))}
-      </div>
-    );
-  };
-
   const totalDocs = opt.documents?.length || 0;
 
   return (
@@ -1445,393 +1762,7 @@ function OptionCard({ opt, product, productId, onUpdate, onAutoScheduleChange, o
           </div>
 
           {/* === PERGUNTAS INDIVIDUAIS === */}
-          <div className="p-3 bg-black/40 rounded-lg border border-purple-500/20 space-y-3">
-            <div className="flex items-center justify-between">
-              <p className="text-xs text-purple-400 font-bold flex items-center gap-1"><HelpCircle className="w-3 h-3" /> Perguntas do Formulário ({totalQuestions})</p>
-              {allProducts && allProducts.length > 0 && (
-                <button
-                  type="button"
-                  onClick={() => setShowCopyModal(true)}
-                  className="flex items-center gap-1 px-2 py-1 bg-cyan-600/20 hover:bg-cyan-600/40 border border-cyan-500/40 text-cyan-400 text-[10px] rounded transition-colors"
-                >
-                  📋 Copiar de outro produto
-                </button>
-              )}
-            </div>
-
-            {/* Modal de cópia de perguntas */}
-            {showCopyModal && (
-              <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70" onClick={() => setShowCopyModal(false)}>
-                <div className="bg-gray-900 border border-cyan-500/40 rounded-xl p-5 w-full max-w-md mx-4 space-y-4" onClick={e => e.stopPropagation()}>
-                  <h3 className="text-sm font-bold text-cyan-400">📋 Copiar perguntas de outro produto</h3>
-                  <p className="text-xs text-gray-400">Selecione a opção de origem. As perguntas atuais de <strong className="text-white">{opt.label}</strong> serão substituídas.</p>
-                  <div className="space-y-2 max-h-64 overflow-y-auto">
-                    {allProducts?.flatMap(prod =>
-                      prod.options
-                        .filter(o => o.id !== opt.id)
-                        .map(o => (
-                          <button
-                            key={o.id}
-                            type="button"
-                            onClick={() => setCopyFromOptionId(o.id)}
-                            className={`w-full text-left px-3 py-2 rounded-lg border text-xs transition-colors ${
-                              copyFromOptionId === o.id
-                                ? 'bg-cyan-600/30 border-cyan-500 text-cyan-300'
-                                : 'bg-black/30 border-white/10 text-gray-300 hover:border-cyan-500/50'
-                            }`}
-                          >
-                            <span className="text-gray-500 text-[10px]">{prod.name} /</span> {o.label}
-                            <span className="ml-2 text-gray-500 text-[10px]">({o.questions?.length || 0} perguntas)</span>
-                          </button>
-                        ))
-                    )}
-                  </div>
-                  <div className="flex gap-2 justify-end">
-                    <button type="button" onClick={() => { setShowCopyModal(false); setCopyFromOptionId(null); }} className="px-3 py-1.5 bg-white/10 hover:bg-white/20 text-white rounded text-xs">Cancelar</button>
-                    <button
-                      type="button"
-                      disabled={!copyFromOptionId || copyFromMut.isPending}
-                      onClick={() => {
-                        if (!copyFromOptionId) return;
-                        if (!window.confirm(`Substituir TODAS as ${totalQuestions} perguntas atuais pelas da opção selecionada?`)) return;
-                        copyFromMut.mutate({ fromOptionId: copyFromOptionId, toOptionId: opt.id, toProductId: productId });
-                      }}
-                      className="px-3 py-1.5 bg-cyan-600 hover:bg-cyan-700 disabled:opacity-50 text-white rounded text-xs font-bold"
-                    >
-                      {copyFromMut.isPending ? 'Copiando...' : '✓ Copiar Perguntas'}
-                    </button>
-                  </div>
-                </div>
-              </div>
-            )}
-
-            {/* Lista de perguntas existentes */}
-            {totalQuestions > 0 && (
-              <div className="space-y-2">
-                {opt.questions.map(q => {
-                  if (editingQId === q.id) {
-                    return (
-                      <div key={q.id} className="bg-black/40 border border-purple-500/40 rounded-lg p-3 space-y-2">
-                        <div className="flex gap-2 items-end">
-                          <div className="flex-1">
-                            <label className="text-[10px] text-gray-400 block mb-1">Pergunta</label>
-                            <input value={editQText} onChange={e => setEditQText(e.target.value)} style={{ ...whiteInputStyle, fontSize: '12px', padding: '6px 10px' }} />
-                          </div>
-                          <div className="w-24">
-                            <label className="text-[10px] text-gray-400 block mb-1">Resposta</label>
-                            <select value={editQType} onChange={e => setEditQType(e.target.value as any)} style={{ ...whiteInputStyle, fontSize: '12px', padding: '6px 10px' }}>
-                              <option value="text">Texto</option>
-                              <option value="select">Seleção</option>
-                              <option value="textarea">Área Texto</option>
-                              <option value="audio">Áudio</option>
-                            </select>
-                          </div>
-                          <label className="flex items-center gap-1 text-[10px] cursor-pointer whitespace-nowrap pb-1">
-                            <input type="checkbox" checked={editQRequired} onChange={() => setEditQRequired(!editQRequired)} className="accent-purple-500" /> Obrig.
-                          </label>
-                        </div>
-                        <div className="rounded-lg border border-cyan-500/30 bg-cyan-500/10 p-2 space-y-2">
-                          <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
-                            <div>
-                              <p className="text-[10px] font-bold text-cyan-300 flex items-center gap-1"><Volume2 className="w-3 h-3" /> Como o cliente recebe a pergunta</p>
-                              <p className="text-[10px] text-gray-400">Texto mantém o padrão atual. Áudio toca o enunciado antes da resposta.</p>
-                            </div>
-                            <select value={editQPresentation} onChange={e => setEditQPresentation(e.target.value as 'text' | 'audio')} style={{ ...whiteInputStyle, width: 'auto', minWidth: '150px', fontSize: '12px', padding: '6px 10px' }}>
-                              <option value="text">Texto</option>
-                              <option value="audio">Áudio gravado</option>
-                            </select>
-                          </div>
-                          {editQPresentation === 'audio' && (
-                            <div className="space-y-2">
-                              {q.questionAudioUrl && <audio controls preload="metadata" src={q.questionAudioUrl} className="w-full h-8" />}
-                              <label className="flex cursor-pointer items-center justify-center gap-2 rounded border border-dashed border-cyan-400/60 bg-black/20 px-3 py-2 text-xs font-bold text-cyan-200 hover:bg-cyan-500/15">
-                                <Upload className="w-3 h-3" /> {editQPromptAudioFile ? editQPromptAudioFile.name : (q.questionAudioUrl ? 'Trocar áudio da pergunta' : 'Enviar áudio da pergunta')}
-                                <input type="file" accept="audio/webm,audio/ogg,audio/mp4,audio/mpeg,.webm,.ogg,.m4a,.mp3" className="hidden" onChange={e => setEditQPromptAudioFile(e.target.files?.[0] || null)} />
-                              </label>
-                              <label className="flex items-center gap-1 text-[10px] text-gray-200"><input type="checkbox" checked={editQShowTextWithAudio} onChange={e => setEditQShowTextWithAudio(e.target.checked)} /> Mostrar também o texto da pergunta ao cliente</label>
-                            </div>
-                          )}
-                        </div>
-                        {editQType === 'select' && (
-                          <div>
-                            <label className="text-[10px] text-gray-400 block mb-1">Opções (separadas por vírgula)</label>
-                            <input value={editQOptions} onChange={e => setEditQOptions(e.target.value)} placeholder="Sim, Não" style={{ ...whiteInputStyle, fontSize: '12px', padding: '6px 10px' }} />
-                          </div>
-                        )}
-                        {editQType === 'audio' && (
-                          <div className="rounded-lg border border-sky-500/30 bg-sky-500/10 p-2 space-y-2">
-                            <p className="text-[10px] font-bold text-sky-300">Configuração da resposta em áudio</p>
-                            <input value={editQHelpText} onChange={e => setEditQHelpText(e.target.value)} placeholder="Instrução opcional para o cliente" style={{ ...whiteInputStyle, fontSize: '12px', padding: '6px 10px' }} />
-                            <div className="grid grid-cols-2 gap-2"><input type="number" min="1" max="300" value={editQAudioMin} onChange={e => setEditQAudioMin(e.target.value)} placeholder="Mín. seg." style={{ ...whiteInputStyle, fontSize: '12px', padding: '6px 10px' }} /><input type="number" min="1" max="300" value={editQAudioMax} onChange={e => setEditQAudioMax(e.target.value)} placeholder="Máx. seg." style={{ ...whiteInputStyle, fontSize: '12px', padding: '6px 10px' }} /></div>
-                            <div className="flex gap-3 text-[10px] text-gray-200"><label className="flex items-center gap-1"><input type="checkbox" checked={editQAllowRerecord} onChange={e => setEditQAllowRerecord(e.target.checked)} /> Permitir regravação</label><label className="flex items-center gap-1"><input type="checkbox" checked={editQAllowFileUpload} onChange={e => setEditQAllowFileUpload(e.target.checked)} /> Permitir enviar arquivo</label></div>
-                          </div>
-                        )}
-                        {/* Indicador de condicional na edição (somente leitura) */}
-                        {editQParentId && (
-                          <div className="flex items-center gap-2 bg-cyan-500/10 border border-cyan-500/30 rounded px-2 py-1">
-                            <span className="text-[10px] text-cyan-400">🔗 Sub-pergunta quando resposta = <strong>{editQTriggerOption || 'qualquer'}</strong></span>
-                            <button type="button" onClick={() => { setEditQParentId(null); setEditQTriggerOption(''); }} className="ml-auto text-[10px] text-red-400 hover:text-red-300">✕ Remover condição</button>
-                          </div>
-                        )}
-                        <div className="flex gap-2 justify-end">
-                          <button onClick={() => setEditingQId(null)} className="px-3 py-1.5 bg-white/10 hover:bg-white/20 text-white rounded text-xs">Cancelar</button>
-                          <button
-                            onClick={async () => {
-                              if (editQPresentation === 'audio' && !q.questionAudioUrl && !editQPromptAudioFile) {
-                                toast.error('Envie o áudio da pergunta antes de salvar.');
-                                return;
-                              }
-                              try {
-                                await updateQMut.mutateAsync({
-                                  id: q.id,
-                                  question: editQText,
-                                  fieldType: editQType,
-                                  options: editQType === 'select' ? editQOptions : undefined,
-                                  isRequired: editQRequired ? 1 : 0,
-                                  parentQuestionId: editQParentId || null,
-                                  triggerOption: editQTriggerOption.trim() || null,
-                                  helpText: editQType === 'audio' ? (editQHelpText.trim() || null) : null,
-                                  audioMinDurationSeconds: editQType === 'audio' ? Math.max(1, Math.min(300, parseInt(editQAudioMin) || 1)) : undefined,
-                                  audioMaxDurationSeconds: editQType === 'audio' ? Math.max(1, Math.min(300, parseInt(editQAudioMax) || 120)) : undefined,
-                                  allowAudioRerecord: editQType === 'audio' ? (editQAllowRerecord ? 1 : 0) : undefined,
-                                  allowAudioFileUpload: editQType === 'audio' ? (editQAllowFileUpload ? 1 : 0) : undefined,
-                                  questionPresentation: editQPresentation,
-                                  showQuestionTextWithAudio: editQPresentation === 'audio' && editQShowTextWithAudio ? 1 : 0,
-                                });
-                                if (editQPromptAudioFile) {
-                                  const payload = await readQuestionPromptAudio(editQPromptAudioFile);
-                                  await uploadQuestionPromptAudioMut.mutateAsync({ questionId: q.id, ...payload });
-                                } else if (editQPresentation === 'text' && q.questionAudioUrl) {
-                                  await removeQuestionPromptAudioMut.mutateAsync({ questionId: q.id });
-                                }
-                                setEditQPromptAudioFile(null);
-                                setEditingQId(null);
-                                toast.success('Pergunta atualizada!');
-                              } catch (error: any) { toast.error(error?.message || 'Erro ao salvar a pergunta.'); }
-                            }}
-                            disabled={!editQText.trim() || updateQMut.isPending}
-                            className="px-3 py-1.5 bg-purple-600 hover:bg-purple-700 disabled:opacity-50 text-white rounded text-xs font-semibold"
-                          >
-                            {updateQMut.isPending ? 'Salvando...' : 'Salvar'}
-                          </button>
-                        </div>
-                      </div>
-                    );
-                  }
-                  const qIdx = opt.questions.indexOf(q);
-                  // Calcular opções da pergunta para mostrar botões de sub-pergunta
-                  const qParsedOpts: string[] = q.fieldType === 'select' && q.options ? (() => {
-                    try { const p = JSON.parse(q.options); return Array.isArray(p) ? p.map((o: any) => typeof o === 'string' ? o : o.label) : q.options.split(',').map((s: string) => s.trim()).filter(Boolean); }
-                    catch { return q.options.split(',').map((s: string) => s.trim()).filter(Boolean); }
-                  })() : [];
-                  // Sub-perguntas desta pergunta
-                  const subQs = opt.questions.filter(sq => sq.parentQuestionId === q.id);
-                  // Pular perguntas que são sub-perguntas (serão exibidas indentadas abaixo da pai)
-                  if (q.parentQuestionId) return null;
-                  return (
-                    <div key={q.id} className="space-y-1">
-                    <div className="flex items-center gap-2 bg-black/30 px-3 py-2 rounded-lg">
-                      {/* Botões de reordenação */}
-                      <div className="flex flex-col gap-0.5">
-                        <button
-                          onClick={() => moveQuestion(opt.questions, qIdx, 'up')}
-                          disabled={qIdx === 0 || reorderQMut.isPending}
-                          className="p-0.5 text-gray-400 hover:text-white disabled:opacity-20 hover:bg-white/10 rounded transition-colors"
-                          title="Mover para cima"
-                        >
-                          <ChevronUp className="w-3 h-3" />
-                        </button>
-                        <button
-                          onClick={() => moveQuestion(opt.questions, qIdx, 'down')}
-                          disabled={qIdx === opt.questions.length - 1 || reorderQMut.isPending}
-                          className="p-0.5 text-gray-400 hover:text-white disabled:opacity-20 hover:bg-white/10 rounded transition-colors"
-                          title="Mover para baixo"
-                        >
-                          <ChevronDown className="w-3 h-3" />
-                        </button>
-                      </div>
-                      <div className="flex-1 min-w-0">
-                        <span className="text-xs block truncate">{q.question}</span>
-                      </div>
-                      <span className="text-[10px] text-gray-500 bg-gray-800 px-1.5 py-0.5 rounded">{q.fieldType}</span>
-                      {q.isRequired === 1 && <span className="text-[10px] text-red-400">*</span>}
-                      {/* Botão Copiar */}
-                      <button
-                        onClick={() => {
-                          setNewQText(q.question);
-                          setNewQType(q.fieldType as any);
-                          setNewQOptions((() => { try { const p = JSON.parse(q.options || '[]'); return Array.isArray(p) ? p.map((o: any) => typeof o === 'string' ? o : o.label).join(', ') : q.options || ''; } catch { return q.options || ''; } })());
-                          setNewQRequired(q.isRequired === 1);
-                          setNewQPresentation('text');
-                          setNewQShowTextWithAudio(false);
-                          setNewQPromptAudioFile(null);
-                          toast.success('Pergunta copiada para o formulário abaixo!');
-                        }}
-                        className="p-1 text-yellow-400/70 hover:text-yellow-400 hover:bg-yellow-500/10 rounded transition-colors"
-                        title="Copiar pergunta"
-                      >
-                        <svg className="w-3 h-3" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M8 16H6a2 2 0 01-2-2V6a2 2 0 012-2h8a2 2 0 012 2v2m-6 12h8a2 2 0 002-2v-8a2 2 0 00-2-2h-8a2 2 0 00-2 2v8a2 2 0 002 2z" /></svg>
-                      </button>
-                      {/* Botão Editar */}
-                      <button
-                        onClick={() => startEditingQuestion(q)}
-                        className="p-1 text-blue-400/70 hover:text-blue-400 hover:bg-blue-500/10 rounded transition-colors"
-                        title="Editar pergunta"
-                      >
-                        <svg className="w-3 h-3" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M11 5H6a2 2 0 00-2 2v11a2 2 0 002 2h11a2 2 0 002-2v-5m-1.414-9.414a2 2 0 112.828 2.828L11.828 15H9v-2.828l8.586-8.586z" /></svg>
-                      </button>
-                      {/* Botão Deletar */}
-                      <button onClick={() => { if (confirm('Excluir esta pergunta?')) deleteQMut.mutate({ id: q.id }); }} className="p-1 text-red-400 hover:bg-red-500/20 rounded" title="Excluir"><Trash2 className="w-3 h-3" /></button>
-                    </div>
-                    {flowEditor(q)}
-                    {/* Botões de sub-pergunta por opção de resposta */}
-                    {qParsedOpts.length > 0 && (
-                      <div className="ml-6 flex flex-wrap gap-1">
-                        {qParsedOpts.map(optLabel => (
-                          <button
-                            key={optLabel}
-                            onClick={() => { setNewQParentId(q.id); setNewQTriggerOption(optLabel); setNewQText(''); setNewQType('text'); setNewQOptions(''); setNewQRequired(true); setNewQPresentation('text'); setNewQShowTextWithAudio(false); setNewQPromptAudioFile(null); }}
-                            className="text-[10px] px-2 py-0.5 bg-cyan-500/10 hover:bg-cyan-500/20 border border-cyan-500/30 text-cyan-400 rounded-full transition-colors"
-                            title={`Adicionar sub-pergunta quando resposta for "${optLabel}"`}
-                          >
-                            + sub-pergunta se &quot;{optLabel}&quot;
-                          </button>
-                        ))}
-                      </div>
-                    )}
-                    {/* Sub-perguntas em profundidade ilimitada */}
-                    {subQs.map(sq => renderConditionalQuestion(sq, 1))}
-                    </div>
-                  );
-                })}
-              </div>
-            )}
-
-            {/* Formulário para criar nova pergunta */}
-            <div className="space-y-2">
-              <div className="flex gap-2 items-end">
-                <div className="flex-1">
-                  <label className="text-[10px] text-gray-400 block mb-1">Pergunta</label>
-                  <input value={newQText} onChange={e => setNewQText(e.target.value)} placeholder="Ex: Qual cidade você mora?" style={{ ...whiteInputStyle, fontSize: '12px', padding: '6px 10px' }} />
-                </div>
-                <div className="w-24">
-                  <label className="text-[10px] text-gray-400 block mb-1">Resposta</label>
-                  <select value={newQType} onChange={e => setNewQType(e.target.value as any)} style={{ ...whiteInputStyle, fontSize: '12px', padding: '6px 10px' }}>
-                    <option value="text">Texto</option>
-                    <option value="select">Seleção</option>
-                    <option value="textarea">Área Texto</option>
-                    <option value="audio">Áudio</option>
-                  </select>
-                </div>
-                <label className="flex items-center gap-1 text-[10px] cursor-pointer whitespace-nowrap pb-1">
-                  <input type="checkbox" checked={newQRequired} onChange={() => setNewQRequired(!newQRequired)} className="accent-purple-500" /> Obrig.
-                </label>
-                <Button onClick={async () => {
-                  if (!newQText.trim()) { toast.error("Pergunta obrigatória"); return; }
-                  if (newQPresentation === 'audio' && !newQPromptAudioFile) { toast.error('Escolha o áudio da pergunta.'); return; }
-                  try {
-                    const created = await createQMut.mutateAsync({
-                      productId, optionId: opt.id, question: newQText, fieldType: newQType,
-                      options: newQType === 'select' ? (() => {
-                        const opts = newQOptions.split(',').map(o => o.trim()).filter(Boolean);
-                        const hasColors = opts.some(o => optionColors[o]); const hasBlocking = opts.some(o => blockingOptions[o]);
-                        return hasColors || hasBlocking ? JSON.stringify(opts.map(o => ({ label: o, color: optionColors[o] || null, blocking: blockingOptions[o] || false }))) : newQOptions;
-                      })() : undefined,
-                      isRequired: newQRequired, sortOrder: totalQuestions, parentQuestionId: newQParentId || null, triggerOption: newQTriggerOption.trim() || null,
-                      helpText: newQType === 'audio' ? (newQHelpText.trim() || null) : null,
-                      audioMinDurationSeconds: newQType === 'audio' ? Math.max(1, Math.min(300, parseInt(newQAudioMin) || 1)) : undefined,
-                      audioMaxDurationSeconds: newQType === 'audio' ? Math.max(1, Math.min(300, parseInt(newQAudioMax) || 120)) : undefined,
-                      allowAudioRerecord: newQType === 'audio' ? (newQAllowRerecord ? 1 : 0) : undefined,
-                      allowAudioFileUpload: newQType === 'audio' ? (newQAllowFileUpload ? 1 : 0) : undefined,
-                      questionPresentation: 'text', showQuestionTextWithAudio: newQPresentation === 'audio' && newQShowTextWithAudio ? 1 : 0,
-                    });
-                    if (!created.success || !created.question) throw new Error(created.message || 'Não foi possível criar a pergunta.');
-                    if (newQPresentation === 'audio' && newQPromptAudioFile) {
-                      const payload = await readQuestionPromptAudio(newQPromptAudioFile);
-                      await uploadQuestionPromptAudioMut.mutateAsync({ questionId: created.question.id, ...payload });
-                    }
-                    setOptionColors({}); setBlockingOptions({}); setNewQText(''); setNewQOptions(''); setNewQRequired(true); setNewQParentId(null); setNewQTriggerOption(''); setNewQPresentation('text'); setNewQShowTextWithAudio(false); setNewQPromptAudioFile(null); setNewQHelpText(''); setNewQAudioMin('1'); setNewQAudioMax('120'); setNewQAllowRerecord(true); setNewQAllowFileUpload(true);
-                    toast.success('Pergunta criada!');
-                  } catch (error: any) { toast.error(error?.message || 'Erro ao criar a pergunta.'); }
-                }} className="bg-purple-600 hover:bg-purple-700 text-white text-xs" size="sm" disabled={createQMut.isPending || uploadQuestionPromptAudioMut.isPending}>
-                  <Plus className="w-3 h-3" />
-                </Button>
-              </div>
-              {/* Indicador de sub-pergunta ativa */}
-              {newQParentId && (
-                <div className="flex items-center gap-2 bg-cyan-500/10 border border-cyan-500/30 rounded px-2 py-1">
-                  <span className="text-[10px] text-cyan-400">🔗 Sub-pergunta de: <strong>{opt.questions.find(q => q.id === newQParentId)?.question?.slice(0, 30)}...</strong> quando resposta = <strong>{newQTriggerOption || 'qualquer'}</strong></span>
-                  <button onClick={() => { setNewQParentId(null); setNewQTriggerOption(''); }} className="ml-auto text-[10px] text-red-400 hover:text-red-300">✕ Cancelar</button>
-                </div>
-              )}
-              <div className="rounded-lg border border-cyan-500/30 bg-cyan-500/10 p-2 space-y-2">
-                <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
-                  <div><p className="text-[10px] font-bold text-cyan-300 flex items-center gap-1"><Volume2 className="w-3 h-3" /> Como o cliente recebe a pergunta</p><p className="text-[10px] text-gray-400">A resposta escolhida acima continua independente.</p></div>
-                  <select value={newQPresentation} onChange={e => setNewQPresentation(e.target.value as 'text' | 'audio')} style={{ ...whiteInputStyle, width: 'auto', minWidth: '150px', fontSize: '12px', padding: '6px 10px' }}><option value="text">Texto</option><option value="audio">Áudio gravado</option></select>
-                </div>
-                {newQPresentation === 'audio' && <div className="space-y-2"><label className="flex cursor-pointer items-center justify-center gap-2 rounded border border-dashed border-cyan-400/60 bg-black/20 px-3 py-2 text-xs font-bold text-cyan-200 hover:bg-cyan-500/15"><Upload className="w-3 h-3" /> {newQPromptAudioFile ? newQPromptAudioFile.name : 'Enviar áudio da pergunta'}<input type="file" accept="audio/webm,audio/ogg,audio/mp4,audio/mpeg,.webm,.ogg,.m4a,.mp3" className="hidden" onChange={e => setNewQPromptAudioFile(e.target.files?.[0] || null)} /></label><label className="flex items-center gap-1 text-[10px] text-gray-200"><input type="checkbox" checked={newQShowTextWithAudio} onChange={e => setNewQShowTextWithAudio(e.target.checked)} /> Mostrar também o texto da pergunta ao cliente</label></div>}
-              </div>
-              {newQType === 'audio' && (
-                <div className="rounded-lg border border-sky-500/30 bg-sky-500/10 p-2 space-y-2">
-                  <p className="text-[10px] font-bold text-sky-300">Configuração da resposta em áudio</p>
-                  <input value={newQHelpText} onChange={e => setNewQHelpText(e.target.value)} placeholder="Instrução opcional para o cliente" style={{ ...whiteInputStyle, fontSize: '12px', padding: '6px 10px' }} />
-                  <div className="grid grid-cols-2 gap-2"><input type="number" min="1" max="300" value={newQAudioMin} onChange={e => setNewQAudioMin(e.target.value)} placeholder="Mín. segundos" style={{ ...whiteInputStyle, fontSize: '12px', padding: '6px 10px' }} /><input type="number" min="1" max="300" value={newQAudioMax} onChange={e => setNewQAudioMax(e.target.value)} placeholder="Máx. segundos" style={{ ...whiteInputStyle, fontSize: '12px', padding: '6px 10px' }} /></div>
-                  <div className="flex flex-wrap gap-3 text-[10px] text-gray-200"><label className="flex items-center gap-1"><input type="checkbox" checked={newQAllowRerecord} onChange={e => setNewQAllowRerecord(e.target.checked)} /> Permitir regravação</label><label className="flex items-center gap-1"><input type="checkbox" checked={newQAllowFileUpload} onChange={e => setNewQAllowFileUpload(e.target.checked)} /> Permitir enviar arquivo</label></div>
-                </div>
-              )}
-              {newQType === 'select' && (
-                <div className="space-y-2">
-                  <div>
-                    <label className="text-[10px] text-gray-400 block mb-1">Opções (separadas por vírgula)</label>
-                    <input value={newQOptions} onChange={e => { setNewQOptions(e.target.value); setOptionColors({}); }} placeholder="Sim, Não" style={{ ...whiteInputStyle, fontSize: '12px', padding: '6px 10px' }} />
-                  </div>
-                  {newQOptions.trim() && (
-                    <div>
-                      <label className="text-[10px] text-gray-400 block mb-1">🎨 Cor de cada opção (opcional)</label>
-                      <div className="space-y-1.5">
-                        {newQOptions.split(',').map(opt => opt.trim()).filter(Boolean).map(opt => (
-                          <div key={opt} className="flex items-center gap-2 flex-wrap">
-                            <span className="text-[11px] text-white/70 w-20 truncate">{opt}</span>
-                            <div className="flex gap-1 flex-wrap">
-                              {PRESET_COLORS.map(pc => (
-                                <button
-                                  key={pc.value}
-                                  type="button"
-                                  onClick={() => setOptionColors(prev => ({ ...prev, [opt]: pc.value }))}
-                                  className="w-5 h-5 rounded-full border-2 transition-all"
-                                  style={{ backgroundColor: pc.value, borderColor: optionColors[opt] === pc.value ? '#fff' : 'transparent', transform: optionColors[opt] === pc.value ? 'scale(1.2)' : 'scale(1)' }}
-                                  title={pc.label}
-                                />
-                              ))}
-                              <button
-                                type="button"
-                                onClick={() => setOptionColors(prev => { const n = {...prev}; delete n[opt]; return n; })}
-                                className="w-5 h-5 rounded-full border border-gray-600 bg-gray-800 text-gray-400 text-[9px] flex items-center justify-center"
-                                title="Sem cor"
-                              >✕</button>
-                            </div>
-                            {optionColors[opt] && (
-                              <span className="text-[10px] px-2 py-0.5 rounded-full font-semibold" style={{ backgroundColor: optionColors[opt] + '33', color: optionColors[opt], border: `1px solid ${optionColors[opt]}66` }}>{opt}</span>
-                            )}
-                            {/* Checkbox de bloqueio */}
-                            <label className="flex items-center gap-1 cursor-pointer ml-auto">
-                              <input
-                                type="checkbox"
-                                checked={!!blockingOptions[opt]}
-                                onChange={(e) => setBlockingOptions(prev => ({ ...prev, [opt]: e.target.checked }))}
-                                className="w-3.5 h-3.5 accent-red-500"
-                              />
-                              <span className="text-[10px] text-red-400 font-semibold">Bloquear pedido</span>
-                            </label>
-                          </div>
-                        ))}
-                      </div>
-                    </div>
-                  )}
-                </div>
-              )}
-            </div>
-          </div>
+          <QuestionFormManager opt={opt} productId={productId} allProducts={allProducts}/>
         </div>
       )}
     </div>

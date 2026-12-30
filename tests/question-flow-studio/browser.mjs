@@ -33,7 +33,7 @@ for(const [engine,type] of [["chromium",chromium],["webkit",webkit]]){
  try{for(const width of [320,390,768,1280]){
   const name=engine+"-"+width,ctx=await browser.newContext({viewport:{width,height:900},locale:"pt-BR"}),page=await ctx.newPage();
   const rows=[q(1,"Pergunta inicial",0,"select",initialOptions),q(2,"Detalhes adicionais",1,"select","A, B",1,"SIM"),q(3,"Destino compartilhado",2,"text",null),q(4,"Pergunta final",3,"select",JSON.stringify([{label:"OK"},{label:"BLOQUEAR",blocking:true}]))];
-  const writes=[],errors=[],unexpected=[];let conflictOnRead=false;
+  const writes=[],errors=[],unexpected=[];let conflictOnRead=false;let managed=false;
   page.on("pageerror",error=>errors.push(error.message));
   await ctx.route("**/*",async route=>{
    const req=route.request(),url=new URL(req.url());
@@ -46,13 +46,22 @@ for(const [engine,type] of [["chromium",chromium],["webkit",webkit]]){
     return reply(rows);
    }
    if(proc==="productQuestions.update"&&req.method()==="POST"){
-    const input=req.postDataJSON().json;writes.push({proc,input});assert.deepEqual(Object.keys(input).sort(),["id","options"]);
-    const row=rows.find(q=>q.id===input.id);assert.ok(row);row.options=input.options;return reply({success:true});
+    const input=req.postDataJSON().json;writes.push({proc,input});if(!managed)assert.deepEqual(Object.keys(input).sort(),["id","options"]);
+    const row=rows.find(q=>q.id===input.id);assert.ok(row);if(managed)Object.assign(row,input);else row.options=input.options;return reply({success:true});
    }
    if(proc==="productQuestions.create"&&req.method()==="POST"){
     const input=req.postDataJSON().json;writes.push({proc,input});assert.equal(input.productId,10);assert.equal(input.optionId,20);
-    const created={...q(5,input.question,input.sortOrder,input.fieldType,input.options??null,input.parentQuestionId,input.triggerOption),isRequired:input.isRequired?1:0};
+    const created={...q(Math.max(0,...rows.map(x=>x.id))+1,input.question,input.sortOrder,input.fieldType,input.options??null,input.parentQuestionId,input.triggerOption),isRequired:input.isRequired?1:0};
     rows.push(created);return reply({success:true,question:created});
+   }
+   if(managed&&proc==="productQuestions.reorder"&&req.method()==="POST"){
+    const input=req.postDataJSON().json;writes.push({proc,input});for(const item of input.items){const row=rows.find(q=>q.id===item.id);assert.ok(row);row.sortOrder=item.sortOrder;}rows.sort((a,b)=>a.sortOrder-b.sortOrder);return reply({success:true});
+   }
+   if(managed&&proc==="productQuestions.delete"&&req.method()==="POST"){
+    const input=req.postDataJSON().json;writes.push({proc,input});const i=rows.findIndex(q=>q.id===input.id);assert.ok(i>=0);rows.splice(i,1);return reply({success:true});
+   }
+   if(managed&&proc==="productQuestions.copyFromOption"&&req.method()==="POST"){
+    const input=req.postDataJSON().json;writes.push({proc,input});assert.deepEqual(input,{fromOptionId:21,toOptionId:20,toProductId:10});rows.splice(0,rows.length,q(99,"Pergunta importada",0,"text",null));return reply({success:true,count:1});
    }
    unexpected.push(proc);return route.fulfill({status:404,body:"Unexpected procedure"});
   });
@@ -122,6 +131,67 @@ for(const [engine,type] of [["chromium",chromium],["webkit",webkit]]){
    await pane("Perguntas");await list.getByTestId("studio-question-5").waitFor({state:"visible"});assert.equal(await toggle.getAttribute("aria-expanded"),"true");assert.equal(writes.length,2);
    await studio.getByRole("button",{name:"Fechar construtor"}).click();await studio.waitFor({state:"hidden"});
    await page.getByRole("button",{name:"Abrir construtor visual"}).click();await studio.waitFor({state:"visible"});await pane("Perguntas");await list.getByTestId("studio-question-5").waitFor();
+   assert.deepEqual(errors,[]);assert.deepEqual(unexpected,[]);
+   managed=true;
+   await page.goto(origin+"?managed=1");
+   const manager=page.getByTestId("unified-question-manager");
+   await manager.getByRole("button",{name:"Gerenciar perguntas",exact:true}).click();
+   await studio.waitFor({state:"visible"});
+   await rules.getByRole("button",{name:"Editar pergunta",exact:true}).click();
+   const edit=rules.getByTestId("studio-managed-edit");
+   await edit.getByRole("textbox",{name:"Texto da pergunta",exact:true}).fill("Pergunta inicial editada");
+   await edit.getByRole("button",{name:"Salvar",exact:true}).click();
+   await rules.getByRole("heading",{name:"Pergunta inicial editada",exact:true}).waitFor();
+   assert.deepEqual(JSON.parse(rows[0].options),saved);
+   await rules.getByTestId("studio-answer-0").getByRole("button",{name:"+ Criar pergunta neste ramo",exact:true}).click();
+   const create=rules.getByTestId("studio-managed-create");
+   await create.getByRole("textbox",{name:"Texto da nova pergunta",exact:true}).fill("Nova subpergunta unificada");
+   await create.getByRole("combobox",{name:"Tipo da nova pergunta",exact:true}).selectOption("select");
+   await create.getByRole("textbox",{name:"Respostas da nova pergunta",exact:true}).fill("Sim, Não");
+   await create.getByTitle("Verde",{exact:true}).first().click();
+   await create.getByRole("checkbox",{name:"Bloquear pedido"}).last().check();
+   await create.getByRole("button",{name:"Criar pergunta",exact:true}).click();
+   await rules.getByRole("heading",{name:"Nova subpergunta unificada",exact:true}).waitFor();
+   assert.equal(rows.at(-1).parentQuestionId,1);assert.equal(rows.at(-1).triggerOption,"SIM");
+   assert.equal(JSON.parse(rows.at(-1).options)[0].color,"#22c55e");
+   assert.equal(JSON.parse(rows.at(-1).options)[1].blocking,true);
+   await studio.screenshot({path:path.join(shots,name+"-unified.png"),animations:"disabled"});
+   await rules.getByText("Mais ações",{exact:true}).click();
+   await rules.getByRole("button",{name:"Copiar para nova pergunta",exact:true}).click();
+   assert.equal(await rules.getByRole("textbox",{name:"Texto da nova pergunta",exact:true}).inputValue(),"Nova subpergunta unificada");
+   await rules.getByTestId("studio-managed-create").getByRole("button",{name:"Cancelar",exact:true}).click();
+   await rules.getByText("Mais ações",{exact:true}).click();
+   page.once("dialog",d=>d.accept());
+   await rules.getByRole("button",{name:"Excluir pergunta",exact:true}).click();
+   await rules.getByRole("heading",{name:"Pergunta inicial editada",exact:true}).waitFor();
+   await page.waitForFunction(()=>!document.querySelector('[data-testid="question-studio"] button[aria-label="Fechar construtor"]')?.disabled);
+   // Regression: after deleting the selected child, the replacement root must
+   // start with a closed action menu, not inherit the deleted child's open state.
+   const menu=rules.getByTestId("studio-more-actions");
+   assert.equal(await menu.getAttribute("open"),null);
+   await menu.locator("summary").click();
+   await menu.getByRole("button",{name:"Mover para baixo",exact:true}).click();
+   await page.waitForFunction(()=>{
+     const buttons=Array.from(document.querySelectorAll('[data-testid="question-studio-list"] [data-testid^="studio-question-"]'));
+     return buttons[0]?.getAttribute("data-testid")==="studio-question-3"&&!document.querySelector('[data-testid="question-studio"] button[aria-label="Fechar construtor"]')?.disabled;
+   });
+   assert.equal(writes.at(-1).proc,"productQuestions.reorder");
+   assert.deepEqual(rows.filter(q=>!q.parentQuestionId).map(q=>q.id),[3,1,4]);
+   assert.deepEqual(rows.filter(q=>q.parentQuestionId===1).map(q=>q.id),[2,5]);
+   assert.deepEqual(JSON.parse(rows.find(q=>q.id===1).options),saved);
+   await rules.getByRole("button",{name:"Copiar perguntas de outro produto",exact:true}).click();
+   await rules.getByTestId("studio-managed-copy").getByRole("button",{name:/Outro formulário/}).click();
+   page.once("dialog",d=>d.accept());
+   await rules.getByTestId("studio-managed-copy").getByRole("button",{name:/Copiar Perguntas/}).click();
+   await rules.getByRole("heading",{name:"Pergunta importada",exact:true}).waitFor();
+   await studio.getByRole("button",{name:"Fechar construtor"}).click();await studio.waitFor({state:"hidden"});
+   rows.splice(0);
+   await page.goto(origin+"?managed=empty");
+   await page.getByRole("button",{name:"Gerenciar perguntas",exact:true}).click();
+   await rules.getByRole("button",{name:"Criar primeira pergunta",exact:true}).click();
+   await rules.getByRole("textbox",{name:"Texto da nova pergunta",exact:true}).fill("Primeira pergunta");
+   await rules.getByRole("button",{name:"Criar pergunta",exact:true}).click();
+   await rules.getByRole("heading",{name:"Primeira pergunta",exact:true}).waitFor();assert.equal(rows.length,1);
    assert.deepEqual(errors,[]);assert.deepEqual(unexpected,[]);
    results.push({name,status:"passed"});console.log("PASS "+name);
   }catch(error){results.push({name,status:"failed",error:String(error)});console.error("FAIL "+name+" "+error.stack);await page.screenshot({path:path.join(shots,name+"-failure.png")}).catch(()=>{});}
