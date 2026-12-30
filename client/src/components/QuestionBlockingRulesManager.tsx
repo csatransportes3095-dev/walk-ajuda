@@ -179,7 +179,8 @@ export default function QuestionBlockingRulesManager(){
       return;
     }
     const next:Rule={...previous,id:key,questionId,answer:editingRule?editingRule.answer:answer.trim(),title:title.trim()||"Antes de continuar",message:message.trim(),buttonLabel:buttonLabel.trim()||"Voltar e alterar resposta",enabled:editingRule?editingRule.enabled:true};
-    if(await persist([...rules.filter(rule=>rule.id!==key),next])){resetForm();setTab("rules");}
+    const nextRules=editingRule?rules.map(rule=>rule.id===key?next:rule):[...rules.filter(rule=>rule.id!==key),next];
+    if(await persist(nextRules)){resetForm();setTab("rules");}
   };
   if(!isAdminProducts)return null;
   return <>
