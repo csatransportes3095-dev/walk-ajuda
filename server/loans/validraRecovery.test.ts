@@ -62,6 +62,21 @@ describe.runIf(enabled)("loan recovery and durable notices on disposable CI data
     expect((result as any[])[0]).toMatchObject({active_installment_id:null,review_reason:"verified_unpaid_after_review"});
     expect(f.hooks.scoreFull).not.toHaveBeenCalled();
   });
+  it("releases an earlier expiry mismatch only after the bank's own expiry has elapsed",async()=>{
+    const f=await fixture(-900000);
+    const expiry=new Date(Date.parse(f.attempt.validUntil)+60000).toISOString();
+    await run(sql`UPDATE loan_pix_attempts SET state='review',charge_id=${f.charge.id},review_reason='provider_expiry_mismatch' WHERE external_id=${f.attempt.externalId}`);
+    const bankCharge={...f.charge,expires_at:expiry,status:"active"};
+    f.provider.getCharge.mockResolvedValue(bankCharge);
+    await runLoanPixRecovery(db,f.provider,f.hooks);
+    expect((await readLoanPixAttempt(db,f.attempt.externalId)).state).toBe("review");
+    await run(sql`UPDATE loan_pix_recovery_jobs SET next_check_at=NULL`);
+    f.provider.getCharge.mockResolvedValue({...bankCharge,status:"expired"});
+    await runLoanPixRecovery(db,f.provider,f.hooks);
+    const [r]=await run(sql`SELECT state,active_installment_id,review_reason FROM loan_pix_attempts WHERE external_id=${f.attempt.externalId}`);
+    expect((r as any[])[0]).toMatchObject({state:"released",active_installment_id:null,review_reason:"verified_unpaid_after_review"});
+    expect(f.hooks.scoreFull).not.toHaveBeenCalled();
+  });
   it("preserves a reviewed charge with evidence of payment or a financial divergence",async()=>{
     const f=await fixture(-360000);
     await run(sql`UPDATE loan_pix_attempts SET state='review',charge_id=${f.charge.id},review_reason='provider_status_requires_review',paid_end_to_end_id='E_RECORDED' WHERE external_id=${f.attempt.externalId}`);
