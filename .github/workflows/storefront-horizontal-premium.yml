@@ -30,7 +30,9 @@ jobs:
       - name: Preserve checkout flows and worker modules
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
-        run: git diff --exit-code "$BASE_SHA" HEAD -- server/routers client/src/pages/Home.tsx client/src/components/ColombiaBot.tsx workers
+        run: |
+          git diff --exit-code "$BASE_SHA" HEAD -- server/routers client/src/components/ColombiaBot.tsx workers
+          node tests/question-flow-studio/verify-home-migration.mjs
       - uses: pnpm/action-setup@v4
       - uses: actions/setup-node@v4
         with:
