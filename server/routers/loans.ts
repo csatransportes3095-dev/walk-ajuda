@@ -1712,6 +1712,24 @@ export const loanRouter = router({
       result = result.map((loan: any) => ({ ...loan, focusInstallment: null }));
     }
 
+    // Read-only bank attempt summary for the exact installment already in focus.
+    // No change to its status, balance, focus selection, or manual settlement.
+    const focusIds=result.map((loan:any)=>Number(loan.focusInstallment?.id)).filter((id:number)=>Number.isSafeInteger(id)&&id>0);
+    if(LOAN_AUTOMATIC_READY&&focusIds.length){
+      try{
+        await ensureLoanPixAttemptStorage(db);
+        const attempts=await qRows(db,drizzleSql`SELECT external_id,loan_id,installment_id,active_installment_id,state,amount_cents,review_reason,charge_id
+          FROM loan_pix_attempts WHERE installment_id IN (${drizzleSql.raw(focusIds.join(","))})
+          ORDER BY (active_installment_id IS NOT NULL) DESC,created_at DESC,external_id DESC`);
+        const byInstallment=new Map<number,any>();
+        for(const row of attempts)if(!byInstallment.has(Number(row.installment_id)))byInstallment.set(Number(row.installment_id),row);
+        result=result.map((loan:any)=>{
+          const a=byInstallment.get(Number(loan.focusInstallment?.id));
+          return a&&Number(a.loan_id)===Number(loan.id)?{...loan,focusPixAttempt:{externalId:String(a.external_id),state:String(a.state),
+            amountCents:Number(a.amount_cents),active:a.active_installment_id!==null,reviewReason:a.review_reason||null,hasBankCharge:!!a.charge_id}}:loan;
+        });
+      }catch{console.warn("[LoanPix] admin focus summary unavailable");}
+    }
     return result;
   }),
 
