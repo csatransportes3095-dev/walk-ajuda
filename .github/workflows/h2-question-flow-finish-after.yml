@@ -23,7 +23,10 @@ jobs:
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
         run: |
-          git diff --exit-code "$BASE_SHA" HEAD -- client server shared drizzle workers scripts Dockerfile ':!client/src/pages/AdminProducts.tsx' ':!client/src/pages/Home.tsx' ':!client/src/lib/conditionalQuestionFlow.ts' ':!server/questionFlowFinishAfter.test.ts'
+          if ! git diff --quiet "$BASE_SHA" HEAD -- scripts/test-storefront-service-hub-browser.mjs server/storefrontVipCompareBlock.test.ts; then
+            node tests/question-flow-studio/verify-home-migration.mjs --require-exact
+          fi
+          git diff --exit-code "$BASE_SHA" HEAD -- client server shared drizzle workers scripts Dockerfile ':!client/src/pages/AdminProducts.tsx' ':!client/src/pages/Home.tsx' ':!client/src/lib/conditionalQuestionFlow.ts' ':!server/questionFlowFinishAfter.test.ts' ':!scripts/test-storefront-service-hub-browser.mjs' ':!server/storefrontVipCompareBlock.test.ts'
           node tests/question-flow-studio/verify-scope.mjs
       - uses: pnpm/action-setup@v4
       - uses: actions/setup-node@v4
