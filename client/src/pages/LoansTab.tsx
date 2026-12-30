@@ -9,6 +9,7 @@ import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
 import { toast } from "sonner";
 import { LoanPixDialog } from "@/components/LoanPixDialog";
+import { loanPixResumeTarget, type LoanPixResumeTarget } from "@/lib/loanPixView";
 import {isCustomerInterestProof,readCustomerInterestProof} from "@shared/loanInterestProof";
 import { summarizeCustomerInstallments, loanReviewKey } from "@shared/loanCustomerPresentation";
 import {highlightDate,highlightToday,highlightPaid,highlightTime,selectHighlights} from "@/lib/loanInstallmentHighlights";
@@ -428,7 +429,7 @@ function InstallmentActions({inst,showSendProof,showAutomaticPix,onUpload,onPix}
 
 return <>                  {canPayPix && <Button className="mt-2.5 w-full gap-2 bg-emerald-600 hover:bg-emerald-700 text-white"
                     onClick={()=>onPix(Number(inst.id),Number(inst.installmentNumber))}>
-                    <CircleDollarSign className="w-4 h-4"/>{hasActivePix?"Consultar PIX anterior":"Pagar com PIX"}
+                    <CircleDollarSign className="w-4 h-4"/>{hasActivePix?"Ver PIX gerado":"Pagar com PIX"}
                   </Button>}
                   {!hasActivePix&&!inst.proofSentAt&&inst.status==="pendente"&&Number(inst.interestOfferCents)>0&&(showAutomaticPix||showSendProof)&&<>
                     <div data-testid="loan-interest-card" className="mt-3 min-w-0 rounded-2xl border border-fuchsia-300/85 p-2.5 sm:p-3" style={{background:"linear-gradient(125deg, #183d9b 0%, #250b4c 32%, #300b48 70%, #76114f 100%)",boxShadow:"0 0 0 1px #a855f755, 0 0 14px #a855f745, inset 0 0 16px #b339ff25"}}>
@@ -560,7 +561,7 @@ export function LoansTab({ token, standalone = false }: LoansTabProps) {
     { enabled: simEnabled && simAmount > 0, retry: false }
   );
 
-  const { data, isLoading, error, refetch } = trpc.loans.getClientLoanInfo.useQuery(
+  const { data, isLoading, error, refetch, isFetchedAfterMount } = trpc.loans.getClientLoanInfo.useQuery(
     { token },
     {
       enabled: !!token,
@@ -575,6 +576,18 @@ export function LoansTab({ token, standalone = false }: LoansTabProps) {
 
   const utils = trpc.useUtils();
   const refetchInst = () => utils.loans.getClientInstallments.invalidate();
+  const resumeChecked=useRef<string|null>(null);
+  const activePixTargets:LoanPixResumeTarget[]=data?.activePixTargets??[];
+  // Reopening the loan area restores one existing PIX automatically, once
+  // per authenticated visit. Multiple charges are shown for explicit choice.
+  useEffect(()=>{
+    if(!token||!isFetchedAfterMount||error||!data?.enabled||resumeChecked.current===token)return;
+    resumeChecked.current=token;
+    if(pixTarget||requestOpen||uploadInstallmentId!==null||data.receiptPaymentMode!=="automatic"||!data.automaticReady)return;
+    const target=loanPixResumeTarget(activePixTargets);
+    if(target)setPixTarget({id:target.id,number:target.number});
+  },[token,isFetchedAfterMount,error,data,pixTarget,requestOpen,uploadInstallmentId,activePixTargets]);
+
 
   const { data: lateFeeConfig } = trpc.loans.getLateFeeConfig.useQuery();
 
@@ -820,6 +833,12 @@ export function LoansTab({ token, standalone = false }: LoansTabProps) {
 
                 <div className={`${isPaidLoan ? "bg-[#10251f]" : "bg-[#10182d]"} min-w-0 p-3 sm:p-4`}>
 
+                  {automaticReceiptEnabled&&activePixTargets.filter(target=>target.loanId===Number(loan.id)).map(target=>
+                    <div key={target.id} className="mb-3 rounded-xl border border-cyan-500/40 bg-cyan-950/30 p-3" data-testid="loan-existing-pix">
+                      <p className="text-sm font-bold text-cyan-200">PIX gerado · Parcela #{target.number}</p>
+                      <p className="mt-1 text-xs text-slate-300">{target.purpose==="interest"?"Somente juros":"Pagamento integral"} · {fmt(target.amountCents/100)} · Aguardando conferência</p>
+                      <Button type="button" className="mt-2 w-full bg-emerald-600 hover:bg-emerald-700 text-white" onClick={()=>setPixTarget({id:target.id,number:target.number})}>Ver PIX desta parcela</Button>
+                    </div>)}
                   {/* Banner de quitação: visual exclusivo para não confundir com empréstimo ativo */}
                   {isPaidLoan && (
                     <div className="mb-4 flex items-center gap-3 rounded-2xl border-2 border-emerald-400/60 bg-emerald-500/15 px-4 py-3 shadow-lg shadow-emerald-500/10">
@@ -1367,7 +1386,8 @@ export function LoansTab({ token, standalone = false }: LoansTabProps) {
       </Dialog>
 
       {pixTarget&&<LoanPixDialog key={token+":"+pixTarget.id} token={token} installmentId={pixTarget.id}
-        installmentNumber={pixTarget.number} preferredPurpose={pixTarget.purpose} onClose={()=>setPixTarget(null)}
+        installmentNumber={pixTarget.number} preferredPurpose={pixTarget.purpose} onClose={()=>{setPixTarget(null);void refetchInst();void refetch();}}
+        onReleased={()=>{void refetchInst();void refetch();}}
         onSettled={()=>{void refetchInst();void refetch();}}/>}
 
       {/* Dialog: Comprovante */}
