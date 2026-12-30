@@ -15,7 +15,7 @@ const client=trpc.createClient({links:[httpLink({url:window.location.origin+"/mo
 function AdminHarness(){
   return <main className="mx-auto max-w-6xl space-y-4 p-3 sm:p-6">
     <p className="text-xs text-muted-foreground">ADM — simulação visual com dados fictícios. Nenhuma operação bancária real.</p>
-    <LoanPixReconciliation/>
+    <LoanPixReconciliation initialExternalId={new URLSearchParams(window.location.search).get("reference")||""}/>
     <Toaster/>
   </main>;
 }
