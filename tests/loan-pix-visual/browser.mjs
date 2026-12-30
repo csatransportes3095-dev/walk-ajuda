@@ -275,14 +275,25 @@ async function adminScenario(name,width,height,{ready=true,empty=false,failure=f
   }
   try{
     await page.goto(origin+"/?view=admin"+(direct?"&reference="+sample[2].externalId:""));
-    await heading.waitFor();
+    // Direct entry intentionally opens a modal on mount. Radix hides the
+    // background from the accessibility tree until the dialog closes.
     if(direct){
+      await details.waitFor();
       await details.getByText("End-to-End",{exact:true}).waitFor();
-      assert.equal(await page.getByRole("textbox",{name:"Buscar cobrança"}).inputValue(),sample[2].externalId);
+      await details.getByText(sample[2].externalId,{exact:true}).waitFor();
+      await geometry(details);
       assert.equal(writes.length,0,"opening an exact ADM reference must never write");
       await details.getByRole("button",{name:"Close",exact:true}).click();await details.waitFor({state:"hidden"});
-      await page.getByRole("textbox",{name:"Buscar cobrança"}).fill("");
+      await heading.waitFor();
+      const directSearch=page.getByRole("textbox",{name:"Buscar cobrança"});
+      assert.equal(await directSearch.inputValue(),sample[2].externalId);
+      await client(2).waitFor();
+      await client(0).waitFor({state:"hidden"});
+      assert.equal(writes.length,0,"opening and closing the exact reference must never write");
+      await directSearch.fill("");
       await page.getByRole("button",{name:"Buscar",exact:true}).click();
+    }else{
+      await heading.waitFor();
     }
     if(failure){
       await page.getByRole("alert").waitFor();
