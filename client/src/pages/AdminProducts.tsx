@@ -388,6 +388,7 @@ export function QuestionFlowEditor({ question: entryQuestion, questions: entryQu
   const draftText=draft?.patch?.question??question?.question??"";
   const draftRequired=draft?.patch?.isRequired??question?.isRequired??1;
   const rowsChanged=JSON.stringify(rows)!==JSON.stringify(parsed.rows);
+  const rowChanged=(row:typeof rows[number])=>!parsed.rows.some(saved=>JSON.stringify(saved)===JSON.stringify(row));
   const structuralChange=!!management&&!!question&&!!draft&&(draftText!==question.question||JSON.stringify(rows.map(r=>r.label))!==JSON.stringify(parsed.rows.map(r=>r.label)));
   const external=tools&&blockingSettings.isSuccess&&!blockingSettings.isError?tools.studioBlockingReferences((blockingSettings.data as Record<string,string>|undefined)?.question_blocking_manifest_rules_v1):null;
   const projected=question&&draft?questions.map(q=>q.id===question.id?{...q,...draft.patch,options:rowsChanged?JSON.stringify(rows):q.options}:q):questions;
@@ -396,7 +397,7 @@ export function QuestionFlowEditor({ question: entryQuestion, questions: entryQu
   const invalidText=!!management&&(!draftText.trim()||draftText.length>256);
   const editingOptions=!management||rowsChanged;
   const hasChanges=!!draft&&!!question&&(editingOptions||draftText!==question.question||draftRequired!==question.isRequired);
-  const canSave=!management?.pending&&ready&&!!question&&hasChanges&&!stale&&!invalidText&&!structuralIssues.length&&(!editingOptions||(!duplicateAnswers&&parsed.valid&&!invalidLabels&&!rows.some(issueFor)))&&!busy;
+  const canSave=!management?.pending&&ready&&!!question&&hasChanges&&!stale&&!invalidText&&!structuralIssues.length&&(!editingOptions||(!duplicateAnswers&&parsed.valid&&!invalidLabels&&!rows.some(row=>rowChanged(row)&&!!issueFor(row))))&&!busy;
 
   const graph=tools?.studioOrderedTree(questions)||questions;
   const position=new Map(graph.map((q,i)=>[q.id,i+1]));
@@ -407,7 +408,7 @@ export function QuestionFlowEditor({ question: entryQuestion, questions: entryQu
   const savedMessages=tools?graph.flatMap(q=>tools.studioOptions(q).rows.flatMap((row,index)=>
     row.flowAction==="message"||messageText(row).trim()?[{question:q,index,row}]:[])):[];
 
-  const firstIssueIndex=editingOptions?rows.findIndex(row=>!!issueFor(row)):-1;
+  const firstIssueIndex=editingOptions?rows.findIndex(row=>rowChanged(row)&&!!issueFor(row)):-1;
   const describeIssue=(row:typeof rows[number])=>{
     const issue=issueFor(row);
     if(!issue)return null;
@@ -429,7 +430,6 @@ export function QuestionFlowEditor({ question: entryQuestion, questions: entryQu
     }
     return "Revise a ação antiga";
   };
-  const getChildren=(id:number,label:string)=>questions.filter(q=>q.parentQuestionId===id&&(!q.triggerOption||tools?.normalizeFlowValue(q.triggerOption)===tools?.normalizeFlowValue(label))).sort((a,b)=>a.sortOrder-b.sortOrder);
   const searching=!!search.trim();
   const navigation=tools?.studioTreeNavigation(graph,collapsed,search);
   const visible=navigation?.visible??graph.filter(q=>!searching||titleFor(q).toLocaleLowerCase("pt-BR").includes(search.trim().toLocaleLowerCase("pt-BR"))||String(q.id)===search.trim()).map((q,i)=>({question:q,number:position.get(q.id)||i+1,parentId:null,depth:0,childCount:0,detached:false,matched:false,expanded:false}));
@@ -521,6 +521,13 @@ export function QuestionFlowEditor({ question: entryQuestion, questions: entryQu
     setDraft({...draft,id:question.id,signature:draft?.signature||signature,rows:rows.filter((_,i)=>i!==index)});
     setActiveResponse({questionId:question.id,index:Math.max(0,index-1)});clearPreview();setNotice("");
   };
+  const changeChildLink=(idx:number,childId:number,remove:boolean)=>{
+    if(!tools||!question||!ready||locked||stale||!rows[idx])return;
+    const patch=tools.studioResponseChildLinkPatch(projected,question,rows[idx],childId,remove,vehicleKind);
+    if(!patch){setNotice("Não foi possível alterar este vínculo. Confira a pergunta e a resposta.");return;}
+    updateRow(idx,patch);
+    setNotice(remove?"Subpergunta removida somente deste caminho. Salve para aplicar. A pergunta permanece cadastrada.":"Vínculo restaurado neste caminho. Salve para aplicar.");
+  };
   const chooseAction=(idx:number,action:string)=>{
     if((rows[idx]?.flowAction||"continue")===action)return;
     // A deliberate change of action must not inherit a previous destination.
@@ -545,6 +552,8 @@ export function QuestionFlowEditor({ question: entryQuestion, questions: entryQu
         if(issues.length)throw new Error(issues.join(" "));
       }
       const savedRows=editingOptions?rows.map(row=>{
+        // Preserve unrelated answers exactly as saved when editing a link.
+        if(!rowChanged(row))return row;
         if(row.flowAction==="jump"&&row.flowTargetMode==="shared_subquestion"){
           const destination=tools.resolveSharedSubquestionTarget(latest,question.id,row);
           if(!destination)throw new Error("Selecione uma subpergunta de destino válida.");
@@ -703,7 +712,8 @@ export function QuestionFlowEditor({ question: entryQuestion, questions: entryQu
               {duplicateAnswers&&<p role="alert" className="text-xs text-amber-300">Há respostas duplicadas. {management?"Corrija as opções em Editar pergunta antes de salvar.":"Corrija as opções no editor avançado antes de salvar."}</p>}
               <div className={"grid min-w-0 gap-3 "+(showFull?"xl:grid-cols-2":"grid-cols-1")}>
                 {rows.map((row,i)=>{
-                  const children=getChildren(question.id,row.label);
+                  const links=tools?.studioResponseChildLinks(projected,question,row,vehicleKind)??{active:[],removed:[],shared:null};
+                  const children=links.shared&&!links.active.some(q=>q.id===links.shared?.id)?[...links.active,links.shared]:links.active;
                   const endpoint=selectedEndpoint(row);
                   const action=row.flowAction||"continue";
                   const knownAction=!!actionNames[action];
@@ -745,7 +755,8 @@ export function QuestionFlowEditor({ question: entryQuestion, questions: entryQu
                     </label></>}
                     {row.flowAction==="jump"&&<label className="block space-y-1 text-xs">{management?"Próxima pergunta":"Reutilizar pergunta ou subpergunta"}<select aria-label={"Destino quando responder "+row.label} className={control} value={tools?.studioSelectedJumpTarget(questions,question,row)||""} disabled={!ready||locked||stale} onChange={e=>{
                       const id=Number(e.target.value),destination=tools?.getSharedSubquestionTargets(questions,question.id).find(t=>t.id===id);
-                      updateRow(i,{flowTarget:id||undefined,flowTargetMode:destination?"shared_subquestion":undefined,flowTargetSourceId:destination?question.id:undefined,flowTargetPath:destination?.path});
+                      const restored=id?tools?.studioResponseChildLinkPatch(projected,question,row,id,false,vehicleKind):null;
+                      updateRow(i,{...restored,flowTarget:id||undefined,flowTargetMode:destination?"shared_subquestion":undefined,flowTargetSourceId:destination?question.id:undefined,flowTargetPath:destination?.path});
                     }}><option value="">Escolher destino</option>{tools?.studioJumpTargets(questions,question).map(q=><option key={q.id} value={q.id}>{titleFor(q)}{q.parentQuestionId?" · Subpergunta":""}</option>)}</select>{row.flowTargetMode==="shared_subquestion"&&<span className="block text-[11px] text-cyan-300">Esta resposta também abre a subpergunta escolhida, sem mudar a condição original dela.</span>}</label>}
                     {row.flowAction==="finish_after"&&<label className="block space-y-1 text-xs">{management?"Depois de responder qual pergunta?":"Última pergunta"}<select aria-label={"Última pergunta quando responder "+row.label} className={control} value={endpoint?.id||""} disabled={!ready||locked||stale} onChange={e=>{const destination=getFinishAfterTargets(questions, question.id, row.label).find(t=>t.id===Number(e.target.value));updateRow(i,{flowTarget:destination?.id,flowTargetSourceId:question.id,flowTargetPath:destination?.path});}}><option value="">Escolher última pergunta</option>{getFinishAfterTargets(questions, question.id, row.label).map(t=><option key={t.id} value={t.id}>P{position.get(t.id)} · {t.label}</option>)}</select></label>}
 
@@ -753,7 +764,20 @@ export function QuestionFlowEditor({ question: entryQuestion, questions: entryQu
                     {row.flowAction==="finish_after"&&<p className="text-[11px] text-slate-400">{management?"O cliente responde essa pergunta e vai ao cadastro. Se o caminho não chegar nela, continua normalmente.":"Encerra quando a última pergunta for alcançada e concluída. Caso não seja alcançada, segue normalmente."}</p>}
                     {management&&action==="message"&&!messageText(row).trim()&&<p className="text-xs text-slate-400">Sem texto, o cliente vai diretamente ao cadastro.</p>}
                     {management&&<p data-testid={"studio-action-summary-"+i} className="rounded-lg border border-slate-700 bg-slate-950/60 p-2 text-xs text-slate-200"><span className="font-semibold">Resultado desta regra: </span>{actionSummary(row)}</p>}
-                    <div className="space-y-1 border-t border-slate-700 pt-2"><p className="text-xs font-semibold text-slate-300">{management?"Perguntas deste caminho":"Subperguntas vinculadas"} ({children.length})</p>{children.map(child=><button key={child.id} type="button" onClick={()=>selectQuestion(child.id)} className="block w-full break-words rounded-lg bg-cyan-500/10 p-2 text-left text-xs text-cyan-200">↳ {titleFor(child)}{!child.triggerOption?" · qualquer resposta":""}</button>)}<button type="button" className={button+" w-full"} disabled={!ready||locked} onClick={()=>beginCreate(question.id,row.label)}>{management?"+ Adicionar pergunta para esta resposta":"+ Criar pergunta neste ramo"}</button></div>
+                    <div className="space-y-2 border-t border-slate-700 pt-2">
+                      <p className="text-xs font-semibold text-slate-300">{management?"Perguntas deste caminho":"Subperguntas vinculadas"} ({children.length})</p>
+                      <p className="text-xs text-slate-400">Remova somente o vínculo com a resposta {row.label}. A pergunta e os outros caminhos permanecem cadastrados.</p>
+                      {children.map(child=><div key={child.id} data-testid={"studio-child-link-"+child.id} className="min-w-0 space-y-1 rounded-lg border border-cyan-500/20 bg-cyan-500/5 p-2">
+                        <button type="button" onClick={()=>selectQuestion(child.id)} className="block w-full break-words text-left text-xs font-semibold text-cyan-200">↳ {titleFor(child)}{links.shared?.id===child.id?" · destino compartilhado":!child.triggerOption?" · vínculo geral":""}</button>
+                        <button type="button" aria-label={"Remover "+child.question+" da resposta "+row.label} className={button+" w-full break-words text-rose-300"} disabled={!ready||locked||stale} onClick={()=>changeChildLink(i,child.id,true)}>Remover deste caminho</button>
+                      </div>)}
+                      {links.removed.filter(child=>links.shared?.id!==child.id).map(child=><div key={child.id} data-testid={"studio-removed-child-"+child.id} className="min-w-0 space-y-1 rounded-lg border border-slate-700 p-2">
+                        <p className="break-words text-xs text-slate-300">{titleFor(child)} · Removida apenas desta resposta</p>
+                        <button type="button" aria-label={"Restaurar "+child.question+" na resposta "+row.label} className={button+" w-full break-words"} disabled={!ready||locked||stale} onClick={()=>changeChildLink(i,child.id,false)}>Restaurar neste caminho</button>
+                      </div>)}
+                      <button type="button" className={button+" w-full"} disabled={!ready||locked} onClick={()=>beginCreate(question.id,row.label)}>{management?"+ Adicionar pergunta para esta resposta":"+ Criar pergunta neste ramo"}</button>
+                      {action==="continue"&&<p className="text-xs text-cyan-200">Após as subperguntas desta resposta, continua nas perguntas principais restantes, na ordem do formulário.</p>}
+                    </div>
                     {children.length>0&&["jump","finish","message"].includes(row.flowAction||"")&&<p className="text-[11px] text-amber-300">A ação pode pular as subperguntas vinculadas. Teste o caminho.</p>}
                     </>}
                   </section>;

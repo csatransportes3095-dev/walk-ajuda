@@ -308,3 +308,94 @@ describe("administrative copy safety",()=>{
     expect(studioCopyIssues([linked,later],[dest],[]).join(" ")).toContain("ID que a cópia atual não remapeia");
   });
 });
+
+
+describe("response-local conditional links",()=>{
+  const root={...q(1,"Escolha inicial",0,null,null,"select",JSON.stringify([{label:"SIM",flowAction:"continue",color:"#22c55e"},{label:"NÃO",flowAction:"continue",custom:{keep:1}}])),isRequired:1};
+  const yes={...q(2,"Etapa exclusiva SIM",2,1,"SIM","select",'[{"label":"OK SIM"},{"label":"Outra"}]'),isRequired:1};
+  const no={...q(3,"Etapa exclusiva NÃO",1,1,"NÃO","select",'[{"label":"OK NÃO"},{"label":"Outra"}]'),isRequired:1};
+  const deep={...q(4,"Detalhe do NÃO",1,3,"OK NÃO"),isRequired:1};
+  const common={...q(7,"Etapa comum",3,1,null),isRequired:1};
+  const main1={...q(5,"Principal seguinte",4),isRequired:1},main2={...q(6,"Principal final",5),isRequired:1};
+  const form=[main2,no,common,root,deep,main1,yes];
+  const edit=(form:typeof root[],index:number,patch:object)=>form.map(item=>item.id!==1?item:{...item,options:JSON.stringify(JSON.parse(item.options!).map((row:any,i:number)=>i===index?{...row,...patch}:row))});
+  it("uses normal continuation with no shared link or exclusion, including the original client fallback",async()=>{
+    const {studioPreview,resolveSharedQuestionFlow,applyQuestionFlow,extractFlowRules}=await import("../client/src/lib/conditionalQuestionFlow");
+    for(const [answer,active] of [["SIM",[1,2,7,5,6]],["NÃO",[1,3,4,7,5,6]]] as const){
+      const answers={1:answer,2:"OK SIM",3:"OK NÃO",4:"ok",7:"ok",5:"ok"};
+      expect(resolveSharedQuestionFlow(form,answers)).toBeNull();
+      const ordered=active.map(id=>form.find(q=>q.id===id)!);
+      expect(applyQuestionFlow(ordered,answers,extractFlowRules(form)).questions.map(q=>q.id)).toEqual(active);
+      expect(studioPreview(form,answers).next?.id).toBe(6);
+      expect(studioPreview(form,answers).path.map(q=>q.id)).toEqual(active);
+    }
+  });
+  it("removes just the selected NO link and resumes all main questions in both paths",async()=>{
+    const {studioOptions,studioResponseChildLinkPatch,studioResponseChildLinks,resolveSharedQuestionFlow,studioPreview}=await import("../client/src/lib/conditionalQuestionFlow");
+    const original=JSON.stringify(form);
+    const patch=studioResponseChildLinkPatch(form,root,studioOptions(root).rows[1],3,true)!;
+    const saved=edit(form,1,patch),savedRoot=saved.find(q=>q.id===1)!;
+    expect(saved.filter(q=>q.id!==1)).toEqual(form.filter(q=>q.id!==1));
+    expect(studioOptions(savedRoot).rows[0]).toEqual(studioOptions(root).rows[0]);
+    expect(studioOptions(savedRoot).rows[1]).toMatchObject({label:"NÃO",flowAction:"continue",custom:{keep:1}});
+    expect(studioResponseChildLinks(saved,savedRoot,studioOptions(savedRoot).rows[1]).removed.map(q=>q.id)).toEqual([3]);
+    for(const [answer,expected] of [["SIM",[1,2,7,5,6]],["NÃO",[1,7,5,6]]] as const){
+      const answers={1:answer,2:"OK SIM",3:"OK NÃO",4:"stale",7:"ok",5:"ok"};
+      const state=resolveSharedQuestionFlow(saved,answers)!;
+      expect(state.questions.map(q=>q.id)).toEqual(expected);
+      expect(state.ended).toBe(false);expect(state.message).toBeNull();
+      expect(studioPreview(saved,answers).next?.id).toBe(6);
+      expect(studioPreview(saved,answers).path.map(q=>q.id)).toEqual(expected);
+      expect(studioPreview(saved,{...answers,6:"ok"}).status).toBe("finished");
+    }
+    expect(JSON.stringify(form)).toBe(original);
+    expect(saved).toHaveLength(form.length);
+  });
+  it("removes a common child for YES alone, restores it and leaves NO descendants intact",async()=>{
+    const {studioOptions,studioResponseChildLinkPatch,resolveSharedQuestionFlow,studioPreview}=await import("../client/src/lib/conditionalQuestionFlow");
+    const patch=studioResponseChildLinkPatch(form,root,studioOptions(root).rows[0],7,true)!;
+    const saved=edit(form,0,patch),savedRoot=saved.find(q=>q.id===1)!;
+    expect(resolveSharedQuestionFlow(saved,{1:"SIM",2:"OK SIM"})?.questions.map(q=>q.id)).toEqual([1,2,5,6]);
+    expect(resolveSharedQuestionFlow(saved,{1:"NAO",3:"OK NÃO"})?.questions.map(q=>q.id)).toEqual([1,3,4,7,5,6]);
+    expect(studioPreview(saved,{1:"NAO",3:"OK NÃO",4:"ok"}).next?.id).toBe(7);
+    const restored=edit(saved,0,studioResponseChildLinkPatch(saved,savedRoot,studioOptions(savedRoot).rows[0],7,false)!);
+    expect(resolveSharedQuestionFlow(restored,{1:"SIM",2:"OK SIM"})?.questions.map(q=>q.id)).toEqual([1,2,7,5,6]);
+    expect(studioOptions(restored.find(q=>q.id===1)!).rows[1]).toEqual(studioOptions(root).rows[1]);
+  });
+  it("removes an explicitly shared destination only from its selected answer, without reparenting it",async()=>{
+    const {studioOptions,studioResponseChildLinkPatch,getSharedSubquestionTargets,resolveSharedQuestionFlow}=await import("../client/src/lib/conditionalQuestionFlow");
+    const target=getSharedSubquestionTargets(form,1).find(q=>q.id===3)!;
+    const withJump=edit(form,0,{flowAction:"jump",flowTarget:3,flowTargetMode:"shared_subquestion",flowTargetSourceId:1,flowTargetPath:target.path});
+    const source=withJump.find(q=>q.id===1)!;
+    expect(resolveSharedQuestionFlow(withJump,{1:"SIM",3:"OK NÃO"})?.questions.map(q=>q.id)).toEqual([1,3,4,2,7,5,6]);
+    const saved=edit(withJump,0,studioResponseChildLinkPatch(withJump,source,studioOptions(source).rows[0],3,true)!);
+    expect(studioOptions(saved.find(q=>q.id===1)!).rows[0]).toMatchObject({label:"SIM",flowAction:"continue",color:"#22c55e"});
+    expect(studioOptions(saved.find(q=>q.id===1)!).rows[0].flowTarget).toBeUndefined();
+    expect(resolveSharedQuestionFlow(saved,{1:"SIM",3:"OK NÃO"})?.questions.map(q=>q.id)).toEqual([1,2,7,5,6]);
+    expect(resolveSharedQuestionFlow(saved,{1:"NÃO",3:"OK NÃO"})?.questions.map(q=>q.id)).toEqual([1,3,4,7,5,6]);
+    expect(saved.find(q=>q.id===3)).toEqual(no);
+  });
+  it("preserves independent explicit finish, message, jump and inline block configurations",async()=>{
+    const {studioOptions,studioResponseChildLinkPatch,resolveSharedQuestionFlow,studioPreview}=await import("../client/src/lib/conditionalQuestionFlow");
+    const saved=edit(form,0,studioResponseChildLinkPatch(form,root,studioOptions(root).rows[0],7,true)!);
+    const message=edit(saved,1,{flowAction:"message",flowMessage:"Mensagem configurada",blocking:false});
+    expect(resolveSharedQuestionFlow(message,{1:"NÃO"})).toMatchObject({ended:true,message:"Mensagem configurada"});
+    expect(studioPreview(edit(saved,1,{blocking:true}),{1:"NÃO"}).status).toBe("blocked");
+    expect(resolveSharedQuestionFlow(edit(saved,1,{flowAction:"jump",flowTarget:6}),{1:"NÃO"})?.questions.map(q=>q.id)).toEqual([1,6]);
+    expect(resolveSharedQuestionFlow(edit(saved,1,{flowAction:"finish"}),{1:"NÃO"})?.ended).toBe(true);
+    const finishTarget=getFinishAfterTargets(saved,1,"NÃO").find(q=>q.id===5)!;
+    const finishAfter=edit(saved,1,{flowAction:"finish_after",flowTarget:5,flowTargetSourceId:1,flowTargetPath:finishTarget.path});
+    expect(resolveSharedQuestionFlow(finishAfter,{1:"NÃO",3:"OK NÃO"})?.questions.map(q=>q.id)).toEqual([1,3,4,7,5]);
+  });
+  it("copies only unambiguous exact exclusions and keeps original IDs after title edits",async()=>{
+    const {studioOptions,studioResponseChildLinkPatch,resolveSharedQuestionFlow,studioCopyIssues,studioAudit}=await import("../client/src/lib/conditionalQuestionFlow");
+    const saved=edit(form,1,studioResponseChildLinkPatch(form,root,studioOptions(root).rows[1],3,true)!);
+    expect(studioCopyIssues(saved,[],[])).toEqual([]);
+    const copied=saved.map(q=>({...q,id:q.id+100,parentQuestionId:q.parentQuestionId?q.parentQuestionId+100:null}));
+    expect(resolveSharedQuestionFlow(copied,{101:"NÃO"})?.questions.map(q=>q.id)).toEqual([101,107,105,106]);
+    expect(studioAudit([...copied,{...copied.find(q=>q.id===103)!,id:203}]).some(i=>i.message.includes("Vínculo removido inválido"))).toBe(true);
+    const renamed=saved.map(q=>q.id===3?{...q,question:"Etapa renomeada"}:q);
+    expect(resolveSharedQuestionFlow(renamed,{1:"NÃO"})?.questions.map(q=>q.id)).toEqual([1,7,5,6]);
+    expect(studioCopyIssues(renamed,[],[]).join(" ")).toContain("não pode ser copiado com segurança");
+  });
+});
