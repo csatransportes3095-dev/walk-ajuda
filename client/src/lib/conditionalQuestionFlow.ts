@@ -401,3 +401,51 @@ export function sharedQuestionDepth(questions:FlowQuestion[],id:number):number{
 export function currentQuestionnaireCompletionMessage(openMessage:string|null,flow:{ended:boolean;message:string|null}):string|null{
   return openMessage&&flow.ended?flow.message||null:null;
 }
+
+
+// Administrative safety checks only. The customer resolver above is unchanged.
+// Existing references are never removed, renamed or transferred implicitly.
+export type StudioBlockingReference={questionId:number;answer:string};
+export function studioBlockingReferences(raw:unknown):StudioBlockingReference[]|null{
+  if(raw===undefined||raw===null||raw==="")return [];
+  if(typeof raw!=="string")return null;
+  try{
+    const rows:unknown=JSON.parse(raw);
+    if(!Array.isArray(rows)||rows.some(r=>!r||!Number.isSafeInteger(Number(r.questionId))||Number(r.questionId)<=0||typeof r.answer!=="string"||!r.answer.trim()))return null;
+    return rows.map(r=>({questionId:Number(r.questionId),answer:r.answer}));
+  }catch{return null;}
+}
+const blockingLabel=(value:string)=>normalizeFlowValue(value).replace(/\s+/g," ");
+export function studioResponseDependencies(questions:StudioQuestion[],id:number,label:string,external:StudioBlockingReference[]|null):string[]{
+  if(external===null)return ["Não foi possível conferir as regras de bloqueio."];
+  const issues:string[]=[];
+  const children=questions.filter(q=>q.parentQuestionId===id&&q.triggerOption&&normalizeFlowValue(q.triggerOption)===normalizeFlowValue(label));
+  if(children.length)issues.push("Subperguntas vinculadas: "+children.map(q=>q.question).join("; ")+".");
+  if(external.some(r=>r.questionId===id&&blockingLabel(r.answer)===blockingLabel(label)))issues.push("Existe regra de bloqueio vinculada a esta resposta.");
+  const source=questions.find(q=>q.id===id);
+  if(source&&studioOptions(source).rows.some(r=>normalizeFlowValue(r.label)===normalizeFlowValue(label)&&r.blocking===true))issues.push("Esta resposta possui bloqueio próprio.");
+  return issues;
+}
+export function studioNewStructureIssues(before:StudioQuestion[],after:StudioQuestion[]):string[]{
+  const old=new Set(studioAudit(before).map(i=>i.questionId+":"+i.message));
+  return studioAudit(after).filter(i=>!old.has(i.questionId+":"+i.message)).map(i=>"Pergunta "+(after.find(q=>q.id===i.questionId)?.question||i.questionId)+": "+i.message);
+}
+export function studioStructuralEditIssues(before:StudioQuestion[],after:StudioQuestion[],id:number,external:StudioBlockingReference[]|null):string[]{
+  const previous=before.find(q=>q.id===id),next=after.find(q=>q.id===id);
+  if(!previous||!next)return ["Pergunta não localizada."];
+  const oldRows=studioOptions(previous).rows,newRows=studioOptions(next).rows;
+  const removed=oldRows.filter(row=>!newRows.some(r=>r.label===row.label));
+  const issues=removed.flatMap(row=>studioResponseDependencies(before,id,row.label,external).map(issue=>"Resposta "+row.label+": "+issue));
+  return [...issues,...studioNewStructureIssues(before,after)];
+}
+export function studioDeleteIssues(questions:StudioQuestion[],id:number,external:StudioBlockingReference[]|null):string[]{
+  if(external===null)return ["Não foi possível conferir as regras de bloqueio."];
+  const issues:string[]=[];
+  const children=questions.filter(q=>q.parentQuestionId===id);
+  if(children.length)issues.push("Subperguntas vinculadas: "+children.map(q=>q.question).join("; ")+".");
+  if(external.some(r=>r.questionId===id))issues.push("Há regras de bloqueio vinculadas a esta pergunta.");
+  const sources=new Set(extractFlowRules(questions).filter(r=>r.questionId!==id&&r.targetQuestionId===id).map(r=>r.questionId));
+  for(const q of questions)if(q.id!==id&&studioOptions(q).rows.some(r=>["jump","finish_after"].includes(r.flowAction||"")&&Number(r.flowTarget)===id))sources.add(q.id);
+  if(sources.size)issues.push("Destino de regras em: "+questions.filter(q=>sources.has(q.id)).map(q=>q.question).join("; ")+".");
+  return [...issues,...studioNewStructureIssues(questions,questions.filter(q=>q.id!==id))];
+}
