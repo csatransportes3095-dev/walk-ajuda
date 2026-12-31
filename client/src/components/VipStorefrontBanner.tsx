@@ -1,4 +1,5 @@
 import React, { useId } from "react";
+import "./VipProtectionOffer.css";
 import { ArrowRight, CalendarDays, CheckCircle2, Crown, ShieldCheck } from "lucide-react";
 import { vipStorefrontAction, vipStorefrontPlan, type VipStorefrontMembership, type VipStorefrontTheme } from "@shared/vipStorefront";
 import { readVipProtectionConfig, selectVipProtectionOffer, vipProtectionHref, vipProtectionText, vipProtectionTheme, type VipProtectionConfig, type VipProtectionSelection, type VipProtectionTarget } from "@shared/vipProtectionOffer";
@@ -39,8 +40,8 @@ export function VipProtectionOfferView({settings,membership,returnTo,config,sele
   const format=(s:string)=>vipProtectionText(s,plan.days);
   const cta=membership.membershipActive||membership.status==="expired"||membership.status==="cancelled"?action.label:format(copy.cta);
   const benefits=[copy.benefit1,copy.benefit2,copy.benefit3].filter(Boolean);
-  return <section data-testid={compact?"vip-protection-product-offer":"storefront-vip-banner"} aria-labelledby={titleId} className={"min-w-0 rounded-2xl border p-3 text-white "+(compact?"":"mb-4 sm:p-5 ")+t.surface}>
-    <div className={compact?"grid min-w-0 gap-3":"grid min-w-0 items-center gap-4 md:grid-cols-[minmax(120px,172px)_minmax(0,1fr)_minmax(180px,245px)]"}>
+  return <section data-testid={compact?"vip-protection-product-offer":"storefront-vip-banner"} aria-labelledby={titleId} className={"h2-vip-protection-surface min-w-0 rounded-2xl border p-3 text-white "+(compact?"":"mb-4 sm:p-5 ")+t.surface}>
+    <div data-testid="vip-protection-layout" className={compact?"grid min-w-0 gap-3":"h2-vip-protection-layout grid min-w-0 items-center gap-4"}>
       {!compact&&<VipProtectionMark theme={theme} days={plan.days} active={membership.membershipActive&&!action.showOffer}/>}
       <div className="min-w-0">
         {copy.seal&&<p className={"flex flex-wrap items-center gap-1.5 text-xs font-bold uppercase tracking-wide "+t.accent}>{compact&&<ShieldCheck aria-hidden="true" className="h-5 w-5 shrink-0"/>}{format(copy.seal)}</p>}

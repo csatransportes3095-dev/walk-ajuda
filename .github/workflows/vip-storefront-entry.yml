@@ -3,6 +3,7 @@ on:
   pull_request:
     paths:
       - "client/src/components/VipStorefrontBanner.tsx"
+      - "client/src/components/VipProtectionOffer.css"
       - "client/src/pages/Home.tsx"
       - "client/src/pages/AdminVip.tsx"
       - "client/src/pages/VipPage.tsx"

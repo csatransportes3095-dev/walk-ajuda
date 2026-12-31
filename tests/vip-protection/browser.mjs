@@ -53,10 +53,28 @@ try{
    await editor.getByLabel("Simular cliente").selectOption("none");
    await editor.getByLabel("Público").selectOption("all");
    await editor.getByLabel("Simular local").selectOption("entry");
-   await editor.getByTestId("vip-protection-preview").getByText("Campanha específica",{exact:true}).waitFor();
-   await editor.getByTestId("vip-protection-preview").screenshot({path:path.join(shots,engine+"-"+width+"-preview.png")});
+   const preview=editor.getByTestId("vip-protection-preview");
+   await preview.getByText("Campanha específica",{exact:true}).waitFor();
+   const assertPreviewLayout=async()=>{
+    const report=await preview.evaluate(el=>{
+     const surface=el.querySelector(".h2-vip-protection-surface"),grid=el.querySelector('[data-testid="vip-protection-layout"]'),title=el.querySelector("h2");
+     const surfaceWidth=surface.clientWidth-parseFloat(getComputedStyle(surface).paddingLeft)-parseFloat(getComputedStyle(surface).paddingRight);
+     const columns=getComputedStyle(grid).gridTemplateColumns.split(" ").filter(Boolean).length;
+     return {surfaceWidth,columns,titleWidth:title.getBoundingClientRect().width,titleHeight:title.getBoundingClientRect().height,overflow:surface.scrollWidth>surface.clientWidth+1||document.documentElement.scrollWidth>document.documentElement.clientWidth+1};
+    });
+    assert.equal(report.columns,report.surfaceWidth>=700?3:1,JSON.stringify(report));
+    assert.ok(report.titleWidth>=100&&report.titleHeight>0&&!report.overflow,JSON.stringify(report));
+    return report;
+   };
+   const mobilePreview=await assertPreviewLayout();
+   assert.equal(mobilePreview.columns,1,"Mobile preview must remain stacked at desktop viewport widths");
+   await preview.screenshot({path:path.join(shots,engine+"-"+width+"-preview.png")});
+   await editor.getByRole("button",{name:"Computador",exact:true}).click();
+   await preview.getByText("Campanha específica",{exact:true}).waitFor();
+   const desktopPreview=await assertPreviewLayout();
+   await preview.screenshot({path:path.join(shots,engine+"-"+width+"-desktop-preview.png")});
    assert.deepEqual(errors,[]);
-   results.push({engine,width,passed:true,geometry});
+   results.push({engine,width,passed:true,geometry,mobilePreview,desktopPreview});
    await page.close();
   }}finally{await browser.close();}
  }
