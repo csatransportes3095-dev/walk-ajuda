@@ -319,6 +319,17 @@ describe("response-local conditional links",()=>{
   const main1={...q(5,"Principal seguinte",4),isRequired:1},main2={...q(6,"Principal final",5),isRequired:1};
   const form=[main2,no,common,root,deep,main1,yes];
   const edit=(form:typeof root[],index:number,patch:object)=>form.map(item=>item.id!==1?item:{...item,options:JSON.stringify(JSON.parse(item.options!).map((row:any,i:number)=>i===index?{...row,...patch}:row))});
+  it("uses normal continuation with no shared link or exclusion, including the original client fallback",async()=>{
+    const {studioPreview,resolveSharedQuestionFlow,applyQuestionFlow,extractFlowRules}=await import("../client/src/lib/conditionalQuestionFlow");
+    for(const [answer,active] of [["SIM",[1,2,7,5,6]],["NÃO",[1,3,4,7,5,6]]] as const){
+      const answers={1:answer,2:"OK SIM",3:"OK NÃO",4:"ok",7:"ok",5:"ok"};
+      expect(resolveSharedQuestionFlow(form,answers)).toBeNull();
+      const ordered=active.map(id=>form.find(q=>q.id===id)!);
+      expect(applyQuestionFlow(ordered,answers,extractFlowRules(form)).questions.map(q=>q.id)).toEqual(active);
+      expect(studioPreview(form,answers).next?.id).toBe(6);
+      expect(studioPreview(form,answers).path.map(q=>q.id)).toEqual(active);
+    }
+  });
   it("removes just the selected NO link and resumes all main questions in both paths",async()=>{
     const {studioOptions,studioResponseChildLinkPatch,studioResponseChildLinks,resolveSharedQuestionFlow,studioPreview}=await import("../client/src/lib/conditionalQuestionFlow");
     const original=JSON.stringify(form);
