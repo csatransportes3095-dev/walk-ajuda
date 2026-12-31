@@ -1058,16 +1058,21 @@ export function QuestionFormManager({opt,productId,allProducts}:{
                         const source=copyFromOptionId;
                         const engine=await import("@/lib/conditionalQuestionFlow");
                         const sourceRows=await utils.productQuestions.listByOption.fetch({optionId:source},{staleTime:0});
-                        const refs=await readBlockingReferences();
-                        const issues=engine.studioCopyIssues(sourceRows as QuestionType[],latest,refs);
-                        if(issues.length)throw new Error("Cópia protegida. "+issues.join(" "));
-                        if (!window.confirm(`Substituir TODAS as ${latest.length} perguntas atuais pelas da opção selecionada?`)) return;
-                        cancel();
-                        const result=await copyFromMut.mutateAsync({fromOptionId:source,toOptionId:opt.id,toProductId:productId});
+                        const settings=await dependencySettings.refetch();
+                        if(!settings.isSuccess)throw new Error("Não foi possível conferir as regras de bloqueio.");
+                        const raw=(settings.data as Record<string,string>|undefined)?.question_blocking_manifest_rules_v1??"";
+                        const plan=engine.planStudioCopy(sourceRows as QuestionType[],latest,raw);
+                        if (!window.confirm(`Substituir TODAS as ${latest.length} perguntas atuais por ${sourceRows.length} da origem? Serão copiadas ${plan.sourceRules.length} regras de bloqueio e substituídas ${plan.replacedRules} regras do destino. A origem permanece intacta.`)) return;
+                        const result=await copyFromMut.mutateAsync({fromOptionId:source,toOptionId:opt.id,toProductId:productId,
+                          expectedSourceSignature:engine.studioCopySignature(sourceRows as QuestionType[]),
+                          expectedDestinationSignature:engine.studioCopySignature(latest),expectedBlockingManifest:raw,confirmReplaceRules:true});
                         if(!result.success)throw new Error("Cópia não confirmada.");
+                        await utils.settings.getAll.invalidate();
                         const confirmed=await refresh();
                         if(confirmed.length!==result.count)throw new Error("Confira as perguntas copiadas antes de repetir.");
-                        cancel();reportSuccess(`${result.count} pergunta(s) copiada(s) e conferida(s).`);
+                        cancel();
+                        if(result.audioFailures.length){reportError(`Foram copiadas ${result.count} perguntas e ${result.copiedRules} regras, mas ${result.audioFailures.length} áudio(s) não foram copiados. Revise os áudios; não repita a substituição automaticamente.`);return;}
+                        reportSuccess(`${result.count} pergunta(s) copiada(s) e conferida(s). ${result.copiedRules} regra(s) de bloqueio copiada(s).`);
                       })}
                       className="px-3 py-1.5 bg-cyan-600 hover:bg-cyan-700 disabled:opacity-50 text-white rounded text-xs font-bold"
                     >

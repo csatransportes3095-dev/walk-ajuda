@@ -1556,11 +1556,14 @@ export const appRouter = router({
 
     // Copia todas as perguntas de uma opção de origem para uma opção de destino (substituindo as existentes)
     copyFromOption: adminProcedure
-      .input(z.object({ fromOptionId: z.number().int().positive(), toOptionId: z.number().int().positive(), toProductId: z.number().int().positive() }))
+      .input(z.object({ fromOptionId: z.number().int().positive(), toOptionId: z.number().int().positive(), toProductId: z.number().int().positive(),
+        expectedSourceSignature:z.string(),expectedDestinationSignature:z.string(),expectedBlockingManifest:z.string(),confirmReplaceRules:z.boolean().default(false),
+      }))
       .mutation(async ({ input }) => {
         // Atomic database replacement; no destination question is deleted on a failed copy.
         const { copyOptionQuestionsIndependently } = await import('./db');
-        const result = await copyOptionQuestionsIndependently(input.fromOptionId, input.toOptionId, input.toProductId);
+        const result = await copyOptionQuestionsIndependently(input.fromOptionId, input.toOptionId, input.toProductId,input);
+        const audioFailures:number[]=[];
         // Audio assets are copied to fresh keys; never share the source question audio object.
         for (const original of result.sourceQuestions) {
           const targetId = result.questionIdMap[original.id];
@@ -1568,11 +1571,13 @@ export const appRouter = router({
           try {
             const audio = await copyQuestionPromptAudio(original, targetId);
             if (audio.questionPresentation === 'audio') await updateProductQuestion(targetId, audio);
+            else audioFailures.push(targetId);
           } catch (error) {
+            audioFailures.push(targetId);
             console.error('[ProductQuestions] Áudio não copiado, pergunta permanece independente', original.id, error);
           }
         }
-        return { success: true, count: result.count };
+        return { success: true, count: result.count, copiedRules:result.copiedRules,audioFailures };
       }),
   }),
 

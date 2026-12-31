@@ -5,8 +5,12 @@ on:
     paths:
       - 'client/src/lib/conditionalQuestionFlow.ts'
       - 'client/src/pages/AdminProducts.tsx'
+      - 'client/src/components/AdminQuestionCopyIntegrityEnhancer.tsx'
       - 'client/src/pages/Home.tsx'
       - 'server/questionFlowFinishAfter.test.ts'
+      - 'server/questionnaireCopyRemap.test.ts'
+      - 'server/db.ts'
+      - 'server/routers.ts'
       - '.github/workflows/h2-question-flow-finish-after.yml'
 permissions:
   contents: read
@@ -26,7 +30,10 @@ jobs:
           if ! git diff --quiet "$BASE_SHA" HEAD -- scripts/test-storefront-service-hub-browser.mjs server/storefrontVipCompareBlock.test.ts; then
             node tests/question-flow-studio/verify-home-migration.mjs --require-exact
           fi
-          git diff --exit-code "$BASE_SHA" HEAD -- client server shared drizzle workers scripts Dockerfile ':!client/src/pages/AdminProducts.tsx' ':!client/src/pages/Home.tsx' ':!client/src/lib/conditionalQuestionFlow.ts' ':!server/questionFlowFinishAfter.test.ts' ':!scripts/test-storefront-service-hub-browser.mjs' ':!server/storefrontVipCompareBlock.test.ts'
+          if ! git diff --quiet "$BASE_SHA" HEAD -- server/db.ts server/routers.ts server/questionnaireCopyRemap.test.ts client/src/components/AdminQuestionCopyIntegrityEnhancer.tsx; then
+            node tests/question-flow-studio/verify-copy-scope.mjs
+          fi
+          git diff --exit-code "$BASE_SHA" HEAD -- client server shared drizzle workers scripts Dockerfile ':!client/src/pages/AdminProducts.tsx' ':!client/src/pages/Home.tsx' ':!client/src/lib/conditionalQuestionFlow.ts' ':!server/questionFlowFinishAfter.test.ts' ':!scripts/test-storefront-service-hub-browser.mjs' ':!server/storefrontVipCompareBlock.test.ts' ':!server/db.ts' ':!server/routers.ts' ':!server/questionnaireCopyRemap.test.ts' ':!client/src/components/AdminQuestionCopyIntegrityEnhancer.tsx'
           node tests/question-flow-studio/verify-scope.mjs
       - uses: pnpm/action-setup@v4
       - uses: actions/setup-node@v4
@@ -35,10 +42,10 @@ jobs:
           cache: pnpm
       - run: pnpm install --frozen-lockfile
       - name: Question flow and existing blocking rules
-        run: pnpm exec vitest run server/questionFlowFinishAfter.test.ts server/questionBlockingBotCoupon.test.ts
+        run: pnpm exec vitest run server/questionFlowFinishAfter.test.ts server/questionBlockingBotCoupon.test.ts server/questionnaireCopyRemap.test.ts
       - name: Verify generated question flow in the Render patch chain
         run: node tests/admin-loan-limit-production/verify-build.mjs
       - name: Recheck generated source
-        run: pnpm exec vitest run server/questionFlowFinishAfter.test.ts
+        run: pnpm exec vitest run server/questionFlowFinishAfter.test.ts server/questionnaireCopyRemap.test.ts
       - name: Build production
         run: pnpm build
