@@ -6,6 +6,7 @@ import { trpc } from "@/lib/trpc";
 import AdminHeader from "@/components/AdminHeader";
 import AdminActionPasswordDialog from "@/components/AdminActionPasswordDialog";
 import { LoanPixReconciliation } from "@/components/LoanPixReconciliation";
+import DailyLoanHolidayPanel from "@/components/DailyLoanHolidayPanel";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
@@ -962,6 +963,7 @@ function LoansTab({onOpenPix}:{onOpenPix:(externalId:string)=>void}) {
           <Plus className="w-4 h-4" />Novo Empréstimo
         </Button>
       </div>
+      <DailyLoanHolidayPanel today={todayBRTDate()} />
 
       {isLoading && <div className="text-center py-8 text-muted-foreground"><RefreshCw className="w-5 h-5 animate-spin mx-auto" /></div>}
       {!isLoading && (loans as any[]).length === 0 && (

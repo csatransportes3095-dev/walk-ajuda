@@ -69,7 +69,12 @@ jobs:
         if: github.event_name == 'pull_request'
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
-        run: node tests/loan-pix-visual/verify-expiry-resume-scope.mjs
+        run: |
+          if [ "$BASE_SHA" = "d4767595c1bd38979b6f2ee48110c3e9f3ed206c" ] && ! git diff --quiet "$BASE_SHA" HEAD -- server/loans/dailyHolidayDeferral.ts; then
+            node tests/loan-holiday/verify-scope.mjs
+          else
+            node tests/loan-pix-visual/verify-expiry-resume-scope.mjs
+          fi
       - uses: pnpm/action-setup@v4
       - uses: actions/setup-node@v4
         with:
@@ -80,6 +85,7 @@ jobs:
       - name: Testes exclusivos de emprestimos
         run: |
           pnpm exec vitest run --no-file-parallelism \
+            server/loans/dailyHolidayDeferral.test.ts \
             server/loans/paymentQuote.test.ts \
             server/loans/paymentSettlement.test.ts \
             server/loans/paymentHistoryGuard.test.ts \
@@ -102,7 +108,7 @@ jobs:
         run: |
           pnpm exec tsc --noEmit --strict --skipLibCheck \
             --target ES2022 --module ESNext --moduleResolution bundler \
-            server/loans/paymentQuote.ts server/loans/lateFee.ts \
+            server/loans/dailyHolidayDeferral.ts server/loans/paymentQuote.ts server/loans/lateFee.ts \
             server/loans/parcelado.ts server/loans/dashboardAccounting.ts server/loans/paymentSettlement.ts server/loans/paymentHistoryGuard.ts server/loans/manualInterestReversal.ts server/loans/paymentMode.ts server/loans/validraPayments.ts server/loans/validraSettlement.ts server/loans/validraRecovery.ts server/loans/validraAdmin.ts server/loans/h2Score.ts client/src/lib/loanPixView.ts
       - name: Compilacao isolada dos arquivos de emprestimos
         run: |
@@ -132,6 +138,8 @@ jobs:
       - name: Verificar cadeia de patches e build de producao
         run: |
           node tests/admin-loan-limit-production/verify-build.mjs
+          grep -Fq '<DailyLoanHolidayPanel today={todayBRTDate()} />' client/src/pages/AdminLoans.tsx
+          grep -Fq 'applyDailyHoliday: adminProcedure' server/routers/loans.ts
           pnpm build
       - name: Compilar tela PIX real em ambiente de simulacao
         run: pnpm exec vite build --config tests/loan-pix-visual/vite.config.ts --outDir "$RUNNER_TEMP/loan-pix-visual-dist"

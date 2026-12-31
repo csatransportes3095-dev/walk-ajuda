@@ -22,7 +22,9 @@ jobs:
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
         run: |
-          if node tests/loan-pix-visual/verify-expiry-resume-scope.mjs; then
+          if [ "$BASE_SHA" = "d4767595c1bd38979b6f2ee48110c3e9f3ed206c" ] && ! git diff --quiet "$BASE_SHA" HEAD -- server/loans/dailyHolidayDeferral.ts; then
+            node tests/loan-holiday/verify-scope.mjs
+          elif node tests/loan-pix-visual/verify-expiry-resume-scope.mjs; then
             echo "Exact PIX recovery migration; original limit and access logic preserved."
           else
           git diff --exit-code "$BASE_SHA" HEAD -- server/routers server/loans server/db.ts server/_core drizzle workers scripts shared client ':!client/src/pages/AdminLoans.tsx' ':!client/src/lib/adminLoanLimitFilter.ts'

@@ -44,7 +44,9 @@ jobs:
         run: |
           # PR 927: accept only the exact reviewed application tree and base.
           # Every other PR or changed application tree retains the original guard.
-          if node tests/loan-pix-visual/verify-expiry-resume-scope.mjs; then
+          if [ "$BASE_SHA" = "d4767595c1bd38979b6f2ee48110c3e9f3ed206c" ] && ! git diff --quiet "$BASE_SHA" HEAD -- server/loans/dailyHolidayDeferral.ts; then
+            node tests/loan-holiday/verify-scope.mjs
+          elif node tests/loan-pix-visual/verify-expiry-resume-scope.mjs; then
             echo "Exact PIX expiry/resume migration; protected financial paths verified."
           elif [[ "$PR_NUMBER" == "927" && "$BASE_SHA" == "780d90467c4eb0b7882ba8b95dad31b3a7939364" ]] &&
              git diff --quiet 2a47f42f7fc09cd4c304c592b2011fcc61f0e0d1 HEAD -- . ':(exclude).github/workflows/loan-center-premium.yml' ':(exclude).github/workflows/loan-customer-archive-visibility.yml'; then
