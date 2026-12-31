@@ -177,7 +177,16 @@ for(const [engine,type] of [["chromium",chromium],["webkit",webkit]]){
    assert.equal(JSON.parse(rows.at(-1).options)[1].blocking,true);
    await studio.screenshot({path:path.join(shots,name+"-unified.png"),animations:"disabled"});
    await rules.getByText("Mais ações",{exact:true}).click();
-   await rules.getByRole("button",{name:"Copiar para nova pergunta",exact:true}).click();
+   // The destructive action and the expanded copy menu must occupy
+   // separate rows, including at 390px. Do not bypass pointer hit testing.
+   const actionArea=rules.getByTestId("studio-question-actions");
+   const copyAction=actionArea.getByRole("button",{name:"Copiar para nova pergunta",exact:true});
+   const deleteAction=actionArea.getByRole("button",{name:"Excluir pergunta",exact:true});
+   await copyAction.scrollIntoViewIfNeeded();
+   const copyRect=await copyAction.boundingBox(),deleteRect=await deleteAction.boundingBox();
+   assert.ok(copyRect&&deleteRect,"Both actions must be rendered");
+   assert.ok(copyRect.y>=deleteRect.y+deleteRect.height-1,"Copy and delete actions must not overlap");
+   await copyAction.click();
    assert.equal(await rules.getByRole("textbox",{name:"Texto da nova pergunta",exact:true}).inputValue(),"Nova subpergunta unificada");
    await rules.getByTestId("studio-managed-create").getByRole("button",{name:"Cancelar",exact:true}).click();
    await rules.getByText("Mais ações",{exact:true}).click();
