@@ -417,6 +417,73 @@ for(const [engine,type] of [["chromium",chromium],["webkit",webkit]]){
    assert.equal(writes.length,countBefore+3);
    assert.deepEqual(writes.at(-1).input,{id:1,question:"Somente enunciado"});
    assert.equal(rows[0].options,rawBeforeTextEdit);
+   // Response-local detach: run both paths in the real Studio, save/reopen,
+   // restore, and ensure every write is confined to the selected parent's options.
+   await studio.getByRole("button",{name:"Fechar construtor"}).click();
+   rows.splice(0,rows.length,
+     q(1,"Escolha inicial",0,"select",JSON.stringify([{label:"SIM",flowAction:"continue",color:"#22c55e"},{label:"NÃO",flowAction:"continue",custom:{keep:1}}])),
+     q(2,"Etapa exclusiva SIM",2,"select",'[{"label":"OK SIM"},{"label":"Outra"}]',1,"SIM"),
+     q(3,"Etapa exclusiva NÃO",1,"select",'[{"label":"OK NÃO"},{"label":"Outra"}]',1,"NÃO"),
+     q(4,"Detalhe exclusivo NÃO",1,"select",'[{"label":"OK detalhe"},{"label":"Outra"}]',3,"OK NÃO"),
+     q(5,"Principal seguinte",4,"select",'[{"label":"OK seguinte"},{"label":"Outra"}]'),
+     q(6,"Principal final",5,"select",'[{"label":"OK final"},{"label":"Outra"}]'));
+   const baseline=JSON.parse(JSON.stringify(rows)),beforeDetach=writes.length;
+   await page.reload();
+   await page.getByRole("button",{name:"Gerenciar perguntas",exact:true}).click();
+   await list.getByTestId("studio-question-1").click();
+   await rules.getByRole("button",{name:"Configurar resposta NÃO",exact:true}).click();
+   const noRow=rules.getByTestId("studio-answer-1");
+   await noRow.getByTestId("studio-child-link-3").getByRole("button",{name:"Remover Etapa exclusiva NÃO da resposta NÃO",exact:true}).click();
+   await noRow.getByTestId("studio-removed-child-3").waitFor();
+   assert.equal(writes.length,beforeDetach);
+   assert.equal(await noRow.getByLabel("Ação quando responder NÃO",{exact:true}).inputValue(),"continue");
+   await saveBar.getByRole("button",{name:"Salvar alterações",exact:true}).click();
+   await studio.getByText("Pergunta e respostas salvas e conferidas.",{exact:true}).waitFor();
+   assert.equal(writes.length,beforeDetach+1);
+   assert.equal(writes.at(-1).proc,"productQuestions.update");
+   assert.deepEqual(Object.keys(writes.at(-1).input).sort(),["id","options"]);assert.equal(writes.at(-1).input.id,1);
+   assert.deepEqual(rows.slice(1),baseline.slice(1));assert.deepEqual(JSON.parse(rows[0].options)[0],JSON.parse(baseline[0].options)[0]);
+   const finishPreview=async()=>{
+     await preview.getByText("Principal seguinte",{exact:true}).waitFor();
+     assert.equal(await preview.getByText("Questionário encerrado na simulação",{exact:true}).count(),0);
+     await preview.getByRole("button",{name:"OK seguinte",exact:true}).click();
+     await preview.getByText("Principal final",{exact:true}).waitFor();
+     await preview.getByRole("button",{name:"OK final",exact:true}).click();
+     await preview.getByText("Questionário encerrado na simulação",{exact:true}).waitFor();
+   };
+   await studio.getByRole("button",{name:"Fechar construtor"}).click();
+   await page.reload();await page.getByRole("button",{name:"Gerenciar perguntas",exact:true}).click();
+   await list.getByTestId("studio-question-1").click();await rules.getByRole("button",{name:"Configurar resposta NÃO",exact:true}).click();
+   await noRow.getByTestId("studio-removed-child-3").waitFor();
+   await showArea("Testar formulário");
+   await preview.getByRole("button",{name:"SIM",exact:true}).click();
+   await preview.getByText("Etapa exclusiva SIM",{exact:true}).waitFor();
+   await preview.getByRole("button",{name:"OK SIM",exact:true}).click();
+   await finishPreview();
+   assert.equal(await preview.getByText("Etapa exclusiva NÃO",{exact:true}).count(),0);
+   await preview.getByRole("button",{name:"Reiniciar",exact:true}).click();
+   await preview.getByRole("button",{name:"NÃO",exact:true}).click();
+   await finishPreview();
+   assert.equal(await preview.getByText("Etapa exclusiva SIM",{exact:true}).count(),0);
+   assert.equal(await preview.getByText("Etapa exclusiva NÃO",{exact:true}).count(),0);
+   assert.equal(await preview.getByText("Detalhe exclusivo NÃO",{exact:true}).count(),0);
+   await showArea("Editar pergunta");await rules.getByRole("button",{name:"Configurar resposta NÃO",exact:true}).click();
+   await noRow.getByTestId("studio-removed-child-3").getByRole("button",{name:"Restaurar Etapa exclusiva NÃO na resposta NÃO",exact:true}).click();
+   await noRow.getByTestId("studio-child-link-3").waitFor();
+   await saveBar.getByRole("button",{name:"Salvar alterações",exact:true}).click();
+   await studio.getByText("Pergunta e respostas salvas e conferidas.",{exact:true}).waitFor();
+   assert.equal(writes.length,beforeDetach+2);
+   await showArea("Testar formulário");
+   await preview.getByRole("button",{name:"NÃO",exact:true}).click();
+   await preview.getByText("Etapa exclusiva NÃO",{exact:true}).waitFor();
+   await preview.getByRole("button",{name:"OK NÃO",exact:true}).click();
+   await preview.getByText("Detalhe exclusivo NÃO",{exact:true}).waitFor();
+   await preview.getByRole("button",{name:"OK detalhe",exact:true}).click();
+   await finishPreview();
+   assert.equal(await preview.getByText("Etapa exclusiva SIM",{exact:true}).count(),0);
+   assert.deepEqual(rows.slice(1),baseline.slice(1));
+   assert.ok(writes.slice(beforeDetach).every(w=>w.proc==="productQuestions.update"&&w.input.id===1));
+   await studio.screenshot({path:path.join(shots,name+"-independent-branches.png"),animations:"disabled"});
    assert.deepEqual(errors,[]);assert.deepEqual(unexpected,[]);
    results.push({name,status:"passed"});console.log("PASS "+name);
   }catch(error){results.push({name,status:"failed",error:String(error)});console.error("FAIL "+name+" "+error.stack);await page.screenshot({path:path.join(shots,name+"-failure.png")}).catch(()=>{});}
