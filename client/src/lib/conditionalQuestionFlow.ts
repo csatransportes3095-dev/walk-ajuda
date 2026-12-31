@@ -187,6 +187,7 @@ export function studioSelectedJumpTarget(questions:StudioQuestion[],source:Studi
   return questions.find(q=>!q.parentQuestionId&&q.id!==source.id&&q.sortOrder>source.sortOrder&&q.id===Number(row.flowTarget))?.id;
 }
 export function studioRuleIssue(questions:StudioQuestion[],source:StudioQuestion,row:StudioOption):string|null {
+  if(row.flowExcludedChildren!==undefined&&!conditionalChildReferencesValid(questions,source,row))return "Vínculo removido inválido; confira as subperguntas desta resposta.";
   if(row.flowAction==="jump"&&studioSelectedJumpTarget(questions,source,row)===undefined)return "Destino do salto inválido ou removido.";
   if(row.flowAction==="finish_after"&&!resolveFinishAfterTarget(questions,source.id,row.label,row))return "Última pergunta inválida, removida ou ambígua.";
   if(row.flowAction&&!["continue","jump","finish","message","finish_after"].includes(row.flowAction))return "Ação desconhecida; revise antes de salvar.";
@@ -349,7 +350,8 @@ export function resolveSharedQuestionFlow<T extends FlowQuestion>(
   questions:T[],answers:Record<number,string>,vehicleKind:(label:string)=>string|null|undefined=()=>null,
 ):{questions:T[];ended:boolean;message:string|null}|null{
   const rules=extractFlowRules(questions);
-  if(!rules.some(r=>r.sharedSubquestion))return null;
+  const exclusions=conditionalExclusionsForAnswers(questions,answers);
+  if(!rules.some(r=>r.sharedSubquestion)&&!exclusions.configured)return null;
   const order=structuralOrder(questions,vehicleKind),position=new Map(order.map((q,i)=>[q.id,i]));
   const byId=new Map(order.map(q=>[q.id,q])),visited=new Set<number>(),endpoints=new Set<number>();
   const result:T[]=[];
@@ -357,6 +359,7 @@ export function resolveSharedQuestionFlow<T extends FlowQuestion>(
   const naturallyVisible=(q:T)=>{
     if(!q.parentQuestionId)return true;
     if(!visited.has(q.parentQuestionId))return false;
+    if(exclusions.byParent.get(q.parentQuestionId)?.has(q.id))return false;
     const parent=byId.get(q.parentQuestionId);
     const value=answers[q.parentQuestionId]?.trim()||"";
     if(parent&&vehicleKind(parent.question||"")==="brand"&&vehicleKind(q.question||"")==="model")return !!value;
@@ -462,6 +465,7 @@ export function studioCopyIssues(source:StudioQuestion[],destination:StudioQuest
   if(external.some(r=>destinationIds.has(r.questionId)))issues.push("O destino possui bloqueios externos vinculados às perguntas atuais.");
   if(studioAudit(source).length)issues.push("A origem possui vínculos ou opções inconsistentes. Revise antes de copiar.");
   for(const q of source)for(const row of studioOptions(q).rows){
+    if(row.flowExcludedChildren!==undefined&&!conditionalChildReferencesCopyable(source,q,row))issues.push("Vínculo removido de "+q.question+" não pode ser copiado com segurança.");
     if(row.flowAction==="jump"&&row.flowTargetMode!=="shared_subquestion"){
       issues.push("Salto em "+q.question+" usa um ID que a cópia atual não remapeia.");continue;
     }
@@ -472,4 +476,103 @@ export function studioCopyIssues(source:StudioQuestion[],destination:StudioQuest
     }
   }
   return issues;
+}
+
+
+// RESPONSE-LOCAL CONDITIONAL LINKS v1.
+// A removal is stored in the selected answer's existing option JSON. Never
+// delete/reparent a question or modify a sibling answer to detach one link.
+// Original IDs remain authoritative; copied forms require a unique exact path.
+export type ConditionalChildReference={sourceId:number;childId:number;path:string};
+function readConditionalChildReferences(row:StudioOption):ConditionalChildReference[]|null{
+  const raw=row.flowExcludedChildren;
+  if(raw===undefined)return [];
+  if(!Array.isArray(raw))return null;
+  if(raw.some(v=>!v||typeof v!=="object"||!Number.isSafeInteger(v.sourceId)||v.sourceId<=0||
+      !Number.isSafeInteger(v.childId)||v.childId<=0||typeof v.path!=="string"||!v.path))return null;
+  return raw as ConditionalChildReference[];
+}
+function resolveConditionalChildReference<T extends FlowQuestion>(questions:T[],source:T,ref:ConditionalChildReference):T|null{
+  const children=questions.filter(q=>q.parentQuestionId===source.id);
+  if(ref.sourceId===source.id)return children.find(q=>q.id===ref.childId)??null;
+  const byId=new Map(questions.map(q=>[q.id,q]));
+  if(byId.size!==questions.length)return null;
+  const matches=children.filter(q=>JSON.stringify(questionPath(q,byId))===ref.path);
+  return matches.length===1?matches[0]:null;
+}
+function conditionalChildReferencesValid<T extends FlowQuestion>(questions:T[],source:T,row:StudioOption){
+  const refs=readConditionalChildReferences(row);
+  return refs!==null&&refs.every(ref=>!!resolveConditionalChildReference(questions,source,ref));
+}
+function conditionalChildReferencesCopyable<T extends FlowQuestion>(questions:T[],source:T,row:StudioOption){
+  const refs=readConditionalChildReferences(row);
+  if(refs===null)return false;
+  const byId=new Map(questions.map(q=>[q.id,q]));
+  return refs.every(ref=>{
+    const actual=resolveConditionalChildReference(questions,source,ref);
+    if(!actual||JSON.stringify(questionPath(actual,byId))!==ref.path)return false;
+    return questions.filter(q=>q.parentQuestionId===source.id&&JSON.stringify(questionPath(q,byId))===ref.path).length===1;
+  });
+}
+function conditionalExclusionsForAnswers<T extends FlowQuestion>(questions:T[],answers:Record<number,string>){
+  const byParent=new Map<number,Set<number>>();
+  let configured=false;
+  for(const source of questions){
+    const rows=studioOptions(source).rows;
+    if(!rows.some(row=>Array.isArray(row.flowExcludedChildren)))continue;
+    configured=true;
+    const answer=normalizeFlowValue(answers[source.id]);
+    if(!answer)continue;
+    const matching=rows.filter(row=>normalizeFlowValue(row.label)===answer);
+    if(matching.length!==1)continue;
+    const refs=readConditionalChildReferences(matching[0]);
+    if(!refs)continue;
+    const removed=new Set<number>();
+    for(const ref of refs){
+      const child=resolveConditionalChildReference(questions,source,ref);
+      if(child)removed.add(child.id);
+    }
+    if(removed.size)byParent.set(source.id,removed);
+  }
+  return {configured,byParent};
+}
+export function studioResponseChildLinks<T extends FlowQuestion>(questions:T[],source:T,row:StudioOption,
+  vehicleKind:(label:string)=>string|null|undefined=()=>null){
+  const raw=questions.filter(q=>q.parentQuestionId===source.id).sort((a,b)=>(a.sortOrder??0)-(b.sortOrder??0));
+  const models=vehicleKind(source.question||"")==="brand"?raw.filter(q=>vehicleKind(q.question||"")==="model"):[];
+  const direct=(models.length?[models[0],...raw.filter(q=>vehicleKind(q.question||"")!=="model")]:raw).filter(q=>
+    vehicleKind(source.question||"")==="brand"&&vehicleKind(q.question||"")==="model"?!!row.label.trim():
+      !q.triggerOption||normalizeFlowValue(q.triggerOption)===normalizeFlowValue(row.label));
+  const suppressed=new Set((readConditionalChildReferences(row)??[]).map(ref=>resolveConditionalChildReference(questions,source,ref)?.id));
+  const active=direct.filter(q=>!suppressed.has(q.id)),removed=direct.filter(q=>suppressed.has(q.id));
+  const target=row.flowAction==="jump"?resolveSharedSubquestionTarget(questions,source.id,row):null;
+  const shared=target?questions.find(q=>q.id===target.id)??null:null;
+  return {active,removed,shared};
+}
+// Returns a patch for ONE answer only. Removing an explicit shared destination
+// clears only that jump, falling back to normal continuation. A natural link
+// is suppressed for this answer, including when it was also a shared target.
+export function studioResponseChildLinkPatch<T extends FlowQuestion>(questions:T[],source:T,row:StudioOption,childId:number,
+  remove:boolean,vehicleKind:(label:string)=>string|null|undefined=()=>null):Partial<StudioOption>|null{
+  const links=studioResponseChildLinks(questions,source,row,vehicleKind);
+  const refs=readConditionalChildReferences(row);
+  if(refs===null)return null;
+  if(!remove){
+    if(!links.removed.some(q=>q.id===childId))return null;
+    return {flowExcludedChildren:refs.filter(ref=>resolveConditionalChildReference(questions,source,ref)?.id!==childId)};
+  }
+  const natural=links.active.find(q=>q.id===childId);
+  const shared=links.shared?.id===childId;
+  if(!natural&&!shared)return null;
+  const next=refs.filter(ref=>resolveConditionalChildReference(questions,source,ref)?.id!==childId);
+  if(natural){
+    const path=questionPath(natural,new Map(questions.map(q=>[q.id,q])));
+    if(!path)return null;
+    next.push({sourceId:source.id,childId:natural.id,path:JSON.stringify(path)});
+  }else if(links.removed.some(q=>q.id===childId)){
+    // A separate explicit shared link may coexist with a natural suppression.
+    // Removing that explicit link must keep the natural suppression in force.
+    next.push(...refs.filter(ref=>resolveConditionalChildReference(questions,source,ref)?.id===childId));
+  }
+  return {flowExcludedChildren:next,...(shared?{flowAction:"continue",flowTarget:undefined,flowTargetSourceId:undefined,flowTargetPath:undefined,flowTargetMode:undefined}:{})};
 }
