@@ -388,6 +388,7 @@ export function QuestionFlowEditor({ question: entryQuestion, questions: entryQu
   const draftText=draft?.patch?.question??question?.question??"";
   const draftRequired=draft?.patch?.isRequired??question?.isRequired??1;
   const rowsChanged=JSON.stringify(rows)!==JSON.stringify(parsed.rows);
+  const rowChanged=(row:typeof rows[number])=>!parsed.rows.some(saved=>JSON.stringify(saved)===JSON.stringify(row));
   const structuralChange=!!management&&!!question&&!!draft&&(draftText!==question.question||JSON.stringify(rows.map(r=>r.label))!==JSON.stringify(parsed.rows.map(r=>r.label)));
   const external=tools&&blockingSettings.isSuccess&&!blockingSettings.isError?tools.studioBlockingReferences((blockingSettings.data as Record<string,string>|undefined)?.question_blocking_manifest_rules_v1):null;
   const projected=question&&draft?questions.map(q=>q.id===question.id?{...q,...draft.patch,options:rowsChanged?JSON.stringify(rows):q.options}:q):questions;
@@ -396,7 +397,7 @@ export function QuestionFlowEditor({ question: entryQuestion, questions: entryQu
   const invalidText=!!management&&(!draftText.trim()||draftText.length>256);
   const editingOptions=!management||rowsChanged;
   const hasChanges=!!draft&&!!question&&(editingOptions||draftText!==question.question||draftRequired!==question.isRequired);
-  const canSave=!management?.pending&&ready&&!!question&&hasChanges&&!stale&&!invalidText&&!structuralIssues.length&&(!editingOptions||(!duplicateAnswers&&parsed.valid&&!invalidLabels&&!rows.some(issueFor)))&&!busy;
+  const canSave=!management?.pending&&ready&&!!question&&hasChanges&&!stale&&!invalidText&&!structuralIssues.length&&(!editingOptions||(!duplicateAnswers&&parsed.valid&&!invalidLabels&&!rows.some(row=>rowChanged(row)&&!!issueFor(row))))&&!busy;
 
   const graph=tools?.studioOrderedTree(questions)||questions;
   const position=new Map(graph.map((q,i)=>[q.id,i+1]));
@@ -407,7 +408,7 @@ export function QuestionFlowEditor({ question: entryQuestion, questions: entryQu
   const savedMessages=tools?graph.flatMap(q=>tools.studioOptions(q).rows.flatMap((row,index)=>
     row.flowAction==="message"||messageText(row).trim()?[{question:q,index,row}]:[])):[];
 
-  const firstIssueIndex=editingOptions?rows.findIndex(row=>!!issueFor(row)):-1;
+  const firstIssueIndex=editingOptions?rows.findIndex(row=>rowChanged(row)&&!!issueFor(row)):-1;
   const describeIssue=(row:typeof rows[number])=>{
     const issue=issueFor(row);
     if(!issue)return null;
@@ -551,6 +552,8 @@ export function QuestionFlowEditor({ question: entryQuestion, questions: entryQu
         if(issues.length)throw new Error(issues.join(" "));
       }
       const savedRows=editingOptions?rows.map(row=>{
+        // Preserve unrelated answers exactly as saved when editing a link.
+        if(!rowChanged(row))return row;
         if(row.flowAction==="jump"&&row.flowTargetMode==="shared_subquestion"){
           const destination=tools.resolveSharedSubquestionTarget(latest,question.id,row);
           if(!destination)throw new Error("Selecione uma subpergunta de destino válida.");
