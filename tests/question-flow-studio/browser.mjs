@@ -42,7 +42,7 @@ for(const [engine,type] of [["chromium",chromium],["webkit",webkit]]){
    const proc=url.pathname.split("/").pop(),reply=data=>route.fulfill({contentType:"application/json",body:JSON.stringify({result:{data:{json:data}}})});
    if(proc==="settings.getAll"&&req.method()==="GET")return reply({});
    if(proc==="productQuestions.listByOption"&&req.method()==="GET"){
-    const input=JSON.parse(url.searchParams.get("input")||"{}").json;assert.equal(input.optionId,20);
+    const input=JSON.parse(url.searchParams.get("input")||"{}").json;if(managed&&input.optionId===21)return reply([{...q(99,"Pergunta importada",0,"text",null),optionId:21}]);assert.equal(input.optionId,20);
     if(conflictOnRead){conflictOnRead=false;rows[3].question="Pergunta alterada por outro ADM";}
     return reply(rows);
    }
@@ -377,7 +377,7 @@ for(const [engine,type] of [["chromium",chromium],["webkit",webkit]]){
    assert.equal(await saveBar.getByRole("button",{name:"Salvar alterações",exact:true}).isDisabled(),true);
    await saveBar.getByRole("button",{name:"Descartar",exact:true}).click();
    await rules.getByRole("button",{name:"Excluir pergunta",exact:true}).click();
-   await page.getByText(/Exclusão protegida/).waitFor();
+   await studio.getByRole("alert").filter({hasText:/Exclusão protegida/}).waitFor();
    assert.equal(writes.length,countBefore+1);
    await rules.getByRole("button",{name:"Configurar resposta CERTO",exact:true}).click();
    page.once("dialog",d=>d.accept());
