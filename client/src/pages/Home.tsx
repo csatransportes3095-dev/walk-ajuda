@@ -21,7 +21,8 @@ import VipInstallmentCheckoutBox, { type VipInstallmentCheckoutSelection } from 
 import { ColombiaBot } from "@/components/ColombiaBot";
 import { StorefrontProductCard, type StorefrontCatalogItem, type StorefrontWarrantyTier } from "@/components/StorefrontProductCard";
 import { StorefrontFilters } from "@/components/StorefrontFilters";
-import { VipStorefrontBanner } from "@/components/VipStorefrontBanner";
+import { VipStorefrontBanner, VipProtectionProductOffer } from "@/components/VipStorefrontBanner";
+import { readVipProtectionConfig } from "@shared/vipProtectionOffer";
 import { StorefrontServiceHub } from "@/components/StorefrontServiceHub";
 import { getCatalogCategory, catalogCategoryAvailability } from "@/lib/storefrontCategories";
 import { QuestionAudioRecorder, type AudioDraft } from "@/components/QuestionAudioRecorder";
@@ -5578,13 +5579,6 @@ export default function Home() {
             </div>
           )}
 
-          {/* H2 VIP: independent of the catalog, promotion, filters and featured products. */}
-          <VipStorefrontBanner
-            settings={settings}
-            membership={vipMembership}
-            returnTo={window.location.pathname + window.location.search}
-          />
-
           {(() => {
             const visibleProducts = (products || []).filter((product: Product) => {
               const vipAllowedRaw = localStorage.getItem('vip_allowed_products');
@@ -5606,6 +5600,9 @@ export default function Home() {
                 category: getCatalogCategory(product),
               }))
             );
+            const vipProtectionConfig=readVipProtectionConfig(settings);
+            const vipProtectionCatalog=catalogItems.map(item=>({productId:item.product.id,optionId:item.option.id}));
+            const vipProtectionCatalogReady=!clientPhoneFromSession||allowedProductsQuery.isSuccess;
             const { categories: availableCategories, counts: categoryCounts } = catalogCategoryAvailability(catalogItems);
             const selectedCatalogCategory = availableCategories.includes(catalogCategory as typeof availableCategories[number]) ? catalogCategory : 'Todos';
             const normalizedSearch = catalogSearch.trim().toLocaleLowerCase('pt-BR');
@@ -5625,6 +5622,7 @@ export default function Home() {
 
             return (
               <div>
+                <VipStorefrontBanner settings={settings} membership={vipMembership} returnTo={window.location.pathname+window.location.search} config={vipProtectionConfig} catalog={vipProtectionCatalog} allowCampaigns={vipProtectionCatalogReady}/>
                 <StorefrontFilters
                   search={catalogSearch}
                   onSearchChange={setCatalogSearch}
@@ -5640,6 +5638,7 @@ export default function Home() {
                       <StorefrontProductCard
                         key={`${item.product.id}-${item.option.id}`}
                         item={item as StorefrontCatalogItem}
+                        vipProtectionOffer={<VipProtectionProductOffer settings={settings} membership={vipMembership} returnTo={window.location.pathname+window.location.search} config={vipProtectionConfig} target={{productId:item.product.id,optionId:item.option.id}} allowCampaigns={vipProtectionCatalogReady}/>}
                         globalPromotion={globalPromotion}
                         automaticGift={giftsEnabled?pickAutomaticCoupon(assigned.coupons,[{productId:item.product.id,optionId:item.option.id}]):undefined}
                         onBuy={(tier, priceModel) => startDirectOptionCheckout(item.product, item.option, tier as unknown as WarrantyTier | null, priceModel as OptionPriceModel | null)}

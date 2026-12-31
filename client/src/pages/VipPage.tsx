@@ -4,6 +4,8 @@ import { trpc } from "@/lib/trpc";
 import { toast } from "sonner";
 import { useVipMembership } from "@/hooks/useVipMembership";
 import { VipManualReceipt } from "@/components/VipManualReceipt";
+import { VipProtectionMark } from "@/components/VipStorefrontBanner";
+import { readVipProtectionConfig, vipProtectionPageCopy, vipProtectionText, vipProtectionTheme } from "@shared/vipProtectionOffer";
 
 function parsePrice(value: string | undefined) {
   const raw = String(value || "").trim().replace(/R\$/gi, "").replace(/\s/g, "");
@@ -22,13 +24,8 @@ export default function VipPage() {
   const activePix = manualPlan.data?.pix;
 
   const enabled = settings?.vip_membership_enabled !== "0";
-  const title = settings?.vip_membership_title || "H2 VIP";
-  const subtitle = settings?.vip_membership_subtitle || "Pague menos nos modelos e categorias com benefício VIP.";
   const priceValue = manualPlan.data ? manualPlan.data.amountCents / 100 : parsePrice(settings?.vip_membership_price);
   const durationDays = manualPlan.data?.days ?? Math.max(1, Number(settings?.vip_membership_days || 30) || 30);
-  const benefit1 = settings?.vip_membership_benefit_1 || "Preços especiais em modelos e categorias selecionados";
-  const benefit2 = settings?.vip_membership_benefit_2 || "Acesso a opções exclusivas marcadas como SOMENTE VIP";
-  const benefit3 = settings?.vip_membership_benefit_3 || "O valor VIP aparece antes da compra para você comparar";
   const membership = useVipMembership();
   const [verified, setVerified] = useState<{ status: string; active: boolean; expiresAtMs: number | null; unlimited: boolean } | null>(null);
   // For this sales page prefer the authenticated current subscription, not a
@@ -40,6 +37,11 @@ export default function VipPage() {
   const purchaseAction = membershipActive && !unlimited ? "renovar" : "ativar";
   const phone = typeof window !== "undefined" ? localStorage.getItem("walk_client_phone") || "" : "";
   const params = typeof window !== "undefined" ? new URLSearchParams(window.location.search) : new URLSearchParams();
+  const protectionConfig=readVipProtectionConfig(settings);
+  const protection=vipProtectionPageCopy(protectionConfig,params.get("vipCampaign"),{...membership,membershipActive,status:membershipStatus,unlimited});
+  const offerText=(text:string)=>vipProtectionText(text,durationDays);
+  const title=offerText(protection.title),subtitle=offerText(protection.description);
+  const benefit1=offerText(protection.benefit1),benefit2=offerText(protection.benefit2),benefit3=offerText(protection.benefit3);
   const requestedReturn = params.get("returnTo") || "/";
   const returnTo = requestedReturn.startsWith("/") && !requestedReturn.startsWith("//") ? requestedReturn : "/";
   const whatsapp = String(settings?.whatsapp_number || "5511978307371").replace(/\D/g, "");
@@ -91,12 +93,9 @@ export default function VipPage() {
 
         <section className="overflow-hidden rounded-[30px] border border-violet-400/60 bg-[#080a20]/90 shadow-[0_24px_80px_rgba(0,0,0,.55),0_0_50px_rgba(124,58,237,.20)]">
 <div className="relative overflow-hidden border-b border-violet-400/30 bg-[linear-gradient(135deg,rgba(76,29,149,.55),rgba(8,10,32,.92))] px-6 py-7 text-center">
-  <div className="pointer-events-none absolute -right-5 -top-8 text-[110px] font-black text-violet-300/[0.04]">VIP</div>
-  <img src="/h2-brand-180.png" alt="H2" className="relative mx-auto mb-4 h-20 w-20 object-contain drop-shadow-[0_0_18px_rgba(167,139,250,.45)]" />
-  <div className="relative mx-auto grid h-12 w-12 place-items-center rounded-2xl border border-amber-300/50 bg-amber-400/10 text-amber-300 shadow-[0_0_25px_rgba(251,191,36,.18)]">
-    <Crown className="h-7 w-7" />
-  </div>
-  <h1 className="relative mt-4 text-4xl font-black uppercase tracking-tight">{title}</h1>
+  <VipProtectionMark theme={vipProtectionTheme(protectionConfig,settings)} days={durationDays} active={membershipActive}/>
+  {protection.seal&&<p className="mt-3 break-words text-xs font-bold uppercase tracking-wide text-amber-200">{offerText(protection.seal)}</p>}
+  <h1 className="mt-3 break-words text-3xl font-black leading-tight text-amber-100">{title}</h1>
   <p className="relative mx-auto mt-3 max-w-md whitespace-pre-line text-sm font-semibold leading-6 text-slate-300">{subtitle}</p>
 </div>
 
@@ -179,7 +178,7 @@ export default function VipPage() {
 
       <div className="mt-5 flex items-start gap-3 rounded-2xl border border-violet-300/25 bg-violet-500/[0.06] p-4 text-xs leading-5 text-slate-400">
         <Sparkles className="mt-0.5 h-5 w-5 shrink-0 text-violet-300" />
-        <p>Nos produtos, você verá o preço normal e o preço VIP lado a lado. Assim fica claro quanto economiza antes de contratar.</p>
+        <div className="min-w-0"><p className="font-semibold text-slate-200">Condições de cobertura</p><p className="mt-1 whitespace-pre-line break-words">{offerText(protection.terms)}</p><p className="mt-2">A validade da assinatura e a garantia de cada produto são independentes. Consulte as condições reais de cada compra.</p></div>
       </div>
     </>
   )}

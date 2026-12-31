@@ -1,0 +1,15 @@
+/* A narrow preview on a wide monitor must still behave like a mobile card.
+   Container width, not viewport width, determines the number of columns.
+   Browsers without container queries retain the readable single-column layout. */
+.h2-vip-protection-surface {
+  container: h2-vip-protection / inline-size;
+  overflow-wrap: anywhere;
+}
+.h2-vip-protection-layout {
+  grid-template-columns: minmax(0, 1fr);
+}
+@container h2-vip-protection (min-width: 700px) {
+  .h2-vip-protection-layout {
+    grid-template-columns: minmax(120px, 172px) minmax(0, 1fr) minmax(180px, 245px);
+  }
+}
