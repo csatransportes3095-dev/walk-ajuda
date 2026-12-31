@@ -329,6 +329,7 @@ export function QuestionFlowEditor({ question: entryQuestion, questions: entryQu
   const [selectedId,setSelectedId] = useState<number|null>(entryQuestion?.id??null);
   const [activeResponse,setActiveResponse] = useState<{questionId:number;index:number}|null>(null);
   const [search,setSearch] = useState("");
+  const [showSavedMessages,setShowSavedMessages] = useState(false);
   const [collapsed,setCollapsed] = useState<Set<number>>(()=>new Set());
   const [mobilePane,setMobilePane] = useState<"questions"|"rules"|"preview">("rules");
   // Presentation only: one area at a time is the default for the unified ADM.
@@ -386,7 +387,12 @@ export function QuestionFlowEditor({ question: entryQuestion, questions: entryQu
   const graph=tools?.studioOrderedTree(questions)||questions;
   const position=new Map(graph.map((q,i)=>[q.id,i+1]));
   const titleFor=(q:QuestionType)=>"P"+(position.get(q.id)||"?")+" · "+q.question;
-  const activeResponseIndex=activeResponse&&question&&activeResponse.questionId===question.id?Math.min(activeResponse.index,Math.max(0,rows.length-1)):0;
+  const messageText=(row:typeof rows[number])=>typeof row.flowMessage==="string"?row.flowMessage:"";
+  const defaultMessageIndex=rows.findIndex(row=>row.flowAction==="message");
+  const activeResponseIndex=activeResponse&&question&&activeResponse.questionId===question.id?Math.min(activeResponse.index,Math.max(0,rows.length-1)):Math.max(0,defaultMessageIndex);
+  const savedMessages=tools?graph.flatMap(q=>tools.studioOptions(q).rows.flatMap((row,index)=>
+    row.flowAction==="message"||messageText(row).trim()?[{question:q,index,row}]:[])):[];
+
   const firstIssueIndex=rows.findIndex(row=>!!issueFor(row));
   const describeIssue=(row:typeof rows[number])=>{
     const issue=issueFor(row);
@@ -400,7 +406,7 @@ export function QuestionFlowEditor({ question: entryQuestion, questions: entryQu
     const action=row.flowAction||"continue";
     if(action==="continue")return "Continua na ordem do formulário";
     if(action==="finish")return "Vai direto para o cadastro";
-    if(action==="message")return row.flowMessage?.trim()?"Mostra a mensagem e vai ao cadastro":"Vai direto para o cadastro";
+    if(action==="message")return messageText(row).trim()?"Mostra a mensagem e vai ao cadastro":"Vai direto para o cadastro";
     if(action==="jump"||action==="finish_after"){
       const id=action==="jump"&&question?tools?.studioSelectedJumpTarget(questions,question,row):selectedEndpoint(row)?.id;
       const destination=questions.find(q=>q.id===id);
@@ -442,13 +448,17 @@ export function QuestionFlowEditor({ question: entryQuestion, questions: entryQu
   const closeStudio=()=>{
     if(busyRef.current||management?.pending)return;
     if((draft||creating||management?.active)&&!window.confirm("Descartar as alterações não salvas do construtor?"))return;
-    management?.cancel();discard();setActiveResponse(null);setOpened(false);
+    management?.cancel();discard();setActiveResponse(null);setShowSavedMessages(false);setOpened(false);
   };
   const selectQuestion=(id:number)=>{
-    if(busyRef.current||management?.pending)return;
-    if(id===selectedId){setMobilePane("rules");return;}
-    if((draft||creating||management?.active)&&!window.confirm("Descartar as alterações não salvas desta pergunta?"))return;
-    management?.cancel();discard();setSelectedId(id);setMobilePane("rules");
+    if(busyRef.current||management?.pending)return false;
+    if(id===selectedId&&!management?.active&&!creating){setMobilePane("rules");return true;}
+    if((draft||creating||management?.active)&&!window.confirm("Descartar as alterações não salvas desta pergunta?"))return false;
+    management?.cancel();discard();setSelectedId(id);setActiveResponse(null);setMobilePane("rules");return true;
+  };
+  const focusSavedMessage=(id:number,index:number)=>{
+    if(!selectQuestion(id))return;
+    setActiveResponse({questionId:id,index});setShowSavedMessages(false);
   };
   const openManagement=(action:()=>void)=>{
     if(!ready||busyRef.current||management?.pending)return;
@@ -501,6 +511,8 @@ export function QuestionFlowEditor({ question: entryQuestion, questions: entryQu
       const verified=await query.refetch();
       if(!verified.isSuccess||verified.data?.find(q=>q.id===question.id)?.options!==encoded)throw new Error("Não foi possível confirmar o valor gravado. Atualize e confira antes de repetir.");
       setDraft(null);clearPreview();setNotice("Fluxos desta pergunta salvos e conferidos.");
+      // Refresh the public catalog as well as the exact admin readback.
+      void utils.products.listActive.invalidate();
       toast.success("Fluxos salvos");
     }catch(error:any){setNotice((writeStarted?"Confira a gravação antes de tentar novamente. ":"")+(error?.message||"Erro ao salvar."));}
     finally{busyRef.current=false;setBusy(false);}
@@ -563,15 +575,26 @@ export function QuestionFlowEditor({ question: entryQuestion, questions: entryQu
           <button type="button" onClick={closeStudio} disabled={locked} className={button} aria-label="Fechar construtor"><X className="mx-auto h-5 w-5"/></button>
         </div>
         <div className="mt-3 flex flex-wrap items-center gap-2 text-xs text-slate-300"><span className="rounded-lg bg-slate-800 px-2 py-1">{questions.length} perguntas</span>{showFull&&<><span className="rounded-lg bg-violet-500/15 px-2 py-1 text-violet-200">{savedRules.length} regras de fluxo</span><span className="rounded-lg bg-slate-800 px-2 py-1">{audit.length} avisos de estrutura</span></>}{draft&&<span className="text-amber-300">Rascunho não salvo</span>}{management&&<button type="button" data-testid="studio-view-toggle" aria-pressed={fullView} disabled={locked} onClick={()=>setFullView(v=>!v)} className={button+" ml-auto hidden lg:block"}>{fullView?"Visão simples":"Visão completa"}</button>}</div>
+        {management&&savedMessages.length>0&&<button type="button" className={button+" mt-2 w-full sm:w-auto"} disabled={!ready||locked} aria-pressed={showSavedMessages&&mobilePane==="questions"} onClick={()=>{setShowSavedMessages(v=>mobilePane==="questions"?!v:true);setMobilePane("questions");}}>Mensagens salvas ({savedMessages.length})</button>}
         {loadError&&<p role="alert" className="mt-2 text-xs text-rose-300">Não foi possível carregar o simulador. Feche e abra novamente.</p>}
         {!validOption&&<p role="alert" className="mt-2 text-xs text-amber-300">Opção não identificada. Confira o formulário antes de continuar.</p>}
         {query.isError&&<button className={button} type="button" onClick={()=>void query.refetch()}>Falha ao consultar. Tentar novamente</button>}
         <nav aria-label="Áreas do construtor" className={"mt-3 grid grid-cols-3 gap-1 "+(showFull?"lg:hidden":"")}>
-          {([["questions",management?"Lista de perguntas":"Perguntas"],["rules",management?"Editar pergunta":"Fluxos"],["preview",management?"Testar formulário":"Simular"]] as const).map(([id,label])=><button key={id} type="button" aria-pressed={mobilePane===id} disabled={locked} onClick={()=>setMobilePane(id)} className={button+" break-words !px-2 "+(mobilePane===id?"border-violet-400 bg-violet-500/20":"")}>{label}</button>)}
+          {([["questions",management?"Lista de perguntas":"Perguntas"],["rules",management?"Editar pergunta":"Fluxos"],["preview",management?"Testar formulário":"Simular"]] as const).map(([id,label])=><button key={id} type="button" aria-pressed={mobilePane===id} disabled={locked} onClick={()=>{setShowSavedMessages(false);setMobilePane(id);}} className={button+" break-words !px-2 "+(mobilePane===id?"border-violet-400 bg-violet-500/20":"")}>{label}</button>)}
         </nav>
       </header>
       <div ref={workspaceRef} data-testid="studio-workspace" className={"grid min-h-0 flex-1 min-w-0 overflow-y-auto "+(showFull?"lg:grid-cols-[minmax(0,1fr)_minmax(0,1.8fr)_minmax(0,1fr)] lg:overflow-hidden":"grid-cols-1")}>
         <aside data-testid="question-studio-list" className={(mobilePane==="questions"?"block":"hidden")+" min-w-0 space-y-3 p-3 sm:p-4 "+(showFull?"border-slate-800 lg:block lg:overflow-y-auto lg:border-r":"w-full max-w-[840px] mx-auto")}>
+          {management&&showSavedMessages?<section aria-label="Mensagens salvas do formulário" className="space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2"><h3 className="font-bold">Mensagens salvas</h3><button type="button" className={button} onClick={()=>setShowSavedMessages(false)}>Voltar às perguntas</button></div>
+            <p className="text-xs text-slate-300">Escolha o texto que deseja corrigir. Cada mensagem pertence à pergunta e à resposta indicadas abaixo.</p>
+            {savedMessages.length===0&&<p className="text-xs text-slate-400">Nenhuma mensagem salva neste formulário.</p>}
+            {savedMessages.map(({question:q,index,row})=><button key={q.id+":"+index} type="button" data-testid={"studio-saved-message-"+q.id+"-"+index} disabled={locked||!ready} onClick={()=>focusSavedMessage(q.id,index)} className="block w-full min-w-0 rounded-xl border border-slate-700 bg-slate-900 p-3 text-left">
+              <span className="block break-words text-xs font-semibold text-violet-300">{titleFor(q)} · Resposta: {row.label}</span>
+              <span className="mt-1 block whitespace-pre-wrap break-words text-sm">{messageText(row).trim()||"Sem texto"}</span>
+              <span className="mt-2 block text-xs text-cyan-300">{row.flowAction==="message"?"Exibida ao encerrar por esta resposta":"Texto guardado · não exibido"} · Editar mensagem</span>
+            </button>)}
+          </section>:<>
           <div className="flex items-center justify-between gap-2"><h3 className="text-sm font-bold">Perguntas</h3><button type="button" disabled={!ready||locked} className={button} onClick={()=>beginCreate(null,"")}><Plus className="mr-1 inline h-4 w-4"/>{management?"Nova pergunta":"Nova"}</button></div>
           {management&&!management.active&&management.global(openManagement,ready&&!locked)}
           <input className={control} aria-label="Buscar pergunta" placeholder="Buscar por texto ou P…" value={search} onChange={e=>setSearch(e.target.value)}/>
@@ -596,6 +619,7 @@ export function QuestionFlowEditor({ question: entryQuestion, questions: entryQu
             })}
           </ul>
           {!visible.length&&<p className="text-xs text-slate-400">Nenhuma pergunta encontrada.</p>}
+          </>}
         </aside>
         <section aria-label="Regras da pergunta" data-testid="question-studio-rules" className={(mobilePane==="rules"?"block":"hidden")+" min-w-0 space-y-4 p-3 sm:p-4 "+(showFull?"lg:block lg:overflow-y-auto":"w-full max-w-[840px] mx-auto")}>
           {!management&&notice&&<p role="status" className="rounded-xl border border-violet-500/30 bg-violet-500/10 p-3 text-xs text-violet-100">{notice}</p>}
@@ -619,6 +643,7 @@ export function QuestionFlowEditor({ question: entryQuestion, questions: entryQu
             </section>
             {question.fieldType!=="select"?<p className="rounded-xl bg-slate-900 p-3 text-sm text-slate-300">Esta pergunta recebe uma resposta livre. As regras por resposta são configuradas nas perguntas de seleção.</p>:!parsed.valid?<p role="alert" className="text-sm text-amber-300">Opções inválidas. {management?"Clique em Editar pergunta para revisar.":"Revise a pergunta no formulário avançado."}</p>:<>
               <div><h3 className={management?"text-base font-bold":"text-sm font-bold"}>{management?"Escolha uma resposta para configurar":`Caminhos por resposta (${rows.length})`}</h3><p className="mt-1 text-xs text-slate-400">{management?"Você pode continuar as perguntas ou finalizar e ir ao cadastro.": "Cada resposta pode ter um destino diferente. Reutilize uma pergunta ou subpergunta posterior sem duplicá-la."}</p></div>
+              {management&&!showFull&&rows.length>1&&<label className="block space-y-1 text-xs font-semibold text-slate-300">Resposta em edição<select aria-label="Resposta em edição" className={control} value={activeResponseIndex} disabled={locked} onChange={e=>setActiveResponse({questionId:question.id,index:Number(e.target.value)})}>{rows.map((row,i)=><option key={i} value={i}>{row.label}{row.flowAction==="message"?" · Com mensagem":messageText(row).trim()?" · Texto guardado":""}</option>)}</select></label>}
               {duplicateAnswers&&<p role="alert" className="text-xs text-amber-300">Há respostas duplicadas. {management?"Corrija as opções em Editar pergunta antes de salvar.":"Corrija as opções no editor avançado antes de salvar."}</p>}
               <div className={"grid min-w-0 gap-3 "+(showFull?"xl:grid-cols-2":"grid-cols-1")}>
                 {rows.map((row,i)=>{
@@ -660,10 +685,14 @@ export function QuestionFlowEditor({ question: entryQuestion, questions: entryQu
                       updateRow(i,{flowTarget:id||undefined,flowTargetMode:destination?"shared_subquestion":undefined,flowTargetSourceId:destination?question.id:undefined,flowTargetPath:destination?.path});
                     }}><option value="">Escolher destino</option>{tools?.studioJumpTargets(questions,question).map(q=><option key={q.id} value={q.id}>{titleFor(q)}{q.parentQuestionId?" · Subpergunta":""}</option>)}</select>{row.flowTargetMode==="shared_subquestion"&&<span className="block text-[11px] text-cyan-300">Esta resposta também abre a subpergunta escolhida, sem mudar a condição original dela.</span>}</label>}
                     {row.flowAction==="finish_after"&&<label className="block space-y-1 text-xs">{management?"Depois de responder qual pergunta?":"Última pergunta"}<select aria-label={"Última pergunta quando responder "+row.label} className={control} value={endpoint?.id||""} disabled={!ready||locked||stale} onChange={e=>{const destination=getFinishAfterTargets(questions, question.id, row.label).find(t=>t.id===Number(e.target.value));updateRow(i,{flowTarget:destination?.id,flowTargetSourceId:question.id,flowTargetPath:destination?.path});}}><option value="">Escolher última pergunta</option>{getFinishAfterTargets(questions, question.id, row.label).map(t=><option key={t.id} value={t.id}>P{position.get(t.id)} · {t.label}</option>)}</select></label>}
-                    {row.flowAction==="message"&&<label className="block space-y-1 text-xs">Mensagem ao cliente<textarea aria-label={"Mensagem quando responder "+row.label} className={control} value={row.flowMessage||""} disabled={!ready||locked||stale} onChange={e=>updateRow(i,{flowMessage:e.target.value})}/></label>}
+                    {(row.flowAction==="message"||management&&messageText(row).trim())&&<div className="space-y-2 rounded-xl border border-cyan-500/30 bg-cyan-950/20 p-3" data-testid={"studio-message-editor-"+i}>
+                      <label className="block space-y-1 text-xs font-semibold">{row.flowAction==="message"?"Mensagem ao cliente":"Texto antigo guardado (não exibido)"}<textarea rows={4} aria-label={"Mensagem quando responder "+row.label} className={control} value={messageText(row)} disabled={!ready||locked||stale} onChange={e=>updateRow(i,{flowMessage:e.target.value})}/></label>
+                      {management&&<p className="text-xs text-slate-300">{row.flowAction==="message"?"Edite o texto acima e clique em Salvar alterações. A mensagem será mostrada ao concluir por esta resposta.":"Este texto não aparece no fluxo atual. Você pode removê-lo sem mudar o caminho da resposta."}</p>}
+                      {management&&<button type="button" className={button+" text-rose-300"} disabled={!ready||locked||stale} onClick={()=>updateRow(i,{flowMessage:undefined,...(row.flowAction==="message"?{flowAction:"finish"}:{})})}>Remover mensagem</button>}
+                    </div>}
                     {answerIssue&&<p role="status" className="text-xs text-amber-300">{answerIssue}</p>}
                     {row.flowAction==="finish_after"&&<p className="text-[11px] text-slate-400">{management?"O cliente responde essa pergunta e vai ao cadastro. Se o caminho não chegar nela, continua normalmente.":"Encerra quando a última pergunta for alcançada e concluída. Caso não seja alcançada, segue normalmente."}</p>}
-                    {management&&action==="message"&&!row.flowMessage?.trim()&&<p className="text-xs text-slate-400">Sem texto, o cliente vai diretamente ao cadastro.</p>}
+                    {management&&action==="message"&&!messageText(row).trim()&&<p className="text-xs text-slate-400">Sem texto, o cliente vai diretamente ao cadastro.</p>}
                     {management&&<p data-testid={"studio-action-summary-"+i} className="rounded-lg border border-slate-700 bg-slate-950/60 p-2 text-xs text-slate-200"><span className="font-semibold">Resultado desta regra: </span>{actionSummary(row)}</p>}
                     <div className="space-y-1 border-t border-slate-700 pt-2"><p className="text-xs font-semibold text-slate-300">{management?"Perguntas deste caminho":"Subperguntas vinculadas"} ({children.length})</p>{children.map(child=><button key={child.id} type="button" onClick={()=>selectQuestion(child.id)} className="block w-full break-words rounded-lg bg-cyan-500/10 p-2 text-left text-xs text-cyan-200">↳ {titleFor(child)}{!child.triggerOption?" · qualquer resposta":""}</button>)}<button type="button" className={button+" w-full"} disabled={!ready||locked} onClick={()=>beginCreate(question.id,row.label)}>{management?"+ Adicionar pergunta para esta resposta":"+ Criar pergunta neste ramo"}</button></div>
                     {children.length>0&&["jump","finish","message"].includes(row.flowAction||"")&&<p className="text-[11px] text-amber-300">A ação pode pular as subperguntas vinculadas. Teste o caminho.</p>}
