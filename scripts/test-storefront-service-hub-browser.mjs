@@ -6,6 +6,7 @@ import {execFileSync} from 'node:child_process';
 import {pathToFileURL} from 'node:url';
 import {build} from 'esbuild';
 import {isExactSharedQuestionMigration} from '../tests/question-flow-studio/verify-home-migration.mjs';
+import {isExactVipProtectionChange} from '../tests/vip-protection/verify-scope.mjs';
 
 const root=process.cwd(),out=path.join(root,'artifacts/h2-service-hub');
 await fs.mkdir(out,{recursive:true});
@@ -34,12 +35,13 @@ function normalizeHome(source){
 }
 assert(current.includes(mount),'Current Home must mount the actual hub');
 const sharedQuestionMigration=isExactSharedQuestionMigration(base);
+const vipProtectionMigration=isExactVipProtectionChange(base);
 if(sharedQuestionMigration){
   // This exact migration already pins every changed application file.
   // Still require the same hub mount/import and preserve the component/CSS.
   assert(old.includes(mount),'Shared questionnaire migration cannot extract or replace the hub');
   normalizeHome(current);normalizeHome(old);
-  execFileSync('git',['diff','--exit-code',base,'HEAD','--','client/src/components/StorefrontServiceHub.tsx','client/src/components/StorefrontServiceHub.css','client/src/components/StorefrontProductCard.tsx','server/routers','workers'],{stdio:'inherit'});
+  execFileSync('git',['diff','--exit-code',base,'HEAD','--','client/src/components/StorefrontServiceHub.tsx','client/src/components/StorefrontServiceHub.css',...(vipProtectionMigration?[]:['client/src/components/StorefrontProductCard.tsx']),'server/routers','workers'],{stdio:'inherit'});
 }else{
   assert.equal(normalizeHome(current),normalizeHome(old),'Outside the upper shortcuts, Home.tsx must remain byte-identical');
   if(old.includes(mount))assert.equal(current,old,'After extraction, hub-only PRs must not change Home');
@@ -47,7 +49,7 @@ if(sharedQuestionMigration){
 const allowed=new Set([homePath,'client/src/components/StorefrontServiceHub.tsx','client/src/components/StorefrontServiceHub.css','scripts/test-storefront-service-hub-browser.mjs','.github/workflows/h2-storefront-service-hub.yml','server/storefrontCompactMobileHeader.test.ts','server/storefrontResponsiveAndVipInstallment.test.ts','server/storefrontVipCompareBlock.test.ts','server/vipStorefrontEntry.test.ts']);
 const changed=execFileSync('git',['diff','--name-only',base,'HEAD'],{encoding:'utf8'}).trim().split('\n').filter(Boolean);
 if(!sharedQuestionMigration)assert(changed.length>0&&changed.every(p=>allowed.has(p)),'Unexpected out-of-scope files: '+changed.filter(p=>!allowed.has(p)).join(', '));
-console.log('PASS scope: products, checkout, server, routes and global styles unchanged');
+console.log(vipProtectionMigration?'PASS exact VIP display slot; service hub, checkout, server and workers unchanged':'PASS scope: products, checkout, server, routes and global styles unchanged');
 
 const {chromium}=await import(pathToFileURL(path.join(process.env.H2_HUB_BROWSER,'node_modules/playwright/index.mjs')).href);
 const bundle=await build({
