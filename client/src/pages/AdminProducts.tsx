@@ -319,7 +319,7 @@ export function QuestionFlowEditor({ question: entryQuestion, questions: entryQu
   context?: {optionId:number;productId:number};
   management?: StudioManagement;
   questions: QuestionType[];
-  save: (id: number, options: string) => Promise<void>;
+  save: (id: number, options: string|undefined, patch?:{question?:string;isRequired?:number}) => Promise<void>;
 }) {
   // A real modal in the browser top layer: no nested indentation, DOM
   // relocation, or changes to the legacy tree, audio editor, or copy controls.
@@ -342,7 +342,7 @@ export function QuestionFlowEditor({ question: entryQuestion, questions: entryQu
   const [tools,setTools] = useState<typeof import("@/lib/conditionalQuestionFlow")|null>(null);
   const [vehicleKind,setVehicleKind] = useState<((label:string)=>string|null|undefined)>(()=>()=>null);
   const [loadError,setLoadError] = useState(false);
-  const [draft,setDraft] = useState<{id:number;signature:string;rows:import("@/lib/conditionalQuestionFlow").StudioOption[]}|null>(null);
+  const [draft,setDraft] = useState<{id:number;signature:string;rows:import("@/lib/conditionalQuestionFlow").StudioOption[];patch?:{question?:string;isRequired?:number}}|null>(null);
   const [busy,setBusy] = useState(false);
   const busyRef = useRef(false);
   const [notice,setNotice] = useState("");
@@ -355,6 +355,7 @@ export function QuestionFlowEditor({ question: entryQuestion, questions: entryQu
   const utils = trpc.useUtils();
   const query = trpc.productQuestions.listByOption.useQuery({optionId:Number(optionId)||0},{enabled:opened&&validOption,staleTime:0,refetchOnMount:"always",refetchOnWindowFocus:false});
   const createMutation = trpc.productQuestions.create.useMutation();
+  const blockingSettings=trpc.settings.getAll.useQuery(undefined,{enabled:opened&&!!management,staleTime:0,refetchOnWindowFocus:false});
   const questions = (query.data || entryQuestions) as QuestionType[];
   const question = questions.find(q=>q.id===selectedId) || null;
   const ready = validOption && query.isSuccess && !query.isError && !query.isFetching && !!tools;
@@ -384,7 +385,17 @@ export function QuestionFlowEditor({ question: entryQuestion, questions: entryQu
   const duplicateAnswers=!!tools&&new Set(rows.map(r=>tools.normalizeFlowValue(r.label))).size!==rows.length;
   const selectedEndpoint=(row:typeof rows[number])=>question?resolveFinishAfterTarget(questions,question.id,row.label,row):null;
   const issueFor=(row:typeof rows[number])=>tools&&question?tools.studioRuleIssue(questions,question,row):null;
-  const canSave=!management?.pending&&ready&&!!question&&!!draft&&!stale&&!duplicateAnswers&&parsed.valid&&!rows.some(issueFor)&&!busy;
+  const draftText=draft?.patch?.question??question?.question??"";
+  const draftRequired=draft?.patch?.isRequired??question?.isRequired??1;
+  const rowsChanged=JSON.stringify(rows)!==JSON.stringify(parsed.rows);
+  const structuralChange=!!management&&!!question&&!!draft&&(draftText!==question.question||JSON.stringify(rows.map(r=>r.label))!==JSON.stringify(parsed.rows.map(r=>r.label)));
+  const external=tools&&blockingSettings.isSuccess&&!blockingSettings.isError?tools.studioBlockingReferences((blockingSettings.data as Record<string,string>|undefined)?.question_blocking_manifest_rules_v1):null;
+  const projected=question&&draft?questions.map(q=>q.id===question.id?{...q,...draft.patch,options:rowsChanged?JSON.stringify(rows):q.options}:q):questions;
+  const structuralIssues=tools&&question&&structuralChange?tools.studioStructuralEditIssues(questions,projected,question.id,external):[];
+  const invalidLabels=question?.fieldType==="select"&&(rows.length<2||rows.some(r=>!r.label.trim()||r.label.length>256||r.label!==r.label.trim()));
+  const invalidText=!!management&&(!draftText.trim()||draftText.length>256);
+  const canSave=!management?.pending&&ready&&!!question&&!!draft&&!stale&&!duplicateAnswers&&parsed.valid&&!invalidLabels&&!invalidText&&!structuralIssues.length&&!rows.some(issueFor)&&!busy;
+
   const graph=tools?.studioOrderedTree(questions)||questions;
   const position=new Map(graph.map((q,i)=>[q.id,i+1]));
   const titleFor=(q:QuestionType)=>"P"+(position.get(q.id)||"?")+" · "+q.question;
@@ -402,7 +413,7 @@ export function QuestionFlowEditor({ question: entryQuestion, questions: entryQu
     if(row.flowAction==="jump")return row.flowTarget||row.flowTargetPath?"A próxima pergunta não está mais disponível. Escolha outra.":"Escolha a próxima pergunta antes de salvar.";
     return issue;
   };
-  const saveReason=stale?"O formulário mudou. Descarte o rascunho e revise.":duplicateAnswers?"Corrija as respostas duplicadas.":!parsed.valid?"Revise as opções da pergunta.":firstIssueIndex>=0?"Resposta "+rows[firstIssueIndex].label+": "+describeIssue(rows[firstIssueIndex]):!ready?"Consultando o formulário…":null;
+  const saveReason=stale?"O formulário mudou. Descarte o rascunho e revise.":invalidText?"Informe um enunciado de até 256 caracteres.":invalidLabels?"Informe pelo menos duas respostas válidas, sem espaços nas extremidades.":structuralIssues.length?structuralIssues[0]:duplicateAnswers?"Corrija as respostas duplicadas.":!parsed.valid?"Revise as opções da pergunta.":firstIssueIndex>=0?"Resposta "+rows[firstIssueIndex].label+": "+describeIssue(rows[firstIssueIndex]):!ready?"Consultando o formulário…":null;
   const actionSummary=(row:typeof rows[number])=>{
     const action=row.flowAction||"continue";
     if(action==="continue")return "Continua na ordem do formulário";
@@ -440,7 +451,7 @@ export function QuestionFlowEditor({ question: entryQuestion, questions: entryQu
   const savedRules=tools?.extractFlowRules(questions)||[];
   const incomingCounts=new Map<number,number>();
   for(const rule of savedRules)if(rule.targetQuestionId!=null)incomingCounts.set(rule.targetQuestionId,(incomingCounts.get(rule.targetQuestionId)||0)+1);
-  const previewQuestions=question&&draft?.id===question.id?questions.map(q=>q.id===question.id?{...q,options:JSON.stringify(rows)}:q):questions;
+  const previewQuestions=projected;
   const preview=tools?.studioPreview(previewQuestions,answers,vehicleKind);
   const incoming=question?savedRules.filter(r=>r.targetQuestionId===question.id):[];
   const clearPreview=()=>{setAnswers({});setAnswerText("");};
@@ -458,6 +469,7 @@ export function QuestionFlowEditor({ question: entryQuestion, questions: entryQu
     management?.cancel();discard();setSelectedId(id);setActiveResponse(null);setMobilePane("rules");return true;
   };
   const focusSavedMessage=(id:number,index:number)=>{
+    if(draft&&id===selectedId&&structuralChange){setNotice("Salve ou descarte a alteração dos nomes das respostas antes de abrir uma mensagem salva.");return;}
     if(!selectQuestion(id))return;
     pendingMessageFocus.current={questionId:id,index};
     setActiveResponse({questionId:id,index});setShowSavedMessages(false);
@@ -484,8 +496,28 @@ export function QuestionFlowEditor({ question: entryQuestion, questions: entryQu
   const updateRow=(idx:number,patch:object)=>{
     if(!question||!tools||!ready||busyRef.current||management?.pending||stale||creating)return;
     const updated=rows.map((row,i)=>i===idx?{...row,...patch}:row);
-    setDraft({id:question.id,signature:draft?.signature||signature,rows:updated});
+    setDraft({...draft,id:question.id,signature:draft?.signature||signature,rows:updated});
     clearPreview();setNotice("");
+  };
+  const updateQuestionDraft=(patch:{question?:string;isRequired?:number})=>{
+    if(!management||!question||!ready||busyRef.current||management.pending||stale)return;
+    setDraft({...draft,id:question.id,signature:draft?.signature||signature,rows,patch:{...draft?.patch,...patch}});
+    clearPreview();setNotice("");
+  };
+  const addAnswer=()=>{
+    if(!management||!question||!ready||locked||stale)return;
+    setDraft({...draft,id:question.id,signature:draft?.signature||signature,rows:[...rows,{label:""}]});
+    setActiveResponse({questionId:question.id,index:rows.length});clearPreview();setNotice("");
+  };
+  const removeAnswer=(index:number)=>{
+    if(!management||!question||!tools||!ready||locked||stale)return;
+    const row=rows[index];if(!row)return;
+    const dependencies=tools.studioResponseDependencies(questions,question.id,row.label,external);
+    if(dependencies.length){setNotice("Não é seguro excluir esta resposta. "+dependencies.join(" "));return;}
+    if(rows.length<=2){setNotice("Uma pergunta de seleção precisa de pelo menos duas respostas.");return;}
+    if(!window.confirm("Excluir esta resposta e suas configurações da pergunta? A exclusão só será gravada ao salvar."))return;
+    setDraft({...draft,id:question.id,signature:draft?.signature||signature,rows:rows.filter((_,i)=>i!==index)});
+    setActiveResponse({questionId:question.id,index:Math.max(0,index-1)});clearPreview();setNotice("");
   };
   const chooseAction=(idx:number,action:string)=>{
     if((rows[idx]?.flowAction||"continue")===action)return;
@@ -502,6 +534,14 @@ export function QuestionFlowEditor({ question: entryQuestion, questions: entryQu
       if(!fresh.isSuccess||!fresh.data)throw new Error("Não foi possível confirmar a versão atual do formulário.");
       const latest=fresh.data as QuestionType[];
       if(tools.studioSignature(latest)!==draft.signature)throw new Error("O formulário foi alterado. Descarte o rascunho e revise a versão atual antes de salvar.");
+      if(management&&structuralChange){
+        const settings=await blockingSettings.refetch();
+        const refs=settings.isSuccess?tools.studioBlockingReferences((settings.data as Record<string,string>|undefined)?.question_blocking_manifest_rules_v1):null;
+        // Recheck all dependencies immediately before the explicit write.
+        if(refs===null)throw new Error("Não foi possível conferir as regras de bloqueio. Tente novamente.");
+        const issues=tools.studioStructuralEditIssues(latest,projected,question.id,refs);
+        if(issues.length)throw new Error(issues.join(" "));
+      }
       const savedRows=rows.map(row=>{
         if(row.flowAction==="jump"&&row.flowTargetMode==="shared_subquestion"){
           const destination=tools.resolveSharedSubquestionTarget(latest,question.id,row);
@@ -513,11 +553,12 @@ export function QuestionFlowEditor({ question: entryQuestion, questions: entryQu
         if(!destination)throw new Error("Selecione uma última pergunta válida.");
         return {...row,flowTarget:destination.id,flowTargetSourceId:question.id,flowTargetPath:destination.path};
       });
-      const encoded=JSON.stringify(savedRows);
+      const encoded=rowsChanged||!management?JSON.stringify(savedRows):undefined;
       writeStarted=true;
-      await save(question.id, JSON.stringify(savedRows));
+      await save(question.id,encoded,draft.patch);
       const verified=await query.refetch();
-      if(!verified.isSuccess||verified.data?.find(q=>q.id===question.id)?.options!==encoded)throw new Error("Não foi possível confirmar o valor gravado. Atualize e confira antes de repetir.");
+      const actual=verified.data?.find(q=>q.id===question.id);
+      if(!verified.isSuccess||!actual||actual.options!==(encoded??question.options)||actual.question!==draftText||actual.isRequired!==draftRequired)throw new Error("Não foi possível confirmar o valor gravado. Atualize e confira antes de repetir.");
       setDraft(null);clearPreview();setNotice("Fluxos desta pergunta salvos e conferidos.");
       // Refresh the public catalog as well as the exact admin readback.
       void utils.products.listActive.invalidate();
@@ -646,12 +687,16 @@ export function QuestionFlowEditor({ question: entryQuestion, questions: entryQu
               {management&&question.parentQuestionId&&<p className="mt-1 break-words text-xs text-slate-400">Vinculada a: {questions.find(q=>q.id===question.parentQuestionId)?.question||"pergunta não encontrada"}</p>}
               <h3 className="mt-1 break-words text-lg font-bold">{question.question}</h3>
               <p className="mt-2 text-xs text-slate-400">{question.isRequired===1?"Obrigatória":"Opcional"} · {question.fieldType==="select"?(management?"Resposta por opções":"Seleção"):question.fieldType==="audio"?"Áudio":"Texto"}{question.triggerOption?" · Se "+question.triggerOption:""}</p>
+              {management&&<div className="mt-3 space-y-3 rounded-xl border border-slate-700 p-3">
+                <label className="block space-y-1 text-sm font-semibold">Texto da pergunta<textarea rows={2} aria-label="Texto da pergunta (edição direta)" className={control} value={draftText} disabled={!ready||locked||stale} onChange={e=>updateQuestionDraft({question:e.target.value})}/></label>
+                <label className="flex min-h-11 items-center gap-2 text-sm"><input type="checkbox" aria-label="Resposta obrigatória (edição direta)" checked={draftRequired===1} disabled={!ready||locked||stale} onChange={e=>updateQuestionDraft({isRequired:e.target.checked?1:0})}/> Resposta obrigatória</label>
+              </div>}
               {management&&management.actions(question,questions,openManagement,refreshManagement,ready&&!locked)}
               {incoming.length>0&&<div className="mt-3 space-y-1 border-t border-slate-700 pt-2"><p className="text-xs font-semibold text-cyan-300">Esta pergunta é destino de {incoming.length} regra(s)</p>{incoming.map((r,i)=><button key={i} type="button" className="block w-full break-words text-left text-xs text-cyan-200 underline" onClick={()=>selectQuestion(r.questionId)}>P{position.get(r.questionId)} · {r.answer} · {actionNames[r.action]}</button>)}</div>}
             </section>
             {question.fieldType!=="select"?<p className="rounded-xl bg-slate-900 p-3 text-sm text-slate-300">Esta pergunta recebe uma resposta livre. As regras por resposta são configuradas nas perguntas de seleção.</p>:!parsed.valid?<p role="alert" className="text-sm text-amber-300">Opções inválidas. {management?"Clique em Editar pergunta para revisar.":"Revise a pergunta no formulário avançado."}</p>:<>
               <div><h3 className={management?"text-base font-bold":"text-sm font-bold"}>{management?"Escolha uma resposta para configurar":`Caminhos por resposta (${rows.length})`}</h3><p className="mt-1 text-xs text-slate-400">{management?"Você pode continuar as perguntas ou finalizar e ir ao cadastro.": "Cada resposta pode ter um destino diferente. Reutilize uma pergunta ou subpergunta posterior sem duplicá-la."}</p></div>
-              {management&&!showFull&&rows.length>1&&<label className="block space-y-1 text-xs font-semibold text-slate-300">Resposta em edição<select aria-label="Resposta em edição" className={control} value={activeResponseIndex} disabled={locked} onChange={e=>setActiveResponse({questionId:question.id,index:Number(e.target.value)})}>{rows.map((row,i)=><option key={i} value={i}>{row.label}{row.flowAction==="message"?" · Com mensagem":messageText(row).trim()?" · Texto guardado":""}</option>)}</select></label>}
+              {management&&<p className="text-xs text-slate-400">Toque em uma resposta para editar seu nome, mensagem e caminho. Salve tudo no rodapé.</p>}
               {duplicateAnswers&&<p role="alert" className="text-xs text-amber-300">Há respostas duplicadas. {management?"Corrija as opções em Editar pergunta antes de salvar.":"Corrija as opções no editor avançado antes de salvar."}</p>}
               <div className={"grid min-w-0 gap-3 "+(showFull?"xl:grid-cols-2":"grid-cols-1")}>
                 {rows.map((row,i)=>{
@@ -668,24 +713,27 @@ export function QuestionFlowEditor({ question: entryQuestion, questions: entryQu
                       <span aria-hidden="true" className="shrink-0 text-xs text-violet-300">{expanded?"Em edição":"Editar"}</span>
                     </button>:<div><p className="text-[10px] font-bold uppercase tracking-wide text-cyan-300">Quando responder</p><h4 className="mt-1 break-words text-base font-bold">{row.label}</h4>{row.blocking===true&&<p className="mt-1 text-xs font-semibold text-rose-300">Bloqueia pedido · regra preservada</p>}</div>}
                     {expanded&&<>
+                    {management&&<div className="space-y-2">
+                      <label className="block space-y-1 text-sm font-semibold">Texto da resposta<input aria-label={"Texto da resposta "+(i+1)} className={control} value={row.label} disabled={!ready||locked||stale} onChange={e=>updateRow(i,{label:e.target.value})}/></label>
+                      <button type="button" className={button+" text-rose-300"} disabled={!ready||locked||stale||rows.length<=2} onClick={()=>removeAnswer(i)}>Excluir resposta {i+1}</button>
+                      {external?.some(rule=>rule.questionId===question.id&&tools?.normalizeFlowValue(rule.answer).replace(/\s+/g," ")===tools?.normalizeFlowValue(row.label).replace(/\s+/g," "))&&<p className="text-xs text-amber-300">Existe uma regra de bloqueio externa para esta resposta. Gerencie-a em Regras de bloqueio.</p>}
+                    </div>}
                     {(row.flowAction==="message"||management&&(messageText(row).trim()||messageText(parsed.rows[i]||{label:row.label}).trim()))&&<div className="space-y-2 rounded-xl border border-cyan-500/30 bg-cyan-950/20 p-3" data-testid={"studio-message-editor-"+i}>
                       <label className="block space-y-1 text-xs font-semibold">{row.flowAction==="message"?"Mensagem ao cliente":"Texto antigo guardado (não exibido)"}<textarea rows={4} aria-label={"Mensagem quando responder "+row.label} className={control} value={messageText(row)} disabled={!ready||locked||stale} onChange={e=>updateRow(i,{flowMessage:e.target.value})}/></label>
                       {management&&<p className="text-xs text-slate-300">{row.flowAction==="message"?"Edite o texto acima e clique em Salvar alterações. A mensagem será mostrada ao concluir por esta resposta.":"Este texto não aparece no fluxo atual. Você pode removê-lo sem mudar o caminho da resposta."}</p>}
                       {management&&<button type="button" className={button+" text-rose-300"} disabled={!ready||locked||stale} onClick={()=>updateRow(i,{flowMessage:undefined,...(row.flowAction==="message"?{flowAction:"finish"}:{})})}>Remover mensagem</button>}
                     </div>}
-                    {management?<div className="space-y-3 border-t border-slate-700 pt-3">
-                      <p className="text-sm font-semibold">O cliente deve...</p>
-                      <div role="group" aria-label={"Tipo de caminho para "+row.label} className="grid grid-cols-2 gap-2">
-                        <button type="button" aria-pressed={knownAction&&!finishing} disabled={!ready||locked||stale} onClick={()=>{if(!knownAction||finishing)chooseAction(i,"continue");}} className={button+" "+(knownAction&&!finishing?"border-violet-400 bg-violet-500/20":"")}>Continuar perguntas</button>
-                        <button type="button" aria-pressed={knownAction&&finishing} disabled={!ready||locked||stale} onClick={()=>{if(!knownAction||!finishing)chooseAction(i,"finish");}} className={button+" "+(knownAction&&finishing?"border-violet-400 bg-violet-500/20":"")}>Finalizar perguntas</button>
-                      </div>
-                      {knownAction&&<label className="block space-y-1 text-xs text-slate-300">{finishing?"Quando finalizar?":"Qual é a próxima pergunta?"}
-                        <select aria-label={"Ação quando responder "+row.label} className={control} value={action==="message"?"finish":action} disabled={!ready||locked||stale} onChange={e=>chooseAction(i,e.target.value)}>
-                          {finishing?<><option value="finish">Agora, ir ao cadastro</option><option value="finish_after">Depois de responder outra pergunta</option></>:<><option value="continue">Próxima da ordem (automático)</option><option value="jump">Escolher pergunta ou subpergunta</option></>}
+                    {management?<div className="space-y-2 border-t border-slate-700 pt-3">
+                      <label className="block space-y-1 text-sm font-semibold">O que acontece após esta resposta?
+                        <select aria-label={"Ação quando responder "+row.label} className={control} value={action} disabled={!ready||locked||stale} onChange={e=>chooseAction(i,e.target.value)}>
+                          <option value="continue">Continuar na ordem do formulário</option>
+                          <option value="jump">Ir para pergunta ou subpergunta existente</option>
+                          <option value="finish_after">Finalizar depois de outra pergunta</option>
+                          <option value="finish">Finalizar e ir ao cadastro</option>
+                          <option value="message">Finalizar mostrando mensagem</option>
+                          {!knownAction&&<option value={action}>Ação antiga — revisar</option>}
                         </select>
-                      </label>}
-                      {knownAction&&finishing&&action!=="finish_after"&&<label className="flex items-center gap-2 text-sm"><input type="checkbox" className="h-4 w-4 shrink-0 accent-violet-500" aria-label={"Mostrar mensagem antes do cadastro quando responder "+row.label} checked={action==="message"} disabled={!ready||locked||stale} onChange={e=>chooseAction(i,e.target.checked?"message":"finish")}/> Mostrar mensagem antes do cadastro (opcional)</label>}
-                      {!knownAction&&<p className="text-xs text-amber-300">Escolha um dos dois caminhos para substituir a ação antiga.</p>}
+                      </label>
                     </div> : <>
                     <label className="block space-y-1 text-xs">O que acontece depois?
                       <select aria-label={"Ação quando responder "+row.label} className={control} value={row.flowAction||"continue"} disabled={!ready||locked||stale} onChange={e=>updateRow(i,{flowAction:e.target.value,...(e.target.value==="finish_after"||row.flowAction==="finish_after"||row.flowTargetMode==="shared_subquestion"?{flowTarget:undefined,flowTargetSourceId:undefined,flowTargetPath:undefined,flowTargetMode:undefined}:{})})}>
@@ -709,6 +757,7 @@ export function QuestionFlowEditor({ question: entryQuestion, questions: entryQu
                   </section>;
                 })}
               </div>
+              {management&&<button type="button" className={button+" w-full"} disabled={!ready||locked||stale} onClick={addAnswer}>+ Adicionar resposta</button>}
               {!management&&<div className="sticky bottom-0 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-700 bg-slate-950 p-3">
                 <span className="text-xs text-slate-400">{stale?"Dados alterados; descarte e revise.":draft?"Alterações não salvas":"Configuração atual"}</span>
                 <div className="flex flex-wrap gap-2">{draft&&<button type="button" className={button} disabled={busy} onClick={discard}>Descartar</button>}<button type="button" className={primary} disabled={!canSave} onClick={()=>void runSave()}>{busy?"Salvando…":management?"Salvar alterações":"Salvar fluxos"}</button></div>
@@ -733,7 +782,7 @@ export function QuestionFlowEditor({ question: entryQuestion, questions: entryQu
       </div>
       <footer className="shrink-0 border-t border-slate-800 bg-slate-950 px-3 py-2 sm:px-5">
         {management&&notice&&<p role="status" className="mb-2 break-words text-xs text-violet-200">{notice}</p>}
-        {management&&!management.active&&!creating&&(draft||question?.fieldType==="select")&&<div data-testid="studio-save-bar" className="flex flex-wrap items-center justify-between gap-2">
+        {management&&!management.active&&!creating&&(draft||question)&&<div data-testid="studio-save-bar" className="flex flex-wrap items-center justify-between gap-2">
           <div className="min-w-0 flex-1">
             <p className={"text-xs font-semibold "+(draft?"text-amber-300":"text-slate-300")}>{draft?"Alterações não salvas":"Nenhuma alteração pendente"}</p>
             {draft&&saveReason&&<p role="status" className="mt-1 break-words text-[11px] text-amber-200">{saveReason}</p>}
@@ -741,7 +790,7 @@ export function QuestionFlowEditor({ question: entryQuestion, questions: entryQu
           </div>
           <div className="flex shrink-0 flex-wrap items-center gap-2">{draft&&<button type="button" className={button} disabled={locked} onClick={discard}>Descartar</button>}<button type="button" className={primary} disabled={!canSave} onClick={()=>void runSave()}>{busy?"Salvando…":"Salvar alterações"}</button></div>
         </div>}
-        {(!management||management.active||!draft&&question?.fieldType!=="select")&&<p className="text-[11px] text-slate-400">{management?"A simulação não cria pedidos. Salve as alterações na ação indicada.":"As regras do cliente permanecem iguais. Feche o construtor para editar áudio, cores, textos, ordenação e demais recursos do formulário avançado."}</p>}
+        {(!management||management.active||!draft&&!question)&&<p className="text-[11px] text-slate-400">{management?"A simulação não cria pedidos. Salve as alterações na ação indicada.":"As regras do cliente permanecem iguais. Feche o construtor para editar áudio, cores, textos, ordenação e demais recursos do formulário avançado."}</p>}
       </footer>
     </dialog>
   </>;
@@ -778,7 +827,7 @@ export function preserveEditedOptions(q:QuestionType,type:string,text:string,que
   const rows=Array.isArray(parsed)?parsed:[];
   if(removed.some(label=>questions.some(child=>child.parentQuestionId===q.id&&normalizeManagerLabel(child.triggerOption||"")===normalizeManagerLabel(label))||rows.some(row=>row&&typeof row==="object"&&row.label===label&&(row.flowAction||row.blocking))))throw new Error("Uma resposta removida possui caminhos ou bloqueios. Revise seus vínculos antes de alterar as opções.");
   if(!Array.isArray(parsed))return text;
-  return JSON.stringify(next.map(label=>rows.find(row=>(typeof row==="string"?row:row?.label)===label)??label));
+  return JSON.stringify(next.map(label=>{const old=rows.find(row=>(typeof row==="string"?row:row?.label)===label);return old&&typeof old==="object"?old:{label};}));
 }
 // The original forms now live in the same Studio, rather than a second editor.
 export function QuestionFormManager({opt,productId,allProducts}:{
@@ -827,6 +876,8 @@ export function QuestionFormManager({opt,productId,allProducts}:{
     onSuccess: () => { utils.products.list.invalidate(); toast.success('Pergunta em áudio removida.'); },
     onError: (error) => toast.error(error.message || 'Erro ao remover o áudio da pergunta.'),
   });
+  const dependencySettings=trpc.settings.getAll.useQuery(undefined,{enabled:false});
+  const readBlockingReferences=async()=>{const engine=await import("@/lib/conditionalQuestionFlow");const fresh=await dependencySettings.refetch();return fresh.isSuccess?engine.studioBlockingReferences((fresh.data as Record<string,string>|undefined)?.question_blocking_manifest_rules_v1):null;};
   const deleteQMut = trpc.productQuestions.delete.useMutation({
     onSuccess: () => { utils.products.list.invalidate(); }
   });
@@ -900,7 +951,7 @@ export function QuestionFormManager({opt,productId,allProducts}:{
     active,pending:writing,cancel,create:startNew,
     global:(open,enabled)=>allProducts?.some(p=>p.options.some(o=>o.id!==opt.id))?<button type="button" className={actionClass+" w-full"} disabled={!enabled} onClick={()=>open(()=>setShowCopyModal(true))}>Copiar perguntas de outro produto</button>:null,
     actions:(q,questions,open,refresh,enabled)=><div className="mt-3 flex flex-wrap gap-2">
-      <button type="button" disabled={!enabled} className={actionClass} onClick={()=>open(()=>{editBaseline.current=JSON.stringify(q);startEditingQuestion(q);})}>Editar pergunta</button>
+      <button type="button" disabled={!enabled} className={actionClass} onClick={()=>open(()=>{editBaseline.current=JSON.stringify(q);startEditingQuestion(q);})}>Configurações avançadas</button>
       {/* A different question must not inherit the previous question's open menu. */}
       <details key={q.id} data-testid="studio-more-actions" className="min-w-0 flex-1">
         <summary className="cursor-pointer rounded-lg border border-slate-700 px-3 py-3 text-xs">Mais ações</summary>
@@ -917,18 +968,27 @@ export function QuestionFormManager({opt,productId,allProducts}:{
             const index=latest.findIndex(item=>item.id===q.id),other=latest.findIndex(item=>item.id===neighbor.id);
             [latest[index],latest[other]]=[latest[other],latest[index]];
             const items=latest.map((item,i)=>({id:item.id,sortOrder:i+1}));
+            const engine=await import("@/lib/conditionalQuestionFlow");
+            const before=await refresh();
+            const issues=engine.studioNewStructureIssues(before,latest.map((item,i)=>({...item,sortOrder:i+1})));
+            if(issues.length)throw new Error("A movimentação quebraria vínculos: "+issues.join(" "));
             const result=await reorderQMut.mutateAsync({items});if(!result.success)throw new Error("Ordenação não confirmada.");
             const confirmed=await refresh(q.id);if(items.some(item=>!confirmed.some(v=>v.id===item.id&&v.sortOrder===item.sortOrder)))throw new Error("Confira a ordenação antes de repetir.");
           }))}>{dir==="up"?"Mover para cima":"Mover para baixo"}</button>)}
+
+        </div>
+      </details>
           <button type="button" disabled={!enabled} className={actionClass+" text-red-300"} onClick={()=>open(()=>void write(async()=>{
             const latest=await refresh();if(!latest.some(item=>item.id===q.id))throw new Error("Pergunta não encontrada.");
-            if(!window.confirm("Excluir esta pergunta? Revise também os filhos e caminhos vinculados."))return;
+            const engine=await import("@/lib/conditionalQuestionFlow");
+            const external=await readBlockingReferences();
+            const issues=engine.studioDeleteIssues(latest,q.id,external);
+            if(issues.length)throw new Error("Exclusão protegida. "+issues.join(" "));
+            if(!window.confirm("Excluir a pergunta «"+q.question+"»? Esta ação não pode ser desfeita pelo editor."))return;
             const result=await deleteQMut.mutateAsync({id:q.id});if(!result.success)throw new Error("Exclusão não confirmada.");
             const confirmed=await refresh();if(confirmed.some(item=>item.id===q.id))throw new Error("Confira a exclusão antes de repetir.");
             toast.success("Pergunta excluída!");
           }))}>Excluir pergunta</button>
-        </div>
-      </details>
     </div>,
     panel:(questions,refresh)=>{
       if(showCopyModal)return (
@@ -1196,6 +1256,12 @@ export function QuestionFormManager({opt,productId,allProducts}:{
                                 const live=latest.find(item=>item.id===q.id);
                                 if(!live||JSON.stringify(live)!==editBaseline.current)throw new Error("A pergunta mudou. Cancele e abra novamente antes de salvar.");
                                 const editedOptions=preserveEditedOptions(live,editQType,editQOptions,latest);
+                                const engine=await import("@/lib/conditionalQuestionFlow");
+                                const refs=await readBlockingReferences();
+                                if(refs===null)throw new Error("Não foi possível conferir as regras de bloqueio.");
+                                const projected=latest.map(item=>item.id===q.id?{...item,question:editQText,fieldType:editQType,options:editedOptions===undefined?item.options:editedOptions,parentQuestionId:editQParentId,triggerOption:editQTriggerOption.trim()||null}:item);
+                                const issues=engine.studioStructuralEditIssues(latest,projected,q.id,refs);
+                                if(issues.length)throw new Error(issues.join(" "));
                                 writeStarted=true;
                                 const result=await updateQMut.mutateAsync({
                                   id: q.id,
@@ -1243,7 +1309,7 @@ export function QuestionFormManager({opt,productId,allProducts}:{
   };
   return <section data-testid="unified-question-manager" className="rounded-xl border border-violet-500/30 bg-slate-950/70 p-4 space-y-3">
     <div><h3 className="text-sm font-bold text-violet-300">Perguntas do formulário ({opt.questions.length})</h3><p className="mt-1 text-xs text-slate-400">Crie perguntas, organize os caminhos e teste o formulário no mesmo lugar.</p></div>
-    <QuestionFlowEditor question={opt.questions[0]} questions={opt.questions} context={{optionId:opt.id,productId}} management={management} save={async(id,options)=>{const result=await updateQMut.mutateAsync({id,options});if(!result.success)throw new Error("Gravação não confirmada.");}}/>
+    <QuestionFlowEditor question={opt.questions[0]} questions={opt.questions} context={{optionId:opt.id,productId}} management={management} save={async(id,options,patch)=>{const result=await updateQMut.mutateAsync({id,options,...patch});if(!result.success)throw new Error("Gravação não confirmada.");}}/>
   </section>;
 }
 
