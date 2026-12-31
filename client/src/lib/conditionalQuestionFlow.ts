@@ -576,3 +576,115 @@ export function studioResponseChildLinkPatch<T extends FlowQuestion>(questions:T
   }
   return {flowExcludedChildren:next,...(shared?{flowAction:"continue",flowTarget:undefined,flowTargetSourceId:undefined,flowTargetPath:undefined,flowTargetMode:undefined}:{})};
 }
+
+
+// Complete option-copy planning. Resolve on the SOURCE graph, then translate
+// to explicit NEW ids; never guess a stale target from its display text.
+export type CopyBlockingRule = Record<string,unknown> & {questionId:number|string;answer:string};
+const copyRuleAnswer=(value:string)=>normalizeFlowValue(value).replace(/\s+/g," ");
+const copyRuleId=(id:number,answer:string)=>id+":"+answer.trim().toLocaleUpperCase("pt-BR");
+function copyId(map:Readonly<Record<number,number>>,id:number):number{
+  const next=map[id];
+  if(!Number.isSafeInteger(next)||next<=0)throw new Error("ID de destino não remapeado: "+id);
+  return next;
+}
+function readCopyManifest(raw:unknown):CopyBlockingRule[]{
+  if(raw===undefined||raw===null||raw==="")return [];
+  if(typeof raw!=="string")throw new Error("Regras de bloqueio não conferidas.");
+  let parsed:unknown;
+  try{parsed=JSON.parse(raw);}catch{throw new Error("Regras de bloqueio em formato inválido.");}
+  if(!Array.isArray(parsed)||parsed.some(r=>!r||typeof r!=="object"||Array.isArray(r)||
+    !Number.isSafeInteger(Number(r.questionId))||Number(r.questionId)<=0||
+    typeof r.answer!=="string"||!r.answer.trim()))throw new Error("Regras de bloqueio em formato inválido.");
+  return parsed;
+}
+export function studioCopySignature(questions:StudioQuestion[]):string{
+  const keys=["helpText","audioMinDurationSeconds","audioMaxDurationSeconds","allowAudioRerecord",
+    "allowAudioFileUpload","questionPresentation","questionAudioUrl","questionAudioStorageKey","showQuestionTextWithAudio"];
+  return JSON.stringify([studioSignature(questions),[...questions].sort((a,b)=>a.id-b.id).map(q=>{
+    const record=q as unknown as Record<string,unknown>;
+    return [q.id,...keys.map(key=>record[key]??null)];
+  })]);
+}
+function remapCopyOptions(source:StudioQuestion[],q:StudioQuestion,map:Readonly<Record<number,number>>):string|null{
+  const parsed=studioOptions(q);
+  if(!parsed.valid)throw new Error("Opções inválidas em "+q.question);
+  if(!parsed.rows.some(r=>r.flowAction==="jump"||r.flowAction==="finish_after"||r.flowExcludedChildren!==undefined))return q.options;
+  const raw=JSON.parse(q.options||"[]");
+  const byId=new Map(source.map(item=>[item.id,item]));
+  return JSON.stringify(raw.map((value:unknown)=>{
+    if(typeof value==="string")return value;
+    const row=value as StudioOption;
+    const next={...row};
+    if(row.flowAction==="jump"||row.flowAction==="finish_after"){
+      const actual=row.flowAction==="finish_after"?resolveFinishAfterTarget(source,q.id,row.label,row):
+        row.flowTargetMode==="shared_subquestion"?resolveSharedSubquestionTarget(source,q.id,row):null;
+      const targetId=actual?.id??(row.flowAction==="jump"&&row.flowTargetMode!=="shared_subquestion"?studioSelectedJumpTarget(source,q,row):undefined);
+      if(targetId===undefined)throw new Error("Destino inválido em "+q.question);
+      next.flowTarget=copyId(map,targetId);
+      if(actual){
+        next.flowTargetSourceId=copyId(map,q.id);
+        next.flowTargetPath=actual.path;
+      }else{
+        // Legacy principal jumps use a raw id. Do not retain stale path metadata.
+        delete next.flowTargetSourceId;delete next.flowTargetPath;
+      }
+    }
+    if(row.flowExcludedChildren!==undefined){
+      const refs=readConditionalChildReferences(row);
+      if(!refs)throw new Error("Vínculo removido inválido em "+q.question);
+      next.flowExcludedChildren=refs.map(ref=>{
+        const actual=resolveConditionalChildReference(source,q,ref);
+        const path=actual&&questionPath(actual,byId);
+        if(!actual||!path)throw new Error("Vínculo removido inválido em "+q.question);
+        return {sourceId:copyId(map,q.id),childId:copyId(map,actual.id),path:JSON.stringify(path)};
+      });
+    }
+    return next;
+  }));
+}
+export function remapStudioCopy(source:StudioQuestion[],map:Readonly<Record<number,number>>):StudioQuestion[]{
+  if(new Set(source.map(q=>q.id)).size!==source.length||
+     new Set(source.map(q=>copyId(map,q.id))).size!==source.length)throw new Error("Mapa de perguntas inválido.");
+  const copied=source.map(q=>({...q,id:copyId(map,q.id),
+    parentQuestionId:q.parentQuestionId?copyId(map,q.parentQuestionId):null,
+    options:remapCopyOptions(source,q,map)}));
+  const issues=studioAudit(copied);
+  if(issues.length)throw new Error("Cópia protegida. "+issues.map(x=>x.message).join(" "));
+  return copied;
+}
+export function planStudioCopy(source:StudioQuestion[],destination:StudioQuestion[],raw:unknown){
+  if(!source.length)throw new Error("O formulário de origem não tem perguntas.");
+  const sourceIds=new Set(source.map(q=>q.id)),destinationIds=new Set(destination.map(q=>q.id));
+  if(sourceIds.size!==source.length||destinationIds.size!==destination.length||
+     [...sourceIds].some(id=>!Number.isSafeInteger(id)||id<=0||destinationIds.has(id))||
+     [...destinationIds].some(id=>!Number.isSafeInteger(id)||id<=0))throw new Error("Origem e destino inconsistentes.");
+  const issues=studioAudit(source);
+  if(issues.length)throw new Error("Cópia protegida. "+issues.map(x=>x.message).join(" "));
+  // Exercise every reference before any database insert/delete.
+  remapStudioCopy(source,Object.fromEntries(source.map(q=>[q.id,q.id])));
+  const rules=readCopyManifest(raw);
+  const sourceRules=rules.filter(r=>sourceIds.has(Number(r.questionId)));
+  const answerKeys=new Set<string>();
+  for(const rule of sourceRules){
+    const q=source.find(item=>item.id===Number(rule.questionId))!;
+    const answer=copyRuleAnswer(rule.answer),key=q.id+":"+answer;
+    if(q.fieldType!=="select"||studioOptions(q).rows.filter(r=>copyRuleAnswer(r.label)===answer).length!==1||answerKeys.has(key))
+      throw new Error("Regra de bloqueio inválida ou duplicada em "+q.question);
+    answerKeys.add(key);
+  }
+  const replacedRules=rules.filter(r=>destinationIds.has(Number(r.questionId))).length;
+  return {sourceRules,replacedRules,retainedRules:rules.filter(r=>!destinationIds.has(Number(r.questionId)))};
+}
+export function remapStudioCopyManifest(plan:ReturnType<typeof planStudioCopy>,map:Readonly<Record<number,number>>){
+  const newIds=new Set(Object.values(map));
+  if(plan.retainedRules.some(r=>newIds.has(Number(r.questionId))))throw new Error("Novo ID já possui regra de bloqueio.");
+  const used=new Set(plan.retainedRules.map(r=>String(r.id??copyRuleId(Number(r.questionId),r.answer))));
+  const clones=plan.sourceRules.map(rule=>{
+    const questionId=copyId(map,Number(rule.questionId)),id=copyRuleId(questionId,rule.answer);
+    if(used.has(id))throw new Error("Identificador de bloqueio duplicado.");
+    used.add(id);
+    return {...rule,questionId,id};
+  });
+  return [...plan.retainedRules,...clones];
+}

@@ -62,7 +62,12 @@ for(const [engine,type] of [["chromium",chromium],["webkit",webkit]]){
     const input=req.postDataJSON().json;writes.push({proc,input});const i=rows.findIndex(q=>q.id===input.id);assert.ok(i>=0);rows.splice(i,1);return reply({success:true});
    }
    if(managed&&proc==="productQuestions.copyFromOption"&&req.method()==="POST"){
-    const input=req.postDataJSON().json;writes.push({proc,input});assert.deepEqual(input,{fromOptionId:21,toOptionId:20,toProductId:10});rows.splice(0,rows.length,q(99,"Pergunta importada",0,"text",null));return reply({success:true,count:1});
+    const input=req.postDataJSON().json;writes.push({proc,input});
+    assert.deepEqual({fromOptionId:input.fromOptionId,toOptionId:input.toOptionId,toProductId:input.toProductId},{fromOptionId:21,toOptionId:20,toProductId:10});
+    assert.equal(input.confirmReplaceRules,true);assert.equal(input.expectedBlockingManifest,"");
+    assert.ok(input.expectedSourceSignature.includes("Pergunta importada"));
+    assert.ok(input.expectedDestinationSignature.includes("Pergunta inicial"));
+    rows.splice(0,rows.length,q(199,"Pergunta importada",0,"text",null));return reply({success:true,count:1,copiedRules:0,audioFailures:[]});
    }
    unexpected.push(proc);return route.fulfill({status:404,body:"Unexpected procedure"});
   });

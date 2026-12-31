@@ -852,25 +852,44 @@ export async function listOptionQuestions(optionId: number): Promise<ProductQues
 }
 
 /** Atomic replacement of copied questions. Every copied question receives a new id. */
-export async function copyOptionQuestionsIndependently(fromOptionId: number, toOptionId: number, toProductId: number) {
+export async function copyOptionQuestionsIndependently(fromOptionId: number, toOptionId: number, toProductId: number, confirmation: {
+  expectedSourceSignature: string; expectedDestinationSignature: string; expectedBlockingManifest: string; confirmReplaceRules: boolean;
+}) {
   const db = await getDb();
   if (!db) throw new Error('Banco indisponível');
   if (fromOptionId === toOptionId) throw new Error('Origem e destino devem ser diferentes');
+  const engine = await import("../client/src/lib/conditionalQuestionFlow");
   return db.transaction(async tx => {
-    const [target] = await tx.select().from(productOptions).where(eq(productOptions.id, toOptionId)).limit(1);
-    const [sourceOption] = await tx.select().from(productOptions).where(eq(productOptions.id, fromOptionId)).limit(1);
+    // Serialize copies and take current snapshots under locks.
+    const key = "question_blocking_manifest_rules_v1";
+    const [setting] = await tx.select().from(siteSettings).where(eq(siteSettings.settingKey,key)).for("update");
+    const raw = setting?.settingValue || "";
+    const options = await tx.select().from(productOptions).where(inArray(productOptions.id,[fromOptionId,toOptionId])).orderBy(asc(productOptions.id)).for("update");
+    const target = options.find(item=>item.id===toOptionId);
+    const sourceOption = options.find(item=>item.id===fromOptionId);
     if (!target || !sourceOption || target.productId !== toProductId)
       throw new Error('Produto ou opção de origem/destino inválidos');
     const source = await tx.select().from(productQuestions)
       .where(eq(productQuestions.optionId, fromOptionId))
-      .orderBy(asc(productQuestions.sortOrder), asc(productQuestions.id));
+      .orderBy(asc(productQuestions.sortOrder), asc(productQuestions.id)).for("update");
     if (!source.length) throw new Error('A opção de origem não possui perguntas');
     if (source.some(q => q.productId !== sourceOption.productId))
       throw new Error('Pergunta de origem vinculada ao produto errado');
     const byId = new Set(source.map(q => q.id));
     if (source.some(q => q.parentQuestionId && !byId.has(q.parentQuestionId)))
       throw new Error('Árvore de origem contém vínculos externos');
-    const oldDest = await tx.select().from(productQuestions).where(eq(productQuestions.optionId, toOptionId));
+    const oldDest = await tx.select().from(productQuestions).where(eq(productQuestions.optionId, toOptionId)).for("update");
+    if (oldDest.some(q=>q.productId!==toProductId)) throw new Error("Pergunta de destino vinculada ao produto errado.");
+    if (oldDest.length) {
+      const ids=oldDest.map(q=>q.id),idSet=new Set(ids);
+      const children=await tx.select({id:productQuestions.id}).from(productQuestions).where(inArray(productQuestions.parentQuestionId,ids)).for("update");
+      if(children.some(q=>!idSet.has(q.id)))throw new Error("O destino possui subperguntas de outro formulário vinculadas.");
+    }
+    if(engine.studioCopySignature(source)!==confirmation.expectedSourceSignature||
+       engine.studioCopySignature(oldDest)!==confirmation.expectedDestinationSignature||
+       raw!==confirmation.expectedBlockingManifest)throw new Error("O formulário ou as regras mudaram. Confira novamente antes de copiar.");
+    const plan=engine.planStudioCopy(source,oldDest,raw);
+    if(plan.replacedRules&&!confirmation.confirmReplaceRules)throw new Error("Confirme a substituição das regras de bloqueio do destino.");
     const pending = [...source];
     const idMap: Record<number, number> = {};
     while (pending.length) {
@@ -891,8 +910,20 @@ export async function copyOptionQuestionsIndependently(fromOptionId: number, toO
       });
       idMap[q.id] = Number(result[0].insertId);
     }
+    const copied=engine.remapStudioCopy(source,idMap);
+    if(copied.some(q=>byId.has(q.id)||oldDest.some(item=>item.id===q.id)))throw new Error("A cópia precisa de novos IDs independentes.");
+    for(const q of copied){
+      const original=source.find(item=>idMap[item.id]===q.id)!;
+      if(q.options!==original.options)await tx.update(productQuestions).set({options:q.options}).where(eq(productQuestions.id,q.id));
+    }
+    if(plan.sourceRules.length||plan.replacedRules){
+      const manifest=JSON.stringify(engine.remapStudioCopyManifest(plan,idMap));
+      if(Buffer.byteLength(manifest,"utf8")>65535)throw new Error("Limite de armazenamento das regras de bloqueio excedido.");
+      if(!setting)throw new Error("Configuração de bloqueios não encontrada.");
+      await tx.update(siteSettings).set({settingValue:manifest}).where(eq(siteSettings.id,setting.id));
+    }
     if (oldDest.length) await tx.delete(productQuestions).where(inArray(productQuestions.id, oldDest.map(q => q.id)));
-    return { count: source.length, sourceQuestions: source, questionIdMap: idMap };
+    return { count: source.length, sourceQuestions: source, questionIdMap: idMap, copiedRules:plan.sourceRules.length };
   });
 }
 
