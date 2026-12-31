@@ -272,3 +272,39 @@ describe("saved questionnaire completion messages",()=>{
     expect(home).not.toContain("{questionFlowEndMessage}");
   });
 });
+
+
+describe("administrative structural edit safety",()=>{
+  it("keeps dependent branches and blocking references protected, even with old spelling",async()=>{
+    const {studioBlockingReferences,studioStructuralEditIssues,studioDeleteIssues}=await import("../client/src/lib/conditionalQuestionFlow");
+    const first={...q(1,"Escolha",0,null,null,"select",JSON.stringify([{label:"A",color:"#123456"},{label:"OUTRA"}])),isRequired:1};
+    const child={...q(2,"Detalhe",1,1,"A"),isRequired:1};
+    const tree=[first,child];
+    const refs=studioBlockingReferences(JSON.stringify([{questionId:1,answer:"OUTRA"}]));
+    expect(refs).toEqual([{questionId:1,answer:"OUTRA"}]);
+    const rename=(label:string)=>[{...first,options:JSON.stringify([{label,color:"#123456"},{label:"OUTRA"}])},child];
+    expect(studioStructuralEditIssues(tree,rename("B"),1,refs).join(" ")).toContain("Subperguntas vinculadas");
+    const removed=[{...first,options:JSON.stringify([{label:"A",color:"#123456"},{label:"B"}])},child];
+    expect(studioStructuralEditIssues(tree,removed,1,refs).join(" ")).toContain("regra de bloqueio");
+    expect(studioStructuralEditIssues(tree,removed,1,[])).toEqual([]);
+    expect(studioDeleteIssues(tree,1,refs).join(" ")).toContain("Subperguntas vinculadas");
+    expect(studioDeleteIssues(tree,1,refs).join(" ")).toContain("regras de bloqueio");
+    expect(studioDeleteIssues(tree,2,[])).toEqual([]);
+    expect(studioBlockingReferences("[{}]")).toBeNull();
+    expect(studioDeleteIssues(tree,2,null)).not.toEqual([]);
+  });
+});
+
+describe("administrative copy safety",()=>{
+  it("blocks replacement with external references and rejects raw destination IDs",async()=>{
+    const {studioCopyIssues}=await import("../client/src/lib/conditionalQuestionFlow");
+    const root={...q(1,"Origem",0,null,null,"select",JSON.stringify([{label:"A"},{label:"B"}])),isRequired:1};
+    const later={...q(2,"Destino interno",1),isRequired:1};
+    const dest={...q(9,"Formulário atual",0),isRequired:1};
+    expect(studioCopyIssues([root,later],[dest],[])).toEqual([]);
+    expect(studioCopyIssues([root,later],[dest],[{questionId:9,answer:"X"}]).join(" ")).toContain("destino possui bloqueios");
+    expect(studioCopyIssues([root,later],[dest],[{questionId:1,answer:"A"}]).join(" ")).toContain("origem possui bloqueios");
+    const linked={...root,options:JSON.stringify([{label:"A",flowAction:"jump",flowTarget:2},{label:"B"}])};
+    expect(studioCopyIssues([linked,later],[dest],[]).join(" ")).toContain("ID que a cópia atual não remapeia");
+  });
+});

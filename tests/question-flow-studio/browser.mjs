@@ -40,8 +40,9 @@ for(const [engine,type] of [["chromium",chromium],["webkit",webkit]]){
    if(url.origin!==origin)return route.abort();
    if(!url.pathname.startsWith("/mock-trpc/"))return route.continue();
    const proc=url.pathname.split("/").pop(),reply=data=>route.fulfill({contentType:"application/json",body:JSON.stringify({result:{data:{json:data}}})});
+   if(proc==="settings.getAll"&&req.method()==="GET")return reply({});
    if(proc==="productQuestions.listByOption"&&req.method()==="GET"){
-    const input=JSON.parse(url.searchParams.get("input")||"{}").json;assert.equal(input.optionId,20);
+    const input=JSON.parse(url.searchParams.get("input")||"{}").json;if(managed&&input.optionId===21)return reply([{...q(99,"Pergunta importada",0,"text",null),optionId:21}]);assert.equal(input.optionId,20);
     if(conflictOnRead){conflictOnRead=false;rows[3].question="Pergunta alterada por outro ADM";}
     return reply(rows);
    }
@@ -156,7 +157,7 @@ for(const [engine,type] of [["chromium",chromium],["webkit",webkit]]){
    await rules.waitFor({state:"visible"});await list.waitFor({state:"hidden"});await preview.waitFor({state:"hidden"});
    assert.equal(writes.length,beforeViewWrites);
    await studio.screenshot({path:path.join(shots,name+"-simple-edit.png"),animations:"disabled"});
-   await rules.getByRole("button",{name:"Editar pergunta",exact:true}).click();
+   await rules.getByRole("button",{name:"Configurações avançadas",exact:true}).click();
    const edit=rules.getByTestId("studio-managed-edit");
    await edit.getByRole("textbox",{name:"Texto da pergunta",exact:true}).fill("Pergunta inicial editada");
    await edit.getByRole("button",{name:"Salvar",exact:true}).click();
@@ -176,7 +177,16 @@ for(const [engine,type] of [["chromium",chromium],["webkit",webkit]]){
    assert.equal(JSON.parse(rows.at(-1).options)[1].blocking,true);
    await studio.screenshot({path:path.join(shots,name+"-unified.png"),animations:"disabled"});
    await rules.getByText("Mais ações",{exact:true}).click();
-   await rules.getByRole("button",{name:"Copiar para nova pergunta",exact:true}).click();
+   // The destructive action and the expanded copy menu must occupy
+   // separate rows, including at 390px. Do not bypass pointer hit testing.
+   const actionArea=rules.getByTestId("studio-question-actions");
+   const copyAction=actionArea.getByRole("button",{name:"Copiar para nova pergunta",exact:true});
+   const deleteAction=actionArea.getByRole("button",{name:"Excluir pergunta",exact:true});
+   await copyAction.scrollIntoViewIfNeeded();
+   const copyRect=await copyAction.boundingBox(),deleteRect=await deleteAction.boundingBox();
+   assert.ok(copyRect&&deleteRect,"Both actions must be rendered");
+   assert.ok(copyRect.y>=deleteRect.y+deleteRect.height-1,"Copy and delete actions must not overlap");
+   await copyAction.click();
    assert.equal(await rules.getByRole("textbox",{name:"Texto da nova pergunta",exact:true}).inputValue(),"Nova subpergunta unificada");
    await rules.getByTestId("studio-managed-create").getByRole("button",{name:"Cancelar",exact:true}).click();
    await rules.getByText("Mais ações",{exact:true}).click();
@@ -189,13 +199,18 @@ for(const [engine,type] of [["chromium",chromium],["webkit",webkit]]){
    const menu=rules.getByTestId("studio-more-actions");
    assert.equal(await menu.getAttribute("open"),null);
    await menu.locator("summary").click();
+   const beforeReorder=writes.length;
    await menu.getByRole("button",{name:"Mover para baixo",exact:true}).click();
-   await page.waitForFunction(()=>{
-     const buttons=Array.from(document.querySelectorAll('[data-testid="question-studio-list"] [data-testid^="studio-question-"]'));
-     return buttons[0]?.getAttribute("data-testid")==="studio-question-3"&&!document.querySelector('[data-testid="question-studio"] button[aria-label="Fechar construtor"]')?.disabled;
-   });
+   await studio.getByRole("alert").filter({hasText:/A movimentação quebraria vínculos/}).waitFor();
+   assert.equal(writes.length,beforeReorder);
+   assert.deepEqual(rows.filter(q=>!q.parentQuestionId).map(q=>q.id),[1,3,4]);
+   // Moving an unrelated principal is safe; the two saved jumps still point forward.
+   await showArea("Lista de perguntas");await list.getByTestId("studio-question-4").click();
+   await rules.getByTestId("studio-more-actions").locator("summary").click();
+   await rules.getByRole("button",{name:"Mover para cima",exact:true}).click();
+   await studio.getByText("Ordem atualizada e conferida.",{exact:true}).waitFor();
    assert.equal(writes.at(-1).proc,"productQuestions.reorder");
-   assert.deepEqual(rows.filter(q=>!q.parentQuestionId).map(q=>q.id),[3,1,4]);
+   assert.deepEqual(rows.filter(q=>!q.parentQuestionId).map(q=>q.id),[1,4,3]);
    assert.deepEqual(rows.filter(q=>q.parentQuestionId===1).map(q=>q.id),[2,5]);
    assert.deepEqual(JSON.parse(rows.find(q=>q.id===1).options),saved);
    await showArea("Lista de perguntas");
@@ -237,7 +252,7 @@ for(const [engine,type] of [["chromium",chromium],["webkit",webkit]]){
    const saveBar=studio.getByTestId("studio-save-bar");
    await saveBar.getByRole("button",{name:"Salvar alterações",exact:true}).waitFor({state:"visible"});
    await saveBar.getByRole("button",{name:"Salvar alterações",exact:true}).click();
-   await studio.getByText("Fluxos desta pergunta salvos e conferidos.",{exact:true}).waitFor();
+   await studio.getByText("Pergunta e respostas salvas e conferidas.",{exact:true}).waitFor();
    assert.equal(writes.length,beforeShared+1);
    assert.equal(rows.length,4);assert.equal(rows[2].parentQuestionId,2);assert.equal(rows[2].triggerOption,"OUTRA");
    const sharedRows=JSON.parse(rows[1].options);
@@ -249,8 +264,7 @@ for(const [engine,type] of [["chromium",chromium],["webkit",webkit]]){
    await finishRow.getByRole("button",{name:"Configurar resposta OUTRA",exact:true}).click();
    assert.equal(await rules.getByLabel("Ação quando responder 1",{exact:true}).count(),0);
    const beforeFinish=writes.length;
-   await finishRow.getByRole("button",{name:"Finalizar perguntas",exact:true}).click();
-   await finishRow.getByRole("checkbox",{name:"Mostrar mensagem antes do cadastro quando responder OUTRA"}).check();
+   await finishRow.getByRole("combobox",{name:"Ação quando responder OUTRA",exact:true}).selectOption("message");
    await finishRow.getByRole("textbox",{name:"Mensagem quando responder OUTRA"}).fill("Seu questionário foi concluído.");
    await finishRow.getByRole("combobox",{name:"Ação quando responder OUTRA",exact:true}).selectOption("finish_after");
    await saveBar.getByText("Resposta OUTRA: Escolha a última pergunta antes de salvar.",{exact:true}).waitFor();
@@ -260,7 +274,7 @@ for(const [engine,type] of [["chromium",chromium],["webkit",webkit]]){
    await showArea("Lista de perguntas");
    assert.equal(writes.length,beforeFinish);
    await saveBar.getByRole("button",{name:"Salvar alterações",exact:true}).click();
-   await studio.getByText("Fluxos desta pergunta salvos e conferidos.",{exact:true}).waitFor();
+   await studio.getByText("Pergunta e respostas salvas e conferidas.",{exact:true}).waitFor();
    assert.equal(writes.length,beforeFinish+1);
    const finishSaved=JSON.parse(rows[1].options);
    assert.equal(finishSaved[2].flowAction,"finish_after");assert.equal(finishSaved[2].flowTarget,3);
@@ -268,16 +282,16 @@ for(const [engine,type] of [["chromium",chromium],["webkit",webkit]]){
    assert.equal(finishSaved[1].flowTargetMode,"shared_subquestion");
    await showArea("Editar pergunta");
    // Clicking the already selected group must not erase its configured endpoint.
-   await finishRow.getByRole("button",{name:"Finalizar perguntas",exact:true}).click();
    const finishAction=finishRow.getByRole("combobox",{name:"Ação quando responder OUTRA",exact:true});
+   await finishAction.selectOption("finish_after");
    assert.equal(await finishAction.inputValue(),"finish_after");
    assert.equal(await finishRow.getByRole("combobox",{name:"Última pergunta quando responder OUTRA",exact:true}).inputValue(),"3");
    assert.equal(await saveBar.getByRole("button",{name:"Salvar alterações",exact:true}).isDisabled(),true);
    await finishAction.selectOption("finish");
-   await finishRow.getByRole("checkbox",{name:"Mostrar mensagem antes do cadastro quando responder OUTRA"}).check();
+   await finishAction.selectOption("message");
    assert.equal(await finishRow.getByRole("textbox",{name:"Mensagem quando responder OUTRA"}).inputValue(),"Seu questionário foi concluído.");
    await saveBar.getByRole("button",{name:"Salvar alterações",exact:true}).click();
-   await studio.getByText("Fluxos desta pergunta salvos e conferidos.",{exact:true}).waitFor();
+   await studio.getByText("Pergunta e respostas salvas e conferidas.",{exact:true}).waitFor();
    assert.equal(JSON.parse(rows[1].options)[2].flowAction,"message");
    assert.equal(writes.length,beforeFinish+2);
    await studio.screenshot({path:path.join(shots,name+"-clear-actions.png"),animations:"disabled"});
@@ -298,7 +312,7 @@ for(const [engine,type] of [["chromium",chromium],["webkit",webkit]]){
    assert.equal(writes.length,startMessages);
    await legacy.fill("Texto de conclusão atualizado.");
    await saveBar.getByRole("button",{name:"Salvar alterações",exact:true}).click();
-   await studio.getByText("Fluxos desta pergunta salvos e conferidos.",{exact:true}).waitFor();
+   await studio.getByText("Pergunta e respostas salvas e conferidas.",{exact:true}).waitFor();
    assert.equal(writes.length,startMessages+1);
    const edited=JSON.parse(rows[1].options);
    assert.deepEqual(edited.slice(0,2),originalRows.slice(0,2));
@@ -319,7 +333,7 @@ for(const [engine,type] of [["chromium",chromium],["webkit",webkit]]){
    await rules.getByTestId("studio-message-editor-2").getByRole("button",{name:"Remover mensagem",exact:true}).click();
    assert.equal(writes.length,startMessages+1);
    await saveBar.getByRole("button",{name:"Salvar alterações",exact:true}).click();
-   await studio.getByText("Fluxos desta pergunta salvos e conferidos.",{exact:true}).waitFor();
+   await studio.getByText("Pergunta e respostas salvas e conferidas.",{exact:true}).waitFor();
    assert.equal(writes.length,startMessages+2);
    const removed=JSON.parse(rows[1].options);
    assert.equal(removed[2].flowAction,"finish");assert.equal(removed[2].flowMessage,undefined);
@@ -344,14 +358,65 @@ for(const [engine,type] of [["chromium",chromium],["webkit",webkit]]){
    assert.equal(await dormant.inputValue(),"Texto antigo guardado");
    await dormant.fill("");await dormant.fill("Texto guardado atualizado");
    await saveBar.getByRole("button",{name:"Salvar alterações",exact:true}).click();
-   await studio.getByText("Fluxos desta pergunta salvos e conferidos.",{exact:true}).waitFor();
+   await studio.getByText("Pergunta e respostas salvas e conferidas.",{exact:true}).waitFor();
    const dormantSaved=JSON.parse(rows[1].options);
    assert.deepEqual(dormantSaved,[{...removed[0],flowMessage:"Texto guardado atualizado"},...removed.slice(1)]);
    await rules.getByTestId("studio-message-editor-0").getByRole("button",{name:"Remover mensagem",exact:true}).click();
    await saveBar.getByRole("button",{name:"Salvar alterações",exact:true}).click();
-   await studio.getByText("Fluxos desta pergunta salvos e conferidos.",{exact:true}).waitFor();
+   await studio.getByText("Pergunta e respostas salvas e conferidas.",{exact:true}).waitFor();
    assert.deepEqual(JSON.parse(rows[1].options),removed);
    assert.equal(writes.length,startMessages+4);
+   await studio.getByRole("button",{name:"Fechar construtor"}).click();
+   rows.splice(0,rows.length,q(1,"Escolha inicial",0,"select",JSON.stringify([{label:"A",color:"#22c55e"},{label:"ERRO",custom:{keep:1}}])),q(2,"Detalhe vinculado",1,"text",null,1,"A"));
+   await page.reload();
+   await page.getByRole("button",{name:"Gerenciar perguntas",exact:true}).click();
+   await list.getByTestId("studio-question-1").click();
+   const countBefore=writes.length;
+   await rules.getByRole("textbox",{name:"Texto da pergunta (edição direta)",exact:true}).fill("Escolha revisada");
+   await rules.getByRole("button",{name:"Configurar resposta ERRO",exact:true}).click();
+   await rules.getByRole("textbox",{name:"Texto da resposta 2",exact:true}).fill("CERTO");
+   await rules.getByRole("button",{name:"+ Adicionar resposta",exact:true}).click();
+   await rules.getByRole("textbox",{name:"Texto da resposta 3",exact:true}).fill("OUTRA");
+   await rules.getByRole("combobox",{name:"Ação quando responder OUTRA",exact:true}).selectOption("message");
+   await rules.getByRole("textbox",{name:"Mensagem quando responder OUTRA",exact:true}).fill("Mensagem nova.");
+   assert.equal(writes.length,countBefore);
+   await saveBar.getByRole("button",{name:"Salvar alterações",exact:true}).click();
+   await studio.getByText("Pergunta e respostas salvas e conferidas.",{exact:true}).waitFor();
+   assert.equal(writes.length,countBefore+1);
+   assert.equal(rows[0].question,"Escolha revisada");
+   assert.deepEqual(JSON.parse(rows[0].options),[{label:"A",color:"#22c55e"},{label:"CERTO",custom:{keep:1}},{label:"OUTRA",flowAction:"message",flowMessage:"Mensagem nova."}]);
+   await rules.getByRole("button",{name:"Configurar resposta A",exact:true}).click();
+   await rules.getByRole("textbox",{name:"Texto da resposta 1",exact:true}).fill("ALTERADA");
+   await saveBar.getByText(/Subperguntas vinculadas: Detalhe vinculado/).waitFor();
+   assert.equal(await saveBar.getByRole("button",{name:"Salvar alterações",exact:true}).isDisabled(),true);
+   await saveBar.getByRole("button",{name:"Descartar",exact:true}).click();
+   await rules.getByRole("button",{name:"Excluir pergunta",exact:true}).click();
+   await studio.getByRole("alert").filter({hasText:/Exclusão protegida/}).waitFor();
+   assert.equal(writes.length,countBefore+1);
+   await rules.getByRole("button",{name:"Configurar resposta CERTO",exact:true}).click();
+   page.once("dialog",d=>d.accept());
+   await rules.getByRole("button",{name:"Excluir resposta 2",exact:true}).click();
+   assert.equal(writes.length,countBefore+1);
+   await saveBar.getByRole("button",{name:"Salvar alterações",exact:true}).click();
+   await studio.getByText("Pergunta e respostas salvas e conferidas.",{exact:true}).waitFor();
+   assert.equal(writes.length,countBefore+2);
+   assert.deepEqual(JSON.parse(rows[0].options).map(r=>r.label),["A","OUTRA"]);
+   assert.equal(rows[1].triggerOption,"A");
+   await studio.screenshot({path:path.join(shots,name+"-direct-edit.png"),animations:"disabled"});
+   // Editing only the text must not serialize the saved options or silently
+   // modify an existing unrelated invalid destination.
+   rows[0].options=JSON.stringify([{label:"A",flowAction:"jump",flowTarget:999},{label:"OUTRA",flowAction:"message",flowMessage:"Mensagem nova."}]);
+   const rawBeforeTextEdit=rows[0].options;
+   await studio.getByRole("button",{name:"Fechar construtor"}).click();
+   await page.reload();
+   await page.getByRole("button",{name:"Gerenciar perguntas",exact:true}).click();
+   await list.getByTestId("studio-question-1").click();
+   await rules.getByRole("textbox",{name:"Texto da pergunta (edição direta)",exact:true}).fill("Somente enunciado");
+   await saveBar.getByRole("button",{name:"Salvar alterações",exact:true}).click();
+   await studio.getByText("Pergunta e respostas salvas e conferidas.",{exact:true}).waitFor();
+   assert.equal(writes.length,countBefore+3);
+   assert.deepEqual(writes.at(-1).input,{id:1,question:"Somente enunciado"});
+   assert.equal(rows[0].options,rawBeforeTextEdit);
    assert.deepEqual(errors,[]);assert.deepEqual(unexpected,[]);
    results.push({name,status:"passed"});console.log("PASS "+name);
   }catch(error){results.push({name,status:"failed",error:String(error)});console.error("FAIL "+name+" "+error.stack);await page.screenshot({path:path.join(shots,name+"-failure.png")}).catch(()=>{});}
