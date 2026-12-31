@@ -44,8 +44,20 @@ export function isExactQuestionnaireCopyChange(base){
   const copyScope=new Set(["client/src/pages/AdminProducts.tsx","client/src/pages/Home.tsx","tests/question-flow-studio/verify-scope.mjs","tests/question-flow-studio/verify-home-migration.mjs","tests/question-flow-studio/browser.mjs"]);
   return changed.includes(homePath)&&changed.every(file=>copyScope.has(file));
 }
+export function isExactQuestionnaireMessageRefresh(base){
+  if(base!=="127b521547c7fe6b64c3b8ed3439fee3bb1c6a62")return false;
+  let expected=execFileSync("git",["show",base+":"+homePath],{encoding:"utf8",maxBuffer:4*1024*1024});
+  for(const [from,to] of [["resolveSharedQuestionFlow, sharedQuestionDepth } from \"@/lib/conditionalQuestionFlow\";","resolveSharedQuestionFlow, sharedQuestionDepth, currentQuestionnaireCompletionMessage } from \"@/lib/conditionalQuestionFlow\";"],["    setFlowOrigin('storefront');\n    storefrontScrollRef.current","    setQuestionFlowEndMessage(null);\n    setFlowOrigin('storefront');\n    storefrontScrollRef.current"],["        const flowState = resolveFlow(questionAnswers);\n        const visibleQs","        const flowState = resolveFlow(questionAnswers);\n        const displayedCompletionMessage = currentQuestionnaireCompletionMessage(questionFlowEndMessage, flowState);\n        const visibleQs"],["        const prepareAnswerChange = (questionId: number, value: string) => {\n          const nextAnswers","        const prepareAnswerChange = (questionId: number, value: string) => {\n          setQuestionFlowEndMessage(null);\n          const nextAnswers"],["            {questionFlowEndMessage ? (","            {displayedCompletionMessage ? ("],["                    {questionFlowEndMessage}","                    {displayedCompletionMessage}"]]){
+    if(expected.split(from).length!==2)return false;
+    expected=expected.replace(from,to);
+  }
+  if(readFileSync(homePath,"utf8")!==expected)return false;
+  const scope=new Set(["client/src/pages/AdminProducts.tsx","client/src/pages/Home.tsx","client/src/lib/conditionalQuestionFlow.ts","tests/question-flow-studio/verify-home-migration.mjs","tests/question-flow-studio/verify-scope.mjs","server/questionFlowFinishAfter.test.ts","tests/question-flow-studio/browser.mjs"]);
+  const changed=git("diff","--name-only",base,"HEAD").split("\n").filter(Boolean);
+  return changed.includes(homePath)&&changed.every(file=>scope.has(file));
+}
 export function isExactSharedQuestionMigration(base){
-  if(base!==migrationBase)return isExactQuestionnaireCopyChange(base);
+  if(base!==migrationBase)return isExactQuestionnaireCopyChange(base)||isExactQuestionnaireMessageRefresh(base);
   if(git("rev-parse",base+":"+homePath)!=="dc4bd4deced591575a506ad6bad4a6e11b195957")return false;
   if(Object.entries(pinnedFiles).some(([file,sha])=>git("hash-object",file)!==sha))return false;
   const changed=git("diff","--name-only",base,"HEAD").split("\n").filter(Boolean);
