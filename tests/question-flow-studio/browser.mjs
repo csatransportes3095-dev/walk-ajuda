@@ -281,6 +281,46 @@ for(const [engine,type] of [["chromium",chromium],["webkit",webkit]]){
    assert.equal(JSON.parse(rows[1].options)[2].flowAction,"message");
    assert.equal(writes.length,beforeFinish+2);
    await studio.screenshot({path:path.join(shots,name+"-clear-actions.png"),animations:"disabled"});
+   // An existing message on a non-first answer must be discoverable,
+   // editable, verified on re-entry and removable without changing its
+   // sibling paths or silently activating stored inactive text.
+   const originalRows=JSON.parse(rows[1].options);
+   const startMessages=writes.length;
+   await studio.getByRole("button",{name:"Fechar construtor"}).click();
+   await page.reload();
+   await page.getByRole("button",{name:"Gerenciar perguntas",exact:true}).click();
+   await studio.getByRole("button",{name:"Mensagens salvas (1)",exact:true}).click();
+   const messages=list.getByRole("region",{name:"Mensagens salvas do formulário"});
+   await messages.getByText("Seu questionário foi concluído.",{exact:true}).waitFor();
+   await messages.getByTestId("studio-saved-message-2-2").click();
+   const legacy=rules.getByRole("textbox",{name:"Mensagem quando responder OUTRA",exact:true});
+   assert.equal(await legacy.inputValue(),"Seu questionário foi concluído.");
+   assert.equal(writes.length,startMessages);
+   await legacy.fill("Texto de conclusão atualizado.");
+   await saveBar.getByRole("button",{name:"Salvar alterações",exact:true}).click();
+   await studio.getByText("Fluxos desta pergunta salvos e conferidos.",{exact:true}).waitFor();
+   assert.equal(writes.length,startMessages+1);
+   const edited=JSON.parse(rows[1].options);
+   assert.deepEqual(edited.slice(0,2),originalRows.slice(0,2));
+   assert.equal(edited[2].flowMessage,"Texto de conclusão atualizado.");
+   await studio.getByRole("button",{name:"Fechar construtor"}).click();
+   await page.reload();
+   await page.getByRole("button",{name:"Gerenciar perguntas",exact:true}).click();
+   await studio.getByRole("button",{name:"Mensagens salvas (1)",exact:true}).click();
+   await messages.getByText("Texto de conclusão atualizado.",{exact:true}).waitFor();
+   assert.equal(await messages.getByText("Seu questionário foi concluído.",{exact:true}).count(),0);
+   await messages.getByTestId("studio-saved-message-2-2").click();
+   assert.equal(await legacy.inputValue(),"Texto de conclusão atualizado.");
+   await rules.getByTestId("studio-message-editor-2").getByRole("button",{name:"Remover mensagem",exact:true}).click();
+   assert.equal(writes.length,startMessages+1);
+   await saveBar.getByRole("button",{name:"Salvar alterações",exact:true}).click();
+   await studio.getByText("Fluxos desta pergunta salvos e conferidos.",{exact:true}).waitFor();
+   assert.equal(writes.length,startMessages+2);
+   const removed=JSON.parse(rows[1].options);
+   assert.equal(removed[2].flowAction,"finish");assert.equal(removed[2].flowMessage,undefined);
+   assert.deepEqual(removed.slice(0,2),originalRows.slice(0,2));
+   assert.equal(await studio.getByRole("button",{name:"Mensagens salvas (1)",exact:true}).count(),0);
+   await studio.screenshot({path:path.join(shots,name+"-message-removed.png"),animations:"disabled"});
    assert.deepEqual(errors,[]);assert.deepEqual(unexpected,[]);
    results.push({name,status:"passed"});console.log("PASS "+name);
   }catch(error){results.push({name,status:"failed",error:String(error)});console.error("FAIL "+name+" "+error.stack);await page.screenshot({path:path.join(shots,name+"-failure.png")}).catch(()=>{});}
