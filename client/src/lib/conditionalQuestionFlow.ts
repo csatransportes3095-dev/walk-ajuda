@@ -393,3 +393,11 @@ export function sharedQuestionDepth(questions:FlowQuestion[],id:number):number{
   }
   return depth;
 }
+
+
+// A completed screen is a UI marker, not the source of truth for its text.
+// The selected option is refreshed from the catalog; never render the old
+// captured string after its rule changes or is removed.
+export function currentQuestionnaireCompletionMessage(openMessage:string|null,flow:{ended:boolean;message:string|null}):string|null{
+  return openMessage&&flow.ended?flow.message||null:null;
+}
