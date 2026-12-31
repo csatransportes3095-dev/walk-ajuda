@@ -294,3 +294,17 @@ describe("administrative structural edit safety",()=>{
     expect(studioDeleteIssues(tree,2,null)).not.toEqual([]);
   });
 });
+
+describe("administrative copy safety",()=>{
+  it("blocks replacement with external references and rejects raw destination IDs",async()=>{
+    const {studioCopyIssues}=await import("../client/src/lib/conditionalQuestionFlow");
+    const root={...q(1,"Origem",0,null,null,"select",JSON.stringify([{label:"A"},{label:"B"}])),isRequired:1};
+    const later={...q(2,"Destino interno",1),isRequired:1};
+    const dest={...q(9,"Formulário atual",0),isRequired:1};
+    expect(studioCopyIssues([root,later],[dest],[])).toEqual([]);
+    expect(studioCopyIssues([root,later],[dest],[{questionId:9,answer:"X"}]).join(" ")).toContain("destino possui bloqueios");
+    expect(studioCopyIssues([root,later],[dest],[{questionId:1,answer:"A"}]).join(" ")).toContain("origem possui bloqueios");
+    const linked={...root,options:JSON.stringify([{label:"A",flowAction:"jump",flowTarget:2},{label:"B"}])};
+    expect(studioCopyIssues([linked,later],[dest],[]).join(" ")).toContain("ID que a cópia atual não remapeia");
+  });
+});
