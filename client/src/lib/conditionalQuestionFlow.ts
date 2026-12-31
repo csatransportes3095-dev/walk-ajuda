@@ -449,3 +449,27 @@ export function studioDeleteIssues(questions:StudioQuestion[],id:number,external
   if(sources.size)issues.push("Destino de regras em: "+questions.filter(q=>sources.has(q.id)).map(q=>q.question).join("; ")+".");
   return [...issues,...studioNewStructureIssues(questions,questions.filter(q=>q.id!==id))];
 }
+
+
+// Until copy can remap all external and ID-only references transactionally,
+// do not claim a lossy replacement succeeded. Preserve both forms unchanged.
+export function studioCopyIssues(source:StudioQuestion[],destination:StudioQuestion[],external:StudioBlockingReference[]|null):string[]{
+  if(external===null)return ["Não foi possível conferir as regras de bloqueio."];
+  if(!source.length)return ["O formulário de origem não tem perguntas."];
+  const sourceIds=new Set(source.map(q=>q.id)),destinationIds=new Set(destination.map(q=>q.id));
+  const issues:string[]=[];
+  if(external.some(r=>sourceIds.has(r.questionId)))issues.push("A origem possui bloqueios externos que a cópia atual não remapeia.");
+  if(external.some(r=>destinationIds.has(r.questionId)))issues.push("O destino possui bloqueios externos vinculados às perguntas atuais.");
+  if(studioAudit(source).length)issues.push("A origem possui vínculos ou opções inconsistentes. Revise antes de copiar.");
+  for(const q of source)for(const row of studioOptions(q).rows){
+    if(row.flowAction==="jump"&&row.flowTargetMode!=="shared_subquestion"){
+      issues.push("Salto em "+q.question+" usa um ID que a cópia atual não remapeia.");continue;
+    }
+    const targets=row.flowAction==="finish_after"?getFinishAfterTargets(source,q.id,row.label):row.flowAction==="jump"?getSharedSubquestionTargets(source,q.id):[];
+    if(row.flowAction==="finish_after"||row.flowAction==="jump"){
+      const actual=row.flowAction==="finish_after"?resolveFinishAfterTarget(source,q.id,row.label,row):resolveSharedSubquestionTarget(source,q.id,row);
+      if(!actual||!row.flowTargetPath||actual.path!==row.flowTargetPath||targets.filter(t=>t.path===row.flowTargetPath).length!==1)issues.push("Destino de "+q.question+" não pode ser copiado com segurança.");
+    }
+  }
+  return issues;
+}
