@@ -29,6 +29,15 @@ if(!oldEngine.includes("export function resolveSharedQuestionFlow")&&newEngine.i
  sameBlock("// The existing option JSON","export function extractFlowRules");
  sameBlock("export function applyQuestionFlow","// H2 QUESTION STUDIO:");
  const nav="// ADM-only navigation projection";assert.ok(newEngine.slice(newEngine.indexOf(nav)).startsWith(oldEngine.slice(oldEngine.indexOf(nav))));
+}else if(process.env.BASE_SHA==="a05456d472831b868363262836d4821df8b2b574"){
+ // Narrow exception for response-local links: exact edits to the shared
+ // resolver and reference checks; all previous code and regression tests stay.
+ let expectedEngine=oldEngine;
+ for(const [from,to] of [["  if(!rules.some(r=>r.sharedSubquestion))return null;\n  const order=structuralOrder(questions,vehicleKind)","  const exclusions=conditionalExclusionsForAnswers(questions,answers);\n  if(!rules.some(r=>r.sharedSubquestion)&&!exclusions.configured)return null;\n  const order=structuralOrder(questions,vehicleKind)"],["    if(!visited.has(q.parentQuestionId))return false;\n    const parent=byId.get(q.parentQuestionId);","    if(!visited.has(q.parentQuestionId))return false;\n    if(exclusions.byParent.get(q.parentQuestionId)?.has(q.id))return false;\n    const parent=byId.get(q.parentQuestionId);"],["export function studioRuleIssue(questions:StudioQuestion[],source:StudioQuestion,row:StudioOption):string|null {\n","export function studioRuleIssue(questions:StudioQuestion[],source:StudioQuestion,row:StudioOption):string|null {\n  if(row.flowExcludedChildren!==undefined&&!conditionalChildReferencesValid(questions,source,row))return \"Vínculo removido inválido; confira as subperguntas desta resposta.\";\n"],["  for(const q of source)for(const row of studioOptions(q).rows){\n    if(row.flowAction===\"jump\"","  for(const q of source)for(const row of studioOptions(q).rows){\n    if(row.flowExcludedChildren!==undefined&&!conditionalChildReferencesCopyable(source,q,row))issues.push(\"Vínculo removido de \"+q.question+\" não pode ser copiado com segurança.\");\n    if(row.flowAction===\"jump\""]]){
+   assert.equal(expectedEngine.split(from).length,2,"Unexpected conditional link migration anchor");
+   expectedEngine=expectedEngine.replace(from,()=>to);
+ }
+ assert.ok(newEngine.startsWith(expectedEngine+"\n\n// RESPONSE-LOCAL CONDITIONAL LINKS v1."),"Unexpected engine change");
 }else assert.ok(newEngine.startsWith(oldEngine),"Existing engine must remain byte-identical");
 const tests="server/questionFlowFinishAfter.test.ts";
 assert.ok(readFileSync(tests,"utf8").startsWith(readBase(tests)),"Existing regression assertions must remain");
