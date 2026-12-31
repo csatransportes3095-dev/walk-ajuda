@@ -190,13 +190,18 @@ for(const [engine,type] of [["chromium",chromium],["webkit",webkit]]){
    const menu=rules.getByTestId("studio-more-actions");
    assert.equal(await menu.getAttribute("open"),null);
    await menu.locator("summary").click();
+   const beforeReorder=writes.length;
    await menu.getByRole("button",{name:"Mover para baixo",exact:true}).click();
-   await page.waitForFunction(()=>{
-     const buttons=Array.from(document.querySelectorAll('[data-testid="question-studio-list"] [data-testid^="studio-question-"]'));
-     return buttons[0]?.getAttribute("data-testid")==="studio-question-3"&&!document.querySelector('[data-testid="question-studio"] button[aria-label="Fechar construtor"]')?.disabled;
-   });
+   await studio.getByRole("alert").filter({hasText:/A movimentação quebraria vínculos/}).waitFor();
+   assert.equal(writes.length,beforeReorder);
+   assert.deepEqual(rows.filter(q=>!q.parentQuestionId).map(q=>q.id),[1,3,4]);
+   // Moving an unrelated principal is safe; the two saved jumps still point forward.
+   await showArea("Lista de perguntas");await list.getByTestId("studio-question-4").click();
+   await rules.getByTestId("studio-more-actions").locator("summary").click();
+   await rules.getByRole("button",{name:"Mover para cima",exact:true}).click();
+   await studio.getByText("Ordem atualizada e conferida.",{exact:true}).waitFor();
    assert.equal(writes.at(-1).proc,"productQuestions.reorder");
-   assert.deepEqual(rows.filter(q=>!q.parentQuestionId).map(q=>q.id),[3,1,4]);
+   assert.deepEqual(rows.filter(q=>!q.parentQuestionId).map(q=>q.id),[1,4,3]);
    assert.deepEqual(rows.filter(q=>q.parentQuestionId===1).map(q=>q.id),[2,5]);
    assert.deepEqual(JSON.parse(rows.find(q=>q.id===1).options),saved);
    await showArea("Lista de perguntas");
@@ -238,7 +243,7 @@ for(const [engine,type] of [["chromium",chromium],["webkit",webkit]]){
    const saveBar=studio.getByTestId("studio-save-bar");
    await saveBar.getByRole("button",{name:"Salvar alterações",exact:true}).waitFor({state:"visible"});
    await saveBar.getByRole("button",{name:"Salvar alterações",exact:true}).click();
-   await studio.getByText("Fluxos desta pergunta salvos e conferidos.",{exact:true}).waitFor();
+   await studio.getByText("Pergunta e respostas salvas e conferidas.",{exact:true}).waitFor();
    assert.equal(writes.length,beforeShared+1);
    assert.equal(rows.length,4);assert.equal(rows[2].parentQuestionId,2);assert.equal(rows[2].triggerOption,"OUTRA");
    const sharedRows=JSON.parse(rows[1].options);
@@ -260,7 +265,7 @@ for(const [engine,type] of [["chromium",chromium],["webkit",webkit]]){
    await showArea("Lista de perguntas");
    assert.equal(writes.length,beforeFinish);
    await saveBar.getByRole("button",{name:"Salvar alterações",exact:true}).click();
-   await studio.getByText("Fluxos desta pergunta salvos e conferidos.",{exact:true}).waitFor();
+   await studio.getByText("Pergunta e respostas salvas e conferidas.",{exact:true}).waitFor();
    assert.equal(writes.length,beforeFinish+1);
    const finishSaved=JSON.parse(rows[1].options);
    assert.equal(finishSaved[2].flowAction,"finish_after");assert.equal(finishSaved[2].flowTarget,3);
@@ -277,7 +282,7 @@ for(const [engine,type] of [["chromium",chromium],["webkit",webkit]]){
    await finishAction.selectOption("message");
    assert.equal(await finishRow.getByRole("textbox",{name:"Mensagem quando responder OUTRA"}).inputValue(),"Seu questionário foi concluído.");
    await saveBar.getByRole("button",{name:"Salvar alterações",exact:true}).click();
-   await studio.getByText("Fluxos desta pergunta salvos e conferidos.",{exact:true}).waitFor();
+   await studio.getByText("Pergunta e respostas salvas e conferidas.",{exact:true}).waitFor();
    assert.equal(JSON.parse(rows[1].options)[2].flowAction,"message");
    assert.equal(writes.length,beforeFinish+2);
    await studio.screenshot({path:path.join(shots,name+"-clear-actions.png"),animations:"disabled"});
@@ -298,7 +303,7 @@ for(const [engine,type] of [["chromium",chromium],["webkit",webkit]]){
    assert.equal(writes.length,startMessages);
    await legacy.fill("Texto de conclusão atualizado.");
    await saveBar.getByRole("button",{name:"Salvar alterações",exact:true}).click();
-   await studio.getByText("Fluxos desta pergunta salvos e conferidos.",{exact:true}).waitFor();
+   await studio.getByText("Pergunta e respostas salvas e conferidas.",{exact:true}).waitFor();
    assert.equal(writes.length,startMessages+1);
    const edited=JSON.parse(rows[1].options);
    assert.deepEqual(edited.slice(0,2),originalRows.slice(0,2));
@@ -319,7 +324,7 @@ for(const [engine,type] of [["chromium",chromium],["webkit",webkit]]){
    await rules.getByTestId("studio-message-editor-2").getByRole("button",{name:"Remover mensagem",exact:true}).click();
    assert.equal(writes.length,startMessages+1);
    await saveBar.getByRole("button",{name:"Salvar alterações",exact:true}).click();
-   await studio.getByText("Fluxos desta pergunta salvos e conferidos.",{exact:true}).waitFor();
+   await studio.getByText("Pergunta e respostas salvas e conferidas.",{exact:true}).waitFor();
    assert.equal(writes.length,startMessages+2);
    const removed=JSON.parse(rows[1].options);
    assert.equal(removed[2].flowAction,"finish");assert.equal(removed[2].flowMessage,undefined);
@@ -344,12 +349,12 @@ for(const [engine,type] of [["chromium",chromium],["webkit",webkit]]){
    assert.equal(await dormant.inputValue(),"Texto antigo guardado");
    await dormant.fill("");await dormant.fill("Texto guardado atualizado");
    await saveBar.getByRole("button",{name:"Salvar alterações",exact:true}).click();
-   await studio.getByText("Fluxos desta pergunta salvos e conferidos.",{exact:true}).waitFor();
+   await studio.getByText("Pergunta e respostas salvas e conferidas.",{exact:true}).waitFor();
    const dormantSaved=JSON.parse(rows[1].options);
    assert.deepEqual(dormantSaved,[{...removed[0],flowMessage:"Texto guardado atualizado"},...removed.slice(1)]);
    await rules.getByTestId("studio-message-editor-0").getByRole("button",{name:"Remover mensagem",exact:true}).click();
    await saveBar.getByRole("button",{name:"Salvar alterações",exact:true}).click();
-   await studio.getByText("Fluxos desta pergunta salvos e conferidos.",{exact:true}).waitFor();
+   await studio.getByText("Pergunta e respostas salvas e conferidas.",{exact:true}).waitFor();
    assert.deepEqual(JSON.parse(rows[1].options),removed);
    assert.equal(writes.length,startMessages+4);
    await studio.getByRole("button",{name:"Fechar construtor"}).click();
@@ -367,7 +372,7 @@ for(const [engine,type] of [["chromium",chromium],["webkit",webkit]]){
    await rules.getByRole("textbox",{name:"Mensagem quando responder OUTRA",exact:true}).fill("Mensagem nova.");
    assert.equal(writes.length,countBefore);
    await saveBar.getByRole("button",{name:"Salvar alterações",exact:true}).click();
-   await studio.getByText("Fluxos desta pergunta salvos e conferidos.",{exact:true}).waitFor();
+   await studio.getByText("Pergunta e respostas salvas e conferidas.",{exact:true}).waitFor();
    assert.equal(writes.length,countBefore+1);
    assert.equal(rows[0].question,"Escolha revisada");
    assert.deepEqual(JSON.parse(rows[0].options),[{label:"A",color:"#22c55e"},{label:"CERTO",custom:{keep:1}},{label:"OUTRA",flowAction:"message",flowMessage:"Mensagem nova."}]);
@@ -384,11 +389,25 @@ for(const [engine,type] of [["chromium",chromium],["webkit",webkit]]){
    await rules.getByRole("button",{name:"Excluir resposta 2",exact:true}).click();
    assert.equal(writes.length,countBefore+1);
    await saveBar.getByRole("button",{name:"Salvar alterações",exact:true}).click();
-   await studio.getByText("Fluxos desta pergunta salvos e conferidos.",{exact:true}).waitFor();
+   await studio.getByText("Pergunta e respostas salvas e conferidas.",{exact:true}).waitFor();
    assert.equal(writes.length,countBefore+2);
    assert.deepEqual(JSON.parse(rows[0].options).map(r=>r.label),["A","OUTRA"]);
    assert.equal(rows[1].triggerOption,"A");
    await studio.screenshot({path:path.join(shots,name+"-direct-edit.png"),animations:"disabled"});
+   // Editing only the text must not serialize the saved options or silently
+   // modify an existing unrelated invalid destination.
+   rows[0].options=JSON.stringify([{label:"A",flowAction:"jump",flowTarget:999},{label:"OUTRA",flowAction:"message",flowMessage:"Mensagem nova."}]);
+   const rawBeforeTextEdit=rows[0].options;
+   await studio.getByRole("button",{name:"Fechar construtor"}).click();
+   await page.reload();
+   await page.getByRole("button",{name:"Gerenciar perguntas",exact:true}).click();
+   await list.getByTestId("studio-question-1").click();
+   await rules.getByRole("textbox",{name:"Texto da pergunta (edição direta)",exact:true}).fill("Somente enunciado");
+   await saveBar.getByRole("button",{name:"Salvar alterações",exact:true}).click();
+   await studio.getByText("Pergunta e respostas salvas e conferidas.",{exact:true}).waitFor();
+   assert.equal(writes.length,countBefore+3);
+   assert.deepEqual(writes.at(-1).input,{id:1,question:"Somente enunciado"});
+   assert.equal(rows[0].options,rawBeforeTextEdit);
    assert.deepEqual(errors,[]);assert.deepEqual(unexpected,[]);
    results.push({name,status:"passed"});console.log("PASS "+name);
   }catch(error){results.push({name,status:"failed",error:String(error)});console.error("FAIL "+name+" "+error.stack);await page.screenshot({path:path.join(shots,name+"-failure.png")}).catch(()=>{});}
