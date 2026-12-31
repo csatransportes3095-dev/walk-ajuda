@@ -6,6 +6,7 @@ import AdminHeader from "@/components/AdminHeader";
 import AdminVipInstallmentsPanel from "@/components/AdminVipInstallmentsPanel";
 import AdminVipReceivablesPanel from "@/components/AdminVipReceivablesPanel";
 import AdminVipManualReceipts from "@/components/AdminVipManualReceipts";
+import AdminVipProtectionEditor from "@/components/AdminVipProtectionEditor";
 import { vipActiveNoticeHref } from "@shared/vipActiveNotice";
 import { normalizeVipStorefrontTheme, VIP_STOREFRONT_THEMES } from "@shared/vipStorefront";
 
@@ -216,13 +217,14 @@ export default function AdminVip() {
   <label className="text-xs font-black uppercase tracking-wide text-slate-300 sm:col-span-2">Cor do destaque<select value={form.storefrontTheme} onChange={(e) => setForm((f) => ({ ...f, storefrontTheme: normalizeVipStorefrontTheme(e.target.value) }))} className={inputClass}>{VIP_STOREFRONT_THEMES.map((theme) => <option key={theme.id} value={theme.id}>{theme.label}</option>)}</select></label>
   {!form.enabled && <p className="text-xs text-amber-200 sm:col-span-2">O destaque está oculto enquanto a contratação VIP estiver desativada.</p>}
 </section>
+{settings && <AdminVipProtectionEditor settings={settings} />}
 <section className="grid gap-4 rounded-2xl border border-white/10 bg-white/[0.03] p-5 sm:grid-cols-2">
   <label className="text-xs font-black uppercase tracking-wide text-slate-300">Valor do VIP<input value={form.price} onChange={(e) => setForm((f) => ({ ...f, price: e.target.value }))} placeholder="Ex.: 29,90" className={inputClass} /></label>
   <label className="text-xs font-black uppercase tracking-wide text-slate-300">Duração em dias<input type="number" min="1" value={form.days} onChange={(e) => setForm((f) => ({ ...f, days: e.target.value }))} className={inputClass} /></label>
   <label className="sm:col-span-2 text-xs font-black uppercase tracking-wide text-slate-300">Título<input value={form.title} onChange={(e) => setForm((f) => ({ ...f, title: e.target.value }))} className={inputClass} /></label>
   <label className="sm:col-span-2 text-xs font-black uppercase tracking-wide text-slate-300">Descrição<textarea value={form.subtitle} onChange={(e) => setForm((f) => ({ ...f, subtitle: e.target.value }))} rows={3} className={inputClass} /></label>
 </section>
-<section className="rounded-2xl border border-white/10 bg-white/[0.03] p-5"><div className="mb-4 flex items-center gap-2"><Settings2 className="h-5 w-5 text-violet-300" /><h2 className="font-black">Benefícios exibidos ao cliente</h2></div>{(["benefit1", "benefit2", "benefit3"] as const).map((key, index) => <label key={key} className="mb-4 block text-xs font-black uppercase tracking-wide text-slate-300">Benefício {index + 1}<input value={form[key]} onChange={(e) => setForm((f) => ({ ...f, [key]: e.target.value }))} className={inputClass} /></label>)}</section>
+<section className="rounded-2xl border border-white/10 bg-white/[0.03] p-5"><div className="mb-4 flex items-center gap-2"><Settings2 className="h-5 w-5 text-violet-300" /><h2 className="font-black">Benefícios do plano (configuração existente)</h2></div>{(["benefit1", "benefit2", "benefit3"] as const).map((key, index) => <label key={key} className="mb-4 block text-xs font-black uppercase tracking-wide text-slate-300">Benefício {index + 1}<input value={form[key]} onChange={(e) => setForm((f) => ({ ...f, [key]: e.target.value }))} className={inputClass} /></label>)}</section>
 <section className="rounded-2xl border border-cyan-400/25 bg-cyan-500/[0.05] p-5"><p className="text-sm font-black text-cyan-100">PIX usado na página VIP</p>{activePix ? <p className="mt-2 text-sm text-slate-300">{activePix.pixKey} {activePix.pixName ? `• ${activePix.pixName}` : ""}</p> : <p className="mt-2 text-sm text-rose-300">PIX manual indisponível. Verifique se o VIP e uma conta PIX estão ativos.</p>}<a href="/admin/settings" className="mt-3 inline-flex text-xs font-black uppercase text-cyan-300 underline underline-offset-4">Abrir configurações de PIX</a></section>
 <button type="button" onClick={saveConfig} disabled={update.isPending} className="inline-flex min-h-[56px] items-center justify-center gap-3 rounded-2xl bg-gradient-to-r from-amber-300 to-yellow-400 px-5 text-sm font-black uppercase text-[#251600] disabled:opacity-50"><Save className="h-5 w-5" /> {update.isPending ? "Salvando..." : "Salvar configuração VIP"}</button>
         </div>}

@@ -201,8 +201,10 @@ function StorefrontProductCardComponent({
   onAddToCart,
   globalPromotion,
   automaticGift,
+  vipProtectionOffer,
 }: {
   item: StorefrontCatalogItem;
+  vipProtectionOffer?: import("react").ReactNode;
   automaticGift?:AutomaticCoupon;
   onBuy: (tier: StorefrontWarrantyTier | null, priceModel: StorefrontPriceModel | null) => void;
   onAddToCart: (tier: StorefrontWarrantyTier | null, priceModel: StorefrontPriceModel | null) => void;
@@ -433,6 +435,7 @@ function StorefrontProductCardComponent({
           </section>;
         })()}
 
+        {vipProtectionOffer}
         <div className="mt-auto">
           <div className="h2-text-fit__actions grid grid-cols-[minmax(0,3fr)_minmax(0,1fr)] gap-2">
             <button type="button" disabled={actionDisabled} onClick={() => void runProtectedAction("buy")} className="h2-text-fit__action flex min-h-[52px] min-w-0 items-center justify-center gap-2 rounded-lg bg-white px-2 py-3 text-center text-sm font-black text-[#171127] hover:bg-slate-200 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-violet-300 disabled:cursor-not-allowed disabled:bg-[#333c50] disabled:text-slate-300">{actionDisabled ? <Lock className="h-5 w-5 shrink-0" /> : <Zap className="h-5 w-5 shrink-0" />}<span>COMPRAR AGORA</span></button>

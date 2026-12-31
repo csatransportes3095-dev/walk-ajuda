@@ -5,8 +5,9 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { VipStorefrontBanner } from "../client/src/components/VipStorefrontBanner";
 import {resolveStorefrontServiceHub} from "../client/src/components/StorefrontServiceHub";
 import { vipStorefrontAction, vipStorefrontHref, vipStorefrontPlan, type VipStorefrontMembership } from "../shared/vipStorefront";
+import { DEFAULT_VIP_PROTECTION_COPY, VIP_PROTECTION_KEY, defaultVipProtectionConfig, readVipProtectionConfig, selectVipProtectionOffer, serializeVipProtectionConfig, vipProtectionHref, vipProtectionPageCopy, type VipProtectionConfig } from "../shared/vipProtectionOffer";
 
-const settings = { vip_membership_enabled: "1", vip_membership_title: "H2 VIP Teste", vip_membership_price: "49,90", vip_membership_days: "15", vip_membership_benefit_1: "Benefício configurado" };
+const settings = { vip_membership_enabled: "1", vip_membership_title: "H2 VIP Teste", vip_membership_price: "49,90", vip_membership_days: "15", vip_membership_benefit_1: "Benefício configurado", [VIP_PROTECTION_KEY]:serializeVipProtectionConfig({...defaultVipProtectionConfig(),global:{...DEFAULT_VIP_PROTECTION_COPY,title:"H2 VIP Teste",benefit1:"Benefício configurado",cta:"Quero ser VIP"}}) };
 const inactive: VipStorefrontMembership = { isVipCustomer: false, membershipActive: false, unlimited: false, daysLeft: 0, status: "none" };
 const active = { ...inactive, isVipCustomer: true, membershipActive: true, daysLeft: 20, status: "active" };
 const render = (config: Record<string, string> | undefined, member = inactive) =>
@@ -59,7 +60,8 @@ describe("independent H2 VIP storefront entry", () => {
     const home = readFileSync("client/src/pages/Home.tsx", "utf8");
     const banner = home.indexOf("<VipStorefrontBanner");
     expect(banner).toBeGreaterThan(0);
-    expect(banner).toBeLessThan(home.indexOf("const visibleProducts =", banner));
+    expect(home.indexOf("const visibleProducts =")).toBeLessThan(banner);
+    expect(home).toContain("catalog={vipProtectionCatalog}");
     expect(banner).toBeLessThan(home.indexOf("<StorefrontFilters", banner));
     expect(home).toContain('<StorefrontServiceHub settings={settings} schedule={myActiveScheduleQuery.data} />');
     expect(resolveStorefrontServiceHub(undefined).actions.find(a=>a.key==="vip")?.href).toBe("/parcelas-vip");
@@ -80,4 +82,42 @@ describe("independent H2 VIP storefront entry", () => {
     expect(page).toContain("onMembership={setVerified}");
     expect(page).toContain("canPay ? ");
   });
+});
+
+describe("H2 VIP protection display configuration",()=>{
+ const global={...DEFAULT_VIP_PROTECTION_COPY,title:"Proteção global",cta:"Conhecer garantia"};
+ const campaign={...global,productId:101,optionId:201,placement:"both" as const,title:"Campanha de teste"};
+ const config:VipProtectionConfig={...defaultVipProtectionConfig(),global,campaigns:[campaign],featured:"101:201"};
+ it("uses real plan price/days, text markup, no image or animation and no discount claim by default",()=>{
+  const html=render({vip_membership_price:"29,90",vip_membership_days:"30"});
+  expect(html).toContain('data-testid="vip-mark-title"');
+  expect(html).toContain('data-testid="vip-mark-duration"');
+  expect(html).toContain("30 DIAS");
+  expect(html).toContain("R$ 29,90");
+  expect(html).not.toContain("<img");
+  expect(html).not.toContain("animate-");
+  expect(html).not.toContain("Pague menos");
+ });
+ it("limits campaign to the exact catalog target and falls back when unavailable",()=>{
+  const entry={placement:"entry" as const,membership:inactive};
+  expect(selectVipProtectionOffer(config,{...entry,catalog:[{productId:101,optionId:201}]} )?.copy.title).toBe("Campanha de teste");
+  expect(selectVipProtectionOffer(config,{...entry,catalog:[{productId:101,optionId:202}]} )?.copy.title).toBe("Proteção global");
+  expect(selectVipProtectionOffer(config,{...entry,catalog:[{productId:101,optionId:201}],allowCampaigns:false})?.campaignKey).toBeNull();
+  expect(selectVipProtectionOffer(config,{placement:"product",membership:inactive,target:{productId:101,optionId:201}})?.campaignKey).toBe("101:201");
+  expect(selectVipProtectionOffer(config,{placement:"product",membership:inactive,target:{productId:101,optionId:202}})).toBeNull();
+ });
+ it("honors enabled, placement and audience without altering membership",()=>{
+  const c={...config,campaigns:[{...campaign,audience:"nonactive" as const}],global:{...global,enabled:false}};
+  expect(selectVipProtectionOffer(c,{placement:"entry",membership:active,catalog:[{productId:101,optionId:201}]})).toBeNull();
+  expect(selectVipProtectionOffer(c,{placement:"entry",membership:{...inactive,isLoading:true},catalog:[{productId:101,optionId:201}]})).toBeNull();
+  expect(selectVipProtectionOffer(c,{placement:"entry",membership:inactive,catalog:[{productId:101,optionId:201}]} )?.campaignKey).toBe("101:201");
+  expect(vipProtectionPageCopy(c,"101:201",active).title).toBe(global.title);
+ });
+ it("persists plain text, rejects malformed or excessive input and keeps the CTA internal",()=>{
+  expect(readVipProtectionConfig({[VIP_PROTECTION_KEY]:serializeVipProtectionConfig(config)})).toEqual(config);
+  expect(readVipProtectionConfig({[VIP_PROTECTION_KEY]:"broken"})).toEqual(defaultVipProtectionConfig());
+  expect(vipProtectionHref("//outside.example","101:201")).toBe("/vip?returnTo=%2Flogin&vipCampaign=101%3A201");
+  expect(vipProtectionHref("/","bad&redirect=evil")).toBe("/vip?returnTo=%2F");
+  expect(render({...settings,[VIP_PROTECTION_KEY]:serializeVipProtectionConfig({...config,global:{...global,title:"<script>alert(1)</script>"}})})).not.toContain("<script>");
+ });
 });

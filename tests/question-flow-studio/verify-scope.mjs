@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import {execFileSync} from "node:child_process";
 import {readFileSync} from "node:fs";
 import {isExactQuestionnaireCopyChange,isExactQuestionnaireMessageRefresh} from "./verify-home-migration.mjs";
+import {isExactVipProtectionChange} from "../vip-protection/verify-scope.mjs";
 const p="client/src/pages/AdminProducts.tsx";
 const readBase=path=>execFileSync("git",["show",process.env.BASE_SHA+":"+path],{encoding:"utf8",maxBuffer:4*1024*1024});
 const before=readBase(p),after=readFileSync(p,"utf8");
@@ -44,7 +45,7 @@ assert.ok(readFileSync(tests,"utf8").startsWith(readBase(tests)),"Existing regre
 
 const home="client/src/pages/Home.tsx";
 const oldHome=readBase(home),newHome=readFileSync(home,"utf8");
-if(oldHome!==newHome&&!isExactQuestionnaireCopyChange(process.env.BASE_SHA)&&!isExactQuestionnaireMessageRefresh(process.env.BASE_SHA)){
+if(oldHome!==newHome&&!isExactQuestionnaireCopyChange(process.env.BASE_SHA)&&!isExactQuestionnaireMessageRefresh(process.env.BASE_SHA)&&!isExactVipProtectionChange(process.env.BASE_SHA)){
  assert.ok(!oldHome.includes("resolveSharedQuestionFlow")&&newHome.includes("resolveSharedQuestionFlow"),"Only the explicit shared-question migration may touch Home");
  const segments=[
   ["// Preflight: keep failures visible","// Validar uploads: documentos dinâmicos ou legados"],

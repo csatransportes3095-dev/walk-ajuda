@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import {execFileSync} from "node:child_process";
 import {pathToFileURL} from "node:url";
 import {readFileSync} from "node:fs";
+import {isExactVipProtectionChange} from "../vip-protection/verify-scope.mjs";
 
 // One-time, content-pinned migration for the shared-subquestion feature.
 // The old storefront guards remain strict for every other Home change.
@@ -57,7 +58,7 @@ export function isExactQuestionnaireMessageRefresh(base){
   return changed.includes(homePath)&&changed.every(file=>scope.has(file));
 }
 export function isExactSharedQuestionMigration(base){
-  if(base!==migrationBase)return isExactQuestionnaireCopyChange(base)||isExactQuestionnaireMessageRefresh(base);
+  if(base!==migrationBase)return isExactQuestionnaireCopyChange(base)||isExactQuestionnaireMessageRefresh(base)||isExactVipProtectionChange(base);
   if(git("rev-parse",base+":"+homePath)!=="dc4bd4deced591575a506ad6bad4a6e11b195957")return false;
   if(Object.entries(pinnedFiles).some(([file,sha])=>git("hash-object",file)!==sha))return false;
   const changed=git("diff","--name-only",base,"HEAD").split("\n").filter(Boolean);
