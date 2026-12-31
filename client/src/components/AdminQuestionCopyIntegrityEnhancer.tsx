@@ -269,10 +269,12 @@ function resolveSourceButton(button: HTMLButtonElement, options: OptionContext[]
   });
   if (matches.length === 1) return matches[0];
 
-  return matches.sort((a, b) => b.optionLabel.length - a.optionLabel.length)[0] || null;
+  return null; // Never guess the source when several catalog entries match.
 }
 
 function isCopyModal(element: Element): HTMLElement | null {
+  // Native Studio already owns its explicit, transactional copy handler.
+  if (element.closest('[data-testid="question-studio"]')) return null;
   const modal = element.closest<HTMLElement>("div.fixed.inset-0");
   if (!modal) return null;
   return (modal.textContent || "").includes("Copiar perguntas de outro produto") ? modal : null;
@@ -327,8 +329,6 @@ export default function AdminQuestionCopyIntegrityEnhancer() {
   }, [products]);
 
   const copyMutation = trpc.productQuestions.copyFromOption.useMutation();
-  const updateMutation = trpc.productQuestions.update.useMutation();
-  const settingsMutation = trpc.settings.update.useMutation();
 
   useEffect(() => {
     if (!isAdminProducts || options.length === 0) return;
@@ -351,88 +351,48 @@ export default function AdminQuestionCopyIntegrityEnhancer() {
         return;
       }
 
-      const confirmed = window.confirm(
-        `SUBSTITUIR 100% das perguntas de "${destination.optionLabel}" pelas de "${source.optionLabel}"?\n\n` +
-        "Todas as perguntas atuais do destino serão removidas e a árvore completa da origem será recriada.",
-      );
-      if (!confirmed) return;
-
       busyRef.current = true;
       const originalLabel = confirmButton.textContent || "✓ Copiar Perguntas";
       confirmButton.disabled = true;
       confirmButton.textContent = "Copiando 100%...";
 
       try {
-        await utils.productQuestions.listByOption.invalidate({ optionId: source.optionId });
-        await utils.productQuestions.listByOption.invalidate({ optionId: destination.optionId });
+        const engine = await import("@/lib/conditionalQuestionFlow");
         const [sourceRaw, oldDestinationRaw, settingsBefore] = await Promise.all([
-          utils.productQuestions.listByOption.fetch({ optionId: source.optionId }),
-          utils.productQuestions.listByOption.fetch({ optionId: destination.optionId }),
-          utils.settings.getAll.fetch(),
+          utils.productQuestions.listByOption.fetch({ optionId: source.optionId }, { staleTime: 0 }),
+          utils.productQuestions.listByOption.fetch({ optionId: destination.optionId }, { staleTime: 0 }),
+          utils.settings.getAll.fetch(undefined, { staleTime: 0 }),
         ]);
-
-        const sourceQuestions = ((sourceRaw || []) as any[]).map(toQuestion);
-        const oldDestinationQuestions = ((oldDestinationRaw || []) as any[]).map(toQuestion);
-        validateSourceTree(sourceQuestions);
-
-        const rulesBefore = parseManifestRules((settingsBefore as Record<string, string> | undefined)?.[RULES_KEY]);
-        const sourceIds = new Set(sourceQuestions.map((question) => question.id));
-        const oldDestinationIds = new Set(oldDestinationQuestions.map((question) => question.id));
-
-        await copyMutation.mutateAsync({
+        const raw = (settingsBefore as Record<string, string> | undefined)?.[RULES_KEY] ?? "";
+        const plan = engine.planStudioCopy(sourceRaw, oldDestinationRaw, raw);
+        if (!window.confirm(
+          `Substituir as ${oldDestinationRaw.length} perguntas de "${destination.productName} / ${destination.optionLabel}" pelas ${sourceRaw.length} de "${source.productName} / ${source.optionLabel}"?\n\n` +
+          `Copiar ${plan.sourceRules.length} regras de bloqueio e substituir ${plan.replacedRules} regras do destino. A origem permanece intacta.`
+        )) return;
+        // One mutation only: the server owns the entire reference/manifest
+        // remap and replacement. No follow-up writes from a stale snapshot.
+        const result = await copyMutation.mutateAsync({
           fromOptionId: source.optionId,
           toOptionId: destination.optionId,
           toProductId: destination.productId,
+          expectedSourceSignature: engine.studioCopySignature(sourceRaw),
+          expectedDestinationSignature: engine.studioCopySignature(oldDestinationRaw),
+          expectedBlockingManifest: raw,
+          confirmReplaceRules: true,
         });
-
-        await utils.productQuestions.listByOption.invalidate({ optionId: destination.optionId });
-        const copiedRaw = await utils.productQuestions.listByOption.fetch({ optionId: destination.optionId });
-        const copiedQuestions = ((copiedRaw || []) as any[]).map(toQuestion);
-        const idMap = buildIdMap(sourceQuestions, copiedQuestions);
-
-        // A rota antiga pode criar sub-da-sub antes do pai e perder parentQuestionId.
-        // Regrava explicitamente TODO vínculo usando o mapa origem -> destino.
-        for (const sourceQuestion of [...sourceQuestions].sort((a, b) => (a.sortOrder - b.sortOrder) || (a.id - b.id))) {
-          const destinationId = idMap.get(sourceQuestion.id);
-          if (!destinationId) throw new Error("Falha ao mapear uma pergunta durante a reconstrução da árvore.");
-          const expectedParent = sourceQuestion.parentQuestionId ? idMap.get(sourceQuestion.parentQuestionId) : undefined;
-          if (sourceQuestion.parentQuestionId && !expectedParent) {
-            throw new Error(`Não foi possível reconstruir a sub-pergunta "${sourceQuestion.question}".`);
-          }
-
-          await updateMutation.mutateAsync({
-            id: destinationId,
-            parentQuestionId: expectedParent || null,
-            triggerOption: sourceQuestion.triggerOption || null,
-            sortOrder: sourceQuestion.sortOrder,
-          });
-        }
-
-        const newDestinationIds = new Set(Array.from(idMap.values()));
-        const manifestCopy = copyManifestRules(
-          rulesBefore,
-          sourceIds,
-          oldDestinationIds,
-          newDestinationIds,
-          idMap,
-        );
-        await settingsMutation.mutateAsync({
-          settings: { [RULES_KEY]: JSON.stringify(manifestCopy.rules) },
-        });
-
-        await utils.productQuestions.listByOption.invalidate({ optionId: destination.optionId });
-        const finalRaw = await utils.productQuestions.listByOption.fetch({ optionId: destination.optionId });
-        const finalQuestions = ((finalRaw || []) as any[]).map(toQuestion);
-        finalAudit(sourceQuestions, finalQuestions, idMap);
-
+        if (!result.success) throw new Error("Cópia não confirmada.");
         await Promise.all([
+          utils.productQuestions.listByOption.invalidate({ optionId: destination.optionId }),
           utils.products.list.invalidate(),
           utils.settings.getAll.invalidate(),
         ]);
-
-        toast.success(
-          `Cópia 100% concluída: ${sourceQuestions.length} perguntas e ${manifestCopy.copied} manifesto(s) copiados.`,
+        const finalRows = await utils.productQuestions.listByOption.fetch({ optionId: destination.optionId }, { staleTime: 0 });
+        if (finalRows.length !== result.count || result.count !== sourceRaw.length)
+          throw new Error("Confira o formulário de destino antes de repetir a cópia.");
+        if (result.audioFailures.length) toast.error(
+          `Foram copiadas ${result.count} perguntas e ${result.copiedRules} regras, mas ${result.audioFailures.length} áudio(s) não foram copiados. Revise os áudios.`
         );
+        else toast.success(`Cópia concluída: ${result.count} perguntas e ${result.copiedRules} regras copiadas.`);
         selectedSourceRef.current = null;
         const cancel = Array.from(modal.querySelectorAll<HTMLButtonElement>("button"))
           .find((button) => normalize(button.textContent || "") === "CANCELAR");
@@ -463,7 +423,7 @@ export default function AdminQuestionCopyIntegrityEnhancer() {
 
       if (!label.includes("COPIAR PERGUNTAS")) {
         const source = resolveSourceButton(button, options);
-        if (source) selectedSourceRef.current = source;
+        selectedSourceRef.current = source;
         return;
       }
 
@@ -475,7 +435,7 @@ export default function AdminQuestionCopyIntegrityEnhancer() {
 
     document.addEventListener("click", onClickCapture, true);
     return () => document.removeEventListener("click", onClickCapture, true);
-  }, [copyMutation, isAdminProducts, options, settingsMutation, updateMutation, utils]);
+  }, [copyMutation, isAdminProducts, options, utils]);
 
   return null;
 }

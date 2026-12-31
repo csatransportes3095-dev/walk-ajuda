@@ -5,6 +5,7 @@ on:
     paths:
       - 'client/src/lib/conditionalQuestionFlow.ts'
       - 'client/src/pages/AdminProducts.tsx'
+      - 'client/src/components/AdminQuestionCopyIntegrityEnhancer.tsx'
       - 'client/src/pages/Home.tsx'
       - 'server/questionFlowFinishAfter.test.ts'
       - 'server/questionnaireCopyRemap.test.ts'
@@ -29,10 +30,10 @@ jobs:
           if ! git diff --quiet "$BASE_SHA" HEAD -- scripts/test-storefront-service-hub-browser.mjs server/storefrontVipCompareBlock.test.ts; then
             node tests/question-flow-studio/verify-home-migration.mjs --require-exact
           fi
-          if ! git diff --quiet "$BASE_SHA" HEAD -- server/db.ts server/routers.ts server/questionnaireCopyRemap.test.ts; then
+          if ! git diff --quiet "$BASE_SHA" HEAD -- server/db.ts server/routers.ts server/questionnaireCopyRemap.test.ts client/src/components/AdminQuestionCopyIntegrityEnhancer.tsx; then
             node tests/question-flow-studio/verify-copy-scope.mjs
           fi
-          git diff --exit-code "$BASE_SHA" HEAD -- client server shared drizzle workers scripts Dockerfile ':!client/src/pages/AdminProducts.tsx' ':!client/src/pages/Home.tsx' ':!client/src/lib/conditionalQuestionFlow.ts' ':!server/questionFlowFinishAfter.test.ts' ':!scripts/test-storefront-service-hub-browser.mjs' ':!server/storefrontVipCompareBlock.test.ts' ':!server/db.ts' ':!server/routers.ts' ':!server/questionnaireCopyRemap.test.ts'
+          git diff --exit-code "$BASE_SHA" HEAD -- client server shared drizzle workers scripts Dockerfile ':!client/src/pages/AdminProducts.tsx' ':!client/src/pages/Home.tsx' ':!client/src/lib/conditionalQuestionFlow.ts' ':!server/questionFlowFinishAfter.test.ts' ':!scripts/test-storefront-service-hub-browser.mjs' ':!server/storefrontVipCompareBlock.test.ts' ':!server/db.ts' ':!server/routers.ts' ':!server/questionnaireCopyRemap.test.ts' ':!client/src/components/AdminQuestionCopyIntegrityEnhancer.tsx'
           node tests/question-flow-studio/verify-scope.mjs
       - uses: pnpm/action-setup@v4
       - uses: actions/setup-node@v4
