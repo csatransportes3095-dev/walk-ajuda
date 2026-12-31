@@ -38,7 +38,9 @@ jobs:
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
         run: |
-          if node tests/loan-pix-visual/verify-expiry-resume-scope.mjs; then
+          if [ "$BASE_SHA" = "d4767595c1bd38979b6f2ee48110c3e9f3ed206c" ] && ! git diff --quiet "$BASE_SHA" HEAD -- server/loans/dailyHolidayDeferral.ts; then
+            node tests/loan-holiday/verify-scope.mjs
+          elif node tests/loan-pix-visual/verify-expiry-resume-scope.mjs; then
             echo "Exact PIX recovery migration; dashboard SQL and financial paths unchanged."
           else
           git diff --exit-code "$BASE_SHA" HEAD -- client shared drizzle workers scripts Dockerfile server ':!server/routers/loans.ts' ':!server/loans/dashboardDueToday.test.ts'

@@ -16,6 +16,7 @@ import {customerInterestOffer,customerInterestProofQuote,customerInterestProofKe
 import {isCustomerInterestProof} from "../../shared/loanInterestProof";
 import { summarizeLoanDashboard } from "../loans/dashboardAccounting";
 import { withLoanPaymentTransaction } from "../loans/paymentSettlement";
+import { previewDailyHolidayDeferral, applyDailyHolidayDeferral } from "../loans/dailyHolidayDeferral";
 import { ensureManualInterestJournal, recordManualInterestRenewal, reverseLinkedManualInterest } from "../loans/manualInterestReversal";
 import { withLoanProtectedContractMutation, withLoanProtectedInstallmentMutation, runLoanFeeUpdateUnlessPixActive, assertNoUnresolvedLoanBankPayment } from "../loans/paymentHistoryGuard";
 import { collectManualLoanPixEvidence, releaseVerifiedLoanPixForManualSettlement, archiveLoanAdminEntity, restoreLoanAdminEntity, readLoanAdminArchiveIds, filterCustomerVisibleLoans, closeLoanAdminEntity, ensureExternalLoanReceiptStorage, assertOrRecordExternalLoanReceipt, readLoanIdsPaidOnBrazilDate, type ManualBankObservation } from "../loans/adminLoanOperations";
@@ -1841,7 +1842,7 @@ export const loanRouter = router({
     `);
     if (!rows.length) throw new TRPCError({ code: "NOT_FOUND" });
     const clock = getBrazilClock();
-    const rawInstallments = await qRows(db, drizzleSql`SELECT * FROM loanInstallments WHERE loanId=${input.id} ORDER BY installmentNumber ASC`);
+    const rawInstallments = await qRows(db, drizzleSql`SELECT * FROM loanInstallments WHERE loanId=${input.id} ORDER BY ${rows[0].paymentType==="diario"?drizzleSql`dueDate ASC, installmentNumber ASC`:drizzleSql`installmentNumber ASC`}`);
     const scoreByInstallment = await getH2ScoreSubmissionMap(db, rawInstallments.map((i: any) => Number(i.id)));
     const configRows = await qRows(db, drizzleSql`SELECT * FROM loan_late_fee_config WHERE id=1 LIMIT 1`);
     const lateFeeConfig = configRows[0];
@@ -2852,7 +2853,7 @@ export const loanRouter = router({
     const now=new Date();
     const clock=getBrazilClock(now);
     const receiptMode=await readLoanPaymentMode(db);
-    const rawInstallments = await qRows(db, drizzleSql`SELECT * FROM loanInstallments WHERE loanId=${input.loanId} ORDER BY installmentNumber ASC`);
+    const rawInstallments = await qRows(db, drizzleSql`SELECT * FROM loanInstallments WHERE loanId=${input.loanId} ORDER BY ${loan.paymentType==="diario"?drizzleSql`dueDate ASC, installmentNumber ASC`:drizzleSql`installmentNumber ASC`}`);
     const scoreByInstallment = await getH2ScoreSubmissionMap(db, rawInstallments.map((i: any) => Number(i.id)));
     const configRows = await qRows(db, drizzleSql`SELECT * FROM loan_late_fee_config WHERE id=1 LIMIT 1`);
     const lateFeeConfig = configRows[0];
@@ -3640,7 +3641,7 @@ export const loanRouter = router({
     }
     // Atualiza o dueDate do empréstimo (data da última parcela)
     const loansToFix = await qRows(db, drizzleSql`
-      SELECT DISTINCT l.id
+      SELECT DISTINCT l.id,l.paymentType
       FROM loans l
       JOIN loanInstallments li ON li.loanId = l.id
       WHERE l.workDays = 'seg_sab' AND l.status NOT IN ('pago','cancelado','reprovado')
@@ -3648,7 +3649,7 @@ export const loanRouter = router({
     for (const loan of loansToFix) {
       try { await withLoanProtectedContractMutation(db,Number(loan.id),async(db)=>{
       const lastInst = await qRows(db, drizzleSql`
-        SELECT dueDate FROM loanInstallments WHERE loanId=${loan.id} ORDER BY installmentNumber DESC LIMIT 1
+        SELECT dueDate FROM loanInstallments WHERE loanId=${loan.id} ORDER BY ${loan.paymentType==="diario"?drizzleSql`dueDate DESC, installmentNumber DESC`:drizzleSql`installmentNumber DESC`} LIMIT 1
       `);
       if (lastInst[0]) {
         await db.execute(drizzleSql`UPDATE loans SET dueDate=${lastInst[0].dueDate} WHERE id=${loan.id}`);
@@ -4220,9 +4221,9 @@ export const loanRouter = router({
     try {
       const db = await getDb() as any;
       const instRows = await qRows(db, drizzleSql`
-        SELECT li.id, li.loanId, li.installmentNumber, li.amount, li.paidAt, li.paidBy, li.status,
+        SELECT li.id, li.loanId, li.installmentNumber, li.dueDate, li.amount, li.paidAt, li.paidBy, li.status,
           li.originalAmount, li.feeApplied, li.paidAmount,
-          l.clientId, l.installments as loanInstallments,
+          l.clientId, l.paymentType AS loanPaymentType, l.installments as loanInstallments,
           (SELECT COUNT(*) FROM loanInstallments WHERE loanId=l.id) as totalInstallments
         FROM loanInstallments li
         JOIN loans l ON l.id = li.loanId
@@ -4245,8 +4246,9 @@ export const loanRouter = router({
       // Próximo vencimento
       const nextRows = await qRows(db, drizzleSql`
         SELECT dueDate FROM loanInstallments
-        WHERE loanId=${inst.loanId} AND installmentNumber > ${inst.installmentNumber} AND status != 'pago'
-        ORDER BY installmentNumber ASC LIMIT 1
+        WHERE loanId=${inst.loanId} AND status != 'pago'
+          AND ${inst.loanPaymentType==="diario"?drizzleSql`(dueDate > ${inst.dueDate} OR (dueDate=${inst.dueDate} AND installmentNumber>${inst.installmentNumber}))`:drizzleSql`installmentNumber > ${inst.installmentNumber}`}
+        ORDER BY ${inst.loanPaymentType==="diario"?drizzleSql`dueDate ASC, installmentNumber ASC`:drizzleSql`installmentNumber ASC`} LIMIT 1
       `);
       const nextDue = nextRows[0]?.dueDate ? new Date(nextRows[0].dueDate).toLocaleDateString('pt-BR') : undefined;
       // Número do recibo
@@ -4331,7 +4333,7 @@ export const loanRouter = router({
   })).mutation(async ({ input }) => {
     const db = await getDb() as any;
     const instRows = await qRows(db, drizzleSql`
-      SELECT li.*, l.clientId,
+      SELECT li.*, l.clientId, l.paymentType AS loanPaymentType,
         (SELECT COUNT(*) FROM loanInstallments WHERE loanId=l.id) as totalInstallments
       FROM loanInstallments li JOIN loans l ON l.id = li.loanId
       WHERE li.id=${input.installmentId}
@@ -4349,7 +4351,7 @@ export const loanRouter = router({
     }
     const toEmail = input.emailOverride || clientEmail;
     if (!toEmail) throw new TRPCError({ code: 'BAD_REQUEST', message: 'Cliente sem e-mail cadastrado.' });
-    const nextRows = await qRows(db, drizzleSql`SELECT dueDate FROM loanInstallments WHERE loanId=${inst.loanId} AND installmentNumber > ${inst.installmentNumber} AND status != 'pago' ORDER BY installmentNumber ASC LIMIT 1`);
+    const nextRows = await qRows(db, drizzleSql`SELECT dueDate FROM loanInstallments WHERE loanId=${inst.loanId} AND status != 'pago' AND ${inst.loanPaymentType==="diario"?drizzleSql`(dueDate > ${inst.dueDate} OR (dueDate=${inst.dueDate} AND installmentNumber>${inst.installmentNumber}))`:drizzleSql`installmentNumber > ${inst.installmentNumber}`} ORDER BY ${inst.loanPaymentType==="diario"?drizzleSql`dueDate ASC, installmentNumber ASC`:drizzleSql`installmentNumber ASC`} LIMIT 1`);
     const nextDue = nextRows[0]?.dueDate ? new Date(nextRows[0].dueDate).toLocaleDateString('pt-BR') : undefined;
     const receiptNumber = `REC-${new Date().getFullYear()}-${String(inst.loanId).padStart(4,'0')}-${String(inst.installmentNumber).padStart(3,'0')}`;
     const emittedAt = new Date().toLocaleString('pt-BR', { timeZone: 'America/Sao_Paulo' });
@@ -4397,7 +4399,7 @@ export const loanRouter = router({
     console.log('[generateLoanStatement] loan found, clientName:', loan.clientName);
     // Buscar parcelas
     const installments = await qRows(db, drizzleSql`
-      SELECT * FROM loanInstallments WHERE loanId=${input.loanId} ORDER BY installmentNumber ASC
+      SELECT * FROM loanInstallments WHERE loanId=${input.loanId} ORDER BY ${loan.paymentType==="diario"?drizzleSql`dueDate ASC, installmentNumber ASC`:drizzleSql`installmentNumber ASC`}
     `);
     // Buscar perfil atual e próximo
     const allProfiles = await qRows(db, drizzleSql`SELECT * FROM loanProfiles WHERE isActive=1 ORDER BY sortOrder ASC`);
@@ -4843,6 +4845,22 @@ export const loanRouter = router({
     });
   }),
 
+  // Pula somente o vencimento selecionado dos contratos diários ativos.
+  // A prévia não modifica parcelas; confirmação exige senha e snapshot atual.
+  previewDailyHoliday: adminProcedure.input(z.object({date:z.string().regex(/^\d{4}-\d{2}-\d{2}$/)})).query(async({input})=>{
+    if(isSystemRestoreLocked())throw new TRPCError({code:"PRECONDITION_FAILED",message:"Restauração em andamento."});
+    const db=await getDb() as any;
+    await ensureLateFeeAdminOverrideColumns(db);
+    return previewDailyHolidayDeferral(db,input.date);
+  }),
+  applyDailyHoliday: adminProcedure.input(z.object({date:z.string().regex(/^\d{4}-\d{2}-\d{2}$/),signature:z.string().regex(/^[a-f0-9]{64}$/),editPassword:z.string().min(1)})).mutation(async({input,ctx})=>{
+    if(!isLoanEditPasswordValid(input.editPassword))throw new TRPCError({code:"FORBIDDEN",message:"Senha interna inválida."});
+    if(isSystemRestoreLocked())throw new TRPCError({code:"PRECONDITION_FAILED",message:"Restauração em andamento."});
+    const db=await getDb() as any;
+    await ensureLateFeeAdminOverrideColumns(db);
+    return applyDailyHolidayDeferral(db,input.date,input.signature,ctx.user?.name||"ADM");
+  }),
+
   // Reagenda parcelas pendentes de um empréstimo diário para novo regime (seg_sab ou seg_dom)
   rescheduleInstallments: adminProcedure.input(z.object({
     loanId: z.number(),
@@ -4860,14 +4878,14 @@ export const loanRouter = router({
       const pendingRows = await qRows(db, drizzleSql`
         SELECT * FROM loanInstallments
         WHERE loanId=${input.loanId} AND status IN ('pendente','atrasado')
-        ORDER BY installmentNumber ASC
+        ORDER BY dueDate ASC, installmentNumber ASC
       `);
       if (!pendingRows.length) throw new TRPCError({ code: 'BAD_REQUEST', message: 'Não há parcelas pendentes para reagendar' });
       // Buscar última parcela paga para usar como base de data
       const lastPaidRows = await qRows(db, drizzleSql`
         SELECT dueDate FROM loanInstallments
         WHERE loanId=${input.loanId} AND status='pago'
-        ORDER BY installmentNumber DESC LIMIT 1
+        ORDER BY dueDate DESC, installmentNumber DESC LIMIT 1
       `);
       // Data base: hoje ou data da última parcela paga (o que for mais recente)
       const todayStr = getBrazilToday();
