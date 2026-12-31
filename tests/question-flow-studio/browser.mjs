@@ -484,6 +484,19 @@ for(const [engine,type] of [["chromium",chromium],["webkit",webkit]]){
    assert.deepEqual(rows.slice(1),baseline.slice(1));
    assert.ok(writes.slice(beforeDetach).every(w=>w.proc==="productQuestions.update"&&w.input.id===1));
    await studio.screenshot({path:path.join(shots,name+"-independent-branches.png"),animations:"disabled"});
+   // An old, unrelated destination must be preserved verbatim, and cannot
+   // prevent removing a valid conditional link from the other answer.
+   await studio.getByRole("button",{name:"Fechar construtor"}).click();
+   const oldOptions=JSON.parse(rows[0].options);
+   oldOptions[0]={...oldOptions[0],flowAction:"jump",flowTarget:999,flowMessage:"Texto guardado",extra:{keep:true}};
+   rows[0].options=JSON.stringify(oldOptions);
+   await page.reload();await page.getByRole("button",{name:"Gerenciar perguntas",exact:true}).click();
+   await list.getByTestId("studio-question-1").click();await rules.getByRole("button",{name:"Configurar resposta NÃO",exact:true}).click();
+   await noRow.getByTestId("studio-child-link-3").getByRole("button",{name:"Remover Etapa exclusiva NÃO da resposta NÃO",exact:true}).click();
+   await saveBar.getByRole("button",{name:"Salvar alterações",exact:true}).click();
+   await studio.getByText("Pergunta e respostas salvas e conferidas.",{exact:true}).waitFor();
+   assert.deepEqual(JSON.parse(rows[0].options)[0],oldOptions[0]);
+   assert.deepEqual(rows.slice(1),baseline.slice(1));
    assert.deepEqual(errors,[]);assert.deepEqual(unexpected,[]);
    results.push({name,status:"passed"});console.log("PASS "+name);
   }catch(error){results.push({name,status:"failed",error:String(error)});console.error("FAIL "+name+" "+error.stack);await page.screenshot({path:path.join(shots,name+"-failure.png")}).catch(()=>{});}
