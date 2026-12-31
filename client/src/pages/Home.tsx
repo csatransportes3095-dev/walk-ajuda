@@ -1,4 +1,4 @@
-import { extractFlowRules, applyQuestionFlow, resolveSharedQuestionFlow, sharedQuestionDepth } from "@/lib/conditionalQuestionFlow";
+import { extractFlowRules, applyQuestionFlow, resolveSharedQuestionFlow, sharedQuestionDepth, currentQuestionnaireCompletionMessage } from "@/lib/conditionalQuestionFlow";
 import { useAssignedCoupons } from "@/hooks/useAssignedCoupons";
 import { AssignedCouponsPanel,giftDiscount } from "@/components/AssignedCouponsPanel";
 import { pickAutomaticCoupon } from "@shared/automaticCouponPolicy";
@@ -2340,6 +2340,7 @@ export default function Home() {
   };
 
   const startDirectOptionCheckout = (product: Product, option: ProductOption, tier: WarrantyTier | null = null, priceModel: OptionPriceModel | null = null) => {
+    setQuestionFlowEndMessage(null);
     setFlowOrigin('storefront');
     storefrontScrollRef.current = typeof window !== 'undefined' ? window.scrollY : 0;
     setSelectedProduct(product);
@@ -3804,6 +3805,7 @@ export default function Home() {
         const flowRules = extractFlowRules(allQsModal);
         const resolveFlow = (answers: Record<number,string>) => resolveSharedQuestionFlow(allQsModal,answers,getVehicleQuestionKind)??applyQuestionFlow(buildOrderedQs(answers), answers, flowRules);
         const flowState = resolveFlow(questionAnswers);
+        const displayedCompletionMessage = currentQuestionnaireCompletionMessage(questionFlowEndMessage, flowState);
         const visibleQs = flowState.questions;
         const totalQs = visibleQs.length;
         const safeIndex = Math.min(currentQuestionIndex, Math.max(0, totalQs - 1));
@@ -3852,6 +3854,7 @@ export default function Home() {
         // Ao alterar uma resposta, respostas posteriores e descendentes deixam de ser válidas.
         // Isso evita que uma regra antiga de "Encerrar" continue afetando o novo caminho.
         const prepareAnswerChange = (questionId: number, value: string) => {
+          setQuestionFlowEndMessage(null);
           const nextAnswers = { ...questionAnswers };
           const clearedIds = new Set<number>();
 
@@ -4179,13 +4182,13 @@ export default function Home() {
         return (
                 <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 backdrop-blur-sm p-4" style={{ overscrollBehavior: 'contain' }}>
           <div className="rounded-2xl max-w-md w-full shadow-2xl flex flex-col" style={{ backgroundColor: '#020617', border: '1px solid rgba(37,99,235,0.25)', maxHeight: '90dvh' }}>
-            {questionFlowEndMessage ? (
+            {displayedCompletionMessage ? (
               <>
                 <div className="px-6 py-8 text-center">
                   <div className="mx-auto mb-4 flex h-14 w-14 items-center justify-center rounded-full border border-cyan-400/40 bg-cyan-500/10 text-2xl">✅</div>
                   <h3 className="text-xl font-bold text-white mb-4">Questionário concluído</h3>
                   <div className="rounded-xl border border-cyan-400/40 bg-cyan-500/10 px-4 py-5 text-base leading-relaxed text-cyan-100">
-                    {questionFlowEndMessage}
+                    {displayedCompletionMessage}
                   </div>
                   <p className="mt-4 text-xs text-white/70">A próxima etapa é o cadastro.</p>
                 </div>

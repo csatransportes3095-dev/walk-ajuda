@@ -244,3 +244,31 @@ describe("explicit shared subquestions",()=>{
     expect(home).toContain("if(sharedFlow)sharedFlow.questions.forEach(q=>addWithDepth");
   });
 });
+
+
+describe("saved questionnaire completion messages",()=>{
+  it("uses the updated saved message or hides a removed message, never the old snapshot",async()=>{
+    const {applyQuestionFlow,extractFlowRules,currentQuestionnaireCompletionMessage,studioPreview}=await import("../client/src/lib/conditionalQuestionFlow");
+    const source={id:1,question:"Pergunta inicial",sortOrder:0,parentQuestionId:null,triggerOption:null,fieldType:"select",isRequired:1,options:JSON.stringify([{label:"SIM"},{label:"NÃO",flowAction:"message",flowMessage:"Mensagem antiga",color:"#123456"}])};
+    const later={...source,id:2,question:"Pergunta seguinte",sortOrder:1,fieldType:"text",options:null};
+    const answers={1:"NAO"};
+    const resolve=(qs:(typeof source|typeof later)[])=>applyQuestionFlow(qs,answers,extractFlowRules(qs));
+    const original=[source,later];
+    const pending=resolve(original).message;
+    expect(pending).toBe("Mensagem antiga");
+    const changed=[{...source,options:JSON.stringify([{label:"SIM"},{label:"NÃO",flowAction:"message",flowMessage:"Mensagem atualizada",color:"#123456"}])},later];
+    expect(currentQuestionnaireCompletionMessage(pending,resolve(changed))).toBe("Mensagem atualizada");
+    expect(studioPreview(changed,answers).message).toBe("Mensagem atualizada");
+    const removed=[{...source,options:JSON.stringify([{label:"SIM"},{label:"NÃO",flowAction:"finish",color:"#123456"}])},later];
+    expect(resolve(removed).ended).toBe(true);
+    expect(currentQuestionnaireCompletionMessage(pending,resolve(removed))).toBeNull();
+    const continuing=[{...source,options:JSON.stringify([{label:"SIM"},{label:"NÃO",flowAction:"continue",flowMessage:"Mensagem antiga"}])},later];
+    expect(resolve(continuing).ended).toBe(false);
+    expect(currentQuestionnaireCompletionMessage(pending,resolve(continuing))).toBeNull();
+    expect(currentQuestionnaireCompletionMessage(null,resolve(changed))).toBeNull();
+    const home=readFileSync("client/src/pages/Home.tsx","utf8");
+    expect(home).toContain("currentQuestionnaireCompletionMessage(questionFlowEndMessage, flowState)");
+    expect(home).toContain("{displayedCompletionMessage}");
+    expect(home).not.toContain("{questionFlowEndMessage}");
+  });
+});
