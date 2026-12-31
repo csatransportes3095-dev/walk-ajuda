@@ -394,7 +394,9 @@ export function QuestionFlowEditor({ question: entryQuestion, questions: entryQu
   const structuralIssues=tools&&question&&structuralChange?tools.studioStructuralEditIssues(questions,projected,question.id,external):[];
   const invalidLabels=question?.fieldType==="select"&&(rows.length<2||rows.some(r=>!r.label.trim()||r.label.length>256||r.label!==r.label.trim()));
   const invalidText=!!management&&(!draftText.trim()||draftText.length>256);
-  const canSave=!management?.pending&&ready&&!!question&&!!draft&&!stale&&!duplicateAnswers&&parsed.valid&&!invalidLabels&&!invalidText&&!structuralIssues.length&&!rows.some(issueFor)&&!busy;
+  const editingOptions=!management||rowsChanged;
+  const hasChanges=!!draft&&!!question&&(editingOptions||draftText!==question.question||draftRequired!==question.isRequired);
+  const canSave=!management?.pending&&ready&&!!question&&hasChanges&&!stale&&!invalidText&&!structuralIssues.length&&(!editingOptions||(!duplicateAnswers&&parsed.valid&&!invalidLabels&&!rows.some(issueFor)))&&!busy;
 
   const graph=tools?.studioOrderedTree(questions)||questions;
   const position=new Map(graph.map((q,i)=>[q.id,i+1]));
@@ -405,7 +407,7 @@ export function QuestionFlowEditor({ question: entryQuestion, questions: entryQu
   const savedMessages=tools?graph.flatMap(q=>tools.studioOptions(q).rows.flatMap((row,index)=>
     row.flowAction==="message"||messageText(row).trim()?[{question:q,index,row}]:[])):[];
 
-  const firstIssueIndex=rows.findIndex(row=>!!issueFor(row));
+  const firstIssueIndex=editingOptions?rows.findIndex(row=>!!issueFor(row)):-1;
   const describeIssue=(row:typeof rows[number])=>{
     const issue=issueFor(row);
     if(!issue)return null;
@@ -413,7 +415,7 @@ export function QuestionFlowEditor({ question: entryQuestion, questions: entryQu
     if(row.flowAction==="jump")return row.flowTarget||row.flowTargetPath?"A próxima pergunta não está mais disponível. Escolha outra.":"Escolha a próxima pergunta antes de salvar.";
     return issue;
   };
-  const saveReason=stale?"O formulário mudou. Descarte o rascunho e revise.":invalidText?"Informe um enunciado de até 256 caracteres.":invalidLabels?"Informe pelo menos duas respostas válidas, sem espaços nas extremidades.":structuralIssues.length?structuralIssues[0]:duplicateAnswers?"Corrija as respostas duplicadas.":!parsed.valid?"Revise as opções da pergunta.":firstIssueIndex>=0?"Resposta "+rows[firstIssueIndex].label+": "+describeIssue(rows[firstIssueIndex]):!ready?"Consultando o formulário…":null;
+  const saveReason=stale?"O formulário mudou. Descarte o rascunho e revise.":invalidText?"Informe um enunciado de até 256 caracteres.":editingOptions&&invalidLabels?"Informe pelo menos duas respostas válidas, sem espaços nas extremidades.":structuralIssues.length?structuralIssues[0]:editingOptions&&duplicateAnswers?"Corrija as respostas duplicadas.":editingOptions&&!parsed.valid?"Revise as opções da pergunta.":firstIssueIndex>=0?"Resposta "+rows[firstIssueIndex].label+": "+describeIssue(rows[firstIssueIndex]):!ready?"Consultando o formulário…":null;
   const actionSummary=(row:typeof rows[number])=>{
     const action=row.flowAction||"continue";
     if(action==="continue")return "Continua na ordem do formulário";
@@ -542,7 +544,7 @@ export function QuestionFlowEditor({ question: entryQuestion, questions: entryQu
         const issues=tools.studioStructuralEditIssues(latest,projected,question.id,refs);
         if(issues.length)throw new Error(issues.join(" "));
       }
-      const savedRows=rows.map(row=>{
+      const savedRows=editingOptions?rows.map(row=>{
         if(row.flowAction==="jump"&&row.flowTargetMode==="shared_subquestion"){
           const destination=tools.resolveSharedSubquestionTarget(latest,question.id,row);
           if(!destination)throw new Error("Selecione uma subpergunta de destino válida.");
@@ -552,14 +554,15 @@ export function QuestionFlowEditor({ question: entryQuestion, questions: entryQu
         const destination=resolveFinishAfterTarget(latest,question.id,row.label,row);
         if(!destination)throw new Error("Selecione uma última pergunta válida.");
         return {...row,flowTarget:destination.id,flowTargetSourceId:question.id,flowTargetPath:destination.path};
-      });
-      const encoded=rowsChanged||!management?JSON.stringify(savedRows):undefined;
+      }):rows;
+      const encoded=editingOptions?JSON.stringify(savedRows):undefined;
       writeStarted=true;
-      await save(question.id,encoded,draft.patch);
+      if(management)await save(question.id,encoded,draft.patch);
+      else await save(question.id, JSON.stringify(savedRows));
       const verified=await query.refetch();
       const actual=verified.data?.find(q=>q.id===question.id);
       if(!verified.isSuccess||!actual||actual.options!==(encoded??question.options)||actual.question!==draftText||actual.isRequired!==draftRequired)throw new Error("Não foi possível confirmar o valor gravado. Atualize e confira antes de repetir.");
-      setDraft(null);clearPreview();setNotice("Fluxos desta pergunta salvos e conferidos.");
+      setDraft(null);clearPreview();setNotice(management?"Pergunta e respostas salvas e conferidas.":"Fluxos desta pergunta salvos e conferidos.");
       // Refresh the public catalog as well as the exact admin readback.
       void utils.products.listActive.invalidate();
       toast.success("Fluxos salvos");
@@ -1318,7 +1321,7 @@ export function QuestionFormManager({opt,productId,allProducts}:{
   };
   return <section data-testid="unified-question-manager" className="rounded-xl border border-violet-500/30 bg-slate-950/70 p-4 space-y-3">
     <div><h3 className="text-sm font-bold text-violet-300">Perguntas do formulário ({opt.questions.length})</h3><p className="mt-1 text-xs text-slate-400">Crie perguntas, organize os caminhos e teste o formulário no mesmo lugar.</p></div>
-    <QuestionFlowEditor question={opt.questions[0]} questions={opt.questions} context={{optionId:opt.id,productId}} management={management} save={async(id,options,patch)=>{const result=await updateQMut.mutateAsync({id,options,...patch});if(!result.success)throw new Error("Gravação não confirmada.");}}/>
+    <QuestionFlowEditor question={opt.questions[0]} questions={opt.questions} context={{optionId:opt.id,productId}} management={management} save={async(id,options,patch)=>{const result=await updateQMut.mutateAsync({id,...(options===undefined?{}:{options}),...patch});if(!result.success)throw new Error("Gravação não confirmada.");}}/>
   </section>;
 }
 
