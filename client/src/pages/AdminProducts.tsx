@@ -703,7 +703,6 @@ export function QuestionFlowEditor({ question: entryQuestion, questions: entryQu
                   const children=getChildren(question.id,row.label);
                   const endpoint=selectedEndpoint(row);
                   const action=row.flowAction||"continue";
-                  const finishing=["finish","finish_after","message"].includes(action);
                   const knownAction=!!actionNames[action];
                   const expanded=!management||showFull||activeResponseIndex===i;
                   const answerIssue=management?describeIssue(row):issueFor(row);
@@ -782,6 +781,7 @@ export function QuestionFlowEditor({ question: entryQuestion, questions: entryQu
       </div>
       <footer className="shrink-0 border-t border-slate-800 bg-slate-950 px-3 py-2 sm:px-5">
         {management&&notice&&<p role="status" className="mb-2 break-words text-xs text-violet-200">{notice}</p>}
+        {management?.feedback&&<p role={management.feedback.kind==="error"?"alert":"status"} className={"mb-2 max-h-28 overflow-y-auto break-words text-xs "+(management.feedback.kind==="error"?"text-amber-200":"text-emerald-300")}>{management.feedback.text}</p>}
         {management&&!management.active&&!creating&&(draft||question)&&<div data-testid="studio-save-bar" className="flex flex-wrap items-center justify-between gap-2">
           <div className="min-w-0 flex-1">
             <p className={"text-xs font-semibold "+(draft?"text-amber-300":"text-slate-300")}>{draft?"Alterações não salvas":"Nenhuma alteração pendente"}</p>
@@ -799,7 +799,7 @@ export function QuestionFlowEditor({ question: entryQuestion, questions: entryQu
 type StudioRefresh=(id?:number)=>Promise<QuestionType[]>;
 type StudioOpen=(action:()=>void)=>void;
 type StudioManagement={
-  active:boolean;pending:boolean;cancel:()=>void;create:(parentId:number|null,trigger:string)=>void;
+  active:boolean;pending:boolean;feedback:{kind:"error"|"success";text:string}|null;cancel:()=>void;create:(parentId:number|null,trigger:string)=>void;
   global:(open:StudioOpen,enabled:boolean)=>React.ReactNode;
   actions:(question:QuestionType,questions:QuestionType[],open:StudioOpen,refresh:StudioRefresh,enabled:boolean)=>React.ReactNode;
   panel:(questions:QuestionType[],refresh:StudioRefresh)=>React.ReactNode;
@@ -826,7 +826,7 @@ export function preserveEditedOptions(q:QuestionType,type:string,text:string,que
   let parsed:unknown;try{parsed=JSON.parse(q.options||"");}catch{}
   const rows=Array.isArray(parsed)?parsed:[];
   if(removed.some(label=>questions.some(child=>child.parentQuestionId===q.id&&normalizeManagerLabel(child.triggerOption||"")===normalizeManagerLabel(label))||rows.some(row=>row&&typeof row==="object"&&row.label===label&&(row.flowAction||row.blocking))))throw new Error("Uma resposta removida possui caminhos ou bloqueios. Revise seus vínculos antes de alterar as opções.");
-  if(!Array.isArray(parsed))return text;
+  if(!Array.isArray(parsed))return JSON.stringify(next.map(label=>({label})));
   return JSON.stringify(next.map(label=>{const old=rows.find(row=>(typeof row==="string"?row:row?.label)===label);return old&&typeof old==="object"?old:{label};}));
 }
 // The original forms now live in the same Studio, rather than a second editor.
@@ -932,13 +932,16 @@ export function QuestionFormManager({opt,productId,allProducts}:{
 
   const [newActive,setNewActive]=useState(false);
   const [writing,setWriting]=useState(false);
+  const [feedback,setFeedback]=useState<{kind:"error"|"success";text:string}|null>(null);
+  const reportError=(text:string)=>{setFeedback({kind:"error",text});toast.error(text);};
+  const reportSuccess=(text:string)=>{setFeedback({kind:"success",text});toast.success(text);};
   const writingRef=useRef(false);
   const editBaseline=useRef("");
-  const cancel=()=>{setEditingQId(null);setNewActive(false);setShowCopyModal(false);setCopyFromOptionId(null);setEditQPromptAudioFile(null);setNewQPromptAudioFile(null);};
+  const cancel=()=>{setFeedback(null);setEditingQId(null);setNewActive(false);setShowCopyModal(false);setCopyFromOptionId(null);setEditQPromptAudioFile(null);setNewQPromptAudioFile(null);};
   const write=async(operation:()=>Promise<void>)=>{
     if(writingRef.current)return;
-    writingRef.current=true;setWriting(true);
-    try{await operation();}catch(error:any){toast.error(error?.message||"Operação não confirmada. Confira antes de repetir.");}
+    writingRef.current=true;setWriting(true);setFeedback(null);
+    try{await operation();}catch(error:any){reportError(error?.message||"Operação não confirmada. Confira antes de repetir.");}
     finally{writingRef.current=false;setWriting(false);}
   };
   const startNew=(parentId:number|null,trigger:string)=>{
@@ -948,7 +951,7 @@ export function QuestionFormManager({opt,productId,allProducts}:{
   const active=editingQId!==null||newActive||showCopyModal;
   const actionClass="min-h-11 rounded-lg border border-slate-700 bg-slate-900 px-3 py-2 text-xs font-semibold text-slate-100 disabled:opacity-50";
   const management:StudioManagement={
-    active,pending:writing,cancel,create:startNew,
+    active,pending:writing,feedback,cancel,create:startNew,
     global:(open,enabled)=>allProducts?.some(p=>p.options.some(o=>o.id!==opt.id))?<button type="button" className={actionClass+" w-full"} disabled={!enabled} onClick={()=>open(()=>setShowCopyModal(true))}>Copiar perguntas de outro produto</button>:null,
     actions:(q,questions,open,refresh,enabled)=><div className="mt-3 flex flex-wrap gap-2">
       <button type="button" disabled={!enabled} className={actionClass} onClick={()=>open(()=>{editBaseline.current=JSON.stringify(q);startEditingQuestion(q);})}>Configurações avançadas</button>
@@ -960,7 +963,8 @@ export function QuestionFormManager({opt,productId,allProducts}:{
           {!q.parentQuestionId&&(["up","down"] as const).map(dir=><button key={dir} type="button" disabled={!enabled||(dir==="up"?questions.find(item=>!item.parentQuestionId)?.id===q.id:questions.filter(item=>!item.parentQuestionId).at(-1)?.id===q.id)} className={actionClass} onClick={()=>open(()=>void write(async()=>{
             // Move between adjacent principal questions, not into an invisible
             // position occupied by a child. Preserve the children's relative order.
-            const latest=[...await refresh()];
+            const before=await refresh();
+            const latest=[...before];
             const roots=latest.filter(item=>!item.parentQuestionId);
             const rootIndex=roots.findIndex(item=>item.id===q.id);
             const neighbor=rootIndex<0?undefined:roots[rootIndex+(dir==="up"?-1:1)];
@@ -969,11 +973,11 @@ export function QuestionFormManager({opt,productId,allProducts}:{
             [latest[index],latest[other]]=[latest[other],latest[index]];
             const items=latest.map((item,i)=>({id:item.id,sortOrder:i+1}));
             const engine=await import("@/lib/conditionalQuestionFlow");
-            const before=await refresh();
             const issues=engine.studioNewStructureIssues(before,latest.map((item,i)=>({...item,sortOrder:i+1})));
             if(issues.length)throw new Error("A movimentação quebraria vínculos: "+issues.join(" "));
             const result=await reorderQMut.mutateAsync({items});if(!result.success)throw new Error("Ordenação não confirmada.");
             const confirmed=await refresh(q.id);if(items.some(item=>!confirmed.some(v=>v.id===item.id&&v.sortOrder===item.sortOrder)))throw new Error("Confira a ordenação antes de repetir.");
+            reportSuccess("Ordem atualizada e conferida.");
           }))}>{dir==="up"?"Mover para cima":"Mover para baixo"}</button>)}
 
         </div>
@@ -984,10 +988,10 @@ export function QuestionFormManager({opt,productId,allProducts}:{
             const external=await readBlockingReferences();
             const issues=engine.studioDeleteIssues(latest,q.id,external);
             if(issues.length)throw new Error("Exclusão protegida. "+issues.join(" "));
-            if(!window.confirm("Excluir a pergunta «"+q.question+"»? Esta ação não pode ser desfeita pelo editor."))return;
+            if(!window.confirm("Excluir a pergunta «"+q.question+"» e suas configurações próprias de respostas, mensagens e áudio? Esta ação não pode ser desfeita pelo editor."))return;
             const result=await deleteQMut.mutateAsync({id:q.id});if(!result.success)throw new Error("Exclusão não confirmada.");
             const confirmed=await refresh();if(confirmed.some(item=>item.id===q.id))throw new Error("Confira a exclusão antes de repetir.");
-            toast.success("Pergunta excluída!");
+            reportSuccess("Pergunta excluída e conferida.");
           }))}>Excluir pergunta</button>
     </div>,
     panel:(questions,refresh)=>{
@@ -1024,14 +1028,19 @@ export function QuestionFormManager({opt,productId,allProducts}:{
                       onClick={() => void write(async()=>{
                         if (!copyFromOptionId) return;
                         const latest=await refresh();
-                        if (!window.confirm(`Substituir TODAS as ${latest.length} perguntas atuais pelas da opção selecionada?`)) return;
                         const source=copyFromOptionId;
+                        const engine=await import("@/lib/conditionalQuestionFlow");
+                        const sourceRows=await utils.productQuestions.listByOption.fetch({optionId:source},{staleTime:0});
+                        const refs=await readBlockingReferences();
+                        const issues=engine.studioCopyIssues(sourceRows as QuestionType[],latest,refs);
+                        if(issues.length)throw new Error("Cópia protegida. "+issues.join(" "));
+                        if (!window.confirm(`Substituir TODAS as ${latest.length} perguntas atuais pelas da opção selecionada?`)) return;
                         cancel();
                         const result=await copyFromMut.mutateAsync({fromOptionId:source,toOptionId:opt.id,toProductId:productId});
                         if(!result.success)throw new Error("Cópia não confirmada.");
                         const confirmed=await refresh();
                         if(confirmed.length!==result.count)throw new Error("Confira as perguntas copiadas antes de repetir.");
-                        cancel();toast.success(`${result.count} pergunta(s) copiada(s) com sucesso!`);
+                        cancel();reportSuccess(`${result.count} pergunta(s) copiada(s) e conferida(s).`);
                       })}
                       className="px-3 py-1.5 bg-cyan-600 hover:bg-cyan-700 disabled:opacity-50 text-white rounded text-xs font-bold"
                     >
@@ -1060,8 +1069,8 @@ export function QuestionFormManager({opt,productId,allProducts}:{
                   <input type="checkbox" checked={newQRequired} onChange={() => setNewQRequired(!newQRequired)} className="accent-purple-500" /> Obrig.
                 </label>
                 <Button onClick={() => void write(async () => {
-                  if (!newQText.trim()) { toast.error("Pergunta obrigatória"); return; }
-                  if (newQPresentation === 'audio' && !newQPromptAudioFile) { toast.error('Escolha o áudio da pergunta.'); return; }
+                  if (!newQText.trim()||newQText.length>256) { reportError("Informe uma pergunta de até 256 caracteres."); return; }
+                  if (newQPresentation === 'audio' && !newQPromptAudioFile) { reportError('Escolha o áudio da pergunta.'); return; }
                   let writeStarted=false;
                   try {
                     const latest=await refresh();
@@ -1074,7 +1083,7 @@ export function QuestionFormManager({opt,productId,allProducts}:{
                       options: newQType === 'select' ? (() => {
                         const opts = newQOptions.split(',').map(o => o.trim()).filter(Boolean);
                         const hasColors = opts.some(o => optionColors[o]); const hasBlocking = opts.some(o => blockingOptions[o]);
-                        return hasColors || hasBlocking ? JSON.stringify(opts.map(o => ({ label: o, color: optionColors[o] || null, blocking: blockingOptions[o] || false }))) : newQOptions;
+                        return JSON.stringify(opts.map(o => ({ label: o, ...(hasColors?{color:optionColors[o]||null}:{}), ...(hasBlocking?{blocking:!!blockingOptions[o]}:{}) })));
                       })() : undefined,
                       isRequired: newQRequired, sortOrder: Math.max(-1,...latest.map(q=>q.sortOrder))+1, parentQuestionId: newQParentId || null, triggerOption: newQTriggerOption.trim() || null,
                       helpText: newQType === 'audio' ? (newQHelpText.trim() || null) : null,
@@ -1093,10 +1102,10 @@ export function QuestionFormManager({opt,productId,allProducts}:{
                     if(!confirmed.some(q=>q.id===created.question.id&&q.parentQuestionId===newQParentId))throw new Error("Criação não confirmada na leitura. Confira antes de repetir.");
                     setNewActive(false);
                     setOptionColors({}); setBlockingOptions({}); setNewQText(''); setNewQOptions(''); setNewQRequired(true); setNewQParentId(null); setNewQTriggerOption(''); setNewQPresentation('text'); setNewQShowTextWithAudio(false); setNewQPromptAudioFile(null); setNewQHelpText(''); setNewQAudioMin('1'); setNewQAudioMax('120'); setNewQAllowRerecord(true); setNewQAllowFileUpload(true);
-                    toast.success('Pergunta criada!');
+                    reportSuccess('Pergunta criada e conferida.');
                   } catch (error: any) {
                     if(writeStarted){cancel();await refresh().catch(()=>{});}
-                    toast.error((writeStarted?"Confira se a pergunta foi criada antes de repetir. ":"")+(error?.message||"Erro ao criar a pergunta."));
+                    reportError((writeStarted?"Confira se a pergunta foi criada antes de repetir. ":"")+(error?.message||"Erro ao criar a pergunta."));
                   }
                 })} className="bg-purple-600 hover:bg-purple-700 text-white text-xs" size="sm" disabled={writing || createQMut.isPending || uploadQuestionPromptAudioMut.isPending}>
                   <Plus className="w-3 h-3" /> Criar pergunta
@@ -1247,7 +1256,7 @@ export function QuestionFormManager({opt,productId,allProducts}:{
                           <button
                             onClick={() => void write(async () => {
                               if (editQPresentation === 'audio' && !q.questionAudioUrl && !editQPromptAudioFile) {
-                                toast.error('Envie o áudio da pergunta antes de salvar.');
+                                reportError('Envie o áudio da pergunta antes de salvar.');
                                 return;
                               }
                               let writeStarted=false;
@@ -1290,10 +1299,10 @@ export function QuestionFormManager({opt,productId,allProducts}:{
                                 if(!verified.some(item=>item.id===q.id&&item.question===editQText&&(editedOptions===undefined||item.options===editedOptions)))throw new Error("Não foi possível confirmar a edição. Confira antes de repetir.");
                                 setEditQPromptAudioFile(null);
                                 setEditingQId(null);
-                                toast.success('Pergunta atualizada!');
+                                reportSuccess('Configurações avançadas salvas e conferidas.');
                               } catch (error: any) {
                                 if(writeStarted){cancel();await refresh(q.id).catch(()=>{});}
-                                toast.error((writeStarted?"Confira a gravação antes de repetir. ":"")+(error?.message||"Erro ao salvar a pergunta."));
+                                reportError((writeStarted?"Confira a gravação antes de repetir. ":"")+(error?.message||"Erro ao salvar a pergunta."));
                               }
                             })}
                             disabled={!editQText.trim() || writing || updateQMut.isPending}
