@@ -303,6 +303,11 @@ for(const [engine,type] of [["chromium",chromium],["webkit",webkit]]){
    const edited=JSON.parse(rows[1].options);
    assert.deepEqual(edited.slice(0,2),originalRows.slice(0,2));
    assert.equal(edited[2].flowMessage,"Texto de conclusão atualizado.");
+   await showArea("Testar formulário");
+   await preview.getByRole("button",{name:"A",exact:true}).click();
+   await preview.getByRole("button",{name:"OUTRA",exact:true}).click();
+   await preview.getByText("Texto de conclusão atualizado.",{exact:true}).waitFor();
+   assert.equal(writes.length,startMessages+1);
    await studio.getByRole("button",{name:"Fechar construtor"}).click();
    await page.reload();
    await page.getByRole("button",{name:"Gerenciar perguntas",exact:true}).click();
@@ -320,7 +325,33 @@ for(const [engine,type] of [["chromium",chromium],["webkit",webkit]]){
    assert.equal(removed[2].flowAction,"finish");assert.equal(removed[2].flowMessage,undefined);
    assert.deepEqual(removed.slice(0,2),originalRows.slice(0,2));
    assert.equal(await studio.getByRole("button",{name:"Mensagens salvas (1)",exact:true}).count(),0);
+   await showArea("Testar formulário");
+   await preview.getByRole("button",{name:"A",exact:true}).click();
+   await preview.getByRole("button",{name:"OUTRA",exact:true}).click();
+   await preview.getByText("Questionário encerrado na simulação",{exact:true}).waitFor();
+   assert.equal(await preview.getByText("Texto de conclusão atualizado.",{exact:true}).count(),0);
    await studio.screenshot({path:path.join(shots,name+"-message-removed.png"),animations:"disabled"});
+   // Legacy dormant text belongs to its answer, not to the active route.
+   // It must remain editable even while the field is temporarily empty.
+   rows[1].options=JSON.stringify([{...removed[0],flowMessage:"Texto antigo guardado"},...removed.slice(1)]);
+   await studio.getByRole("button",{name:"Fechar construtor"}).click();
+   await page.reload();
+   await page.getByRole("button",{name:"Gerenciar perguntas",exact:true}).click();
+   await studio.getByRole("button",{name:"Mensagens salvas (1)",exact:true}).click();
+   await messages.getByTestId("studio-saved-message-2-0").getByText(/Texto guardado · não exibido/).waitFor();
+   await messages.getByTestId("studio-saved-message-2-0").click();
+   const dormant=rules.getByRole("textbox",{name:"Mensagem quando responder 1",exact:true});
+   assert.equal(await dormant.inputValue(),"Texto antigo guardado");
+   await dormant.fill("");await dormant.fill("Texto guardado atualizado");
+   await saveBar.getByRole("button",{name:"Salvar alterações",exact:true}).click();
+   await studio.getByText("Fluxos desta pergunta salvos e conferidos.",{exact:true}).waitFor();
+   const dormantSaved=JSON.parse(rows[1].options);
+   assert.deepEqual(dormantSaved,[{...removed[0],flowMessage:"Texto guardado atualizado"},...removed.slice(1)]);
+   await rules.getByTestId("studio-message-editor-0").getByRole("button",{name:"Remover mensagem",exact:true}).click();
+   await saveBar.getByRole("button",{name:"Salvar alterações",exact:true}).click();
+   await studio.getByText("Fluxos desta pergunta salvos e conferidos.",{exact:true}).waitFor();
+   assert.deepEqual(JSON.parse(rows[1].options),removed);
+   assert.equal(writes.length,startMessages+4);
    assert.deepEqual(errors,[]);assert.deepEqual(unexpected,[]);
    results.push({name,status:"passed"});console.log("PASS "+name);
   }catch(error){results.push({name,status:"failed",error:String(error)});console.error("FAIL "+name+" "+error.stack);await page.screenshot({path:path.join(shots,name+"-failure.png")}).catch(()=>{});}
