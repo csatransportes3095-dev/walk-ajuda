@@ -337,6 +337,7 @@ export function QuestionFlowEditor({ question: entryQuestion, questions: entryQu
   const [fullView,setFullView] = useState(false);
   const showFull = !management || fullView;
   const workspaceRef = useRef<HTMLDivElement>(null);
+  const pendingMessageFocus = useRef<{questionId:number;index:number}|null>(null);
   useEffect(()=>{if(!showFull&&workspaceRef.current)workspaceRef.current.scrollTop=0;},[mobilePane,selectedId,showFull]);
   const [tools,setTools] = useState<typeof import("@/lib/conditionalQuestionFlow")|null>(null);
   const [vehicleKind,setVehicleKind] = useState<((label:string)=>string|null|undefined)>(()=>()=>null);
@@ -448,7 +449,7 @@ export function QuestionFlowEditor({ question: entryQuestion, questions: entryQu
   const closeStudio=()=>{
     if(busyRef.current||management?.pending)return;
     if((draft||creating||management?.active)&&!window.confirm("Descartar as alterações não salvas do construtor?"))return;
-    management?.cancel();discard();setActiveResponse(null);setShowSavedMessages(false);setOpened(false);
+    management?.cancel();discard();pendingMessageFocus.current=null;setActiveResponse(null);setShowSavedMessages(false);setOpened(false);
   };
   const selectQuestion=(id:number)=>{
     if(busyRef.current||management?.pending)return false;
@@ -458,8 +459,15 @@ export function QuestionFlowEditor({ question: entryQuestion, questions: entryQu
   };
   const focusSavedMessage=(id:number,index:number)=>{
     if(!selectQuestion(id))return;
+    pendingMessageFocus.current={questionId:id,index};
     setActiveResponse({questionId:id,index});setShowSavedMessages(false);
   };
+  useEffect(()=>{
+    const target=pendingMessageFocus.current;
+    if(!target||selectedId!==target.questionId||mobilePane!=="rules"||!ready)return;
+    const editor=workspaceRef.current?.querySelector(`[data-testid="studio-message-editor-${target.index}"]`);
+    if(editor){pendingMessageFocus.current=null;editor.scrollIntoView({block:"nearest"});}
+  },[selectedId,activeResponse,mobilePane,ready,showSavedMessages]);
   const openManagement=(action:()=>void)=>{
     if(!ready||busyRef.current||management?.pending)return;
     if((draft||creating||management?.active)&&!window.confirm("Descartar as alterações não salvas antes de continuar?"))return;
@@ -660,6 +668,11 @@ export function QuestionFlowEditor({ question: entryQuestion, questions: entryQu
                       <span aria-hidden="true" className="shrink-0 text-xs text-violet-300">{expanded?"Em edição":"Editar"}</span>
                     </button>:<div><p className="text-[10px] font-bold uppercase tracking-wide text-cyan-300">Quando responder</p><h4 className="mt-1 break-words text-base font-bold">{row.label}</h4>{row.blocking===true&&<p className="mt-1 text-xs font-semibold text-rose-300">Bloqueia pedido · regra preservada</p>}</div>}
                     {expanded&&<>
+                    {(row.flowAction==="message"||management&&(messageText(row).trim()||messageText(parsed.rows[i]||{label:row.label}).trim()))&&<div className="space-y-2 rounded-xl border border-cyan-500/30 bg-cyan-950/20 p-3" data-testid={"studio-message-editor-"+i}>
+                      <label className="block space-y-1 text-xs font-semibold">{row.flowAction==="message"?"Mensagem ao cliente":"Texto antigo guardado (não exibido)"}<textarea rows={4} aria-label={"Mensagem quando responder "+row.label} className={control} value={messageText(row)} disabled={!ready||locked||stale} onChange={e=>updateRow(i,{flowMessage:e.target.value})}/></label>
+                      {management&&<p className="text-xs text-slate-300">{row.flowAction==="message"?"Edite o texto acima e clique em Salvar alterações. A mensagem será mostrada ao concluir por esta resposta.":"Este texto não aparece no fluxo atual. Você pode removê-lo sem mudar o caminho da resposta."}</p>}
+                      {management&&<button type="button" className={button+" text-rose-300"} disabled={!ready||locked||stale} onClick={()=>updateRow(i,{flowMessage:undefined,...(row.flowAction==="message"?{flowAction:"finish"}:{})})}>Remover mensagem</button>}
+                    </div>}
                     {management?<div className="space-y-3 border-t border-slate-700 pt-3">
                       <p className="text-sm font-semibold">O cliente deve...</p>
                       <div role="group" aria-label={"Tipo de caminho para "+row.label} className="grid grid-cols-2 gap-2">
@@ -685,11 +698,7 @@ export function QuestionFlowEditor({ question: entryQuestion, questions: entryQu
                       updateRow(i,{flowTarget:id||undefined,flowTargetMode:destination?"shared_subquestion":undefined,flowTargetSourceId:destination?question.id:undefined,flowTargetPath:destination?.path});
                     }}><option value="">Escolher destino</option>{tools?.studioJumpTargets(questions,question).map(q=><option key={q.id} value={q.id}>{titleFor(q)}{q.parentQuestionId?" · Subpergunta":""}</option>)}</select>{row.flowTargetMode==="shared_subquestion"&&<span className="block text-[11px] text-cyan-300">Esta resposta também abre a subpergunta escolhida, sem mudar a condição original dela.</span>}</label>}
                     {row.flowAction==="finish_after"&&<label className="block space-y-1 text-xs">{management?"Depois de responder qual pergunta?":"Última pergunta"}<select aria-label={"Última pergunta quando responder "+row.label} className={control} value={endpoint?.id||""} disabled={!ready||locked||stale} onChange={e=>{const destination=getFinishAfterTargets(questions, question.id, row.label).find(t=>t.id===Number(e.target.value));updateRow(i,{flowTarget:destination?.id,flowTargetSourceId:question.id,flowTargetPath:destination?.path});}}><option value="">Escolher última pergunta</option>{getFinishAfterTargets(questions, question.id, row.label).map(t=><option key={t.id} value={t.id}>P{position.get(t.id)} · {t.label}</option>)}</select></label>}
-                    {(row.flowAction==="message"||management&&messageText(row).trim())&&<div className="space-y-2 rounded-xl border border-cyan-500/30 bg-cyan-950/20 p-3" data-testid={"studio-message-editor-"+i}>
-                      <label className="block space-y-1 text-xs font-semibold">{row.flowAction==="message"?"Mensagem ao cliente":"Texto antigo guardado (não exibido)"}<textarea rows={4} aria-label={"Mensagem quando responder "+row.label} className={control} value={messageText(row)} disabled={!ready||locked||stale} onChange={e=>updateRow(i,{flowMessage:e.target.value})}/></label>
-                      {management&&<p className="text-xs text-slate-300">{row.flowAction==="message"?"Edite o texto acima e clique em Salvar alterações. A mensagem será mostrada ao concluir por esta resposta.":"Este texto não aparece no fluxo atual. Você pode removê-lo sem mudar o caminho da resposta."}</p>}
-                      {management&&<button type="button" className={button+" text-rose-300"} disabled={!ready||locked||stale} onClick={()=>updateRow(i,{flowMessage:undefined,...(row.flowAction==="message"?{flowAction:"finish"}:{})})}>Remover mensagem</button>}
-                    </div>}
+
                     {answerIssue&&<p role="status" className="text-xs text-amber-300">{answerIssue}</p>}
                     {row.flowAction==="finish_after"&&<p className="text-[11px] text-slate-400">{management?"O cliente responde essa pergunta e vai ao cadastro. Se o caminho não chegar nela, continua normalmente.":"Encerra quando a última pergunta for alcançada e concluída. Caso não seja alcançada, segue normalmente."}</p>}
                     {management&&action==="message"&&!messageText(row).trim()&&<p className="text-xs text-slate-400">Sem texto, o cliente vai diretamente ao cadastro.</p>}
