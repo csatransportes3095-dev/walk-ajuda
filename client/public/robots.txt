@@ -1,2 +1,10 @@
 User-agent: *
-Disallow: /
+# Public pages must be crawlable for search engines to read the noindex directive.
+Allow: /
+# Keep API, storage and customer-photo endpoints out of normal crawling.
+Disallow: /api/
+Disallow: /manus-storage/
+Disallow: /uploads/
+Disallow: /foto/
+Disallow: /foto-img/
+Disallow: /link/foto-cliente
