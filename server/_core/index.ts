@@ -295,6 +295,7 @@ async function startServer() {
   const app = express();
   app.use((_req, res, next) => {
     res.setHeader("Permissions-Policy", "clipboard-read=(self), clipboard-write=(self)");
+    res.setHeader("X-Robots-Tag", "noindex, nofollow, nosnippet");
     next();
   });
   // Keep gate before uploads, worker routes, storage proxies, tRPC and HTML fallback.

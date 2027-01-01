@@ -1,0 +1,43 @@
+name: H2 Search Index Policy
+on:
+  pull_request:
+    branches: [fix/h2ads-proxy-failover-20261213]
+    paths:
+      - 'client/public/robots.txt'
+      - 'client/index.html'
+      - 'server/_core/index.ts'
+      - 'tests/search-index-policy/**'
+      - '.github/workflows/h2-search-index-policy.yml'
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Validate search directives
+        run: node --test tests/search-index-policy/noindex.test.mjs
+      - name: Verify exact change and preserve the rest of the system
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          if [ "$BASE_SHA" = "29e94d8174df0b2b7999f71f6cfaf5ab5d64d620" ]; then
+            git diff --exit-code "$BASE_SHA" HEAD -- . ':!client/public/robots.txt' ':!server/_core/index.ts' ':!tests/search-index-policy/noindex.test.mjs' ':!.github/workflows/h2-search-index-policy.yml'
+            node --input-type=module <<'NODE'
+          import assert from "node:assert/strict";
+          import { execFileSync } from "node:child_process";
+          import { readFileSync } from "node:fs";
+          const path = "server/_core/index.ts";
+          const before = execFileSync("git", ["show", process.env.BASE_SHA + ":" + path], { encoding: "utf8" });
+          const expected = before.replace("    res.setHeader(\"Permissions-Policy\", \"clipboard-read=(self), clipboard-write=(self)\");", "    res.setHeader(\"Permissions-Policy\", \"clipboard-read=(self), clipboard-write=(self)\");\n    res.setHeader(\"X-Robots-Tag\", \"noindex, nofollow, nosnippet\");");
+          assert.notEqual(expected, before);
+          assert.equal(readFileSync(path, "utf8"), expected, "Only the search-index response header may change");
+          console.log("PASS: authentication, business routes, database and application code preserved.");
+          NODE
+          fi
