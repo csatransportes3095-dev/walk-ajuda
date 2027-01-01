@@ -57,6 +57,8 @@ export function isSecurityPublicPath(pathname: string): boolean {
 }
 
 export function isPublicFrontendAsset(pathname: string): boolean {
+  // Exact public ownership-verification file; no other HTML or API is exempt.
+  if (pathname === "/googleb4ce80170eedf717.html") return true;
   if (/^\/assets\/[^/]+\.(js|css|woff2?|png|webp|svg|ico)$/.test(pathname))
     return true;
   if (

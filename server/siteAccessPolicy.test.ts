@@ -106,4 +106,13 @@ describe("Seguranca do Site - regras de servidor", () => {
     expect(safeReturnUrl("/admin/login")).toBe("/");
     expect(safeReturnUrl("/pedidos?tab=1")).toBe("/pedidos?tab=1");
   });
+  it("permite apenas o arquivo exato de verificacao do Google", () => {
+    for (const mode of ["public", "restricted", "blocked"] as const) {
+      expect(decision(mode, "/googleb4ce80170eedf717.html")).toBe("allow");
+    }
+    for (const path of ["/googleother.html", "/googleb4ce80170eedf717.html/extra", "/admin-verification.html", "/api/googleb4ce80170eedf717.html"]) {
+      expect(decision("restricted", path)).toBe("challenge");
+      expect(decision("blocked", path)).toBe("deny");
+    }
+  });
 });

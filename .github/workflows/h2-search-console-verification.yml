@@ -1,0 +1,54 @@
+name: H2 Search Console verification
+on:
+  pull_request:
+    branches: [fix/h2ads-proxy-failover-20261213]
+    paths:
+      - 'client/public/googleb4ce80170eedf717.html'
+      - 'server/siteAccessPolicy.ts'
+      - 'server/siteAccessPolicy.test.ts'
+      - '.github/workflows/h2-search-console-verification.yml'
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+      - name: Verify original Google file and exact access exception
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          node --input-type=module <<'NODE'
+          import assert from "node:assert/strict";
+          import {readFileSync} from "node:fs";
+          import {execFileSync} from "node:child_process";
+          const original = "google-site-verification: googleb4ce80170eedf717.html";
+          assert.equal(readFileSync("client/public/googleb4ce80170eedf717.html", "utf8"), original);
+          assert.match(readFileSync("server/_core/index.ts","utf8"), /X-Robots-Tag", "noindex, nofollow, nosnippet"/);
+          assert.match(readFileSync("client/public/robots.txt","utf8"), /^Allow: \/$/m);
+          if (process.env.BASE_SHA === "9420698079906fda736b6ca6b024c93c9e8acefc") {
+            const policy = "server/siteAccessPolicy.ts";
+            const before = execFileSync("git", ["show", process.env.BASE_SHA+":"+policy], {encoding:"utf8"});
+            const expected = before.replace("export function isPublicFrontendAsset(pathname: string): boolean {", "export function isPublicFrontendAsset(pathname: string): boolean {\n  // Exact public ownership-verification file; no other HTML or API is exempt.\n  if (pathname === \"/googleb4ce80170eedf717.html\") return true;");
+            assert.equal(readFileSync(policy,"utf8"), expected);
+            execFileSync("git", ["diff","--exit-code",process.env.BASE_SHA,"HEAD","--",".",":!client/public/googleb4ce80170eedf717.html",":!server/siteAccessPolicy.ts",":!server/siteAccessPolicy.test.ts",":!.github/workflows/h2-search-console-verification.yml"], {stdio:"inherit"});
+          }
+          console.log("PASS exact file and single public asset exception; noindex and all other production files preserved");
+          NODE
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm exec vitest run server/siteAccessPolicy.test.ts
+      - name: Verify noindex regression
+        run: node --test tests/search-index-policy/noindex.test.mjs
+      - name: Build client and check original file in production output
+        run: |
+          pnpm exec vite build
+          cmp 'client/public/googleb4ce80170eedf717.html' 'dist/public/googleb4ce80170eedf717.html'
