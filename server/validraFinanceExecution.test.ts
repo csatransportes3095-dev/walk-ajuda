@@ -1,5 +1,5 @@
 import {afterEach,describe,expect,it,vi} from "vitest";
-import {authorizeExecutionSnapshot,authorizeOrder,classifyExecution,executionEnabled,estimatedSweepFee,maximumSweepAmount,dailyHardCap,perPixHardCap,recipientDigest,submitExecution,observeExecution} from "./validraFinanceExecution";
+import {authorizeExecutionSnapshot,authorizeOrder,classifyExecution,executionEnabled,estimatedSweepFee,maximumSweepAmount,dailyHardCap,perPixHardCap,recipientDigest,submitExecution,observeExecution,continuityPolicyFingerprint,evaluateContinuityFixture,type ContinuityPolicyFixture} from "./validraFinanceExecution";
 import {previewCredentials} from "./validraFinanceDestinationPreview";
 import type {FinanceSnapshot} from "../shared/validraFinanceView";
 import type {FinanceDestinationPreview} from "../shared/validraFinanceDestinationPreview";
@@ -91,5 +91,44 @@ describe("H2 real execution contract with fixture transport only",()=>{
   expect(mock.mock.calls[0][1]?.method).toBe("GET");
   expect(classifyExecution({...settled,recipient:{...raw.recipient,name:"OTHER"}},{...e,providerId:id},now,false,null).state).toBe("review");
   expect(classifyExecution({...settled,end_to_end_id:null},{...e,providerId:id},now,false,null).state).toBe("review");
+ });
+});
+
+describe("Durable authorization continuity laboratory — no provider or persistence",()=>{
+ const policy:ContinuityPolicyFixture={version:1,generation:"11111111-1111-4111-8111-111111111111",revision:"22222222-2222-4222-8222-222222222222",credentialTag:"a".repeat(64),recipientHash:"b".repeat(64),ispb:"12345678",mode:"auto",amountMode:"max",thresholdCents:10000,dailyCapCents:300000,amountCents:0,feeCapCents:0,configuredMs:now-60000,expiresMs:null};
+ const cp={epoch:"33333333-3333-4333-8333-333333333333",sequence:7,digest:"c".repeat(64),unresolved:false,uncertain:false};
+ const authority={state:"active",policyDigest:continuityPolicyFingerprint(policy)!,checkpoint:cp,readMs:now};
+ const fixture={policy,localCheckpoint:cp,externalAuthority:authority,now,executionPermitted:true};
+ it("identifies an unchanged explicitly versioned policy across normal process restarts without changing cycle or amounts",()=>{
+   const before=JSON.stringify(fixture);
+   expect(evaluateContinuityFixture(fixture)).toBe("candidate_only");
+   expect(evaluateContinuityFixture(JSON.parse(before))).toBe("candidate_only");
+   expect(JSON.stringify(fixture)).toBe(before);
+   expect(continuityPolicyFingerprint(policy)).toMatch(/^[a-f0-9]{64}$/);
+ });
+ it("blocks legacy policy, absent evidence, revoked authorization, restore and stale external reads",()=>{
+   for(const value of [null,{...authority,state:"revoked"},{...authority,state:"restore_blocked"},{...authority,state:"review"},{...authority,readMs:now-60001},{...authority,readMs:now+1}])
+     expect(evaluateContinuityFixture({...fixture,externalAuthority:value})).toBe("blocked");
+   expect(evaluateContinuityFixture({...fixture,policy:{...policy,version:undefined}})).toBe("blocked");
+   expect(evaluateContinuityFixture({...fixture,executionPermitted:false})).toBe("blocked");
+ });
+ it("rejects changed payee, credential, revision, generation, amount, fee or authorized limits",()=>{
+   for(const patch of [{recipientHash:"d".repeat(64)},{credentialTag:"d".repeat(64)},{revision:"44444444-4444-4444-8444-444444444444"},{generation:"44444444-4444-4444-8444-444444444444"},{thresholdCents:20000},{dailyCapCents:200000},{ispb:"87654321"},{mode:"prepare"},{amountMode:"fixed",amountCents:5000,feeCapCents:150},{feeCapCents:1}])
+     expect(evaluateContinuityFixture({...fixture,policy:{...policy,...patch}})).toBe("blocked");
+ });
+ it("rejects a restored journal even when the old consent is still present",()=>{
+   for(const patch of [{epoch:"44444444-4444-4444-8444-444444444444"},{sequence:6},{sequence:8},{digest:"d".repeat(64)}])
+     expect(evaluateContinuityFixture({...fixture,localCheckpoint:{...cp,...patch}})).toBe("blocked");
+ });
+ it("allows reconciliation only for a matching unresolved checkpoint and blocks uncertain outcomes",()=>{
+   const pending={...cp,unresolved:true};
+   expect(evaluateContinuityFixture({...fixture,localCheckpoint:pending,externalAuthority:{...authority,checkpoint:pending}})).toBe("reconcile_only");
+   expect(evaluateContinuityFixture({...fixture,externalAuthority:{...authority,checkpoint:{...cp,uncertain:true}}})).toBe("blocked");
+ });
+ it("blocks expired consent and impossible or inflated policy parameters",()=>{
+   const expired={...policy,expiresMs:now};
+   expect(evaluateContinuityFixture({...fixture,policy:expired,externalAuthority:{...authority,policyDigest:continuityPolicyFingerprint(expired)}})).toBe("blocked");
+   for(const patch of [{dailyCapCents:300001},{thresholdCents:549},{amountMode:"fixed",amountCents:100001},{amountMode:"fixed",amountCents:100000,feeCapCents:200001}])
+     expect(continuityPolicyFingerprint({...policy,...patch})).toBeNull();
  });
 });

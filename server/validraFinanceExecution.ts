@@ -110,3 +110,52 @@ export async function observeExecution(expected:Expected,credentials:Credentials
     return classifyExecution(await readJson(r),expected,now(),false,null);
   }catch{return null;}
 }
+
+
+// Continuity laboratory (#1002). Pure validation only: not connected to
+// execution, persistence, routes, restore, feature flags or provider transport.
+// A digest is an identity check, NOT a signature or authorization. The external
+// authority and checkpoint must come from a separate authenticated, atomic,
+// non-restorable store before any production integration.
+const continuityInteger=z.number().int().min(0).max(Number.MAX_SAFE_INTEGER);
+const continuityDigest=z.string().regex(/^[a-f0-9]{64}$/);
+const continuityPolicy=z.object({
+  version:z.literal(1),generation:z.string().uuid(),revision:z.string().uuid(),
+  credentialTag:continuityDigest,recipientHash:continuityDigest,ispb:z.string().regex(/^\d{8}$/),
+  mode:z.enum(["auto","prepare"]),amountMode:z.enum(["fixed","max"]),
+  thresholdCents:continuityInteger.min(550).max(perPixHardCap),
+  dailyCapCents:continuityInteger.min(550).max(dailyHardCap),
+  amountCents:continuityInteger.max(perPixHardCap),
+  feeCapCents:continuityInteger.max(dailyHardCap),
+  configuredMs:continuityInteger,expiresMs:continuityInteger.nullable(),
+}).strict().refine(p=>p.expiresMs===null||p.expiresMs>p.configuredMs)
+  .refine(p=>p.amountMode==="max"?p.amountCents===0&&p.feeCapCents===0:
+    p.amountCents>=500&&p.amountCents+p.feeCapCents<=p.dailyCapCents);
+const continuityCheckpoint=z.object({
+  epoch:z.string().uuid(),sequence:continuityInteger,digest:continuityDigest,
+  unresolved:z.boolean(),uncertain:z.boolean(),
+}).strict();
+const continuityAuthority=z.object({
+  state:z.enum(["active","revoked","restore_blocked","review"]),
+  policyDigest:continuityDigest,checkpoint:continuityCheckpoint,
+  readMs:continuityInteger,
+}).strict();
+export type ContinuityPolicyFixture=z.input<typeof continuityPolicy>;
+export function continuityPolicyFingerprint(raw:unknown):string|null{
+  const parsed=continuityPolicy.safeParse(raw);if(!parsed.success)return null;
+  const p=parsed.data;
+  return hash(JSON.stringify(["h2-finance-continuity-v1",p.generation,p.revision,p.credentialTag,p.recipientHash,p.ispb,p.mode,p.amountMode,p.thresholdCents,p.dailyCapCents,p.amountCents,p.feeCapCents,p.configuredMs,p.expiresMs]));
+}
+export function evaluateContinuityFixture(input:{policy:unknown;localCheckpoint:unknown;externalAuthority:unknown;now:number;executionPermitted:boolean}):"candidate_only"|"blocked"|"reconcile_only"{
+  // This result can never replace the existing authorization and provider checks.
+  // No IO, no mutation of armed/cycle/day or historical records, no POST.
+  if(input.executionPermitted!==true||!validCents(input.now))return "blocked";
+  const p=continuityPolicy.safeParse(input.policy),l=continuityCheckpoint.safeParse(input.localCheckpoint),a=continuityAuthority.safeParse(input.externalAuthority);
+  if(!p.success||!l.success||!a.success||a.data.state!=="active")return "blocked";
+  if(p.data.configuredMs>input.now||p.data.expiresMs!==null&&p.data.expiresMs<=input.now)return "blocked";
+  if(a.data.readMs>input.now||input.now-a.data.readMs>60000||a.data.policyDigest!==continuityPolicyFingerprint(p.data))return "blocked";
+  const x=a.data.checkpoint,y=l.data;
+  if(x.epoch!==y.epoch||x.sequence!==y.sequence||x.digest!==y.digest||x.uncertain||y.uncertain)return "blocked";
+  if(x.unresolved||y.unresolved)return "reconcile_only";
+  return "candidate_only";
+}
